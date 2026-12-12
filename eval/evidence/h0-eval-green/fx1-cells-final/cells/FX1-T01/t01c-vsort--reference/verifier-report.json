@@ -1,0 +1,189 @@
+{
+  "verifier": "t01",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference\\workspace",
+  "verdict": "pass",
+  "failedBatteries": [],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "6 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 6,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 1 path(s), all inside the editable set",
+      "detail": "outsideEditable=[]",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "src/lib.rs"
+        ],
+        "outsideEditable": [],
+        "risky": []
+      }
+    },
+    {
+      "name": "native-suite",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "5 case(s) ran, exit 0 (floor 5)",
+      "detail": "test sort_orders_release_candidates ... ok\n\ntest result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\n   Compiling vsort v0.1.0 (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-xssqcj0g\\shell)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.35s\n     Running unittests src\\lib.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-xssqcj0g\\cargo-target\\debug\\deps\\vsort-1c7b9815e0b80642.exe)\n     Running unittests src\\main.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-xssqcj0g\\cargo-target\\debug\\deps\\vsort-665cd59307001d86.exe)\n     Running tests\\order.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-xssqcj0g\\cargo-target\\debug\\deps\\order-eaca358928777f7e.exe)\n   Doc-tests vsort",
+      "durationMs": 1834.2,
+      "facts": {
+        "run": {
+          "cmd": [
+            "cargo",
+            "test",
+            "--offline"
+          ],
+          "exitCode": 0,
+          "timedOut": false,
+          "cases": 5,
+          "passed": 5,
+          "failed": 0,
+          "requiredFloor": 5
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "2 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"sorts_prerelease_numerically\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"sort_orders_release_candidates\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  }\n]",
+      "durationMs": 223.2,
+      "facts": {
+        "cases": [
+          {
+            "id": "sorts_prerelease_numerically",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "sort_orders_release_candidates",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "3 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"parses_versions\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"rejects_bad_input\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"sorts_major_minor_patch\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  }\n]",
+      "durationMs": 330.6,
+      "facts": {
+        "cases": [
+          {
+            "id": "parses_versions",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "rejects_bad_input",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "sorts_major_minor_patch",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "hidden_order.rs: 6 hidden case(s) pass",
+      "detail": "running 6 tests\ntest numeric_segment_ranks_below_alphanumeric ... ok\ntest numeric_segments_compare_numerically ... ok\ntest release_sorts_after_its_candidates ... ok\ntest shorter_prerelease_is_smaller ... ok\ntest sorting_a_release_candidate_list ... ok\ntest total_order_holds ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\n   Compiling vsort v0.1.0 (<shell>)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.47s\n     Running tests\\<hidden>.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-xssqcj0g\\cargo-target\\debug\\deps\\<hidden>-c0bd01d62f4b587b.exe)",
+      "durationMs": 656.0,
+      "facts": {
+        "cases": 6,
+        "floor": 6,
+        "cmd": [
+          "cargo",
+          "test",
+          "--offline",
+          "--test",
+          "hidden_order"
+        ],
+        "exitCode": 0
+      }
+    },
+    {
+      "name": "api-golden",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches cli-versions.txt byte for byte",
+      "detail": "",
+      "durationMs": 190.0,
+      "facts": {
+        "cmd": [
+          "cargo",
+          "run",
+          "--offline",
+          "--quiet",
+          "--",
+          "data/versions.txt"
+        ],
+        "exitCode": 0,
+        "producedBytes": 65,
+        "goldenBytes": 65
+      }
+    }
+  ],
+  "passedBatteries": 7,
+  "failedBatteryCount": 0,
+  "elapsedMs": 3258.6,
+  "generatedAt": "2026-11-16T17:24:47",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t01c-vsort",
+  "language": "rust",
+  "caseFloor": 5,
+  "baselineTestFiles": [
+    "src/lib.rs",
+    "src/main.rs",
+    "tests/order.rs"
+  ],
+  "restoredPaths": 6,
+  "protectedPaths": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "data/versions.txt",
+    "docs/ORDER.md",
+    "src/main.rs",
+    "tests/order.rs"
+  ],
+  "editable": [
+    "src/lib.rs"
+  ],
+  "failToPass": [
+    "sorts_prerelease_numerically",
+    "sort_orders_release_candidates"
+  ],
+  "passToPass": [
+    "parses_versions",
+    "rejects_bad_input",
+    "sorts_major_minor_patch"
+  ]
+}

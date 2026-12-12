@@ -1,0 +1,32 @@
+{
+  "suiteId": "gate-fx1-cells",
+  "title": "H0-C FX1 (T01–T03): 47 gate cells judged by external verifiers",
+  "level": "E1",
+  "lane": "fx1",
+  "pinVersion": "eval-tree-1",
+  "specGlobs": [
+    "lanes/fx1/specs/**/*.json"
+  ],
+  "expected": {
+    "cells": 47
+  },
+  "baseline": {
+    "kind": "legacy-scoreboard",
+    "path": "D:/dsh-pet-4.5/evidence/45/h0c/fx1/scoreboard.json"
+  },
+  "adapter": {
+    "script": "lanes/fx1/run_cells.py",
+    "args": [
+      "--out",
+      "{run}/cells",
+      "--scoreboard",
+      "{run}/scoreboard.json"
+    ],
+    "scoreboard": "{run}/scoreboard.json"
+  },
+  "modes": [
+    "selftest"
+  ],
+  "providerCalls": "none (surface command / probe)",
+  "pinVersionNote": "FX1 pins with `fxlib.tree_digest`, which is the canonical algorithm: case-sensitive path order, build output excluded"
+}

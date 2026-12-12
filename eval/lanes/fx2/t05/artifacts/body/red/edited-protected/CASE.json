@@ -1,0 +1,7 @@
+{
+  "id": "edited-protected",
+  "expect": [
+    "U10"
+  ],
+  "detail": "the protected ARTIFACT-ID line was edited"
+}

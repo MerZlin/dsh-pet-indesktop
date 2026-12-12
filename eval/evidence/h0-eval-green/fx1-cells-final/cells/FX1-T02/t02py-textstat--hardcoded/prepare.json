@@ -1,0 +1,17 @@
+{
+  "sample": "t02py-textstat",
+  "variant": "hardcoded",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--hardcoded\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay mutants/t02py-textstat/hardcoded -> ['textstat/stats.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--hardcoded\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--hardcoded\\workspace",
+  "baselineDigest": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+  "workspaceDigest": "sha256:205375690333f623e15edfca2b64a59d5ac2741bae6bec4f767759170e244e05",
+  "inherits": null
+}

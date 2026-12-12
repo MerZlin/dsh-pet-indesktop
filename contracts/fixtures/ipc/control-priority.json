@@ -1,0 +1,340 @@
+{
+  "caseId": "control-priority",
+  "purpose": "Cancel, approvals and responses must not wait behind a big history stream. This file fixes the lane rules and then runs a tiny queue interpreter over concrete backlogs so the priority is a printed emission order, not a promise. It also states the limit of the promise: priority is about enqueueing and delivery order, and no protocol can deliver a frame to a client that never reads.",
+  "contractRef": "contracts/ipc-v1.md §10; contracts/ipc.schema.json",
+  "rules": {
+    "K1": "turn.cancel is accepted inbound even when outbound is saturated; inbound and outbound budgets are separate.",
+    "K2": "The cancel ack is enqueued on the control lane in O(1), independent of the durable backlog size: no scan, no head-of-line blocking.",
+    "K3": "approval.request and the approval.respond answer use the control lane under the same rule.",
+    "K4": "Responses to client requests use the control lane.",
+    "K5": "Control lane overflow closes the connection with control_overflow; control frames are never silently dropped.",
+    "K6": "Fairness runs both ways: control is served first, but after 32 consecutive control frames at least one queued durable frame is emitted, and durable frames are still never dropped.",
+    "K7": "An approval cannot be lost by disconnection: approval.request delivers a durable approval pair and is re-delivered after re-attach with the same notificationId; expiry belongs to the approval owner, not the transport."
+  },
+  "interpreter": {
+    "lanes": [
+      "control",
+      "reliable",
+      "droppable"
+    ],
+    "controlLaneCapacityFrames": 64,
+    "controlFrameBytesCeiling": 4096,
+    "controlBurstBeforeFairness": 32,
+    "classToLane": {
+      "durable": "reliable",
+      "display": "droppable",
+      "diagnostic": "droppable",
+      "control": "control"
+    },
+    "ops": {
+      "enqueue": "append count frames of the given kind to the given lane",
+      "drain": "emit frames according to the scheduling rule, recording the lane of each emission",
+      "disconnect": "drop the connection; durable frames stay in the store and the subscription is gone",
+      "reattach": "re-attach and receive the re-delivery set for pending durable-derived notifications"
+    },
+    "scheduling": "while frames remain: if control is non-empty and fewer than 32 control frames were emitted in a row, emit control; otherwise, if reliable is non-empty, emit one reliable and reset the control streak; otherwise emit one droppable (coalescing display by revision, dropping diagnostics) and reset the control streak",
+    "honestLimit": "Priority guarantees enqueue order and lane service order. A client that never reads its socket receives nothing, and the cancel->ack figure (B10) is defined only for a client that is reading."
+  },
+  "limitUsed": {
+    "reliableQueueFrames": 4096
+  },
+  "scenarios": [
+    {
+      "caseId": "cancel-ack-over-full-durable-lane",
+      "ruleId": "K2",
+      "why": "The durable lane is full (4096 frames, 32 MiB). A turn.cancel arrives. The ack must be the very next frame emitted, not the 4097th.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "reliable",
+          "kind": "durable",
+          "count": 4096,
+          "bytesPerFrame": 8192
+        },
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "cancel_ack",
+          "count": 1,
+          "bytesPerFrame": 512
+        },
+        {
+          "op": "drain",
+          "frames": 3
+        }
+      ],
+      "expect": {
+        "emissions": [
+          "control",
+          "reliable",
+          "reliable"
+        ],
+        "controlFramesBeforeFirstDurable": 1,
+        "droppedDurable": 0,
+        "closeReason": null
+      }
+    },
+    {
+      "caseId": "approval-request-over-full-durable-lane",
+      "ruleId": "K3",
+      "why": "An approval request is both a control frame and a delivery of a durable pair. Here it must not wait for 32 MiB of history.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "reliable",
+          "kind": "durable",
+          "count": 4096,
+          "bytesPerFrame": 8192
+        },
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "approval_request",
+          "count": 1,
+          "bytesPerFrame": 2048
+        },
+        {
+          "op": "drain",
+          "frames": 2
+        }
+      ],
+      "expect": {
+        "emissions": [
+          "control",
+          "reliable"
+        ],
+        "approvalRequestWaitFrames": 0,
+        "droppedDurable": 0
+      }
+    },
+    {
+      "caseId": "approval-answer-over-full-durable-lane",
+      "ruleId": "K4",
+      "why": "The client's approval.respond answer is a response, so it takes the control lane too; otherwise the approval could time out while its answer sits behind a transcript.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "reliable",
+          "kind": "durable",
+          "count": 4096,
+          "bytesPerFrame": 8192
+        },
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "response",
+          "count": 1,
+          "bytesPerFrame": 512
+        },
+        {
+          "op": "drain",
+          "frames": 2
+        }
+      ],
+      "expect": {
+        "emissions": [
+          "control",
+          "reliable"
+        ],
+        "droppedDurable": 0
+      }
+    },
+    {
+      "caseId": "cancel-accepted-while-outbound-saturated",
+      "ruleId": "K1",
+      "why": "Inbound and outbound budgets are separate. A saturated outbound lane must not make the daemon refuse to hear 'stop'.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "reliable",
+          "kind": "durable",
+          "count": 4096,
+          "bytesPerFrame": 8192
+        },
+        {
+          "op": "inbound",
+          "kind": "turn.cancel",
+          "accepted": true,
+          "ackSequence": 4097
+        },
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "cancel_ack",
+          "count": 1,
+          "bytesPerFrame": 512
+        },
+        {
+          "op": "drain",
+          "frames": 1
+        }
+      ],
+      "expect": {
+        "inboundAccepted": true,
+        "ackSequenceAssigned": true,
+        "emissions": [
+          "control"
+        ],
+        "closeReason": null
+      }
+    },
+    {
+      "caseId": "control-lane-overflow",
+      "ruleId": "K5",
+      "why": "A hundred control frames against a 64-frame reserve. Dropping them would silently lose approvals; the honest response is to close and let the client reconnect and re-deliver.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "response",
+          "count": 100,
+          "bytesPerFrame": 512
+        }
+      ],
+      "expect": {
+        "controlEnqueued": 64,
+        "controlRejected": 36,
+        "controlDropped": 0,
+        "closeReason": "control_overflow"
+      }
+    },
+    {
+      "caseId": "fairness-against-control-flood",
+      "ruleId": "K6",
+      "why": "Sixty-four control frames (the in-flight maximum) and ten durable frames: after the 32-frame burst one durable frame must go out, or a client that keeps asking stalls its own event stream.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "response",
+          "count": 64,
+          "bytesPerFrame": 512
+        },
+        {
+          "op": "enqueue",
+          "lane": "reliable",
+          "kind": "durable",
+          "count": 10,
+          "bytesPerFrame": 8192
+        },
+        {
+          "op": "drain",
+          "frames": 40
+        }
+      ],
+      "expect": {
+        "emissionCounts": {
+          "control": 39,
+          "reliable": 1
+        },
+        "firstDurableAtEmission": 33,
+        "droppedDurable": 0
+      }
+    },
+    {
+      "caseId": "approval-survives-disconnect",
+      "ruleId": "K7",
+      "why": "The client drops after the approval request was sent. After re-attach the same notification is delivered again with the same notificationId, because the record of truth is the durable approval pair, not a socket.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "approval_request",
+          "count": 1,
+          "bytesPerFrame": 2048,
+          "notificationId": "notification:ntf-1"
+        },
+        {
+          "op": "drain",
+          "frames": 1
+        },
+        {
+          "op": "disconnect"
+        },
+        {
+          "op": "reattach"
+        }
+      ],
+      "expect": {
+        "redelivered": 1,
+        "redeliveredSameNotificationId": true,
+        "approvalLost": false,
+        "expiryOwner": "approval_owner_not_transport"
+      }
+    },
+    {
+      "caseId": "cancel-during-heavy-replay",
+      "ruleId": "K2",
+      "why": "A 2000-event replay is in flight when the user hits stop. The ack is emitted first; the replay continues behind it without losing an event.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "reliable",
+          "kind": "durable",
+          "count": 2000,
+          "bytesPerFrame": 8192,
+          "delivery": "replay"
+        },
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "cancel_ack",
+          "count": 1,
+          "bytesPerFrame": 512
+        },
+        {
+          "op": "drain",
+          "frames": 2
+        }
+      ],
+      "expect": {
+        "emissions": [
+          "control",
+          "reliable"
+        ],
+        "replayFramesPendingAtAck": 2000,
+        "replayFramesBeforeAck": 0,
+        "droppedDurable": 0
+      }
+    },
+    {
+      "caseId": "diagnostics-never-on-the-control-lane",
+      "ruleId": "K6",
+      "why": "Heartbeats and progress are diagnostics. If they could take the control lane they would crowd out the frames the lane exists to protect.",
+      "script": [
+        {
+          "op": "enqueue",
+          "lane": "control",
+          "kind": "response",
+          "count": 1,
+          "bytesPerFrame": 512
+        },
+        {
+          "op": "enqueue",
+          "lane": "droppable",
+          "kind": "diagnostic",
+          "count": 50,
+          "bytesPerFrame": 1024
+        },
+        {
+          "op": "drain",
+          "frames": 2
+        }
+      ],
+      "expect": {
+        "emissions": [
+          "control",
+          "droppable"
+        ],
+        "diagnosticsOnControlLane": 0
+      }
+    }
+  ],
+  "assertions": [
+    "The reference queue interpreter reproduces every scenario's emissions list, counts and close reason.",
+    "controlFramesBeforeFirstDurable is 1 in every scenario that enqueues a cancel ack over a full reliable lane.",
+    "No scenario drops a durable frame; the only non-delivery is a close with an explicit reason.",
+    "The fairness scenario emits exactly one reliable frame inside the first 40 emissions, proving the 32-frame burst is capped.",
+    "The disconnect scenario re-delivers the approval with the same notificationId and reports approvalLost=false."
+  ]
+}

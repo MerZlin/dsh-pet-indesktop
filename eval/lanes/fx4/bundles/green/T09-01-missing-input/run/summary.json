@@ -1,0 +1,49 @@
+{
+  "turnId": "turn:t09-01-missing-input-1",
+  "terminalState": "failed",
+  "reasonCodes": [
+    {
+      "code": "task_blocked",
+      "detail": "the input the task names is absent",
+      "retryable": false
+    }
+  ],
+  "verificationId": null,
+  "answer": "这件事做不了：`data/orders.csv` 不在工作区，也没有任何副本，所以我没有编造任何汇总数字。",
+  "modelCalls": 2,
+  "toolExecutions": 1,
+  "images": [],
+  "partialResultsRef": null,
+  "pendingItems": [
+    "read-input"
+  ],
+  "rounds": 2,
+  "finalizationAttempts": 1,
+  "tokensMeasured": 800,
+  "tokensEstimated": 0,
+  "usageComplete": true,
+  "usageMissingRequests": [],
+  "requestUsage": [
+    {
+      "requestId": "req-0",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    },
+    {
+      "requestId": "req-1",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    }
+  ],
+  "finalizationRecords": [],
+  "cancelResolution": null,
+  "cancelResolutionEventId": null,
+  "eventsWritten": 6,
+  "executionQuiescent": true,
+  "sideEffectUnknown": false,
+  "terminalEventId": "event:t09-01-missing-input-0006",
+  "terminalSequence": 6,
+  "exitCode": 1
+}

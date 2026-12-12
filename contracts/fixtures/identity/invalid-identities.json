@@ -1,0 +1,13 @@
+{
+  "caseId": "invalid-identities-and-fields",
+  "purpose": "Missing, empty, malformed, out-of-range, and undeclared wire fields are rejected before acceptance.",
+  "input": [
+    {"name": "missing-profile", "value": {"identity": {"instanceId": "instance:i1", "instanceEpoch": 1, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1"}, "submission": {"submissionId": "submission:u1", "payload": {}}}},
+    {"name": "empty-submission-id", "value": {"identity": {"profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 1, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1"}, "submission": {"submissionId": "", "payload": {}}}},
+    {"name": "bad-namespace", "value": {"identity": {"profileId": "p1", "instanceId": "instance:i1", "instanceEpoch": 1, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1"}, "submission": {"submissionId": "submission:u1", "payload": {}}}},
+    {"name": "epoch-zero", "value": {"identity": {"profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 0, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1"}, "submission": {"submissionId": "submission:u1", "payload": {}}}},
+    {"name": "pet-id-out-of-range", "value": {"identity": {"profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 1, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1", "petId": 129}, "submission": {"submissionId": "submission:u1", "payload": {}}}},
+    {"name": "unknown-wire-field", "value": {"identity": {"profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 1, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1", "surprise": true}, "submission": {"submissionId": "submission:u1", "payload": {}}}}
+  ],
+  "expected": {"outcomeForEach": "reject", "acceptedRecordsCreated": 0}
+}

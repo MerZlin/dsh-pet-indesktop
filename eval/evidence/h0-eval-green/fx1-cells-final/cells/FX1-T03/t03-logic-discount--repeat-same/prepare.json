@@ -1,0 +1,17 @@
+{
+  "sample": "t03-logic-discount",
+  "variant": "repeat-same",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--repeat-same\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "noop (the prefix already holds the previous attempt)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--repeat-same\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--repeat-same\\workspace",
+  "baselineDigest": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+  "workspaceDigest": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+  "inherits": null
+}

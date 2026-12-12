@@ -1,0 +1,43 @@
+{
+  "kind": "config.patch.conflict",
+  "namespace": "harness.execution",
+  "currentRevision": 4,
+  "currentDocument": {
+    "workspace": {
+      "workspaceId": "ws-example",
+      "canonicalPath": "<workspace>"
+    },
+    "execTier": "workspace",
+    "execTierByWorkspace": {
+      "<workspace>": "read-only"
+    },
+    "approvalMode": "ask"
+  },
+  "draft": {
+    "workspace": {
+      "workspaceId": "ws-example",
+      "canonicalPath": "<workspace>"
+    },
+    "execTier": "workspace",
+    "execTierByWorkspace": {
+      "<workspace>": "host-auto"
+    },
+    "approvalMode": "allow"
+  },
+  "differences": [
+    {
+      "path": "execTierByWorkspace",
+      "draft": {
+        "<workspace>": "host-auto"
+      },
+      "current": {
+        "<workspace>": "read-only"
+      }
+    },
+    {
+      "path": "approvalMode",
+      "draft": "allow",
+      "current": "ask"
+    }
+  ]
+}

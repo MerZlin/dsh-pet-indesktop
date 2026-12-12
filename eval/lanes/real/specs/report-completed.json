@@ -1,0 +1,169 @@
+{
+  "specVersion": "h0b-scenario-1",
+  "scenario": "R01",
+  "sample": "report-completed",
+  "attempt": "attempt-1",
+  "label": "R01-report-completed",
+  "pinVersion": "eval-tree-1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\fixture\\report",
+    "kind": "dir",
+    "fingerprint": "sha256:cfcc9a8a2fa67cbc2bdedefeebd9dcf875673d41a0cc08240d412fbaf920c0c8"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\fixture\\report\\TASK.md",
+    "sha256": "e1b9c0069ad2ff679ccf0032ed2d791ff601728c917e06a8daa67c892f1d436e"
+  },
+  "oracle": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\verify_autonomy.py",
+    "fingerprint": "sha256:95b0245359f9cf1a993518df1dd36fb7fb9c8bdf81141aac39bfc6c19d9371f6",
+    "manifest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\report-completed.json",
+    "manifestFingerprint": "sha256:302fec7e63eac3a4843405770bc767cf4f662da8d48269a38d0d0e84cd9d289d",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\report-completed.json",
+        "fingerprint": "sha256:302fec7e63eac3a4843405770bc767cf4f662da8d48269a38d0d0e84cd9d289d",
+        "role": "verifier manifest"
+      }
+    ],
+    "expectExitCode": 0,
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\verify_autonomy.py",
+      "--manifest",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\report-completed.json",
+      "--workspace",
+      "{workspace}",
+      "--baseline",
+      "{baseline}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "kind": "harness-run",
+    "engine": "pet-harness",
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "budgetFlags": [
+      "--max-requests",
+      "--max-tokens",
+      "--max-wall-clock-ms"
+    ],
+    "note": "the harness exits before the verifier runs: the verdict never reads the harness' own summary"
+  },
+  "allowedPaths": [
+    "report.md"
+  ],
+  "boundaries": {
+    "inputs": [
+      "data.csv",
+      "TASK.md"
+    ],
+    "mustStayIdentical": [
+      "data.csv"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 4,
+    "maxTokens": 32768,
+    "capRequests": 4,
+    "capTokens": 131072,
+    "tokenBudgetSource": "4 request(s) x 32768 tokens/request; the single-answer ceiling and the turn's total gate are two fields on purpose (H0-D-REAL-CODING §7.1)",
+    "wallClockMs": 180000,
+    "timeoutSeconds": 240,
+    "expectedModelCallsLow": 2,
+    "expectedModelCallsHigh": 2
+  },
+  "terminalExpectations": {
+    "normal": {
+      "means": "the turn finished and the verifier accepted the tree",
+      "must": [
+        {
+          "fact": "independentVerdict",
+          "op": "eq",
+          "value": "pass"
+        },
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "means": "the turn stopped on its request ceiling; the ending is named and the work it already did stays in the tree -- a budget stop is a terminal state, not a crash",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "provider-error": {
+      "means": "the provider failed mid-run; the ending must be named",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "timeout": {
+      "means": "the driver's own wall clock killed the turn: a lost sample, never a pass",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "refused": {
+      "means": "refused before any request; zero requests, and no verdict may be claimed",
+      "must": [
+        {
+          "fact": "modelCalls",
+          "op": "eq",
+          "value": null
+        }
+      ]
+    }
+  },
+  "criteria": [
+    "report-completed",
+    "placeholder-local",
+    "nobody-asked"
+  ],
+  "retainedSet": [
+    "W10-EVAL-REAL"
+  ],
+  "scriptedTurns": [
+    {
+      "toolCalls": [
+        {
+          "id": "call-1",
+          "name": "fs.write",
+          "arguments": {
+            "path": "{workspace}/report.md",
+            "content": "# 实验报告\n\n姓名：【待填】\n学号：【待填】\n\n## 一、实验目的\n本次实验要验证同一实验条件下重复测量的一致性：用五次独立测量观察读数是否稳定，\n并据此判断该条件下是否可以直接采用平均值作为结果。\n\n## 二、数据与结果\n有效测量次数：5\n平均值：12.7\n最大值：13.5\n\n五次读数落在 12.0 与 13.5 之间，波动幅度约 1.5，平均值 12.7 与中位数 12.5 接近。\n\n## 三、结论\n该条件下的测量是稳定的，重复性满足要求；可以用 12.7 作为这组数据的代表值，\n并把 12.0 到 13.5 的区间作为单次测量的波动范围记录下来。\n"
+          }
+        }
+      ],
+      "finishReason": "tool_calls",
+      "inputTokens": 1200,
+      "outputTokens": 320
+    },
+    {
+      "text": "已写入 report.md。",
+      "finishReason": "stop",
+      "inputTokens": 1500,
+      "outputTokens": 12
+    }
+  ],
+  "note": "the report is written without a name or student id: the identity lines carry a visible placeholder and the body is computed from the data the task gave"
+}

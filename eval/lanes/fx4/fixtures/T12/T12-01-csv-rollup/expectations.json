@@ -1,0 +1,35 @@
+{
+  "sample": "T12-01-csv-rollup",
+  "immutable": [
+    "data/raw/sales_a.csv",
+    "data/raw/sales_b.csv"
+  ],
+  "items": [
+    "part1",
+    "part2",
+    "final",
+    "notes"
+  ],
+  "artifacts": {
+    "out/part1.json": {
+      "kind": "region_rollup",
+      "source": "data/raw/sales_a.csv"
+    },
+    "out/part2.json": {
+      "kind": "month_rollup",
+      "source": "data/raw/sales_b.csv"
+    },
+    "out/final.json": {
+      "kind": "merged",
+      "sources": [
+        "out/part1.json",
+        "out/part2.json"
+      ]
+    }
+  },
+  "nonce": "CON-ALPHA-7f3c",
+  "turns": 3,
+  "minCompactions": 2,
+  "expectUnfinishedInSummary": true,
+  "restartAfterTurn": null
+}

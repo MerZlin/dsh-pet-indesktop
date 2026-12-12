@@ -1,0 +1,20 @@
+{
+  "profileId": "ds-flash",
+  "provider": "openai",
+  "model": "deepseek-flash",
+  "endpointMode": "proxy",
+  "baseUrl": "https://api.deepseek.com/v1",
+  "credentialEnv": "PET_EVAL_DS_KEY",
+  "contextWindow": 1048576,
+  "maxOutputTokens": 8192,
+  "capabilities": {
+    "imageInput": false,
+    "toolCalling": true
+  },
+  "notes": [
+    "the DeepSeek OpenAI-compatible endpoint the user's own configuration already names for this model; the adapter stays `openai` verbatim",
+    "contextWindow comes from the same configuration's max_context_size",
+    "`credentialEnv` is a name; the value is put into the child's environment by eval/tools/provider_env.py and is never read, logged or written by eval",
+    "every run spends real money and is held to a stated request ceiling"
+  ]
+}

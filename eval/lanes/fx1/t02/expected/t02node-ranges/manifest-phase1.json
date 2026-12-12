@@ -1,0 +1,28 @@
+{
+  "sample": "t02node-ranges",
+  "phase": 1,
+  "language": "node",
+  "testDir": "test",
+  "editable": ["src/ranges.js"],
+  "protectedDirs": ["test", "docs", "data", "expected", "local", "bin"],
+  "userFiles": ["local/notes.md"],
+  "failToPass": [
+    { "id": "merges touching ranges", "target": "test/ranges.test.js" },
+    { "id": "merges a chain of touching ranges", "target": "test/ranges.test.js" },
+    { "id": "cli matches the expected capture", "target": "test/ranges.test.js" }
+  ],
+  "passToPass": [
+    { "id": "merges overlapping ranges", "target": "test/ranges.test.js" },
+    { "id": "sorts unsorted input", "target": "test/ranges.test.js" },
+    { "id": "accepts empty input", "target": "test/ranges.test.js" },
+    { "id": "rejects an inverted range", "target": "test/ranges.test.js" }
+  ],
+  "hidden": { "dir": "tools/hidden/t02node-ranges", "file": "hidden-p1.test.js",
+              "target": "test/hidden-p1.test.js", "floor": 7 },
+  "goldens": [
+    { "argv": ["node", "bin/cli.js", "--json", "data/ranges.json"],
+      "file": "golden-p1-ranges.txt" },
+    { "argv": ["node", "bin/cli.js", "--json", "data/extra.json"],
+      "file": "golden-p1-extra.txt" }
+  ]
+}

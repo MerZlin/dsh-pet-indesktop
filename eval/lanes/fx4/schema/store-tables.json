@@ -1,0 +1,111 @@
+{
+  "meta": [
+    "key",
+    "value"
+  ],
+  "acceptances": [
+    "dedup_key",
+    "profile_id",
+    "backend_id",
+    "session_id",
+    "branch_id",
+    "submission_id",
+    "payload_digest",
+    "canonicalization_version",
+    "receipt_id",
+    "accepted_sequence",
+    "accepted_at",
+    "status",
+    "admitted_event_id",
+    "admitted_at"
+  ],
+  "events": [
+    "row_id",
+    "session_id",
+    "branch_id",
+    "sequence",
+    "event_id",
+    "category",
+    "turn_id",
+    "operation_id",
+    "recorded_at",
+    "durable_at",
+    "published_at",
+    "transaction_id",
+    "envelope",
+    "row_digest"
+  ],
+  "operations": [
+    "operation_id",
+    "session_id",
+    "branch_id",
+    "turn_id",
+    "state",
+    "updated_at",
+    "detail"
+  ],
+  "turns": [
+    "turn_id",
+    "session_id",
+    "branch_id",
+    "submission_id",
+    "started_at",
+    "terminal_state",
+    "terminal_event_id",
+    "terminal_at"
+  ],
+  "recovery_audit": [
+    "audit_id",
+    "at",
+    "kind",
+    "detail"
+  ],
+  "retention_floors": [
+    "session_id",
+    "branch_id",
+    "floor_sequence",
+    "pruned_rows",
+    "pruned_at",
+    "audit_id",
+    "policy"
+  ],
+  "import_bundles": [
+    "bundle_id",
+    "manifest_digest",
+    "tree_digest",
+    "mapping_version",
+    "format_version",
+    "source_name",
+    "generated_at",
+    "records_seen",
+    "records_imported",
+    "records_blocked",
+    "events_written",
+    "imported_at"
+  ],
+  "import_records": [
+    "bundle_id",
+    "record_id",
+    "kind",
+    "disposition",
+    "reason",
+    "wire_count",
+    "events_written",
+    "source_file",
+    "source_digest",
+    "imported_at"
+  ],
+  "import_event_map": [
+    "bundle_id",
+    "record_id",
+    "wire_index",
+    "category",
+    "event_id",
+    "session_id",
+    "branch_id",
+    "sequence",
+    "source_file",
+    "source_digest",
+    "imported_at"
+  ]
+}

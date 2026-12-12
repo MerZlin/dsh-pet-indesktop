@@ -1,0 +1,8 @@
+{
+  "id": "blank-figure",
+  "kind": "blank-figure",
+  "expect": [
+    "T6-ink"
+  ],
+  "detail": "out/figure.png replaced by an empty white 600x400 canvas"
+}

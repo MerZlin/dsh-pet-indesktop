@@ -1,0 +1,28 @@
+[package]
+name = "pet-loop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "the turn loop: streaming turn, tool cycle, cancellation, bounded finalization, verification, recovery"
+
+[features]
+test-terminal-boundary = []
+
+[dependencies]
+pet-kernel.workspace = true
+pet-store.workspace = true
+pet-permission.workspace = true
+pet-context.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "io-util", "net"] }
+
+[dev-dependencies]
+# Fixtures only: "a submitted 3000-pixel screenshot is scaled before it travels" needs an
+# image a decoder decodes, not a header with zeros behind it.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# The idle watchdog's tests drive its timers with a paused clock
+# (`#[tokio::test(start_paused = true)]`): a threshold assertion on a real clock is a
+# flake waiting for a slow CI machine, and the feature is test-only.
+tokio = { workspace = true, features = ["test-util"] }

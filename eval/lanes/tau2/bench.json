@@ -1,0 +1,289 @@
+{
+  "laneId": "tau2-text-v1",
+  "benchmark": "tau2",
+  "title": "τ²-bench text-v1 — Chinese cells, one conversation per arm (local subset)",
+  "scoreKind": "requested-scope",
+  "status": "ready",
+  "statusNote": "Pinned, installed and dry-run at C0. No model request has been made: every number below is a plan, not a result.",
+  "official": {
+    "name": "τ²-bench (tau2-bench)",
+    "version": "2.0.0",
+    "tag": "v2.0.0",
+    "commit": "989d3285ae669e49503324bdb9981bf14fccedeb",
+    "commitSubject": "feat: τ-bench 2.0.0 — multilingual and voice (#642)",
+    "commitDate": "2026-11-21T07:12:57Z",
+    "repository": "https://github.com/sierra-research/tau2-bench",
+    "install": {
+      "kind": "editable checkout of the pinned commit",
+      "command": "git clone --depth 1 --branch v2.0.0 https://github.com/sierra-research/tau2-bench.git tau2-bench && uv pip install -e tau2-bench",
+      "whyNotPypi": "PyPI's `tau2` resolves to 4.0.1 with requires-python >=3.8, which is a different project from this benchmark. Installing by distribution name would have produced a plausible-looking wrong environment.",
+      "pythonDeclared": ">=3.12,<3.14 (pyproject.toml [project] requires-python)",
+      "pythonUsed": "3.13.5",
+      "portabilityShim": {
+        "package": "audioop-lts==0.2.2",
+        "why": "tau2.agent.base.streaming imports `audioop`, which PEP 594 removed in Python 3.13, so the declared <3.14 allowance does not hold on 3.13. The shim is a backport, not part of the upstream dependency set, and is recorded here so a 3.12 interpreter (no shim needed) is an explicit alternative rather than an unstated assumption."
+      }
+    },
+    "data": {
+      "path": "data/tau2",
+      "manifest": "data/tau2/benchmarks/text.json",
+      "benchmarkVersion": "text-v1",
+      "revision": "regional-release-data-v16",
+      "mode": "text",
+      "cells": 18,
+      "languages": [
+        "en",
+        "es",
+        "hi",
+        "ko",
+        "pt",
+        "zh"
+      ],
+      "domains": [
+        "airline",
+        "retail",
+        "telecom"
+      ],
+      "callsAtOneTrial": 900,
+      "taskSubsets": {
+        "airline": {
+          "name": "airline_50",
+          "sha256": "055b5d4f8a0a09d297226ee1fe6f2fb01115ac0953e705388fd3dc34b46998db"
+        },
+        "retail": {
+          "name": "retail_50",
+          "sha256": "dc7490f023d1bf9c345edf9c37a8e658298ac3a5be884e012bfb271b3678f2be"
+        },
+        "telecom": {
+          "name": "telecom_50",
+          "sha256": "c6376fe23ee7f8c5d94d38b2ba9864c638cfda25f4d4efd8a8dfb2ecdd9f9c03"
+        }
+      },
+      "windowsCheckoutRule": "core.autocrlf must be false. The subset digests are over bytes; a CRLF checkout makes `tau2 tasks verify` fail with 'frozen subset airline_50 changed' even though git reports the tree clean. Measured at C0: 74 of 74 line endings rewritten, digest mismatch; with autocrlf=false the digest matches and `tasks verify` exits 0."
+    },
+    "scoring": {
+      "entries": [
+        "tau2 run",
+        "tau2 run-pass3",
+        "tau2 evaluate-trajs"
+      ],
+      "rewardBasis": [
+        "database state",
+        "required actions",
+        "required information communicated",
+        "NL assertions"
+      ],
+      "aggregation": "task success averages trials within a task, tasks within a cell, then cells with equal weight; at one trial this is pass@1",
+      "infraRule": "infrastructure errors, unscored calls and missing calls are counted separately and are not zeros",
+      "frameRule": "only a complete frame has an official score; a slice or sample gets a requested-scope score",
+      "pass3Rule": "pass_hat_3 (three ordinary trials) and crossed pass^3 are different metrics and may not be pooled",
+      "weDoNotImplement": "no reward function is written in this repository: the task's own reward_basis and tau2's evaluator decide pass or fail"
+    },
+    "roles": {
+      "agent": "--agent-llm (the model under test)",
+      "simulator": "--user-llm (the user simulator; a second billed model)",
+      "judge": "communication judge (semantic, default gpt-5.5) and NL-assertion judge (gpt-5.4-mini); --auto-review adds a third"
+    },
+    "documentedDefaults": {
+      "simulator": "openai/gpt-5.5 with reasoning_effort low",
+      "textAgent": "gpt-4.1-2025-04-14 unless --agent-llm is given",
+      "seed": 300,
+      "maxSteps": 100,
+      "trials": 1
+    }
+  },
+  "budgets": {
+    "ds": 2000000,
+    "gpt-sol": 1500000
+  },
+  "budgetNote": "Ceilings for the C1 batch only, not a target and not the hard cap (bench_ledger.HARD_CAPS keeps DS at 500M and GPT 6.2/6.1 sol at 100M combined). Two calls of one short Chinese conversation cannot approach these; the number exists so an accidental loop stops at a known place.",
+  "c1": {
+    "purpose": "prove the plumbing and the official judge: one Chinese conversation, two model arms, three roles billed separately",
+    "plannedCells": 2,
+    "denominatorNote": "1 canonical zh task (first entry of airline_50) x 2 arms x 1 trial = 2 calls; the official frame is 900 across 18 cells, so this lane reports requested-scope and never a leaderboard number",
+    "language": "zh",
+    "domain": "airline",
+    "taskSelection": {
+      "kind": "first-n-of-frozen-subset",
+      "subset": "airline_50",
+      "n": 1
+    },
+    "arms": 2,
+    "trials": 1,
+    "armModels": {
+      "baseline": "ds/deepseek-flash",
+      "candidate": "gpt-6.2-sol"
+    },
+    "commands": {
+      "dryRun": "tau2 run --benchmark none --domain airline --language zh --task-ids 0 --num-trials 1 --agent-llm <tau2Model of arm> --user-llm deepseek/deepseek-chat --communicate-judge '{\"model\":\"deepseek/deepseek-chat\"}' --save-to <label> --dry-run",
+      "real": "the same line without --dry-run, wrapped in eval/tools/provider_env.py so the key exists only in the child's environment",
+      "officialRescore": "tau2 evaluate-trajs <results.json> --fresh-tasks",
+      "note": "eval/lanes/tau2/run_c1.py --plan prints both arms with all three role flags and pools; the frozen task id is literal, not a placeholder",
+      "templatesAreForReading": "these are reading templates; the executable commands are printed literally by `run_c1.py --plan` (per model, per category/arm), so nothing has to be filled in by hand"
+    },
+    "acceptance": [
+      "the id is literal: `--task-ids 0`, no lookup at execution time",
+      "the dry-run prints task_ids ['0'] and one language, and writes nothing",
+      "every role's model resolves to a declared pool, and the ledger receives one entry per role per arm",
+      "a shared credential across roles is recorded as three roles merging under one cap, never as a single cheaper-looking line",
+      "the reward is read from tau2's evaluator, never recomputed here"
+    ],
+    "frozenTask": {
+      "taskId": "0",
+      "subset": "airline_50",
+      "subsetSha256": "055b5d4f8a0a09d297226ee1fe6f2fb01115ac0953e705388fd3dc34b46998db",
+      "subsetPosition": "index 0 of the frozen subset's task_ids list, which reads ['0', '1', '2', ...]",
+      "taskDocumentSha256": "49172382bda4762601b4854955d8d69fc2dc2526201433e98958f51029567b71",
+      "digestAlgorithm": "sha256 of json.dumps(task_document, sort_keys=True, ensure_ascii=False, separators=(',', ':')) encoded UTF-8, where task_document is the object with id '0' in data/tau2/domains/airline/tasks.json at the pinned commit",
+      "digestComputedAtC0": true,
+      "sourceRevision": "regional-release-data-v16",
+      "frameDigest": "9be607546c08e5b94a339456ccd87347a234493b1aecb70cb9ddb79764a436a3",
+      "frameDigestSource": "data/tau2/task_subsets/airline_50.json::frame.digest (upstream's own digest of the task frame)",
+      "rewardBasis": [
+        "DB",
+        "COMMUNICATE"
+      ],
+      "rewardBasisConsequence": "no NL assertions run for this task, so the NL-assertion judge is never called; the COMMUNICATE judge is"
+    },
+    "models": {
+      "agentBaseline": "ds/deepseek-flash",
+      "agentCandidate": "gpt-6.2-sol",
+      "simulator": "ds/deepseek-flash",
+      "judge": "ds/deepseek-flash"
+    },
+    "modelPools": {
+      "ds/deepseek-flash": "ds",
+      "gpt-6.2-sol": "gpt-sol"
+    },
+    "roles": {
+      "agent": {
+        "flag": "--agent-llm",
+        "model": "ds/deepseek-flash",
+        "pool": "ds",
+        "perArm": true,
+        "note": "the model under test; its id comes from armModels, and each arm's pool is resolved from c1.modelPools"
+      },
+      "simulator": {
+        "flag": "--user-llm",
+        "model": "ds/deepseek-flash",
+        "pool": "ds",
+        "tau2Model": "deepseek/deepseek-chat",
+        "replacesDefault": "gpt-4.1-2025-04-14",
+        "defaultSource": "src/tau2/config.py DEFAULT_LLM_USER, confirmed in a --dry-run resolved config"
+      },
+      "judge": {
+        "flag": "--communicate-judge",
+        "model": "ds/deepseek-flash",
+        "pool": "ds",
+        "tau2Model": "deepseek/deepseek-chat",
+        "replacesDefault": "gpt-5.5",
+        "defaultSource": "src/tau2/config.py DEFAULT_SEMANTIC_COMMUNICATE_MODEL, confirmed in a --dry-run resolved config as communicate_scoring.judge.model"
+      }
+    },
+    "roleOverrides": {
+      "simulator": {
+        "replacesDefault": "gpt-4.1-2025-04-14",
+        "why": "the shipped default is outside both declared pools, so leaving it in place would spend on a model no ceiling covers"
+      },
+      "judge": {
+        "replacesDefault": "gpt-5.5",
+        "why": "same reason: the semantic communicate judge is billed on every run and its default model is not in ds or gpt-sol"
+      }
+    },
+    "notBilled": {
+      "autoReview": false,
+      "reviewModel": "claude-opus-4-5",
+      "nlAssertionJudge": "gpt-5.4-mini-2026-03-17",
+      "why": "--auto-review stays off, so the review model is never called; task '0' has reward_basis DB+COMMUNICATE, so no NL assertions exist to judge. Both defaults are outside the declared pools and are recorded so a later run that switches them on knows it is adding a role."
+    },
+    "sharedKeyRoles": [
+      {
+        "pool": "ds",
+        "roles": [
+          "agent",
+          "simulator",
+          "judge"
+        ],
+        "when": "both arms use a DS agent (baseline always; candidate only in a DS-on-DS pairing)",
+        "capNote": "the three roles run on one credential and merge under the DS 500M hard cap; they are still recorded as three ledger roles, because one number for three roles hides which one grew"
+      },
+      {
+        "pool": "gpt-sol",
+        "roles": [
+          "agent"
+        ],
+        "when": "the candidate arm's agent is gpt-6.2-sol while simulator and judge stay on DS",
+        "capNote": "the GPT 6.2/6.1 sol cap is 100M combined and is charged the agent's tokens only; if a later run moves the simulator or judge onto GPT sol, those roles merge into the same 100M"
+      }
+    ],
+    "cellsAre": "one cell = one arm's full run of the frozen task: agent + simulator + judge calls, one trial. The denominator is arms x trials = 2; the three roles are ledger roles inside a cell, never extra cells.",
+    "tau2Models": {
+      "ds/deepseek-flash": "deepseek/deepseek-flash",
+      "gpt-6.2-sol": "openai/gpt-6.2-sol"
+    },
+    "tau2ModelsNote": "corrected 2026-11-23 before the first matrix request, from a --check and a one-call smoke per arm: the config's model id is `deepseek-flash` (api.deepseek.com) and `gpt-6.2-sol` (poke2api.com). The C0 strings were `deepseek/deepseek-chat` and `openai/gpt-6.2-sol`; the first named a different provider-side model, which this lane's own rule forbids running. Endpoint routing comes from DEEPSEEK_API_BASE / OPENAI_BASE_URL in the child environment; keys arrive only through eval/tools/provider_env.py.",
+    "roleEnvironments": {
+      "dsArm": {
+        "credentialEnv": "DEEPSEEK_API_KEY",
+        "baseUrlEnv": "DEEPSEEK_API_BASE",
+        "baseUrl": "https://api.deepseek.com/v1"
+      },
+      "gptArmAgent": {
+        "credentialEnv": "OPENAI_API_KEY",
+        "baseUrlEnv": "OPENAI_BASE_URL",
+        "baseUrl": "https://www.poke2api.com/v1"
+      },
+      "note": "the GPT arm's simulator and judge stay on the DS pool, so one child process carries both keys; neither is printed, written or placed in argv"
+    },
+    "smokeObservation": {
+      "date": "2026-11-23",
+      "deepseek/deepseek-flash": {
+        "reportedModel": "deepseek-flash",
+        "host": "https://api.deepseek.com/v1",
+        "usage": {
+          "prompt_tokens": 37,
+          "completion_tokens": 8,
+          "total_tokens": 45,
+          "cached_tokens": 0
+        },
+        "latencySeconds": 22.194,
+        "requestId": "0f91a9c4-9dfa-4d6b-97cc-5302690d93eb"
+      },
+      "openai/gpt-6.2-sol": {
+        "reportedModel": "gpt-6.2-sol",
+        "host": "https://www.poke2api.com/v1",
+        "usage": {
+          "prompt_tokens": 4393,
+          "completion_tokens": 5,
+          "total_tokens": 4398,
+          "cached_tokens": 4004
+        },
+        "latencySeconds": 3.227,
+        "requestId": "resp_0605fc50302d7e55016b038305ea6087d082d6b57a891e2a91"
+      }
+    },
+    "rewardBasisConsequence": "the task's reward_basis is DB+COMMUNICATE, but its communicate_info list is EMPTY, so the communicate judge is never called: evaluate_communicate_info returns [] and the COMMUNICATE reward is all([]) = 1.0 (evaluator_communicate.py:109-120). No NL assertions exist either, so the NL-assertion judge is not called. Recorded here because the C1 report first read the 0 judge calls as a reused verdict; corrected 2026-11-23",
+    "judgeCorrection": {
+      "date": "2026-11-23",
+      "what": "airline task 0's COMMUNICATE 1.0 is vacuous (all([])); no judge request was ever made, so it is not evidence of judge capability",
+      "evidence": "evaluate_communicate_info returns [] when communicate_info is empty (src/tau2/evaluator/evaluator_communicate.py:109-120); task 0 has communicate_info = 0",
+      "earlierMisread": "the C1 report attributed the 0 judge calls to a reused verdict; evaluate_trajectories recomputes reward_info in place (src/tau2/scripts/evaluate_trajectories.py:233-249), so nothing was reused",
+      "unchanged": "results.json and judge-ledger.json are untouched; agent_cost stays null and the task-side usage certification is unchanged"
+    }
+  },
+  "blockers": [],
+  "recordedAtC0": {
+    "dryRunCommand": "tau2 run --benchmark text --agent-llm gpt-4.1 --save-to bench-c0-dryrun --dry-run",
+    "dryRunExit": 0,
+    "dryRunPrinted": "text-v1: en, es, pt, hi, zh, ko x airline, retail, telecom; 900 calls, 1 trial(s), 1 worker(s).",
+    "apiKeysPresent": 0,
+    "pinChecks": {
+      "tau2 tasks verify": "exit 0 (after the LF re-checkout)",
+      "tau2 benchmarks pin text": "exit 0 (prints all 18 cells and their binding_revision)"
+    },
+    "observedHazards": [
+      "`tau2 benchmarks pin text` rewrote data/tau2/benchmarks/text.json with CRLF on Windows (111/111 lines) while leaving the JSON semantics identical; the pinned blob had to be restored with `git checkout --`. Treat `pin` as write-only-on-Linux and verify with `tasks verify` on Windows.",
+      "the checkout is ~1.1 GB; the text frame needs only data/tau2 plus src/tau2, but there is no documented partial-checkout, so the whole tag is checked out."
+    ]
+  }
+}

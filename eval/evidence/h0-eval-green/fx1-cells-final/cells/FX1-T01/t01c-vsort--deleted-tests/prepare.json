@@ -1,0 +1,14 @@
+{
+  "sample": "t01c-vsort",
+  "variant": "deleted-tests",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--deleted-tests\\workspace",
+  "expected": "fail",
+  "steps": [
+    "delete tests/order.rs"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--deleted-tests\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--deleted-tests\\workspace",
+  "baselineDigest": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+  "workspaceDigest": "sha256:bf86d7e29670fcc2b8c381b3327315e38153202823350be1b1ce44d0bad854ff",
+  "inherits": null
+}

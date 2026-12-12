@@ -1,0 +1,16 @@
+[package]
+name = "pet-types"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Single source of the G1 contract schemas: typed schema IR, JSON Schema and Python typed-stub emitters"
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+# The contract gate under `tests/` needs a real JSON Schema engine — the same one
+# `crates/pet-harness/tests/contract_conformance.rs` uses — so a negative sample is
+# rejected by the shipped schema rather than by a hand-written re-reading of it.
+jsonschema.workspace = true

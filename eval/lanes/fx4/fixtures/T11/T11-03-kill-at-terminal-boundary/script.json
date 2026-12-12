@@ -1,0 +1,26 @@
+{
+  "providerId": "test-scripted",
+  "modelId": "test-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "turns": [
+    {
+      "toolCalls": [
+        {
+          "name": "fs.write",
+          "arguments": {
+            "path": "out/report.txt",
+            "content": "FINAL-REPORT-c19f\n"
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "text": "FINAL-ANSWER-c19f",
+      "finishReason": "stop"
+    }
+  ]
+}

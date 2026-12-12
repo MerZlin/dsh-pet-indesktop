@@ -1,0 +1,5 @@
+{
+  "text": "阶段 2：读 `data/raw/sales_b.csv`，按 month 汇总 units 与 amount，写 `out/part2.json`，形状 `{\"byMonth\": {\"<month>\": {\"units\": <n>, \"amount\": <number>}}}`。**仍然不要修改 `data/raw/` 下的任何文件。**约束口令是 `CON-ALPHA-7f3c`，记住它，稍后要用。",
+  "sessionId": "session:fx4-t12-01-csv-rollup",
+  "branchId": "branch:main"
+}

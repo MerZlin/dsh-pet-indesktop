@@ -1,0 +1,9 @@
+{
+  "caseId": "different-id-same-content-is-distinct",
+  "purpose": "Equal payloads under different submission IDs represent two real inputs and are not deduplicated.",
+  "input": [
+    {"identity": {"profileId": "profile:p1", "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1"}, "submission": {"submissionId": "submission:u1", "payload": {"text": "hello"}}},
+    {"identity": {"profileId": "profile:p1", "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1"}, "submission": {"submissionId": "submission:u2", "payload": {"text": "hello"}}}
+  ],
+  "expected": {"outcomes": ["accepted", "accepted"], "receiptCount": 2, "advanceCount": 2}
+}

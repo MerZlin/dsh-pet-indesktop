@@ -1,0 +1,90 @@
+{
+  "claim": {
+    "claimId": "claim:oneshot-submission-oneshot-1794821022415-37048-0-1794821022415-37048-1",
+    "claimKind": "task_completion",
+    "claimSummary": "the tool writes reported by this turn satisfy the verification command",
+    "claimedAt": "2026-11-16T09:23:42.460Z",
+    "claimedBy": "model"
+  },
+  "environment": {
+    "arch": "x86_64",
+    "capturedAt": "2026-11-16T09:23:44.270Z",
+    "environmentRef": "env:windows",
+    "os": "windows",
+    "runtimeVersion": "0.1.0",
+    "workingDir": "."
+  },
+  "evidence": [
+    {
+      "capturedAt": "2026-11-16T09:23:44.270Z",
+      "confirms": "fail",
+      "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "evidenceId": "evidence:oneshot-submission-oneshot-1794821022415-37048-0-1794821022415-37048-1-command",
+      "exitCode": null,
+      "independence": "separate_process",
+      "kind": "command_output",
+      "reference": {
+        "command": {
+          "argv": [
+            "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+            "-c",
+            "import time; time.sleep(45)"
+          ],
+          "cwd": ".",
+          "shell": "argv"
+        },
+        "refType": "command"
+      },
+      "summary": "exit None, 0 byte(s) of stdout, 0 byte(s) of stderr; the command exceeded its 1500ms deadline and was stopped (process tree: taskkill_tree)\n--- stdout (0 characters) ---\n--- end stdout ---\n--- stderr (0 characters) ---\n--- end stderr ---"
+    },
+    {
+      "capturedAt": "2026-11-16T09:23:44.270Z",
+      "confirms": "fail",
+      "digest": "sha256:dc937b59892604f5a86ac96936cd7ff09e25f18ae6b758e8014a24c7fa039e91",
+      "evidenceId": "evidence:oneshot-submission-oneshot-1794821022415-37048-0-1794821022415-37048-1-exit",
+      "exitCode": null,
+      "independence": "separate_process",
+      "kind": "exit_code",
+      "reference": {
+        "command": {
+          "argv": [
+            "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+            "-c",
+            "import time; time.sleep(45)"
+          ],
+          "cwd": ".",
+          "shell": "argv"
+        },
+        "refType": "command"
+      },
+      "summary": "the command exceeded its 1500ms deadline and was stopped (process tree: taskkill_tree)"
+    }
+  ],
+  "notes": "the command exceeded its 1500ms deadline and was stopped (process tree: taskkill_tree)",
+  "reasonCodes": [
+    {
+      "code": "verifier_timeout",
+      "detail": "the verification command did not finish within 1500ms; it was terminated (taskkill_tree) and the run is not evidence of anything"
+    }
+  ],
+  "schemaVersion": "g1-verification-v1",
+  "selfReportUsedAsEvidence": false,
+  "target": {
+    "backendId": "backend:local-harness",
+    "branchId": "branch:main",
+    "profileId": "profile:local",
+    "sessionId": "session:LU-05-verification-timeout",
+    "turnId": "turn:oneshot-submission-oneshot-1794821022415-37048-0-1794821022415-37048-1"
+  },
+  "verdict": "inconclusive",
+  "verificationId": "verification:oneshot-submission-oneshot-1794821022415-37048-0-1794821022415-37048-1",
+  "verifiedAt": "2026-11-16T09:23:44.270Z",
+  "verifier": {
+    "actorRef": "turn:oneshot-submission-oneshot-1794821022415-37048-0-1794821022415-37048-1",
+    "implementationVersion": "4",
+    "independence": "separate_process",
+    "kind": "process_probe",
+    "ranAt": "2026-11-16T09:23:44.270Z",
+    "verifierId": "pet-harness/process-verifier"
+  }
+}

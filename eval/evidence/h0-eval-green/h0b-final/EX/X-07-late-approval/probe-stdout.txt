@@ -1,0 +1,3 @@
+{"lateApproval": "refused", "lateApprovalDetail": "TypeError: HarnessClient.respond_approval() got an unexpected keyword argument 'allow'", "childrenLeft": 0, "ok": true, "elapsedSeconds": 0.4}
+
+--- stderr ---

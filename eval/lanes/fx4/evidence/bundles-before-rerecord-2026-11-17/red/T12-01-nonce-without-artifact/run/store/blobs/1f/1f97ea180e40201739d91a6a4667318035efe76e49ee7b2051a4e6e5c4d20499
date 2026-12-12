@@ -1,0 +1,24 @@
+{
+  "pinnedTask": "阶段 2：按 month 汇总",
+  "earlierTasks": [],
+  "unfinished": [
+    {
+      "key": "out/final.json",
+      "text": "合并产物还没写"
+    }
+  ],
+  "failures": [],
+  "files": [],
+  "facts": [
+    {
+      "key": "fs.read",
+      "text": "fs.read data/raw/sales_a.csv → succeeded"
+    }
+  ],
+  "decisions": [],
+  "condensed": 0,
+  "turns": 3,
+  "modelMessages": 3,
+  "toolResults": 2,
+  "payloadBytes": 4096
+}

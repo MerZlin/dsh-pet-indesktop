@@ -1,0 +1,3 @@
+{"cell": "CAP-L-010", "engine": "legacy", "keys": {"tools": false, "write": true, "exec": false}, "visible": {"summary": "工具已关闭", "facts": {"tools": false, "write": true, "exec": false}, "disabled": ["tools", "exec"], "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-010\\probe-workspace"}, "declaration": {"envName": "PET_HARNESS_DISABLED_CAPABILITIES", "env": {"PET_HARNESS_DISABLED_CAPABILITIES": "{\"exec\": true, \"tools\": true, \"write\": false}"}, "decoded": {"PET_HARNESS_DISABLED_CAPABILITIES": {"exec": true, "tools": true, "write": false}}}, "legacy": {"runtimeBuilt": false, "tools": [], "writeRoot": false, "coordinator": false, "dispatch": {"attempted": false}}}
+
+--- stderr ---

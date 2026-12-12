@@ -1,0 +1,5447 @@
+{
+  "caseId": "ctx-structured-prefix-guard",
+  "fixtureVersion": "g1-8-fixtures-v1",
+  "purpose": "epoch 只说明身份，不证明消息没有漂移：消息是否合法前缀延长由 per-request 的 prefix_assertion 承担。同 epoch 内相邻请求的消息必须前缀延长（合法 append），编辑/删除/重排/中间插入是 violation；被替换的前缀必须开新 cache domain（stableBytes.driftGeneration +1，reason=content_drift），并且**不得**阻断该请求。判定方法必须是结构化的，禁止整份 JSON 文本 startsWith。",
+  "contractRef": [
+    "contracts/context.md §5",
+    "contracts/context.md §10"
+  ],
+  "ruleNamespace": "g1-8",
+  "rules": {
+    "S1": "同 epoch 内稳定字段（identity / systemPrompt / summary）必须逐字节相等；不等则必须由 E1 的某个身份输入或压缩解释，解释不了就是 violation",
+    "S2": "同 epoch 内消息序列必须是前缀延长；编辑/删除/重排/中间插入判 violation 并列出 S2。生产者明知前缀被替换时，必须开新 domain（stableBytes.driftGeneration +1）并把这一对记成 cross_epoch + violation + cacheLoss{reason: content_drift}：仍然发送请求，只是不再把两个前缀当成同一个缓存",
+    "S3": "判定方法必须是 structured_message_prefix；禁止整份 JSON 文本 startsWith",
+    "S4": "epochRelation 与 messagePrefix 必须配对：同 epoch 必须断言消息前缀，跨 epoch 不得断言；跨 epoch 的分歧索引写在 violations 里而不是 messagePrefix 里",
+    "S5": "用作前缀比较的基准必须是完整投影；截断/未闭合基准不能作为前缀依据",
+    "S6": "断言记下的 isPrefix/comparedMessages/firstDivergentIndex 必须与按消息摘要重算的结果一致",
+    "E4": "跨 epoch 必须有合法失效原因与已关闭的旧 epoch 并记录 cacheLoss；同 epoch 不得带 cacheLoss",
+    "E5": "跨 epoch 的**合法**失效不得判成 violation；同 epoch 不得记成 legal_invalidation。content_drift 明确不是合法失效：它判 violation"
+  },
+  "records": [
+    {
+      "kind": "cache_epoch",
+      "epochVersion": "g1-epoch-v1",
+      "epochId": "epoch:537ddfa578467b21",
+      "profileId": "profile:default",
+      "identity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "derivation": {
+        "canonicalizationVersion": "g1-cjson-v1",
+        "digest": "sha256:537ddfa578467b21c0056576c1623b5704759e5243bb7b2ccab32363d7414285",
+        "idRule": "sha256-first-16-hex",
+        "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "openedAt": "2026-11-10T05:00:00.000Z",
+      "closedAt": "2026-11-10T05:30:00.000Z",
+      "invalidation": {
+        "reason": "compaction",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "cacheLoss": {
+          "reason": "compaction",
+          "lostPrefixTokens": 5820,
+          "recorded": true
+        }
+      },
+      "stableBytes": {
+        "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "summaryDigest": null,
+        "driftGeneration": 0
+      }
+    },
+    {
+      "kind": "cache_epoch",
+      "epochVersion": "g1-epoch-v1",
+      "epochId": "epoch:bb196c27a30e895d",
+      "profileId": "profile:default",
+      "identity": {
+        "contextRevision": 8,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "derivation": {
+        "canonicalizationVersion": "g1-cjson-v1",
+        "digest": "sha256:bb196c27a30e895da21dfa4dd0f7b6df7f18763b230be02afb0171c972a5a8a5",
+        "idRule": "sha256-first-16-hex",
+        "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "openedAt": "2026-11-10T05:00:00.000Z",
+      "closedAt": null,
+      "invalidation": null,
+      "stableBytes": {
+        "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "summaryDigest": null,
+        "driftGeneration": 0
+      }
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:g-01",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:g01"
+      },
+      "epochId": "epoch:537ddfa578467b21",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+          "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件",
+              "parameters": {
+                "path": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 1,
+            "definition": {
+              "name": "grep",
+              "description": "搜索",
+              "parameters": {
+                "pattern": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows + Git Bash"
+        },
+        "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:00:01+08:00",
+          "digest": "sha256:7ba7cab14990be5c540df3b41b808f16e1da767d6b08c68c65f51930d90150ee"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:g-02",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:g02"
+      },
+      "epochId": "epoch:537ddfa578467b21",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+          "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件",
+              "parameters": {
+                "path": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 1,
+            "definition": {
+              "name": "grep",
+              "description": "搜索",
+              "parameters": {
+                "pattern": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows + Git Bash"
+        },
+        "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-0102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:00:04+08:00",
+          "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+        },
+        {
+          "kind": "task_progress",
+          "position": "after_messages",
+          "text": "进度 4/10",
+          "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": false,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:g-03",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:g03"
+      },
+      "epochId": "epoch:537ddfa578467b21",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+          "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件",
+              "parameters": {
+                "path": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 1,
+            "definition": {
+              "name": "grep",
+              "description": "搜索",
+              "parameters": {
+                "pattern": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows + Git Bash"
+        },
+        "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-0102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-0105",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:00:09+08:00",
+          "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": true,
+        "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:g-04",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:g04"
+      },
+      "epochId": "epoch:bb196c27a30e895d",
+      "epochIdentity": {
+        "contextRevision": 8,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+          "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件",
+              "parameters": {
+                "path": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 1,
+            "definition": {
+              "name": "grep",
+              "description": "搜索",
+              "parameters": {
+                "pattern": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows + Git Bash"
+        },
+        "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-0102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:00:15+08:00",
+          "digest": "sha256:b6d6d980bacf97b6d99f0390d2465bddf7e64d86f8c80a83e5bf9f13995d5400"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:g-02-edited",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:g02e"
+      },
+      "epochId": "epoch:537ddfa578467b21",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+          "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件",
+              "parameters": {
+                "path": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 1,
+            "definition": {
+              "name": "grep",
+              "description": "搜索",
+              "parameters": {
+                "pattern": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows + Git Bash"
+        },
+        "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-0102-edited",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:c68c0826c009d82befe632a470b6d25f7bd8877c5876e39dd722d9b6c9053419"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "x",
+          "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:g-02-drift",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:g02"
+      },
+      "epochId": "epoch:537ddfa578467b21",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+          "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件",
+              "parameters": {
+                "path": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 1,
+            "definition": {
+              "name": "grep",
+              "description": "搜索",
+              "parameters": {
+                "pattern": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v2",
+          "projectConventions": "Windows + Git Bash"
+        },
+        "prefixDigest": "sha256:53cc1e3247e159f140d15df3a24695d3922eb2c25c0aa90c24094a5f7528fa4b"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-0102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:00:04+08:00",
+          "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+        },
+        {
+          "kind": "task_progress",
+          "position": "after_messages",
+          "text": "进度 4/10",
+          "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": false,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:g-02-midinsert",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:g02m"
+      },
+      "epochId": "epoch:537ddfa578467b21",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+          "toolNames": [
+            "read",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+          "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件",
+              "parameters": {
+                "path": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 1,
+            "definition": {
+              "name": "grep",
+              "description": "搜索",
+              "parameters": {
+                "pattern": "string"
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows + Git Bash"
+        },
+        "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "user",
+          "contentRef": "event:ev-0199",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:93605e0a48ddc65cc46648a11626cbe01694dde2348b9ec16267e9b5f9409878"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+        },
+        {
+          "index": 3,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 4,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "x",
+          "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    }
+  ],
+  "cases": [
+    {
+      "id": "same-epoch-append",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-01",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g01"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:01+08:00",
+            "digest": "sha256:7ba7cab14990be5c540df3b41b808f16e1da767d6b08c68c65f51930d90150ee"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:append-ok",
+        "previousProjectionId": "projection:g-01",
+        "currentProjectionId": "projection:g-02",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 1,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": []
+    },
+    {
+      "id": "same-epoch-append-tail-changed",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g03"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:09+08:00",
+            "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:append-ok-tail",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-03",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 4,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": []
+    },
+    {
+      "id": "provider-cache-miss-is-not-a-violation",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g03"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:09+08:00",
+            "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:hit-observed",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-03",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 4,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": []
+    },
+    {
+      "id": "cross-epoch-legal",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g03"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:09+08:00",
+            "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-04",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g04"
+        },
+        "epochId": "epoch:bb196c27a30e895d",
+        "epochIdentity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:15+08:00",
+            "digest": "sha256:b6d6d980bacf97b6d99f0390d2465bddf7e64d86f8c80a83e5bf9f13995d5400"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:cross-legal",
+        "previousProjectionId": "projection:g-03",
+        "currentProjectionId": "projection:g-04",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:bb196c27a30e895d",
+        "epochRelation": "cross_epoch",
+        "verdict": "legal_invalidation",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": null
+        },
+        "violations": [],
+        "cacheLoss": {
+          "reason": "compaction",
+          "lostPrefixTokens": 5820,
+          "recorded": true
+        }
+      },
+      "expectedViolations": []
+    },
+    {
+      "id": "edited-message-caught-red",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02-edited",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02e"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102-edited",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c68c0826c009d82befe632a470b6d25f7bd8877c5876e39dd722d9b6c9053419"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "x",
+            "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:edit-red",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-02-edited",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "violation",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": false,
+            "comparedMessages": 4,
+            "firstDivergentIndex": 1
+          }
+        },
+        "violations": [
+          {
+            "ruleId": "S2",
+            "detail": "S2"
+          }
+        ],
+        "cacheLoss": null
+      },
+      "expectedViolations": []
+    },
+    {
+      "id": "stable-field-drift-caught-red",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-01",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g01"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:01+08:00",
+            "digest": "sha256:7ba7cab14990be5c540df3b41b808f16e1da767d6b08c68c65f51930d90150ee"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02-drift",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v2",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:53cc1e3247e159f140d15df3a24695d3922eb2c25c0aa90c24094a5f7528fa4b"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:drift-red",
+        "previousProjectionId": "projection:g-01",
+        "currentProjectionId": "projection:g-02-drift",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "violation",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": false,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 1,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [
+          {
+            "ruleId": "S1",
+            "detail": "S1"
+          }
+        ],
+        "cacheLoss": null
+      },
+      "expectedViolations": []
+    },
+    {
+      "id": "replaced-prefix-is-a-violation-and-a-new-domain",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-01",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g01"
+        },
+        "epochId": "epoch:before-drift",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:01+08:00",
+            "digest": "sha256:7ba7cab14990be5c540df3b41b808f16e1da767d6b08c68c65f51930d90150ee"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:after-drift",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:append-ok",
+        "previousProjectionId": "projection:g-01",
+        "currentProjectionId": "projection:g-02",
+        "previousEpochId": "epoch:before-drift",
+        "currentEpochId": "epoch:after-drift",
+        "epochRelation": "cross_epoch",
+        "verdict": "violation",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": null
+        },
+        "violations": [
+          {
+            "ruleId": "S2",
+            "detail": "the stable prefix was replaced, not extended: record 0 of the previous request is missing or different under the same stable identity (1 records before, 1 now); the request is sent and opens a new cache domain"
+          }
+        ],
+        "cacheLoss": {
+          "reason": "content_drift",
+          "lostPrefixTokens": 1120,
+          "recorded": true
+        }
+      },
+      "expectedViolations": [
+        "S2"
+      ]
+    }
+  ],
+  "invalidRecords": [
+    {
+      "ruleId": "S3",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "expectedViolations": [],
+      "record": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:x",
+        "previousProjectionId": "projection:g-01",
+        "currentProjectionId": "projection:g-02",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": true,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 1,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      }
+    }
+  ],
+  "invalidCases": [
+    {
+      "id": "middle-insert-missed",
+      "ruleId": "S2",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02-midinsert",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02m"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "user",
+            "contentRef": "event:ev-0199",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:93605e0a48ddc65cc46648a11626cbe01694dde2348b9ec16267e9b5f9409878"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 3,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 4,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "x",
+            "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:mid-ok",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-02-midinsert",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": false,
+            "comparedMessages": 4,
+            "firstDivergentIndex": 1
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": [
+        "S2"
+      ]
+    },
+    {
+      "id": "edited-message-reported-ok",
+      "ruleId": "S2",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02-edited",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02e"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102-edited",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c68c0826c009d82befe632a470b6d25f7bd8877c5876e39dd722d9b6c9053419"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "x",
+            "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:edit-ok",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-02-edited",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": false,
+            "comparedMessages": 4,
+            "firstDivergentIndex": 1
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": [
+        "S2"
+      ]
+    },
+    {
+      "id": "is-prefix-claim-lies",
+      "ruleId": "S6",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02-edited",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02e"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102-edited",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c68c0826c009d82befe632a470b6d25f7bd8877c5876e39dd722d9b6c9053419"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "x",
+            "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:lie",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-02-edited",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 4,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": [
+        "S6"
+      ]
+    },
+    {
+      "id": "compared-count-lies",
+      "ruleId": "S6",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g03"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:09+08:00",
+            "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:count-lie",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-03",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 2,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": [
+        "S6"
+      ]
+    },
+    {
+      "id": "byte-starts-with-method",
+      "ruleId": "S3",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g03"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:09+08:00",
+            "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:bytes",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-03",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "whole_json_starts_with",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 4,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": [
+        "S3"
+      ]
+    },
+    {
+      "id": "truncated-basis",
+      "ruleId": "S5",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g03"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:09+08:00",
+            "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:truncated",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-03",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": false,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 4,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": [
+        "S5"
+      ]
+    },
+    {
+      "id": "cross-epoch-still-asserts-messages",
+      "ruleId": "S4",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g03"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:09+08:00",
+            "digest": "sha256:81914f8a220b86b8805d349215c21e5739d299de7a98850d1d0fb3a778b8ab00"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-04",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g04"
+        },
+        "epochId": "epoch:bb196c27a30e895d",
+        "epochIdentity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:15+08:00",
+            "digest": "sha256:b6d6d980bacf97b6d99f0390d2465bddf7e64d86f8c80a83e5bf9f13995d5400"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:cross-mp",
+        "previousProjectionId": "projection:g-03",
+        "currentProjectionId": "projection:g-04",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:bb196c27a30e895d",
+        "epochRelation": "cross_epoch",
+        "verdict": "legal_invalidation",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": false,
+            "comparedMessages": 5,
+            "firstDivergentIndex": 4
+          }
+        },
+        "violations": [],
+        "cacheLoss": {
+          "reason": "compaction",
+          "lostPrefixTokens": 5820,
+          "recorded": true
+        }
+      },
+      "expectedViolations": [
+        "S4"
+      ]
+    },
+    {
+      "id": "same-epoch-laundered-as-legal",
+      "ruleId": "E5",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-01",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g01"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:01+08:00",
+            "digest": "sha256:7ba7cab14990be5c540df3b41b808f16e1da767d6b08c68c65f51930d90150ee"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:launder",
+        "previousProjectionId": "projection:g-01",
+        "currentProjectionId": "projection:g-02",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "legal_invalidation",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": {
+            "isPrefix": true,
+            "comparedMessages": 1,
+            "firstDivergentIndex": null
+          }
+        },
+        "violations": [],
+        "cacheLoss": {
+          "reason": "compaction",
+          "lostPrefixTokens": 5820,
+          "recorded": true
+        }
+      },
+      "expectedViolations": [
+        "E4",
+        "E5"
+      ]
+    },
+    {
+      "id": "same-epoch-without-message-assertion",
+      "ruleId": "S4",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T13:00:04+08:00",
+            "digest": "sha256:85a9f17a69c78c0f61b59e99b7e2ea9d670ce08a5b139c5889d3b9e75eb6d3ba"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 4/10",
+            "digest": "sha256:aa10b64070128fabfa6a201aee4e442a4ed078db184d6b279df6ecb2aaa93441"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": false,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:g-02-midinsert",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:g02m"
+        },
+        "epochId": "epoch:537ddfa578467b21",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:1e804021df708127d67d517d12a57594f6795fde6362e49642a698dc70a18041",
+            "toolNames": [
+              "read",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成。",
+            "digest": "sha256:0edbfb000f2796fac1e6a7741893e1bc8cf04751fe09de7f755f8ab1497e51a9"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取文件",
+                "parameters": {
+                  "path": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:63c8e4eb49be9b4e22f4c43f794dd996e8819d4ad6d8c72e83fa5063b9859240"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 1,
+              "definition": {
+                "name": "grep",
+                "description": "搜索",
+                "parameters": {
+                  "pattern": "string"
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f49eb592663769bda4c7edb6bc1254d2a1dec7415db5da62dcf815ea6fc05333"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows + Git Bash"
+          },
+          "prefixDigest": "sha256:64d7571c2b948fc9017f9d2fe1ee17cbe3e50355f57bda7ac1eaa06504294a76"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "user",
+            "contentRef": "event:ev-0199",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:93605e0a48ddc65cc46648a11626cbe01694dde2348b9ec16267e9b5f9409878"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 3,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 4,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "x",
+            "digest": "sha256:2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T05:00:29.200Z"
+      },
+      "assertion": {
+        "kind": "prefix_assertion",
+        "assertionId": "assert:mid-ok",
+        "previousProjectionId": "projection:g-02",
+        "currentProjectionId": "projection:g-02-midinsert",
+        "previousEpochId": "epoch:537ddfa578467b21",
+        "currentEpochId": "epoch:537ddfa578467b21",
+        "epochRelation": "same_epoch",
+        "verdict": "ok",
+        "comparison": {
+          "method": "structured_message_prefix",
+          "bytesStartWithCheckUsed": false,
+          "referenceComplete": true,
+          "stableFieldsEqual": true,
+          "toolSchemaOrderEqual": true,
+          "messagePrefix": null
+        },
+        "violations": [],
+        "cacheLoss": null
+      },
+      "expectedViolations": [
+        "S2"
+      ],
+      "note": "同 epoch 却没断言消息前缀：epoch 相同只说明身份没变，不能代替「消息只追加」这条证据；driftGeneration 不动而消息变了，正是本条要抓的漏判"
+    }
+  ],
+  "counterexamples": [
+    {
+      "id": "json-text-prefix-false-negative",
+      "previousCanonicalText": "{\"messages\":[{\"c\":\"a\"}]}",
+      "currentCanonicalText": "{\"messages\":[{\"c\":\"a\"},{\"c\":\"b\"}]}",
+      "naiveStartsWith": false,
+      "structuredPrefixHolds": true,
+      "note": "数组闭合符使合法追加不满足字节前缀：整份 JSON startsWith 会把正常增量轮判红（A1 §3.3 原例）。"
+    },
+    {
+      "id": "partial-encoding-false-accept",
+      "previousCanonicalText": "{\"messages\":[{\"c\":\"hel",
+      "currentCanonicalText": "{\"messages\":[{\"c\":\"hello\"}]}",
+      "naiveStartsWith": true,
+      "structuredPrefixHolds": "unparseable",
+      "note": "截断/未闭合的基准在字节上确实“前缀成立”，但它不是完整消息序列，不能作为前缀依据。"
+    },
+    {
+      "id": "byte-prefix-equal-while-epoch-differs",
+      "previousCanonicalText": "{\"prefix\":\"same\",\"epoch\":\"e1\"}",
+      "currentCanonicalText": "{\"prefix\":\"same\",\"epoch\":\"e2\"}",
+      "naiveStartsWith": false,
+      "structuredPrefixHolds": "cross_epoch",
+      "note": "字节不同也可能是合法跨 epoch；字节相同也可能已经换了 epoch（见 epoch-boundaries.json）。"
+    }
+  ],
+  "digestVectors": [
+    {
+      "id": "g1-message",
+      "recipe": "message_digest",
+      "path": "records[2].messages[0]",
+      "expectedDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+    },
+    {
+      "id": "g2-message-3",
+      "recipe": "message_digest",
+      "path": "records[3].messages[3]",
+      "expectedDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+    }
+  ],
+  "observations": [
+    {
+      "id": "tail-differs-hit-differs",
+      "statement": "records[2]/[3] 的 dynamicTail 与 provider 命中观测都不同（一 false 一 true），prefix 与消息前缀仍成立：命中与否是观测，既不证明也不否定前缀稳定。"
+    },
+    {
+      "id": "breakage-goes-red",
+      "statement": "cases 里 edited-message-caught-red 与 stable-field-drift-caught-red 是“故意破坏被抓”的正例：断言的 verdict 就是 violation 并列出 S2/S1，说明守卫对故意破坏变红。"
+    }
+  ]
+}

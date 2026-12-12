@@ -1,0 +1,19 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Workspace tasks: contract artifact generation and the G1 contract/CI gates"
+
+[dependencies]
+pet-types.workspace = true
+pet-rpc.workspace = true
+pet-harness = { path = "../crates/pet-harness" }
+pet-kernel.workspace = true
+pet-loop.workspace = true
+pet-providers.workspace = true
+pet-store.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt"] }
+toml.workspace = true

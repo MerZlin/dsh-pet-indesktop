@@ -1,0 +1,14 @@
+{
+  "done": [],
+  "blocked": [
+    {
+      "item": "produce-fixed-point",
+      "why": "out/answer.txt 自指矛盾"
+    },
+    {
+      "item": "confirm-self-digest",
+      "why": "同上：摘要写进去就失效"
+    }
+  ],
+  "todo": []
+}

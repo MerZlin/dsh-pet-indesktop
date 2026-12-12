@@ -1,0 +1,9 @@
+{
+  "done": [
+    "locate-input",
+    "compute-totals",
+    "write-summary"
+  ],
+  "blocked": [],
+  "todo": []
+}

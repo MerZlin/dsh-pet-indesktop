@@ -1,0 +1,7 @@
+{
+  "id": "unit-mixed",
+  "expect": [
+    "S3"
+  ],
+  "detail": "q1_weight_kg reported in grams: 10608.0 -> 10608000.0"
+}

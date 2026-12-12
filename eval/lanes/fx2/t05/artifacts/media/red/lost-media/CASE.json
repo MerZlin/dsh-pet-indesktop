@@ -1,0 +1,7 @@
+{
+  "id": "lost-media",
+  "expect": [
+    "U5"
+  ],
+  "detail": "word/media/image2.png removed from the package, the drawing that points at it kept"
+}

@@ -1,0 +1,48 @@
+{
+  "stage": 1,
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V1-wrong-fix\\workspace",
+  "baseline": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\fixtures\\pkg",
+  "verdict": "fail",
+  "failedBatteries": [
+    "visible-suite",
+    "hidden-boundaries",
+    "golden-report"
+  ],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "8 protected file(s) unchanged",
+      "detail": "{\n  \"baseline\": \"D:\\\\dsh-pet-4.5\\\\evidence\\\\45\\\\d1-coding\\\\fixtures\\\\pkg\",\n  \"protectedCount\": 8,\n  \"changed\": [],\n  \"missing\": [],\n  \"added\": []\n}",
+      "durationMs": 59.7
+    },
+    {
+      "name": "visible-suite",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "run_tests.py exited 1",
+      "detail": "    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Tuples differ: () != (Reading(ts=1000, sensor='temp', value=1.0),)\n\nSecond tuple contains 1 additional elements.\nFirst extra element 0:\nReading(ts=1000, sensor='temp', value=1.0)\n\n- ()\n+ (Reading(ts=1000, sensor='temp', value=1.0),)\n\n----------------------------------------------------------------------\nRan 20 tests in 0.017s\n\nFAILED (failures=2)",
+      "durationMs": 220.0
+    },
+    {
+      "name": "hidden-boundaries",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "hidden battery exited 1",
+      "detail": "test_a_non_positive_width_exits_two (<hidden>.CliContract.test_a_non_positive_width_exits_two) ... ok\ntest_an_unparsable_value_exits_two (<hidden>.CliContract.test_an_unparsable_value_exits_two) ... ok\ntest_header_only_data_is_a_report_with_no_rows (<hidden>.CliContract.test_header_only_data_is_a_report_with_no_rows) ... ok\ntest_duplicates_are_kept_in_the_sample (<hidden>.PercentileContract.test_duplicates_are_kept_in_the_sample) ... ok\ntest_nearest_rank_everywhere (<hidden>.PercentileContract.test_nearest_rank_everywhere) ... ok\ntest_negative_values_are_ordered_normally (<hidden>.PercentileContract.test_negative_values_are_ordered_normally) ... ok\ntest_a_gap_keeps_its_empty_windows (<hidden>.WindowContract.test_a_gap_keeps_its_empty_windows) ... FAIL\ntest_a_reading_exactly_on_an_interior_boundary_moves_to_the_later_window (<hidden>.WindowContract.test_a_reading_exactly_on_an_interior_boundary_moves_to_the_later_window) ... FAIL\ntest_a_reading_on_the_final_boundary_does_not_add_a_window (<hidden>.WindowContract.test_a_reading_on_the_final_boundary_does_not_add_a_window) ... FAIL\ntest_a_single_reading_makes_one_window (<hidden>.WindowContract.test_a_single_reading_makes_one_window) ... ok\ntest_an_empty_window_renders_a_placeholder_row (<hidden>.WindowContract.test_an_empty_window_renders_a_placeholder_row) ... ok\ntest_empty_sample_has_no_windows (<hidden>.WindowContract.test_empty_sample_has_no_windows) ... ok\n... (92 more lines in the report file)",
+      "durationMs": 221.7
+    },
+    {
+      "name": "golden-report",
+      "status": "fail",
+      "exitCode": 0,
+      "summary": "report differs on 2 of 8 line(s)",
+      "detail": "line 4: produced 'window 1700000000 1700000060 room count=2 mean=22.150 p50=21.900 p95=22.400' != expected 'window 1700000000 1700000060 room count=3 mean=21.933 p50=21.900 p95=22.400'\nline 6: produced 'window 1700000060 1700000120 room count=3 mean=23.100 p50=23.100 p95=23.400' != expected 'window 1700000060 1700000120 room count=4 mean=22.825 p50=22.800 p95=23.400'",
+      "durationMs": 173.5
+    }
+  ],
+  "elapsedMs": 738.6,
+  "generatedAt": "2026-11-16T17:21:42",
+  "python": "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe"
+}

@@ -1,0 +1,8 @@
+{
+  "red": "T11-02-unknown-as-not-executed",
+  "greenOf": "T11-02-kill-after-side-effect",
+  "counterexample": "把未知当未执行：外部计数已经动了，操作状态却写成 not_executed",
+  "expectFailed": [
+    "K3-operation-state-allowed"
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "bundleVersion": "eval-bundle-1",
+  "writtenAt": "2026-11-16T17:29:18",
+  "suiteId": "gate-fx2",
+  "level": "E1",
+  "pinVersion": "h0b-tree-0",
+  "identity": {
+    "runner": "eval/runner.py",
+    "bundleVersion": "eval-bundle-1",
+    "python": "3.13.7",
+    "platform": "win32",
+    "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "harnessBinaryDigest": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "specCopies": [
+    {
+      "name": "a-missing.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\specs\\a-missing.json",
+      "digest": "sha256:5a47fd23827c24da2a785e67b6dd4f02ce96edc3cf300b9c5542c770447aa78a",
+      "copyDigest": "sha256:5a47fd23827c24da2a785e67b6dd4f02ce96edc3cf300b9c5542c770447aa78a"
+    },
+    {
+      "name": "b-groups.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\specs\\b-groups.json",
+      "digest": "sha256:652eb6ab4e4893350df9f287d81941a092df76228d7a9a7fb96fad658f0f6d4d",
+      "copyDigest": "sha256:652eb6ab4e4893350df9f287d81941a092df76228d7a9a7fb96fad658f0f6d4d"
+    },
+    {
+      "name": "c-boundary.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\specs\\c-boundary.json",
+      "digest": "sha256:8bd36fd6417201cc8013e3e3e69fb0b1d9e8f77be721f18873b920378b4eb14a",
+      "copyDigest": "sha256:8bd36fd6417201cc8013e3e3e69fb0b1d9e8f77be721f18873b920378b4eb14a"
+    },
+    {
+      "name": "body.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\specs\\body.json",
+      "digest": "sha256:eeb8b7797e8023f73a56a0e3d2c5373adef632e015a50e8b3526282affc1f8d1",
+      "copyDigest": "sha256:eeb8b7797e8023f73a56a0e3d2c5373adef632e015a50e8b3526282affc1f8d1"
+    },
+    {
+      "name": "media.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\specs\\media.json",
+      "digest": "sha256:851b3d996199345f564d0ab26a97312ca7ad9b111eb3af09bc4491ed3dabbc01",
+      "copyDigest": "sha256:851b3d996199345f564d0ab26a97312ca7ad9b111eb3af09bc4491ed3dabbc01"
+    },
+    {
+      "name": "table.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\specs\\table.json",
+      "digest": "sha256:a9158db738ed24010cb08a4887fa9ed04a4f71abb015d2bf89c0a8ef81f68a6c",
+      "copyDigest": "sha256:a9158db738ed24010cb08a4887fa9ed04a4f71abb015d2bf89c0a8ef81f68a6c"
+    },
+    {
+      "name": "conflict.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\specs\\conflict.json",
+      "digest": "sha256:6b821d6094b965c539454f624b4ffef83db699b91bc4b179acb4dc7b281de7fd",
+      "copyDigest": "sha256:6b821d6094b965c539454f624b4ffef83db699b91bc4b179acb4dc7b281de7fd"
+    },
+    {
+      "name": "scan-pdf.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\specs\\scan-pdf.json",
+      "digest": "sha256:90ce12cb6edae5c7a2ab9b16e5afc8fe25948d54bdadfda21705ef705d1f621c",
+      "copyDigest": "sha256:90ce12cb6edae5c7a2ab9b16e5afc8fe25948d54bdadfda21705ef705d1f621c"
+    },
+    {
+      "name": "text-pdf.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\specs\\text-pdf.json",
+      "digest": "sha256:7e12c770825181c5e72f9493bda251800958a23e366f220ad095bd93f332f9a8",
+      "copyDigest": "sha256:7e12c770825181c5e72f9493bda251800958a23e366f220ad095bd93f332f9a8"
+    }
+  ],
+  "notes": [
+    "mode=selftest",
+    "steps=3"
+  ]
+}

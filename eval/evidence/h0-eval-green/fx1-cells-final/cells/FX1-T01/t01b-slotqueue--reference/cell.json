@@ -1,0 +1,107 @@
+{
+  "scenario": "FX1-T01",
+  "sample": "t01b-slotqueue--reference",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01b-slotqueue--reference.json",
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T01-counterfactuals"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "capTokens": 0,
+    "timeoutSeconds": 900.0
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference",
+  "expectedVerdict": "pass",
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a reference tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a reference tree"
+    }
+  },
+  "startedAt": "2026-11-16T17:24:28",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01b-slotqueue",
+      "pinned": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+      "actual": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+      "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "ok": true
+    },
+    {
+      "what": "oracle:verify_t01.py",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+      "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "run C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py --scenario t01 --sample t01b-slotqueue --variant reference --cell D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference -> exit 0"
+  ],
+  "status": "pass",
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 0; expected exit 0; 7 plain case(s) ran"
+    },
+    {
+      "id": "C2-verdict",
+      "kind": "json",
+      "status": "pass",
+      "detail": "verdict = 'pass', expected 'pass'"
+    },
+    {
+      "id": "C3-failed-batteries",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteries = [], must be empty"
+    },
+    {
+      "id": "C4-batteries-ran",
+      "kind": "json",
+      "status": "pass",
+      "detail": "passedBatteries = 7, >= 1"
+    },
+    {
+      "id": "C5-failed-count",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteryCount = 0, <= 0"
+    }
+  ],
+  "failedCriteria": [],
+  "commands": {
+    "C1-verifier-exit": {
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01b-slotqueue\\manifest.json",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference/workspace",
+        "--baseline",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference/baseline",
+        "--report",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference/verifier-report.json"
+      ],
+      "exitCode": 0,
+      "durationMs": 1621.1
+    }
+  },
+  "elapsedSeconds": 1.87
+}

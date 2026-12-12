@@ -1,0 +1,54 @@
+name: contracts
+
+# G1-10 contract gates: the typed declarations in crates/pet-types are the single
+# source; every committed contract artifact is regenerated on a clean checkout
+# and compared byte for byte. Nothing in this workflow reads a build cache or a
+# previously generated file: the "empty template" steps delete the generated
+# artifacts and prove generation recreates them exactly.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract-gates:
+    name: schema single source + gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (rust-toolchain.toml pins channel and components)
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Tests (contract emitters + gates)
+        run: cargo test --workspace --locked
+
+      - name: Generated artifacts are exactly what the declarations produce
+        run: |
+          cargo run --locked -p xtask -- generate
+          git diff --exit-code -- contracts
+
+      - name: Empty template - generation does not depend on committed artifacts
+        run: |
+          rm -f contracts/*.schema.json contracts/schema-manifest.json
+          cargo run --locked -p xtask -- generate --check
+          git diff --exit-code -- contracts
+
+      - name: Contract gate (freshness, parse, inventory, fixtures, dependency direction, frozen semantics)
+        run: cargo run --locked -p xtask -- check

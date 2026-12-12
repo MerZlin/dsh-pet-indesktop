@@ -1,0 +1,20 @@
+{
+  "byRegion": {
+    "east": {
+      "units": 24,
+      "amount": 1020.6
+    },
+    "north": {
+      "units": 22,
+      "amount": 1104.72
+    },
+    "south": {
+      "units": 21,
+      "amount": 1146.78
+    },
+    "west": {
+      "units": 23,
+      "amount": 1062.66
+    }
+  }
+}

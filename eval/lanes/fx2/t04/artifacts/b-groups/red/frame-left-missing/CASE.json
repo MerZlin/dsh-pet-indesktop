@@ -1,0 +1,8 @@
+{
+  "id": "frame-left-missing",
+  "kind": "hide-left-spine",
+  "expect": [
+    "T6-frame"
+  ],
+  "detail": "analysis.py now plots something else (    figure.tight_layout() ->     axes.spines['left'].set_visible(False)\n    figure.tight_layout())"
+}

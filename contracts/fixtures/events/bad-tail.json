@@ -1,0 +1,79 @@
+{
+  "caseId": "bad-tail-recovery",
+  "purpose": "Defines the only condition under which the store may discard bytes after a crash, and the boundary at which tail truncation must be reclassified as mid-log corruption. 'Open succeeded' is not the pass criterion.",
+  "contractRef": "contracts/durability.md §6.3",
+  "scenarios": [
+    {
+      "id": "BT1",
+      "description": "Power loss in the middle of the last transaction: the WAL ends with an incomplete frame that was never committed.",
+      "injectedFault": {
+        "kind": "truncate_write_mid_transaction",
+        "target": "authoritative-store -wal",
+        "orphanBytes": 4096,
+        "committedBoundary": "last transaction that returned COMMIT successfully"
+      },
+      "expected": {
+        "openSucceeds": true,
+        "truncationAllowed": true,
+        "truncatedBytesMustBeBoundedBy": "the last committed transaction boundary",
+        "recoveryAuditRequired": ["discardedBytes", "lastCommittedTransactionId", "lastPublishedSequence", "verdict"],
+        "sequenceContinuityCheck": "must pass for every surviving published record",
+        "instanceEpochMustAdvance": true,
+        "subscribersMustBeTold": "epoch_changed on reattach"
+      },
+      "forbidden": [
+        "reporting a clean start with no recovery audit entry",
+        "publishing new records under the old instanceEpoch without reattach"
+      ]
+    },
+    {
+      "id": "BT2",
+      "description": "Tail damage that crosses a published record boundary. This looks like bad tail but is classified as mid-log corruption because a record subscribers already saw would be lost.",
+      "injectedFault": {
+        "kind": "corrupt_after_published_sequence",
+        "publishedSequenceAlreadyDelivered": 42,
+        "damageStartsAt": "sequence 42 payload bytes"
+      },
+      "expected": {
+        "openSucceeds": false,
+        "classification": "mid_log_corruption",
+        "truncationAllowed": false,
+        "serviceState": "storage_corrupt",
+        "writesRefused": true,
+        "readOnlyExportAllowedForSurvivingRange": true,
+        "failureNoteWritten": "store-open-failure.md"
+      },
+      "forbidden": [
+        "truncating at sequence 42 and continuing as if the subscriber never saw it",
+        "silently re-publishing a different record at the same sequence"
+      ]
+    },
+    {
+      "id": "BT3",
+      "description": "Repeated crash during recovery. Recovery must be idempotent: running it twice discards the same bounded region and produces the same audit verdict.",
+      "injectedFault": {
+        "kind": "crash_during_recovery",
+        "attempts": 2
+      },
+      "expected": {
+        "openSucceeds": true,
+        "secondRunDiscardsBytes": 0,
+        "auditEntries": "one per recovery run, with identical verdict",
+        "idempotent": true
+      },
+      "forbidden": [
+        "each recovery run truncating a little more of the store"
+      ]
+    }
+  ],
+  "classificationRule": {
+    "statement": "Damage whose start offset is at or before the last published record is mid-log corruption; damage strictly after that boundary is bad tail.",
+    "computedBy": "code, and the computed verdict is written into the recovery audit",
+    "forbiddenShortcut": "inferring the class from 'did sqlite open' — a store can open successfully and still have lost a published record"
+  },
+  "forbidden": [
+    "treating any discardable bytes as a normal startup path",
+    "calling a truncated store healthy because quick_check returned ok",
+    "discarding the -wal file outright to make the store open"
+  ]
+}

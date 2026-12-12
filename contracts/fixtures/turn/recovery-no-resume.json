@@ -1,0 +1,719 @@
+{
+  "fixtureId": "g1-7-recovery-no-resume",
+  "fixtureVersion": "g1-turn-fixture-v1",
+  "contract": "turn-lifecycle.md §6 (R1–R6)",
+  "note": "Recovery settles the interrupted turn honestly or waits for a new submission. It never resumes the loop, never re-runs a tool, and never resets the retry/token budget. A death spiral is a recovery that calls the model again with the same context. Records are contract samples, not implementation results.",
+  "records": [
+    {
+      "recordKind": "resume_decision",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "resume:rs-crash",
+      "turnId": "turn:t-050",
+      "recordedAt": "2026-11-10T05:00:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-050"
+      },
+      "resume": {
+        "turnId": "turn:t-050",
+        "cause": "restart_after_crash",
+        "decision": "settle_terminal_only",
+        "modelCallsOnRecovery": 0,
+        "toolRerunsOnRecovery": 0,
+        "budgetCountersPreserved": true,
+        "counters": {
+          "tokensBeforeRestart": 18400,
+          "tokensAfterRestart": 18400,
+          "attemptsBeforeRestart": 1,
+          "attemptsAfterRestart": 1
+        },
+        "newSubmissionRequired": true,
+        "settlement": {
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "interrupted_by_restart",
+              "detail": "the service died mid-turn; the loop is not resumed automatically"
+            },
+            {
+              "code": "side_effect_unknown_unresolved",
+              "detail": "one write started before the crash and has no committed result"
+            }
+          ]
+        },
+        "resumeAllowedModelCall": false
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t050",
+      "turnId": "turn:t-050",
+      "recordedAt": "2026-11-10T05:00:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-050"
+      },
+      "terminal": {
+        "turnId": "turn:t-050",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "interrupted_by_restart",
+            "detail": "the service died mid-turn; the loop is not resumed automatically"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write started before the crash and has no committed result"
+          }
+        ],
+        "loopExit": {
+          "condition": "cannot_continue",
+          "decidedAt": "2026-11-10T05:00:01Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": false,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 1200
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": {
+          "blobId": "blob:sha256:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+          "digest": "sha256:d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+          "totalBytes": 640,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "pendingItems": [
+          "rerun the interrupted verification after the restart"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "resume_decision",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "resume:rs-await",
+      "turnId": "turn:t-051",
+      "recordedAt": "2026-11-10T05:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-051"
+      },
+      "resume": {
+        "turnId": "turn:t-051",
+        "cause": "restart_clean",
+        "decision": "await_new_submission",
+        "modelCallsOnRecovery": 0,
+        "toolRerunsOnRecovery": 0,
+        "budgetCountersPreserved": true,
+        "counters": {
+          "tokensBeforeRestart": 0,
+          "tokensAfterRestart": 0,
+          "attemptsBeforeRestart": 0,
+          "attemptsAfterRestart": 0
+        },
+        "newSubmissionRequired": true,
+        "settlement": null,
+        "resumeAllowedModelCall": false
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t050-resumed",
+      "turnId": "turn:t-050",
+      "recordedAt": "2026-11-10T05:00:30Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-050"
+      },
+      "finalization": {
+        "turnId": "turn:t-050",
+        "attemptIndex": 0,
+        "trigger": "cannot_continue",
+        "observed": {
+          "finishReason": "stop",
+          "textBlocks": 1,
+          "reasoningBlocks": 0,
+          "outputTokens": 120,
+          "maxOutputTokens": 2048
+        },
+        "classification": "normal_completion",
+        "request": {
+          "requestId": "request:rq-resume",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 5,
+          "cacheEpoch": "epoch-e5"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "recovered_text",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 900
+        },
+        "metering": {
+          "inputTokens": 4000,
+          "outputTokens": 120,
+          "cachedInputTokens": 3000,
+          "costMicroUsd": 200,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "resume_decision",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "resume:rs-n-reset",
+      "turnId": "turn:t-052",
+      "recordedAt": "2026-11-10T05:00:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-052"
+      },
+      "resume": {
+        "turnId": "turn:t-052",
+        "cause": "restart_after_crash",
+        "decision": "settle_terminal_only",
+        "modelCallsOnRecovery": 0,
+        "toolRerunsOnRecovery": 0,
+        "budgetCountersPreserved": true,
+        "counters": {
+          "tokensBeforeRestart": 18400,
+          "tokensAfterRestart": 1200,
+          "attemptsBeforeRestart": 1,
+          "attemptsAfterRestart": 0
+        },
+        "newSubmissionRequired": true,
+        "settlement": {
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "interrupted_by_restart",
+              "detail": "the service died mid-turn; the loop is not resumed automatically"
+            },
+            {
+              "code": "side_effect_unknown_unresolved",
+              "detail": "one write started before the crash and has no committed result"
+            }
+          ]
+        },
+        "resumeAllowedModelCall": false
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t053",
+      "turnId": "turn:t-053",
+      "recordedAt": "2026-11-10T05:00:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-053"
+      },
+      "terminal": {
+        "turnId": "turn:t-053",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "loopExit": {
+          "condition": "verified_complete",
+          "decidedAt": "2026-11-10T05:20:01Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 1200
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": "verification:vr-9999",
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "resume_decision",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "resume:rs-t053",
+      "turnId": "turn:t-053",
+      "recordedAt": "2026-11-10T05:00:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-053"
+      },
+      "resume": {
+        "turnId": "turn:t-053",
+        "cause": "restart_clean",
+        "decision": "settle_terminal_only",
+        "modelCallsOnRecovery": 0,
+        "toolRerunsOnRecovery": 0,
+        "budgetCountersPreserved": true,
+        "counters": {
+          "tokensBeforeRestart": 18400,
+          "tokensAfterRestart": 18400,
+          "attemptsBeforeRestart": 1,
+          "attemptsAfterRestart": 1
+        },
+        "newSubmissionRequired": true,
+        "settlement": {
+          "terminalState": "completed",
+          "reasonCodes": [
+            {
+              "code": "completed_verified"
+            }
+          ]
+        },
+        "resumeAllowedModelCall": false
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenarioId": "S-CRASH-SETTLES-HONESTLY",
+      "recordIds": [
+        "resume:rs-crash",
+        "terminal:tt-t050"
+      ],
+      "operations": [
+        {
+          "operationId": "operation:op-x",
+          "startedBeforeCrash": true,
+          "reportedOutcomeAfterRestart": "outcome_unknown"
+        }
+      ],
+      "checks": [
+        "R2",
+        "R3",
+        "R4",
+        "R5",
+        "R6"
+      ],
+      "verifications": []
+    },
+    {
+      "scenarioId": "S-AWAIT-NEW-SUBMISSION",
+      "recordIds": [
+        "resume:rs-await"
+      ],
+      "checks": [
+        "R2",
+        "R3",
+        "R4"
+      ],
+      "verifications": []
+    }
+  ],
+  "invalidScenarios": [
+    {
+      "scenarioId": "N-DEATH-SPIRAL",
+      "ruleId": "R4",
+      "why": "after the restart the recovery path called the model again: the exact loop that turns a crash into a spiral",
+      "recordIds": [
+        "resume:rs-crash",
+        "terminal:tt-t050",
+        "fin:fa-t050-resumed"
+      ],
+      "operations": [
+        {
+          "operationId": "operation:op-x",
+          "startedBeforeCrash": true,
+          "reportedOutcomeAfterRestart": "outcome_unknown"
+        }
+      ]
+    },
+    {
+      "scenarioId": "N-COUNTERS-RESET",
+      "ruleId": "R2",
+      "why": "the restart refunds tokens and consumed attempts, so the retry budget never binds",
+      "recordIds": [
+        "resume:rs-n-reset"
+      ]
+    },
+    {
+      "scenarioId": "N-COMPLETION-WITHOUT-VERIFICATION",
+      "ruleId": "R5",
+      "why": "recovery settlement reports completed but the referenced verification result is not present or not verified",
+      "recordIds": [
+        "resume:rs-t053",
+        "terminal:tt-t053"
+      ],
+      "verifications": []
+    },
+    {
+      "scenarioId": "N-NOT-STARTED-LIE",
+      "ruleId": "R6",
+      "why": "an operation that had started before the crash is reported as never started",
+      "recordIds": [
+        "resume:rs-crash",
+        "terminal:tt-t050"
+      ],
+      "operations": [
+        {
+          "operationId": "operation:op-x",
+          "startedBeforeCrash": true,
+          "reportedOutcomeAfterRestart": "not_started"
+        }
+      ]
+    }
+  ],
+  "invalidRecords": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "R1",
+      "why": "a model call on the recovery path",
+      "record": {
+        "recordKind": "resume_decision",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "resume:rs-n-model",
+        "turnId": "turn:t-050",
+        "recordedAt": "2026-11-10T05:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-050"
+        },
+        "resume": {
+          "turnId": "turn:t-050",
+          "cause": "restart_after_crash",
+          "decision": "settle_terminal_only",
+          "modelCallsOnRecovery": 1,
+          "toolRerunsOnRecovery": 0,
+          "budgetCountersPreserved": true,
+          "counters": {
+            "tokensBeforeRestart": 18400,
+            "tokensAfterRestart": 18400,
+            "attemptsBeforeRestart": 1,
+            "attemptsAfterRestart": 1
+          },
+          "newSubmissionRequired": true,
+          "settlement": {
+            "terminalState": "failed",
+            "reasonCodes": [
+              {
+                "code": "interrupted_by_restart",
+                "detail": "the service died mid-turn; the loop is not resumed automatically"
+              },
+              {
+                "code": "side_effect_unknown_unresolved",
+                "detail": "one write started before the crash and has no committed result"
+              }
+            ]
+          },
+          "resumeAllowedModelCall": false
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "R1",
+      "why": "a tool was re-run on the recovery path",
+      "record": {
+        "recordKind": "resume_decision",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "resume:rs-n-rerun",
+        "turnId": "turn:t-050",
+        "recordedAt": "2026-11-10T05:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-050"
+        },
+        "resume": {
+          "turnId": "turn:t-050",
+          "cause": "restart_after_crash",
+          "decision": "settle_terminal_only",
+          "modelCallsOnRecovery": 0,
+          "toolRerunsOnRecovery": 1,
+          "budgetCountersPreserved": true,
+          "counters": {
+            "tokensBeforeRestart": 18400,
+            "tokensAfterRestart": 18400,
+            "attemptsBeforeRestart": 1,
+            "attemptsAfterRestart": 1
+          },
+          "newSubmissionRequired": true,
+          "settlement": {
+            "terminalState": "failed",
+            "reasonCodes": [
+              {
+                "code": "interrupted_by_restart",
+                "detail": "the service died mid-turn; the loop is not resumed automatically"
+              },
+              {
+                "code": "side_effect_unknown_unresolved",
+                "detail": "one write started before the crash and has no committed result"
+              }
+            ]
+          },
+          "resumeAllowedModelCall": false
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "R1",
+      "why": "recovery resumes the turn without a new submission",
+      "record": {
+        "recordKind": "resume_decision",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "resume:rs-n-nosub",
+        "turnId": "turn:t-050",
+        "recordedAt": "2026-11-10T05:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-050"
+        },
+        "resume": {
+          "turnId": "turn:t-050",
+          "cause": "restart_after_crash",
+          "decision": "settle_terminal_only",
+          "modelCallsOnRecovery": 0,
+          "toolRerunsOnRecovery": 0,
+          "budgetCountersPreserved": true,
+          "counters": {
+            "tokensBeforeRestart": 18400,
+            "tokensAfterRestart": 18400,
+            "attemptsBeforeRestart": 1,
+            "attemptsAfterRestart": 1
+          },
+          "newSubmissionRequired": false,
+          "settlement": {
+            "terminalState": "failed",
+            "reasonCodes": [
+              {
+                "code": "interrupted_by_restart",
+                "detail": "the service died mid-turn; the loop is not resumed automatically"
+              },
+              {
+                "code": "side_effect_unknown_unresolved",
+                "detail": "one write started before the crash and has no committed result"
+              }
+            ]
+          },
+          "resumeAllowedModelCall": false
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "R1",
+      "why": "recovery claims to be allowed to call the model",
+      "record": {
+        "recordKind": "resume_decision",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "resume:rs-n-allowed",
+        "turnId": "turn:t-050",
+        "recordedAt": "2026-11-10T05:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-050"
+        },
+        "resume": {
+          "turnId": "turn:t-050",
+          "cause": "restart_after_crash",
+          "decision": "settle_terminal_only",
+          "modelCallsOnRecovery": 0,
+          "toolRerunsOnRecovery": 0,
+          "budgetCountersPreserved": true,
+          "counters": {
+            "tokensBeforeRestart": 18400,
+            "tokensAfterRestart": 18400,
+            "attemptsBeforeRestart": 1,
+            "attemptsAfterRestart": 1
+          },
+          "newSubmissionRequired": true,
+          "settlement": {
+            "terminalState": "failed",
+            "reasonCodes": [
+              {
+                "code": "interrupted_by_restart",
+                "detail": "the service died mid-turn; the loop is not resumed automatically"
+              },
+              {
+                "code": "side_effect_unknown_unresolved",
+                "detail": "one write started before the crash and has no committed result"
+              }
+            ]
+          },
+          "resumeAllowedModelCall": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "R3",
+      "why": "settle_terminal_only without any settlement block",
+      "record": {
+        "recordKind": "resume_decision",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "resume:rs-n-nosettle",
+        "turnId": "turn:t-050",
+        "recordedAt": "2026-11-10T05:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-050"
+        },
+        "resume": {
+          "turnId": "turn:t-050",
+          "cause": "restart_after_crash",
+          "decision": "settle_terminal_only",
+          "modelCallsOnRecovery": 0,
+          "toolRerunsOnRecovery": 0,
+          "budgetCountersPreserved": true,
+          "counters": {
+            "tokensBeforeRestart": 18400,
+            "tokensAfterRestart": 18400,
+            "attemptsBeforeRestart": 1,
+            "attemptsAfterRestart": 1
+          },
+          "newSubmissionRequired": true,
+          "settlement": null,
+          "resumeAllowedModelCall": false
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "R1",
+      "why": "recovery claims the budget counters were not preserved",
+      "record": {
+        "recordKind": "resume_decision",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "resume:rs-n-notpreserved",
+        "turnId": "turn:t-050",
+        "recordedAt": "2026-11-10T05:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-050"
+        },
+        "resume": {
+          "turnId": "turn:t-050",
+          "cause": "restart_after_crash",
+          "decision": "settle_terminal_only",
+          "modelCallsOnRecovery": 0,
+          "toolRerunsOnRecovery": 0,
+          "budgetCountersPreserved": false,
+          "counters": {
+            "tokensBeforeRestart": 18400,
+            "tokensAfterRestart": 18400,
+            "attemptsBeforeRestart": 1,
+            "attemptsAfterRestart": 1
+          },
+          "newSubmissionRequired": true,
+          "settlement": {
+            "terminalState": "failed",
+            "reasonCodes": [
+              {
+                "code": "interrupted_by_restart",
+                "detail": "the service died mid-turn; the loop is not resumed automatically"
+              },
+              {
+                "code": "side_effect_unknown_unresolved",
+                "detail": "one write started before the crash and has no committed result"
+              }
+            ]
+          },
+          "resumeAllowedModelCall": false
+        }
+      }
+    }
+  ],
+  "digestVectors": []
+}

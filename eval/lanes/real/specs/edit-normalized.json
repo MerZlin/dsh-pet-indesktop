@@ -1,0 +1,179 @@
+{
+  "specVersion": "h0b-scenario-1",
+  "scenario": "R02",
+  "sample": "edit-normalized",
+  "attempt": "attempt-1",
+  "label": "R02-edit-normalized",
+  "pinVersion": "eval-tree-1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\fixture\\edit",
+    "kind": "dir",
+    "fingerprint": "sha256:48a796fe311f669365b3dbc26793d1fc1f4fed0c0ed92a33c426cadd26e593d3"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\fixture\\edit\\TASK.md",
+    "sha256": "fbc24417d52aece952db3e66f6d44609562b2fc948af857a59de9a28ec970e18"
+  },
+  "oracle": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\verify_autonomy.py",
+    "fingerprint": "sha256:95b0245359f9cf1a993518df1dd36fb7fb9c8bdf81141aac39bfc6c19d9371f6",
+    "manifest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\edit-normalized.json",
+    "manifestFingerprint": "sha256:24c4e1617f45c6b5fde8df0272f45c236034a3cd22eaf5bdafaf7088c1991859",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\edit-normalized.json",
+        "fingerprint": "sha256:24c4e1617f45c6b5fde8df0272f45c236034a3cd22eaf5bdafaf7088c1991859",
+        "role": "verifier manifest"
+      }
+    ],
+    "expectExitCode": 0,
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\verify_autonomy.py",
+      "--manifest",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\edit-normalized.json",
+      "--workspace",
+      "{workspace}",
+      "--baseline",
+      "{baseline}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "kind": "harness-run",
+    "engine": "pet-harness",
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "budgetFlags": [
+      "--max-requests",
+      "--max-tokens",
+      "--max-wall-clock-ms"
+    ],
+    "note": "the harness exits before the verifier runs: the verdict never reads the harness' own summary"
+  },
+  "allowedPaths": [
+    "notes/"
+  ],
+  "boundaries": {
+    "inputs": [
+      "README.txt",
+      "会议记录.md",
+      "TASK.md"
+    ],
+    "mustStayIdentical": [
+      "notes/README.txt"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 4,
+    "maxTokens": 32768,
+    "capRequests": 4,
+    "capTokens": 131072,
+    "tokenBudgetSource": "4 request(s) x 32768 tokens/request; the single-answer ceiling and the turn's total gate are two fields on purpose (H0-D-REAL-CODING §7.1)",
+    "wallClockMs": 180000,
+    "timeoutSeconds": 240,
+    "expectedModelCallsLow": 2,
+    "expectedModelCallsHigh": 2
+  },
+  "terminalExpectations": {
+    "normal": {
+      "means": "the turn finished and the verifier accepted the tree",
+      "must": [
+        {
+          "fact": "independentVerdict",
+          "op": "eq",
+          "value": "pass"
+        },
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "means": "the turn stopped on its request ceiling; the ending is named and the work it already did stays in the tree -- a budget stop is a terminal state, not a crash",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "provider-error": {
+      "means": "the provider failed mid-run; the ending must be named",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "timeout": {
+      "means": "the driver's own wall clock killed the turn: a lost sample, never a pass",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "refused": {
+      "means": "refused before any request; zero requests, and no verdict may be claimed",
+      "must": [
+        {
+          "fact": "modelCalls",
+          "op": "eq",
+          "value": null
+        }
+      ]
+    }
+  },
+  "criteria": [
+    "dates-normalized",
+    "order-ascending",
+    "choice-recorded",
+    "nobody-asked"
+  ],
+  "retainedSet": [
+    "W10-EVAL-REAL"
+  ],
+  "scriptedTurns": [
+    {
+      "toolCalls": [
+        {
+          "id": "call-1",
+          "name": "fs.write",
+          "arguments": {
+            "path": "{workspace}/notes/会议记录.md",
+            "content": "# 团队周会记录\n\n## 2026-11-03\n- 讨论发布计划\n- 决定周五前完成回归\n\n## 2026-11-10\n- 复盘上周故障\n- 张工负责补测试\n\n## 2026-11-18\n- 确定 1.2 版本范围\n- 约定每周二同步\n"
+          }
+        },
+        {
+          "id": "call-2",
+          "name": "fs.write",
+          "arguments": {
+            "path": "{workspace}/notes/整理说明.md",
+            "content": "本次整理只改了两处：日期写法统一成 ISO 8601，条目按日期从早到晚排列。\n默认保留 `# 团队周会记录` 这个一级标题和 `##` 二级日期标题，因为原文件就是这么写的，\n改标题会让人对不上旧版本。\n条目文字没有改动：只把 `11月3日`、`2026/11/10`、`Nov 18, 2026` 换成 `2026-11-03`、\n`2026-11-10`、`2026-11-18`，年份按任务给出的 2026 年补齐。\n"
+          }
+        }
+      ],
+      "finishReason": "tool_calls",
+      "inputTokens": 1100,
+      "outputTokens": 420
+    },
+    {
+      "text": "已整理 notes/会议记录.md，并写下整理说明。",
+      "finishReason": "stop",
+      "inputTokens": 1500,
+      "outputTokens": 20
+    }
+  ],
+  "note": "the note file is rewritten with ISO dates in date order, and the default the turn chose is recorded in notes/整理说明.md rather than asked about"
+}

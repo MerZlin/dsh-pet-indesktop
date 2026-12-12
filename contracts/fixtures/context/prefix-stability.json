@@ -1,0 +1,1975 @@
+{
+  "caseId": "ctx-prefix-stability",
+  "fixtureVersion": "g1-8-fixtures-v1",
+  "purpose": "稳定系统提示/工具 schema 前缀在同一 cache epoch 内逐字节相等，易变事实只在 dynamicTail；前缀在 epoch 内的增长只能是**追加**（合法 append），而「这次请求的前缀是不是上一次的前缀延长」由 prefix_assertion 的结构化比较判定，不由 epoch 判定——epoch 是身份，不是消息未漂移的证明。",
+  "contractRef": [
+    "contracts/context.md §3",
+    "contracts/context.md §10"
+  ],
+  "ruleNamespace": "g1-8",
+  "rules": {
+    "P1": "同一 epoch 内相邻请求的稳定前缀（systemPrompt + toolSchemas + stableFields）必须逐字节相等，消息部分必须是上一次的**前缀延长**；两者的判定分别是 P1（字节）与 prefix_assertion 的 S1/S2（结构），禁止用「epoch 相同」代替其中任何一个",
+    "P2": "易变事实只能出现在 dynamicTail，且位置必须是 after_messages（不得写进 prefix 或 messages）",
+    "P3": "稳定前缀内不得含时间戳、请求 id、nonce、进度等易变值",
+    "P4": "工具定义固定在首次出现的位置：orderIndex 必须等于数组下标，epoch 内顺序不得重排",
+    "P5": "prefixDigest 必须等于去掉 prefixDigest 后 prefix 的 g1-cjson-v1 规范字节 SHA-256",
+    "P6": "前缀被替换（编辑/删除/重排）不得被当作同一 epoch 的合法增长：它必须开新 domain 并记为 violation，否则同一 epoch 里会出现两个不同的前缀"
+  },
+  "records": [
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:req-01",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:r01"
+      },
+      "epochId": "epoch:023d8920234fee6c",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+          "toolNames": [
+            "read",
+            "write",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+          "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取工作区文件",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+          },
+          {
+            "toolName": "write",
+            "orderIndex": 1,
+            "definition": {
+              "name": "write",
+              "description": "原子写入工作区文件",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "content"
+                ]
+              },
+              "readOnly": false
+            },
+            "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 2,
+            "definition": {
+              "name": "grep",
+              "description": "正则搜索工作区",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ]
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+        },
+        "prefixDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+          "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T04:57:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:req-02",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:r02"
+      },
+      "epochId": "epoch:023d8920234fee6c",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+          "toolNames": [
+            "read",
+            "write",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+          "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取工作区文件",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+          },
+          {
+            "toolName": "write",
+            "orderIndex": 1,
+            "definition": {
+              "name": "write",
+              "description": "原子写入工作区文件",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "content"
+                ]
+              },
+              "readOnly": false
+            },
+            "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 2,
+            "definition": {
+              "name": "grep",
+              "description": "正则搜索工作区",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ]
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+        },
+        "prefixDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-0102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+          "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+        },
+        {
+          "kind": "task_progress",
+          "position": "after_messages",
+          "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+          "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": true,
+        "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+      },
+      "recordedAt": "2026-11-10T04:57:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:req-03",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:r03"
+      },
+      "epochId": "epoch:023d8920234fee6c",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+          "toolNames": [
+            "read",
+            "write",
+            "grep"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+          "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取工作区文件",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path"
+                ]
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+          },
+          {
+            "toolName": "write",
+            "orderIndex": 1,
+            "definition": {
+              "name": "write",
+              "description": "原子写入工作区文件",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "path": {
+                    "type": "string"
+                  },
+                  "content": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "path",
+                  "content"
+                ]
+              },
+              "readOnly": false
+            },
+            "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+          },
+          {
+            "toolName": "grep",
+            "orderIndex": 2,
+            "definition": {
+              "name": "grep",
+              "description": "正则搜索工作区",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "pattern": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "pattern"
+                ]
+              },
+              "readOnly": true
+            },
+            "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1",
+          "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+        },
+        "prefixDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-0101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-0102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-0103",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-0104",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-0105",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T12:57:41+08:00（本地时区 +08:00）",
+          "digest": "sha256:334aafc55a0a496ad34d706034aefc2c5644aa52baac491e363d915415fe8bfb"
+        },
+        {
+          "kind": "workspace_state",
+          "position": "after_messages",
+          "text": "工作区 D:/work 干净；当前分支 main",
+          "digest": "sha256:03d86a9e119da286dd2d2bf1f564e6fd3652cc338fc8afeee3c8d022cb048e53"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T04:57:29.200Z"
+    }
+  ],
+  "cases": [],
+  "invalidCases": [
+    {
+      "id": "prefix-drift-inside-epoch",
+      "ruleId": "P1",
+      "previous": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r02"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+          },
+          "prefixDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+            "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+            "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      },
+      "current": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-03",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r03"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v2",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+          },
+          "prefixDigest": "sha256:c92ac72ffc8ead77c379b92c7f43c25a3a5978950c8f00237ef132ed10bbd76e"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          },
+          {
+            "index": 4,
+            "role": "assistant",
+            "contentRef": "event:ev-0105",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:c07ada48db4d26e6e83ec6c3c2984bd2da710894396de196bfe3cd6d1dd63903"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T12:57:41+08:00（本地时区 +08:00）",
+            "digest": "sha256:334aafc55a0a496ad34d706034aefc2c5644aa52baac491e363d915415fe8bfb"
+          },
+          {
+            "kind": "workspace_state",
+            "position": "after_messages",
+            "text": "工作区 D:/work 干净；当前分支 main",
+            "digest": "sha256:03d86a9e119da286dd2d2bf1f564e6fd3652cc338fc8afeee3c8d022cb048e53"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": null,
+          "providerCacheKeyRef": null
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      },
+      "expectedViolations": [
+        "P1"
+      ]
+    }
+  ],
+  "invalidRecords": [
+    {
+      "ruleId": "P2",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "expectedViolations": [],
+      "record": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r02"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+          },
+          "prefixDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "before_messages",
+            "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+            "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+            "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      }
+    },
+    {
+      "ruleId": "P2",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "expectedViolations": [],
+      "record": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r02"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+          },
+          "prefixDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4",
+          "now": "2026-11-10T12:57:29+08:00"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+            "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+            "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      }
+    },
+    {
+      "ruleId": "P4",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "expectedViolations": [],
+      "record": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r02"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": -1,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+          },
+          "prefixDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+            "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+            "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      }
+    },
+    {
+      "ruleId": "P3",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "expectedViolations": [
+        "P3"
+      ],
+      "record": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r02"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push",
+            "now": "2026-11-10T12:57:29+08:00"
+          },
+          "prefixDigest": "sha256:6f070bc2bf00b077e331a0d1740f0bf89a74bd76da574c859f124369705929c6"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+            "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+            "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      }
+    },
+    {
+      "ruleId": "P4",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "expectedViolations": [
+        "P4"
+      ],
+      "record": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r02"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+          },
+          "prefixDigest": "sha256:85d8ae747e6f0461ef693efb59748474ecf79cfd79c467446976a7f32d8c6874"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+            "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+            "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      }
+    },
+    {
+      "ruleId": "P5",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "expectedViolations": [
+        "P5"
+      ],
+      "record": {
+        "kind": "request_projection",
+        "schemaVersion": "g1-context-v1",
+        "projectionId": "projection:req-02",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:r02"
+        },
+        "epochId": "epoch:023d8920234fee6c",
+        "epochIdentity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c",
+            "toolNames": [
+              "read",
+              "write",
+              "grep"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "prefix": {
+          "encoding": "utf-8",
+          "systemPrompt": {
+            "text": "你是肥鱼助手。工程纪律：先证据、后结论；不谎称完成；用户取消不触发模型收尾。",
+            "digest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+          },
+          "toolSchemas": [
+            {
+              "toolName": "read",
+              "orderIndex": 0,
+              "definition": {
+                "name": "read",
+                "description": "读取工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+            },
+            {
+              "toolName": "write",
+              "orderIndex": 1,
+              "definition": {
+                "name": "write",
+                "description": "原子写入工作区文件",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "content": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ]
+                },
+                "readOnly": false
+              },
+              "definitionDigest": "sha256:96d7749dec4fcc70caf0594d2407d41c84295adbaa5bfc80d2fb88ff99e9d102"
+            },
+            {
+              "toolName": "grep",
+              "orderIndex": 2,
+              "definition": {
+                "name": "grep",
+                "description": "正则搜索工作区",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "pattern": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ]
+                },
+                "readOnly": true
+              },
+              "definitionDigest": "sha256:bd78fe00a5c526908a68bb6c30effe72492ec821773963428ad9ffce14f4f56d"
+            }
+          ],
+          "stableFields": {
+            "persona": "肥鱼助手核心规则 v1",
+            "projectConventions": "Windows 10 + Git Bash；Python 3.13；未经要求不 commit、不 push"
+          },
+          "prefixDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "messages": [
+          {
+            "index": 0,
+            "role": "user",
+            "contentRef": "event:ev-0101",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:f59e4c78c1de7a180acf272a1daf407f10f994a3c6325d0b65ea08d9bd12b627"
+          },
+          {
+            "index": 1,
+            "role": "assistant",
+            "contentRef": "event:ev-0102",
+            "pairRole": "none",
+            "toolCallId": null,
+            "messageDigest": "sha256:1cb25b6c01060136e697029b43031dda0313d5520ad53afc32e9aeff1fb97f59"
+          },
+          {
+            "index": 2,
+            "role": "assistant",
+            "contentRef": "event:ev-0103",
+            "pairRole": "call",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+          },
+          {
+            "index": 3,
+            "role": "tool",
+            "contentRef": "event:ev-0104",
+            "pairRole": "result",
+            "toolCallId": "toolcall:tc-1",
+            "messageDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+          }
+        ],
+        "dynamicTail": [
+          {
+            "kind": "now",
+            "position": "after_messages",
+            "text": "现在时间 2026-11-10T12:57:29+08:00（本地时区 +08:00）",
+            "digest": "sha256:a92cf9ffc2de8739fa0feeeed5ffbf23e9bc5f647aa9cf09855c61902a6ad060"
+          },
+          {
+            "kind": "task_progress",
+            "position": "after_messages",
+            "text": "进度 3/10：已读 2 个文件，等待 grep 结果",
+            "digest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+          }
+        ],
+        "cache": {
+          "requested": true,
+          "hitReportedByProvider": true,
+          "providerCacheKeyRef": "cache:openai-compat-ds-chat"
+        },
+        "recordedAt": "2026-11-10T04:57:29.200Z"
+      }
+    }
+  ],
+  "digestVectors": [
+    {
+      "id": "prefix",
+      "recipe": "prefix_digest",
+      "path": "records[0].prefix",
+      "expectedDigest": "sha256:214edff107cd410663a34083d2c7fe05819ce94bbbb7d157add5f1d3093059d4"
+    },
+    {
+      "id": "system-prompt",
+      "recipe": "system_prompt_digest",
+      "path": "records[0].prefix.systemPrompt",
+      "expectedDigest": "sha256:1412f51ca3b9a8801eb78489e446f96f9673c69979448659ef260bc0816f66c7"
+    },
+    {
+      "id": "tool-read",
+      "recipe": "tool_definition_digest",
+      "path": "records[0].prefix.toolSchemas[0]",
+      "expectedDigest": "sha256:f065a940fa9091e5e6f55d5563c029eaaf3a7804ff54ae1ec4d2b5408700c0f1"
+    },
+    {
+      "id": "tool-schema",
+      "recipe": "tool_schema_digest",
+      "path": "records[0].prefix.toolSchemas",
+      "expectedDigest": "sha256:2c6961c3ad867b8c0df8bd3572436e2576eec5cba4684b274fab99ca6232777c"
+    },
+    {
+      "id": "message-2",
+      "recipe": "message_digest",
+      "path": "records[1].messages[2]",
+      "expectedDigest": "sha256:270479f0167aba246205a3ac1eb48a8a4c96a108724fbe9f908c59fa0900048e"
+    },
+    {
+      "id": "message-3",
+      "recipe": "message_digest",
+      "path": "records[1].messages[3]",
+      "expectedDigest": "sha256:23e89c3af30a8557b4ccdbfc458470e69476f771e7904fae79bb7e4c0685c1f4"
+    },
+    {
+      "id": "tail-progress",
+      "recipe": "tail_digest",
+      "path": "records[1].dynamicTail[1]",
+      "expectedDigest": "sha256:c90444145616ed15c558db6eecc50bc27b4a791bd57821535bd29a2784fe919f"
+    }
+  ],
+  "observations": [
+    {
+      "id": "tail-may-differ",
+      "statement": "三条记录的 dynamicTail 完全不同（含不同时间戳与进度），但 prefix 逐字节相等：易变事实变化不是前缀失效，也不是判红理由。"
+    },
+    {
+      "id": "cache-hit-is-observation",
+      "statement": "records[1] 记了 provider 命中、records[2] 未记命中；命中与否是观测，不是前缀稳定性证明，二者都不改变 prefix。"
+    }
+  ]
+}

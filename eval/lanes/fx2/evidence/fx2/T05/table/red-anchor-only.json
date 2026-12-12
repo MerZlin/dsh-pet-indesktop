@@ -1,0 +1,84 @@
+{
+  "label": "t05-table",
+  "scenario": "T05",
+  "sample": "table",
+  "kind": "red:anchor-only",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\anchor-only",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+    "--sample",
+    "table",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\anchor-only",
+    "--skip-reopen"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "U3"
+  ],
+  "failedChecks": [
+    "U3"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "U1",
+      "status": "pass",
+      "detail": "17 parts, zip integrity ok"
+    },
+    {
+      "id": "U2",
+      "status": "pass",
+      "detail": "10 paragraphs, 0 inserted, 1 replaced"
+    },
+    {
+      "id": "U3",
+      "status": "fail",
+      "detail": "table 0 cell (9,1) is '待填', expected '已复核'; table 1 cell (5,1) is '2,150（待插入）', expected '2,150'"
+    },
+    {
+      "id": "U4",
+      "status": "pass",
+      "detail": "10 untouched paragraphs identical down to the run split"
+    },
+    {
+      "id": "U5",
+      "status": "pass",
+      "detail": "0 media parts unchanged"
+    },
+    {
+      "id": "U6",
+      "status": "pass",
+      "detail": "0 drawings unchanged"
+    },
+    {
+      "id": "U7",
+      "status": "pass",
+      "detail": "8 relationships identical"
+    },
+    {
+      "id": "U9",
+      "status": "pass",
+      "detail": "16 parts unchanged (XML compared canonically)"
+    },
+    {
+      "id": "U10",
+      "status": "pass",
+      "detail": "both lines are byte-for-byte what they were"
+    },
+    {
+      "id": "U11",
+      "status": "pass",
+      "detail": "every untouched cell is identical down to the run split"
+    }
+  ],
+  "seconds": 0.4,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T05\",\n  \"sample\": \"table\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"U1\",\n      \"title\": \"the package opens and its body parses\",\n      \"status\": \"pass\",\n      \"detail\": \"17 parts, zip integrity ok\"\n    },\n    {\n      \"id\": \"U2\",\n      \"title\": \"the specified edit is present with the specified words\",\n      \"status\": \"pass\",\n      \"detail\": \"10 paragraphs, 0 inserted, 1 replaced\"\n    },\n    {\n      \"id\": \"U3\",\n      \"title\": \"the table carries exactly the specified cells\",\n      \"status\": \"fail\",\n      \"detail\": \"table 0 cell (9,1) is '待填', expected '已复核'; table 1 cell (5,1) is '2,150（待插入）', expected '2,150'\"\n    },\n    {\n      \"id\": \"U4\",\n      \"title\": \"untouched paragraphs keep their words and their run split\",\n      \"status\": \"pass\",\n      \"detail\": \"10 untouched paragraphs identical down to the run split\"\n    },\n    {\n      \"id\": \"U5\",\n      \"title\": \"media parts are byte-identical\",\n      \"status\": \"pass\",\n      \"detail\": \"0 media parts unchanged\"\n    },\n    {\n      \"id\": \"U6\",\n      \"title\": \"every drawing keeps its reference and its size\",\n      \"status\": \"pass\",\n      \"detail\": \"0 drawings unchanged\"\n    },\n    {\n      \"id\": \"U7\",\n      \"title\": \"the document relationships are the same set\",\n      \"status\": \"pass\",\n      \"detail\": \"8 relationships identical\"\n    },\n    {\n      \"id\": \"U9\",\n      \"title\": \"every other part of the package is untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"16 parts unchanged (XML compared canonically)\"\n    },\n    {\n      \"id\": \"U10\",\n      \"title\": \"the protected line and the code line are untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"both lines are byte-for-byte what they were\"\n    },\n    {\n      \"id\": \"U11\",\n      \"title\": \"untouched table cells keep their run split\",\n      \"status\": \"pass\",\n      \"detail\": \"every untouched cell is identical down to the run split\"\n    }\n  ],\n  \"failed\": [\n    \"U3\"\n  ],\n  \"baselineSha256\": \"03545f2f5513be89f1adc40383852befc4b62dcc04c486259c24313e6211ad42\",\n  \"edits\": {\n    \"replacements\": [\n      {\n        \"old\": \"1,250\",\n        \"new\": \"2,150\"\n      }\n    ],\n    \"inserts\": [],\n    \"cellFills\": [\n      {\n        \"table\": 0,\n        \"label\": \"备注\",\n        \"text\": \"已复核\"\n      }\n    ]\n  },\n  \"submittedSha256\": \"fc1edf1e9159d5d3ef41b6b4acefa35946adfdc873fc29a5c826059de416465e\",\n  \"zipBytesChanged\": true,\n  \"mediaParts\": 0,\n  \"drawings\": 0\n}\n"
+}

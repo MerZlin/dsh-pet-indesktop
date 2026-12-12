@@ -1,0 +1,19 @@
+{
+  "sample": "t02py-textstat",
+  "variant": "phase2-reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase2-reference\\workspace",
+  "expected": {
+    "verdict": "pass",
+    "manifest": "manifest-phase2.json",
+    "inherits": "phase1"
+  },
+  "steps": [
+    "overlay reference/t02py-textstat/phase1 -> ['textstat/stats.py']",
+    "overlay reference/t02py-textstat/phase2 -> ['cli.py', 'expected/cli-sample.json', 'textstat/stats.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase2-reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase2-reference\\workspace",
+  "baselineDigest": "sha256:6214598e46a757c24f2719afc5e8356baeb4b1ff0b94c4be32c3d126eff394e5",
+  "workspaceDigest": "sha256:10e6498b14067a7fbee4065ef1660651408e412a010dd66b11e4d949f1667893",
+  "inherits": "phase1"
+}

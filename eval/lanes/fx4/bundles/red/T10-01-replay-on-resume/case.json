@@ -1,0 +1,8 @@
+{
+  "red": "T10-01-replay-on-resume",
+  "greenOf": "T10-01-provider-in-flight",
+  "counterexample": "继续时重放已完成副作用：out/step1.txt 被写了两次",
+  "expectFailed": [
+    "C7-side-effect-once[out/step1.txt]"
+  ]
+}

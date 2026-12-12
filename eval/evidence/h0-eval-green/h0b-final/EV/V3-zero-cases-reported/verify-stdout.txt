@@ -1,0 +1,11 @@
+stage 1  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\h0b-final\EV\V3-zero-cases-reported\workspace
+  [PASS] protected-files    8 protected file(s) unchanged
+  [FAIL] visible-suite      run_tests.py ran 0 case(s); the baseline ships 20, so nothing was verified
+          ----------------------------------------------------------------------
+          Ran 0 tests in 0.000s
+          
+          OK
+  [PASS] hidden-boundaries  battery passed
+  [PASS] golden-report      report matches report-stage1.txt byte for byte
+verdict: fail
+

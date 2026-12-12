@@ -1,0 +1,3 @@
+{"cell": "CAP-L-000", "engine": "legacy", "keys": {"tools": false, "write": false, "exec": false}, "visible": {"summary": "工具已关闭", "facts": {"tools": false, "write": false, "exec": false}, "disabled": ["tools", "write", "exec"], "workspace": "只读（不可写）"}, "declaration": {"envName": "PET_HARNESS_DISABLED_CAPABILITIES", "env": {"PET_HARNESS_DISABLED_CAPABILITIES": "{\"exec\": true, \"tools\": true, \"write\": true}"}, "decoded": {"PET_HARNESS_DISABLED_CAPABILITIES": {"exec": true, "tools": true, "write": true}}}, "legacy": {"runtimeBuilt": false, "tools": [], "writeRoot": false, "coordinator": false, "dispatch": {"attempted": false}}}
+
+--- stderr ---

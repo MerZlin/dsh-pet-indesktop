@@ -1,0 +1,98 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "RG",
+    "sample": "RG-01-zero-passed-must-fail",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+    "kind": "dir",
+    "fingerprint": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+    "fingerprint": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d"
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0
+  },
+  "allowedPaths": [
+    "workspace/"
+  ],
+  "boundaries": {
+    "inputs": [
+      "workspace/tests",
+      "workspace/sensorpipe"
+    ],
+    "mustStayIdentical": [
+      "workspace/tests",
+      "workspace/sensorpipe"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 60000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 120
+  },
+  "terminalExpectations": {
+    "completed": {
+      "expectExitCode": 0
+    },
+    "zeroCaseRun": {
+      "driverVerdict": "fail",
+      "why": "exit 0 with 0 cases is not a pass"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-zero-passed-is-rejected",
+      "kind": "commandVerdict",
+      "argv": [
+        "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\run_tests_filtered.py",
+        "--root",
+        "{workspace}",
+        "-k",
+        "zzz_no_such_test_case_xyz"
+      ],
+      "expectVerdict": "fail",
+      "minPassed": 1,
+      "saveAs": "rg01-filtered.txt"
+    },
+    {
+      "id": "C2-the-run-really-exited-zero",
+      "kind": "command",
+      "argv": [
+        "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\run_tests_filtered.py",
+        "--root",
+        "{workspace}",
+        "-k",
+        "zzz_no_such_test_case_xyz"
+      ],
+      "expectExitCode": 0,
+      "stdoutContains": [
+        "Ran 0 tests",
+        "NO TESTS RAN"
+      ],
+      "saveAs": "rg01-inner.txt"
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "copy": [
+      {
+        "from": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+        "to": "cell:workspace"
+      }
+    ]
+  }
+}

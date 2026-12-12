@@ -1,0 +1,3083 @@
+{
+  "fixtureId": "g1-7-cancel-boundaries",
+  "fixtureVersion": "g1-turn-fixture-v1",
+  "contract": "turn-lifecycle.md §4 (C1–C10)",
+  "note": "Cancel reason x tool state matrix: four reasons x six tool states = 24 cells. Each cell states what a synthetic result may claim, whether the conflict lease may be released, whether reconcile is owed, and whether quiescence is attestable. A cancel branch never calls the model (modelCallsAfterCancel and finalizationAttemptsAfterCancel are structural zeros). `gracefulWindowMs`/`forcedTermination`/`cascadedChildTurns` record mechanisms that actually ran: a cooperative-only canceller reports 0/false/0 (S-CANCEL-COOPERATIVE) and never borrows a kill it did not perform. `unpaired_synthetic` results are audit-only and never appear in `toolResolutions` (N-SYNTHETIC-RESOLVED), and an empty resolution list may not answer quiescence for a turn that dispatched work (N-EMPTY-QUIESCENT-LIE). Records are contract samples, not implementation results.",
+  "records": [
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-user",
+      "turnId": "turn:t-020",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-020"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:00:00Z",
+        "ackAt": "2026-11-10T03:00:00.400Z",
+        "quiescentAt": "2026-11-10T03:00:02Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:a57d8ecf86f3724d18037db9854090af0691a225d25b46f4aec821f040501e08",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 5000,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read"
+        ]
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t020",
+      "turnId": "turn:t-020",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-020"
+      },
+      "terminal": {
+        "turnId": "turn:t-020",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "cancel reason user_stop"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write outcome is unknown until reconcile"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T03:00:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": false,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "confirm or revert the unresolved write"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-parent",
+      "turnId": "turn:t-021",
+      "recordedAt": "2026-11-10T03:10:00.300Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-021"
+      },
+      "cancel": {
+        "cancelReason": "parent_cancel",
+        "requestedBy": "parent_turn",
+        "requestedAt": "2026-11-10T03:10:00Z",
+        "ackAt": "2026-11-10T03:10:00.300Z",
+        "quiescentAt": "2026-11-10T03:10:01Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:10:01Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:10:01Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:10:01Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:10:01Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:941fb75e68549c756d1ac55d84d58bef19aa9bc5f3cadf34a14ea1d154cecedf",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 3000,
+        "forcedTermination": true,
+        "cascadedChildTurns": 2,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 child turns cancelled",
+          "2 files read"
+        ]
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t021",
+      "turnId": "turn:t-021",
+      "recordedAt": "2026-11-10T03:10:00.300Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-021"
+      },
+      "terminal": {
+        "turnId": "turn:t-021",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "parent_cancelled",
+            "detail": "cancel reason parent_cancel"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write outcome is unknown until reconcile"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T03:10:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "confirm or revert the unresolved write"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-owner",
+      "turnId": "turn:t-022",
+      "recordedAt": "2026-11-10T03:20:00.100Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-022"
+      },
+      "cancel": {
+        "cancelReason": "owner_destroy",
+        "requestedBy": "owner_process",
+        "requestedAt": "2026-11-10T03:20:00Z",
+        "ackAt": "2026-11-10T03:20:00.100Z",
+        "quiescentAt": null,
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:20:00.100Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:20:00.100Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:20:00.100Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": null
+          }
+        ],
+        "partialResultsDigest": "sha256:01c3f48a072b7cd94d59d47af5c5390a9d9dabd86e96a05b7c1344e4a2ac0c4e",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": false,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 0,
+        "forcedTermination": true,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "next_start",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read",
+          "owner process destroyed",
+          "quiescence unattested"
+        ]
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t022",
+      "turnId": "turn:t-022",
+      "recordedAt": "2026-11-10T03:20:00.100Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-022"
+      },
+      "terminal": {
+        "turnId": "turn:t-022",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "owner_destroyed",
+            "detail": "cancel reason owner_destroy"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write outcome is unknown until reconcile"
+          },
+          {
+            "code": "quiescence_pending",
+            "detail": "the owner process died, quiescence is not attested"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T03:20:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": false,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "confirm or revert the unresolved write"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-timeout",
+      "turnId": "turn:t-023",
+      "recordedAt": "2026-11-10T03:30:00.200Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-023"
+      },
+      "cancel": {
+        "cancelReason": "system_timeout",
+        "requestedBy": "watchdog",
+        "requestedAt": "2026-11-10T03:30:00Z",
+        "ackAt": "2026-11-10T03:30:00.200Z",
+        "quiescentAt": "2026-11-10T03:30:03Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:30:03Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:30:03Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:30:03Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:30:03Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:9d03c289a145357133eb1cc26bfb652bb2493683ff09921b12d203218f00569b",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 0,
+        "forcedTermination": true,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read",
+          "watchdog timeout"
+        ]
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t023",
+      "turnId": "turn:t-023",
+      "recordedAt": "2026-11-10T03:30:00.200Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-023"
+      },
+      "terminal": {
+        "turnId": "turn:t-023",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "system_timeout",
+            "detail": "cancel reason system_timeout"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write outcome is unknown until reconcile"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T03:30:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "confirm or revert the unresolved write"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-missing",
+      "turnId": "turn:t-024",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-024"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:00:00Z",
+        "ackAt": "2026-11-10T03:00:00.400Z",
+        "quiescentAt": "2026-11-10T03:00:02Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:0c6f3d54b0e35e894d8040147a8d1c1ae6ec4b1ec10f00b8271aadb458f7fd2f",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 5000,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read"
+        ]
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-dup",
+      "turnId": "turn:t-025",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-025"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:00:00Z",
+        "ackAt": "2026-11-10T03:00:00.400Z",
+        "quiescentAt": "2026-11-10T03:00:02Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:e6a3d83a16e930c0fcb5dfd61d562c07fc2543c7d9008a3cb72bfea557293e8c",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 5000,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read"
+        ]
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-lie",
+      "turnId": "turn:t-026",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-026"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:00:00Z",
+        "ackAt": "2026-11-10T03:00:00.400Z",
+        "quiescentAt": "2026-11-10T03:00:02Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:7706f1bed25e1a9e0ef0c3dd3165375c4a3ff3579f4f76a3dcd76ef096a99c9b",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 5000,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read"
+        ]
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-dishonest",
+      "turnId": "turn:t-027",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-027"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:00:00Z",
+        "ackAt": "2026-11-10T03:00:00.400Z",
+        "quiescentAt": "2026-11-10T03:00:02Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:61e073bf755121816cab5342edb96978593f652c0e3bb80ffdbd20ca0cf547a4",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": true,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 5000,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read"
+        ]
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-badsummary",
+      "turnId": "turn:t-028",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-028"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:00:00Z",
+        "ackAt": "2026-11-10T03:00:00.400Z",
+        "quiescentAt": "2026-11-10T03:00:02Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": false,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:9999999999999999999999999999999999999999999999999999999999999999",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": false,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 5000,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "1 edit committed",
+          "1 write outcome unknown",
+          "2 files read"
+        ]
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t021-wrongcode",
+      "turnId": "turn:t-021",
+      "recordedAt": "2026-11-10T03:10:00.300Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-021"
+      },
+      "terminal": {
+        "turnId": "turn:t-021",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "the terminal says the user stopped, the cancel record says the parent did"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T03:10:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-quiescent",
+      "turnId": "turn:t-026",
+      "recordedAt": "2026-11-10T03:30:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-026"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:30:00Z",
+        "ackAt": "2026-11-10T03:30:00.400Z",
+        "quiescentAt": "2026-11-10T03:30:02Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:30:02Z"
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:30:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:ebdbc683f15993bcda813f7a0580e155cf418b2260a338d7bfc7dcb3149bab13",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": true,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 5000,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "operation:op-b cancelled at a safe point",
+          "operation:op-c killed by the supervisor and observed dead",
+          "operation:op-e wrote its file and reported completion"
+        ]
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t026",
+      "turnId": "turn:t-026",
+      "recordedAt": "2026-11-10T03:00:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-026"
+      },
+      "terminal": {
+        "turnId": "turn:t-026",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "cancel reason user_stop"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write outcome is unknown until reconcile"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T03:30:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "confirm or revert the unresolved write"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t027",
+      "turnId": "turn:t-027",
+      "recordedAt": "2026-11-10T03:31:00.300Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-027"
+      },
+      "terminal": {
+        "turnId": "turn:t-027",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "cancel reason user_stop"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write outcome is unknown until reconcile"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T03:30:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "confirm or revert the unresolved write"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-cooperative",
+      "turnId": "turn:t-027",
+      "recordedAt": "2026-11-10T03:31:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-027"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:31:00Z",
+        "ackAt": "2026-11-10T03:31:00.400Z",
+        "quiescentAt": "2026-11-10T03:31:04Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:30:02Z"
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:30:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:2cf2587aea6578b7725eb0cdfcf5278e1e35985f3f487aca71ab44703aead14a",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": true,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 0,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "operation:op-b:cancelled_quiescent",
+          "operation:op-f:succeeded"
+        ]
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-synthetic-resolved",
+      "turnId": "turn:t-028",
+      "recordedAt": "2026-11-10T03:31:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-028"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:31:00Z",
+        "ackAt": "2026-11-10T03:31:00.400Z",
+        "quiescentAt": "2026-11-10T03:31:04Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [
+          {
+            "operationId": "operation:op-a",
+            "toolName": "unknown_tool",
+            "effectClass": "read",
+            "toolState": "not_started",
+            "outcome": "not_started",
+            "pairState": "unpaired_synthetic",
+            "syntheticResult": true,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": null
+          },
+          {
+            "operationId": "operation:op-b",
+            "toolName": "shell",
+            "effectClass": "execute",
+            "toolState": "started_cooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-c",
+            "toolName": "grep",
+            "effectClass": "read",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          },
+          {
+            "operationId": "operation:op-d",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "started_uncooperative",
+            "outcome": "cancelled_quiescent",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:30:02Z"
+          },
+          {
+            "operationId": "operation:op-e",
+            "toolName": "edit",
+            "effectClass": "write",
+            "toolState": "completed_uncommitted",
+            "outcome": "outcome_unknown",
+            "pairState": "audit_only",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": false,
+            "sideEffectUnknown": true,
+            "reconcileRequired": true,
+            "lateResultPolicy": "audit_only",
+            "quiescentAt": "2026-11-10T03:30:02Z"
+          },
+          {
+            "operationId": "operation:op-f",
+            "toolName": "write",
+            "effectClass": "write",
+            "toolState": "committed_before_cancel",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "syntheticResult": false,
+            "executionQuiescent": true,
+            "leaseReleased": true,
+            "sideEffectUnknown": false,
+            "reconcileRequired": false,
+            "lateResultPolicy": "not_applicable",
+            "quiescentAt": "2026-11-10T03:00:02Z"
+          }
+        ],
+        "partialResultsDigest": "sha256:2cf2587aea6578b7725eb0cdfcf5278e1e35985f3f487aca71ab44703aead14a",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": true,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": true,
+        "gracefulWindowMs": 0,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": [
+          "operation:op-b:cancelled_quiescent",
+          "operation:op-f:succeeded"
+        ]
+      }
+    },
+    {
+      "recordKind": "cancel_resolution",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "cancel:cr-empty-quiescent",
+      "turnId": "turn:t-029",
+      "recordedAt": "2026-11-10T03:31:00.400Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-029"
+      },
+      "cancel": {
+        "cancelReason": "user_stop",
+        "requestedBy": "user",
+        "requestedAt": "2026-11-10T03:31:00Z",
+        "ackAt": "2026-11-10T03:31:00.400Z",
+        "quiescentAt": "2026-11-10T03:31:04Z",
+        "summaryKind": "deterministic_no_model",
+        "modelCallsAfterCancel": 0,
+        "finalizationAttemptsAfterCancel": 0,
+        "toolResolutions": [],
+        "partialResultsDigest": "sha256:5f44c67943991fffb591773628d7139826b70564043c5dec02e1bb5740564528",
+        "partialResultsRef": null,
+        "logicalResultSettled": true,
+        "executionQuiescent": true,
+        "quiescenceAttested": true,
+        "sideEffectUnknown": false,
+        "gracefulWindowMs": 0,
+        "forcedTermination": false,
+        "cascadedChildTurns": 0,
+        "reconcileOwner": "current_process",
+        "partialFacts": []
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenarioId": "S-CANCEL-USER_STOP",
+      "recordIds": [
+        "cancel:cr-user",
+        "terminal:tt-t020"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-c": "started",
+        "operation:op-d": "started",
+        "operation:op-e": "started",
+        "operation:op-f": "committed"
+      },
+      "checks": [
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11"
+      ]
+    },
+    {
+      "scenarioId": "S-CANCEL-PARENT_CANCEL",
+      "recordIds": [
+        "cancel:cr-parent",
+        "terminal:tt-t021"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-c": "started",
+        "operation:op-d": "started",
+        "operation:op-e": "started",
+        "operation:op-f": "committed"
+      },
+      "checks": [
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11"
+      ]
+    },
+    {
+      "scenarioId": "S-CANCEL-OWNER_DESTROY",
+      "recordIds": [
+        "cancel:cr-owner",
+        "terminal:tt-t022"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-c": "started",
+        "operation:op-d": "started",
+        "operation:op-e": "started",
+        "operation:op-f": "committed"
+      },
+      "checks": [
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11"
+      ]
+    },
+    {
+      "scenarioId": "S-CANCEL-SYSTEM_TIMEOUT",
+      "recordIds": [
+        "cancel:cr-timeout",
+        "terminal:tt-t023"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-c": "started",
+        "operation:op-d": "started",
+        "operation:op-e": "started",
+        "operation:op-f": "committed"
+      },
+      "checks": [
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11"
+      ]
+    },
+    {
+      "scenarioId": "S-CANCEL-ALL-QUIESCENT",
+      "recordIds": [
+        "cancel:cr-quiescent",
+        "terminal:tt-t026"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-c": "started",
+        "operation:op-d": "started",
+        "operation:op-e": "started",
+        "operation:op-f": "committed"
+      },
+      "checks": [
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11"
+      ],
+      "why": "The positive branch of the aggregate: a not-interruptible tool that a supervisor can observe is reported as cancelled_quiescent (result known) rather than outcome_unknown, so every resolution is quiescent and \"attested && all(resolutions)\" is genuinely true. Without this record the turn-level true branch would only ever be exercised by negatives."
+    },
+    {
+      "scenarioId": "S-CANCEL-COOPERATIVE",
+      "recordIds": [
+        "cancel:cr-cooperative",
+        "terminal:tt-t027"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-c": "started",
+        "operation:op-d": "started",
+        "operation:op-e": "started",
+        "operation:op-f": "committed"
+      },
+      "checks": [
+        "C5",
+        "C6",
+        "C7",
+        "C8",
+        "C9",
+        "C10",
+        "C11"
+      ],
+      "why": "The cooperative-only cancel: nothing waited out a grace window, nothing killed a process tree and no child turn was cascaded, so gracefulWindowMs=0, forcedTermination=false and cascadedChildTurns=0 are the honest values. Quiescence comes from all(resolutions), not from those three fields."
+    }
+  ],
+  "invalidScenarios": [
+    {
+      "scenarioId": "N-MISSING-RESOLUTION",
+      "ruleId": "C5",
+      "why": "one dispatched operation has no resolution at all, so a tool call would be left unpaired",
+      "recordIds": [
+        "cancel:cr-missing",
+        "terminal:tt-t020"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ]
+    },
+    {
+      "scenarioId": "N-DUPLICATE-RESOLUTION",
+      "ruleId": "C5",
+      "why": "the same operation is resolved twice",
+      "recordIds": [
+        "cancel:cr-dup",
+        "terminal:tt-t020"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ]
+    },
+    {
+      "scenarioId": "N-WRONG-REASON-CODE",
+      "ruleId": "C6",
+      "why": "the cancel record says the parent cancelled but the terminal reports a user stop",
+      "recordIds": [
+        "cancel:cr-parent",
+        "terminal:tt-t021-wrongcode"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ]
+    },
+    {
+      "scenarioId": "N-NOT-STARTED-LIE",
+      "ruleId": "C8",
+      "why": "an operation that had already started is reported as never started",
+      "recordIds": [
+        "cancel:cr-lie",
+        "terminal:tt-t020"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-c": "started",
+        "operation:op-d": "started",
+        "operation:op-e": "started",
+        "operation:op-f": "committed"
+      }
+    },
+    {
+      "scenarioId": "N-AGGREGATE-DISHONEST",
+      "ruleId": "C10",
+      "why": "the cancel record claims quiescence while one resolution says execution is still running",
+      "recordIds": [
+        "cancel:cr-dishonest",
+        "terminal:tt-t020"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ]
+    },
+    {
+      "scenarioId": "N-BAD-SUMMARY",
+      "ruleId": "C7",
+      "why": "the partial-results digest does not reproduce the deterministic fact list",
+      "recordIds": [
+        "cancel:cr-badsummary"
+      ]
+    },
+    {
+      "scenarioId": "N-SYNTHETIC-RESOLVED",
+      "ruleId": "C5",
+      "why": "a synthetic result (unknown tool name, no tool_call/intent/descriptor) is resolved as if it were a dispatched operation; it has no operation identity and no honest effectClass",
+      "recordIds": [
+        "cancel:cr-synthetic-resolved",
+        "terminal:tt-t027"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-c",
+        "operation:op-d",
+        "operation:op-e",
+        "operation:op-f"
+      ]
+    },
+    {
+      "scenarioId": "N-EMPTY-QUIESCENT-LIE",
+      "ruleId": "C10",
+      "why": "the record has no resolutions at all while the turn did dispatch operations, so executionQuiescent=true is the vacuous all(empty) answer rather than evidence",
+      "recordIds": [
+        "cancel:cr-empty-quiescent"
+      ],
+      "calledOperations": [
+        "operation:op-b",
+        "operation:op-f"
+      ],
+      "toolStatesBeforeCancel": {
+        "operation:op-b": "started",
+        "operation:op-f": "committed"
+      }
+    }
+  ],
+  "invalidRecords": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C1",
+      "why": "a model call was made after the cancel request",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-model",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 1,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C1",
+      "why": "the cancel branch ran a finalization attempt",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-fin",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 1,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C1",
+      "why": "the summary is model-generated, not a deterministic fact summary",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-summary",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "model_generated",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C1",
+      "why": "a cancel reason outside the four classified reasons",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-reason",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_aborted",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C2",
+      "why": "a synthetic result was written for a tool that had already started",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-synth",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-b",
+              "toolName": "shell",
+              "effectClass": "execute",
+              "toolState": "started_cooperative",
+              "outcome": "cancelled_quiescent",
+              "pairState": "paired",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": true,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": "2026-11-10T03:00:02Z"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C2",
+      "why": "a tool whose side effect may have landed is reported as never started",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-notstarted",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-e",
+              "toolName": "edit",
+              "effectClass": "write",
+              "toolState": "completed_uncommitted",
+              "outcome": "not_started",
+              "pairState": "audit_only",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": true,
+              "reconcileRequired": true,
+              "lateResultPolicy": "audit_only",
+              "quiescentAt": "2026-11-10T03:00:02Z"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C3",
+      "why": "the conflict lease was released while execution was not quiescent",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-lease",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-b",
+              "toolName": "shell",
+              "effectClass": "execute",
+              "toolState": "started_cooperative",
+              "outcome": "cancelled_quiescent",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": false,
+              "leaseReleased": true,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": "2026-11-10T03:00:02Z"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C4",
+      "why": "a write with an uncommitted result is presented as a clean paired success",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-paired",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-e",
+              "toolName": "edit",
+              "effectClass": "write",
+              "toolState": "completed_uncommitted",
+              "outcome": "succeeded",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": true,
+              "reconcileRequired": true,
+              "lateResultPolicy": "audit_only",
+              "quiescentAt": "2026-11-10T03:00:02Z"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C4",
+      "why": "an unknown outcome is recorded with sideEffectUnknown false",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-unknownfalse",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-e",
+              "toolName": "edit",
+              "effectClass": "write",
+              "toolState": "completed_uncommitted",
+              "outcome": "outcome_unknown",
+              "pairState": "audit_only",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": true,
+              "lateResultPolicy": "audit_only",
+              "quiescentAt": "2026-11-10T03:00:02Z"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C6",
+      "why": "a parent cancel is attributed to the user",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-requester",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "parent_cancel",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "C5",
+      "why": "the cancel record omits the reconcile owner",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-noowner",
+        "turnId": "turn:t-020",
+        "recordedAt": "2026-11-10T03:00:00.400Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-020"
+        },
+        "cancel": {
+          "cancelReason": "user_stop",
+          "requestedBy": "user",
+          "requestedAt": "2026-11-10T03:00:00Z",
+          "ackAt": "2026-11-10T03:00:00.400Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable"
+            }
+          ],
+          "partialResultsDigest": "sha256:00f09bfbac6326877637e712c43ff41110392f9f52c82ade64cce6dec5ceddbb",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": false,
+          "gracefulWindowMs": 5000,
+          "forcedTermination": false,
+          "cascadedChildTurns": 0,
+          "partialFacts": [
+            "1 write outcome unknown",
+            "2 files read",
+            "1 edit committed"
+          ]
+        }
+      }
+    },
+    {
+      "ruleId": "C11",
+      "rejectLevel": "schema",
+      "schemaRef": "turn-lifecycle.schema.json",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-attest-lie",
+        "turnId": "turn:t-024",
+        "recordedAt": "2026-11-10T03:20:00.100Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-024"
+        },
+        "cancel": {
+          "cancelReason": "owner_destroy",
+          "requestedBy": "owner_process",
+          "requestedAt": "2026-11-10T03:20:00Z",
+          "ackAt": "2026-11-10T03:20:00.100Z",
+          "quiescentAt": "2026-11-10T03:20:00.100Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": null
+            },
+            {
+              "operationId": "operation:op-b",
+              "toolName": "shell",
+              "effectClass": "execute",
+              "toolState": "started_cooperative",
+              "outcome": "cancelled_quiescent",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": "2026-11-10T03:20:00.100Z"
+            },
+            {
+              "operationId": "operation:op-c",
+              "toolName": "grep",
+              "effectClass": "read",
+              "toolState": "started_uncooperative",
+              "outcome": "cancelled_quiescent",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": "2026-11-10T03:20:00.100Z"
+            },
+            {
+              "operationId": "operation:op-d",
+              "toolName": "write",
+              "effectClass": "write",
+              "toolState": "started_uncooperative",
+              "outcome": "outcome_unknown",
+              "pairState": "audit_only",
+              "syntheticResult": false,
+              "executionQuiescent": false,
+              "leaseReleased": false,
+              "sideEffectUnknown": true,
+              "reconcileRequired": true,
+              "lateResultPolicy": "audit_only",
+              "quiescentAt": null
+            },
+            {
+              "operationId": "operation:op-e",
+              "toolName": "edit",
+              "effectClass": "write",
+              "toolState": "completed_uncommitted",
+              "outcome": "outcome_unknown",
+              "pairState": "audit_only",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": true,
+              "reconcileRequired": true,
+              "lateResultPolicy": "audit_only",
+              "quiescentAt": "2026-11-10T03:20:00.100Z"
+            },
+            {
+              "operationId": "operation:op-f",
+              "toolName": "write",
+              "effectClass": "write",
+              "toolState": "committed_before_cancel",
+              "outcome": "succeeded",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": null
+            }
+          ],
+          "partialResultsDigest": "sha256:01c3f48a072b7cd94d59d47af5c5390a9d9dabd86e96a05b7c1344e4a2ac0c4e",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": true,
+          "gracefulWindowMs": 0,
+          "forcedTermination": true,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "next_start",
+          "partialFacts": [
+            "1 edit committed",
+            "1 write outcome unknown",
+            "2 files read",
+            "owner process destroyed",
+            "quiescence unattested"
+          ]
+        }
+      },
+      "why": "owner_destroy with quiescenceAttested=true: the process that had to attest quiescence was the one that was destroyed, so \"attested\" is unrepresentable for this reason (structural, turn-lifecycle.schema.json cancelPayload). The honest record is quiescenceAttested=false + executionQuiescent=false."
+    },
+    {
+      "ruleId": "C11",
+      "rejectLevel": "schema",
+      "schemaRef": "turn-lifecycle.schema.json",
+      "record": {
+        "recordKind": "cancel_resolution",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "cancel:cr-n-uncooperative-quiescent",
+        "turnId": "turn:t-025",
+        "recordedAt": "2026-11-10T03:30:00.200Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-025"
+        },
+        "cancel": {
+          "cancelReason": "system_timeout",
+          "requestedBy": "watchdog",
+          "requestedAt": "2026-11-10T03:30:00Z",
+          "ackAt": "2026-11-10T03:30:00.200Z",
+          "quiescentAt": "2026-11-10T03:30:03Z",
+          "summaryKind": "deterministic_no_model",
+          "modelCallsAfterCancel": 0,
+          "finalizationAttemptsAfterCancel": 0,
+          "toolResolutions": [
+            {
+              "operationId": "operation:op-a",
+              "toolName": "read",
+              "effectClass": "read",
+              "toolState": "not_started",
+              "outcome": "not_started",
+              "pairState": "unpaired_synthetic",
+              "syntheticResult": true,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": null
+            },
+            {
+              "operationId": "operation:op-b",
+              "toolName": "shell",
+              "effectClass": "execute",
+              "toolState": "started_cooperative",
+              "outcome": "cancelled_quiescent",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": true,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": "2026-11-10T03:30:03Z"
+            },
+            {
+              "operationId": "operation:op-c",
+              "toolName": "grep",
+              "effectClass": "read",
+              "toolState": "started_uncooperative",
+              "outcome": "cancelled_quiescent",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": true,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": "2026-11-10T03:30:03Z"
+            },
+            {
+              "operationId": "operation:op-d",
+              "toolName": "write",
+              "effectClass": "write",
+              "toolState": "started_uncooperative",
+              "outcome": "outcome_unknown",
+              "pairState": "audit_only",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": true,
+              "reconcileRequired": true,
+              "lateResultPolicy": "audit_only",
+              "quiescentAt": "2026-11-10T03:30:00.200Z"
+            },
+            {
+              "operationId": "operation:op-e",
+              "toolName": "edit",
+              "effectClass": "write",
+              "toolState": "completed_uncommitted",
+              "outcome": "outcome_unknown",
+              "pairState": "audit_only",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": false,
+              "sideEffectUnknown": true,
+              "reconcileRequired": true,
+              "lateResultPolicy": "audit_only",
+              "quiescentAt": "2026-11-10T03:30:03Z"
+            },
+            {
+              "operationId": "operation:op-f",
+              "toolName": "write",
+              "effectClass": "write",
+              "toolState": "committed_before_cancel",
+              "outcome": "succeeded",
+              "pairState": "paired",
+              "syntheticResult": false,
+              "executionQuiescent": true,
+              "leaseReleased": true,
+              "sideEffectUnknown": false,
+              "reconcileRequired": false,
+              "lateResultPolicy": "not_applicable",
+              "quiescentAt": "2026-11-10T03:30:03Z"
+            }
+          ],
+          "partialResultsDigest": "sha256:9d03c289a145357133eb1cc26bfb652bb2493683ff09921b12d203218f00569b",
+          "partialResultsRef": null,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "quiescenceAttested": true,
+          "sideEffectUnknown": true,
+          "gracefulWindowMs": 0,
+          "forcedTermination": true,
+          "cascadedChildTurns": 0,
+          "reconcileOwner": "current_process",
+          "partialFacts": [
+            "1 edit committed",
+            "1 write outcome unknown",
+            "2 files read",
+            "watchdog timeout"
+          ]
+        }
+      },
+      "why": "started_uncooperative + outcome_unknown + executionQuiescent=true: the process that would attest the stop is the one that cannot be interrupted, so this combination is structurally unrepresentable (turn-lifecycle.schema.json toolResolution). A force-kill acknowledgement is not an attestation for this tool state; the honest record is quiescent=false and the turn-level value follows it."
+    }
+  ],
+  "digestVectors": []
+}

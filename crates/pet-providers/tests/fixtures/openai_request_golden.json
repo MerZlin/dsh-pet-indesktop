@@ -1,0 +1,387 @@
+{
+  "downgrade_unsupported_dialect": {
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "content": "you are a careful coding agent",
+        "role": "system"
+      },
+      {
+        "content": [
+          {
+            "text": "read the picture and the file",
+            "type": "text"
+          },
+          {
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            },
+            "type": "image_url"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": null,
+        "reasoning_content": "first I look at the file",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"path\":\"workspace/notes.txt\"}",
+              "name": "fs_read"
+            },
+            "id": "call_1",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "line one",
+        "role": "tool",
+        "tool_call_id": "call_1"
+      },
+      {
+        "content": "the file says line one",
+        "role": "assistant"
+      },
+      {
+        "content": "now summarize it",
+        "role": "user"
+      }
+    ],
+    "model": "golden-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "read a file",
+          "name": "fs_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "read a document",
+          "name": "doc_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "downgraded_openai_effort": {
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "content": "you are a careful coding agent",
+        "role": "system"
+      },
+      {
+        "content": [
+          {
+            "text": "read the picture and the file",
+            "type": "text"
+          },
+          {
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            },
+            "type": "image_url"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": null,
+        "reasoning_content": "first I look at the file",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"path\":\"workspace/notes.txt\"}",
+              "name": "fs_read"
+            },
+            "id": "call_1",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "line one",
+        "role": "tool",
+        "tool_call_id": "call_1"
+      },
+      {
+        "content": "the file says line one",
+        "role": "assistant"
+      },
+      {
+        "content": "now summarize it",
+        "role": "user"
+      }
+    ],
+    "model": "golden-model",
+    "reasoning_effort": "none",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "read a file",
+          "name": "fs_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "read a document",
+          "name": "doc_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "downgraded_thinking_type": {
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "content": "you are a careful coding agent",
+        "role": "system"
+      },
+      {
+        "content": [
+          {
+            "text": "read the picture and the file",
+            "type": "text"
+          },
+          {
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            },
+            "type": "image_url"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": null,
+        "reasoning_content": "first I look at the file",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"path\":\"workspace/notes.txt\"}",
+              "name": "fs_read"
+            },
+            "id": "call_1",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "line one",
+        "role": "tool",
+        "tool_call_id": "call_1"
+      },
+      {
+        "content": "the file says line one",
+        "role": "assistant"
+      },
+      {
+        "content": "now summarize it",
+        "role": "user"
+      }
+    ],
+    "model": "golden-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "thinking": {
+      "type": "disabled"
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "read a file",
+          "name": "fs_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "read a document",
+          "name": "doc_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  },
+  "thinking_requested": {
+    "max_tokens": 4096,
+    "messages": [
+      {
+        "content": "you are a careful coding agent",
+        "role": "system"
+      },
+      {
+        "content": [
+          {
+            "text": "read the picture and the file",
+            "type": "text"
+          },
+          {
+            "image_url": {
+              "url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+            },
+            "type": "image_url"
+          }
+        ],
+        "role": "user"
+      },
+      {
+        "content": null,
+        "reasoning_content": "first I look at the file",
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "function": {
+              "arguments": "{\"path\":\"workspace/notes.txt\"}",
+              "name": "fs_read"
+            },
+            "id": "call_1",
+            "type": "function"
+          }
+        ]
+      },
+      {
+        "content": "line one",
+        "role": "tool",
+        "tool_call_id": "call_1"
+      },
+      {
+        "content": "the file says line one",
+        "reasoning_content": "",
+        "role": "assistant"
+      },
+      {
+        "content": "now summarize it",
+        "role": "user"
+      }
+    ],
+    "model": "golden-model",
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "tools": [
+      {
+        "function": {
+          "description": "read a file",
+          "name": "fs_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      },
+      {
+        "function": {
+          "description": "read a document",
+          "name": "doc_read",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          }
+        },
+        "type": "function"
+      }
+    ]
+  }
+}

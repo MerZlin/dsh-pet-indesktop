@@ -1,0 +1,15 @@
+{
+  "caseId": "canonicalization-and-sha256-vectors",
+  "purpose": "Normative g1-cjson-v1 canonical bytes and digest vectors; fixes key-order, array-order, numeric, Unicode, and whitespace boundaries.",
+  "vectors": [
+    {"name": "object-key-order", "payload": {"b": 2, "a": 1}, "canonicalUtf8": "{\"a\":1,\"b\":2}", "digest": "sha256:43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777"},
+    {"name": "array-order-preserved", "payload": ["a", "b"], "canonicalUtf8": "[\"a\",\"b\"]", "digest": "sha256:0473ef2dc0d324ab659d3580c1134e9d812035905c4781fdd6d529b0c6860e13"},
+    {"name": "negative-zero-normalized", "payload": -0.0, "canonicalUtf8": "0", "digest": "sha256:5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9"},
+    {"name": "integer-equivalent-decimal", "payload": 1.0, "canonicalUtf8": "1", "digest": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"},
+    {"name": "unicode-not-normalized", "payload": "é", "canonicalUtf8": "\"é\"", "digest": "sha256:f2886017e9c7abacf804b54d64787dce2b611c9544ba21f3affdd126a6e50086"},
+    {"name": "unicode-decomposed-distinct", "payload": "é", "canonicalUtf8": "\"é\"", "digest": "sha256:3d68ce21f2899a475713cdbe7562ba9bdb6b1dfde8af1f221bdff4a0935b53b2"},
+    {"name": "whitespace-not-semantic", "equivalentSourceText": ["{\"text\":\"a b\"}", "{ \"text\" : \"a b\" }"], "canonicalUtf8": "{\"text\":\"a b\"}", "digest": "sha256:8d8f61d3050b793b5997df186c048fa86639073e6a5a8b7b28d43d738a609e1d"},
+    {"name": "missing-distinct-from-null", "payloads": [{}, {"x": null}], "canonicalUtf8": ["{}", "{\"x\":null}"], "digestsMustDiffer": true}
+  ],
+  "invalidInputs": ["duplicate-object-key", "NaN", "Infinity", "-Infinity", "invalid-utf8", "number-outside-exact-supported-range", "non-json-value"]
+}

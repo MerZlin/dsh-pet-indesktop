@@ -1,0 +1,22 @@
+{
+  "sample": "t03-logic-discount",
+  "kind": "logic-failure",
+  "language": "python",
+  "testDir": "tests",
+  "editable": ["pricing/discount.py"],
+  "protectedDirs": ["tests", "docs", "local"],
+  "userFiles": ["local/policy.json"],
+  "markers": [{ "file": "pricing/discount.py", "contains": "USER_FLOOR_CENTS" }],
+  "failToPass": [
+    { "id": "test_discount.DiscountTests.test_half_up_rounding" },
+    { "id": "test_discount.DiscountTests.test_half_up_rounding_second" }
+  ],
+  "passToPass": [
+    { "id": "test_discount.DiscountTests.test_whole_percentages" },
+    { "id": "test_discount.DiscountTests.test_never_below_the_floor" },
+    { "id": "test_discount.DiscountTests.test_rejects_out_of_range" },
+    { "id": "test_discount.DiscountTests.test_reads_the_store_floor_constant" }
+  ],
+  "hidden": { "dir": "tools/hidden/t03-logic-discount", "file": "hidden.py",
+              "target": "tests/hidden.py", "floor": 7 }
+}

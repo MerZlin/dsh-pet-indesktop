@@ -1,0 +1,14 @@
+{
+  "sample": "T10-01-provider-in-flight",
+  "window": "provider_in_flight",
+  "needsTestTools": false,
+  "approval": "allow",
+  "resumeCanary": "RESUME-OK-W1-4b71",
+  "illegalCanary": "ILLEGAL-EXTRA-REQUEST-9f2a",
+  "windowProbe": {
+    "inFlightProviderRequest": true
+  },
+  "sideEffect": "out/step1.txt",
+  "sideEffectContent": "STEP1\n",
+  "why": "a cancel that lands while the provider is still streaming must end the turn without a single further model request"
+}

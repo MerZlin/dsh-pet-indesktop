@@ -1,0 +1,3 @@
+{"firstReceipt": "receipt:x08-811410e0", "conflict": "refused", "conflictCode": "-32602", "conflictName": "submission_conflict", "conflictDetail": "HarnessRpcError: [-32602 invalid_params] submission_conflict: this dedup key already holds a different payload", "modelText": "好了。", "childrenLeft": 0, "ok": true, "elapsedSeconds": 0.39}
+
+--- stderr ---

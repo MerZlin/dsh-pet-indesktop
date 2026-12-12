@@ -1,0 +1,808 @@
+{
+  "caseId": "lifecycle/lifecycle-phases",
+  "purpose": "attach/detach 与 stop/settled/close 分离：detach 不等于停服；stop 先拒新、再等执行静止、最后才 close；相位链不得跳级。",
+  "contractRef": ["service-lifecycle.md §5", "service-lifecycle.md §6", "service-lifecycle.md §12"],
+  "scenarioIds": ["DETACH_WITHOUT_STOP", "STOP_SETTLED_CLOSE_SEQUENCE", "SETTLE_BEFORE_CLOSE_ALL_PATHS"],
+  "rules": {
+    "L6": "detach 不等于 stop：没有退出产品/注销/用户停止/强杀等显式原因时，最后一个客户端 detach 不得让实例变成 closed",
+    "L7": "相位事件链必须与实例快照一致：每条事件的 instanceId/instanceEpoch 必须是该实例的，最后一条事件的 toPhase 必须等于实例 phase。组合合法性（谁能走到谁、closed 只能来自 settled、settled 事件必须带静止证据）已由 schema 结构强制（S15/S16），这里只剩跨记录一致性"
+  },
+  "validDocuments": [
+    {
+      "documentId": "doc:phases-detach-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "running",
+          "role": "launcher",
+          "attach": { "phase": "attached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        },
+        {
+          "clientId": "client:island",
+          "consumerKind": "island",
+          "lifespan": "short_lived",
+          "state": "exited",
+          "role": "attacher",
+          "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "active", "observedAfterLock": "active", "outcome": "attach_existing", "createdService": false, "collision": null }
+        }
+      ],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    },
+    {
+      "documentId": "doc:phases-draining-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "draining",
+          "acceptingSubmissions": false,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "running",
+          "role": "attacher",
+          "attach": { "phase": "attached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+        { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:00Z", "fromPhase": "active", "toPhase": "draining", "cause": "stop_requested" }
+      ]
+    },
+    {
+      "documentId": "doc:phases-settled-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "settled",
+          "acceptingSubmissions": false,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": "2026-11-10T08:40:05Z",
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 57 },
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "exited",
+          "role": "attacher",
+          "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+        { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:00Z", "fromPhase": "active", "toPhase": "draining", "cause": "product_exit" },
+        { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:05Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } }
+      ]
+    },
+    {
+      "documentId": "doc:phases-closed-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "closed",
+          "acceptingSubmissions": false,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": "2026-11-10T08:40:05Z",
+          "closedAt": "2026-11-10T08:40:06Z",
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 57 },
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "exited",
+          "role": "attacher",
+          "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [
+        { "actionId": "ua:exit-product", "action": "exit_product", "at": "2026-11-10T08:40:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "closed", "detachedOnly": false, "tasksPreserved": [] } }
+      ],
+      "phaseEvents": [
+        { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+        { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:00Z", "fromPhase": "active", "toPhase": "draining", "cause": "product_exit" },
+        { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:05Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } },
+        { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:06Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+      ]
+    },
+    {
+      "documentId": "doc:phases-start-failed-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "closed",
+          "acceptingSubmissions": false,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": "2026-11-10T08:00:03Z",
+          "closedAt": "2026-11-10T08:00:04Z",
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": { "executionQuiescent": true, "unknownSideEffects": 1, "unreconciledOperationIds": ["operation:probe-start-1"], "acceptNewWork": false, "lastEventSequence": 3 },
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:h1-start-failed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:03Z", "fromPhase": "starting", "toPhase": "settled", "cause": "start_failed", "evidence": { "executionQuiescent": true, "unknownSideEffects": 1, "reconciledOperations": [] } },
+        { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:04Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+      ]
+    },
+    {
+      "documentId": "doc:phases-force-killed-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "closed",
+          "acceptingSubmissions": false,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": "2026-11-10T08:09:10Z",
+          "closedAt": "2026-11-10T08:09:11Z",
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": { "executionQuiescent": true, "unknownSideEffects": 1, "unreconciledOperationIds": ["operation:inflight-7"], "acceptNewWork": false, "lastEventSequence": 4 },
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+        { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:09:10Z", "fromPhase": "active", "toPhase": "settled", "cause": "force_killed", "evidence": { "executionQuiescent": true, "unknownSideEffects": 1, "reconciledOperations": [] } },
+        { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:09:11Z", "fromPhase": "settled", "toPhase": "closed", "cause": "force_killed" }
+      ]
+    }
+  ],
+  "invalidDocuments": [
+    {
+      "id": "inv-active-refuses-new",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "phase=active 但 acceptingSubmissions=false：既 active 又不接活，调用方无法判断该不该提交。",
+      "document": {
+        "documentId": "doc:phases-bad-1",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-settled-no-quiescence",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "phase=settled 但 quiescence=null：settled 必须带执行静止证据。",
+      "document": {
+        "documentId": "doc:phases-bad-2",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "settled",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:40:05Z",
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-settled-unknown-side-effects",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "quiescence 声明 unknownSideEffects=1 却没有任何 unreconciledOperationIds：未知副作用的计数与清单必须一致，不能只报个数字就算记账。",
+      "document": {
+        "documentId": "doc:phases-bad-3",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "settled",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:40:05Z",
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 1, "acceptNewWork": false, "lastEventSequence": 57 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-quiescence-accepts-work",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "quiescence.acceptNewWork=true：静止状态还接新活，相位语义自相矛盾。",
+      "document": {
+        "documentId": "doc:phases-bad-4",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "settled",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:40:05Z",
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": true, "lastEventSequence": 57 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-detach-closes-service",
+      "ruleId": "L6",
+      "rejectLevel": "rule",
+      "why": "唯一客户端 detach 后实例直接 closed，且没有任何退出产品/注销/用户停止/强杀原因：把 detach 当成了 stop。",
+      "document": {
+        "documentId": "doc:phases-bad-5",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "closed",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:01:00Z",
+            "closedAt": "2026-11-10T08:01:01Z",
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 3 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [
+          {
+            "clientId": "client:island",
+            "consumerKind": "island",
+            "lifespan": "short_lived",
+            "state": "exited",
+            "role": "attacher",
+            "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+            "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+          }
+        ],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:30Z", "fromPhase": "active", "toPhase": "draining", "cause": "stop_requested" },
+          { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:01:00Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } },
+          { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:01:01Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+        ]
+      }
+    },
+    {
+      "id": "inv-draining-to-closed",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "相位链 draining→closed：closed 只能来自 settled。跳过 settled 就等于关服时不带执行静止证据，结构层直接拒绝（S15）。",
+      "document": {
+        "documentId": "doc:phases-bad-6",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "closed",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:01:00Z",
+            "closedAt": "2026-11-10T08:01:01Z",
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 3 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:exit-product", "action": "exit_product", "at": "2026-11-10T08:01:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "closed", "detachedOnly": false, "tasksPreserved": [] } }
+        ],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:30Z", "fromPhase": "active", "toPhase": "draining", "cause": "product_exit" },
+          { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:01:01Z", "fromPhase": "draining", "toPhase": "closed", "cause": "graceful_exit" }
+        ]
+      }
+    },
+    {
+      "id": "inv-phase-mismatch",
+      "ruleId": "L7",
+      "rejectLevel": "rule",
+      "why": "最后一条相位事件是 settled，但实例 phase 写 active：状态与事件链不一致，读取方会看到一个既静止又接活的服务。",
+      "document": {
+        "documentId": "doc:phases-bad-7",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:30Z", "fromPhase": "active", "toPhase": "draining", "cause": "stop_requested" },
+          { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:01:00Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } }
+        ]
+      }
+    },
+    {
+      "id": "inv-starting-to-settled",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "starting→settled 用 settle_complete 触发：这条推进只允许 start_failed（启动失败后的清理与静止断言）。用正常收口的 cause 表达启动失败，是把两种路径搅在一起（S15）。",
+      "document": {
+        "documentId": "doc:phases-bad-8",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "settled",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:00:01Z",
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 1 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:01Z", "fromPhase": "starting", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } }
+        ]
+      }
+    },
+    {
+      "id": "inv-start-failed-skips-settle",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "启动失败直连 closed（starting→closed）：跳过 settled 就等于关服时不带执行静止证据，而 closed 又强制要求那份证据——两种要求不可能同时满足，所以直连路径必须是结构违规（S15）。",
+      "document": {
+        "documentId": "doc:phases-bad-9",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "closed",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:00:01Z",
+            "closedAt": "2026-11-10T08:00:02Z",
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 2 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:02Z", "fromPhase": "starting", "toPhase": "closed", "cause": "start_failed" }
+        ]
+      }
+    },
+    {
+      "id": "inv-settled-event-no-evidence",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "进入 settled 的相位事件没有 evidence：静止断言只在实例快照里、事件链上没有，事后无法证明那一刻执行真的停了（S16）。",
+      "document": {
+        "documentId": "doc:phases-bad-10",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "settled",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:01:00Z",
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 4 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:30Z", "fromPhase": "active", "toPhase": "draining", "cause": "stop_requested" },
+          { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:01:00Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete" }
+        ]
+      }
+    },
+    {
+      "id": "inv-settled-event-not-quiescent",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "settled 事件的 evidence.executionQuiescent=false：一边宣布进入 settled、一边说执行没停，静止断言自相矛盾（S16）。",
+      "document": {
+        "documentId": "doc:phases-bad-11",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "settled",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:01:00Z",
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 4 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:30Z", "fromPhase": "active", "toPhase": "draining", "cause": "stop_requested" },
+          { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:01:00Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": false, "unknownSideEffects": 0, "reconciledOperations": [] } }
+        ]
+      }
+    },
+    {
+      "id": "inv-event-epoch-mismatch",
+      "ruleId": "L7",
+      "rejectLevel": "rule",
+      "why": "settled/closed 两条相位事件带 instanceEpoch=2，而实例是 epoch 1：结构上合法（epoch 只是整数），但事件链把另一个实例的推进混进来了，读取方会看到 epoch 1 的实例做过 epoch 2 的事。",
+      "document": {
+        "documentId": "doc:phases-bad-12",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "closed",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:01:00Z",
+            "closedAt": "2026-11-10T08:01:01Z",
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 5 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": [
+          { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:30Z", "fromPhase": "active", "toPhase": "draining", "cause": "product_exit" },
+          { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 2, "at": "2026-11-10T08:01:00Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } },
+          { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 2, "at": "2026-11-10T08:01:01Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+        ]
+      }
+    }
+  ]
+}

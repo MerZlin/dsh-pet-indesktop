@@ -1,0 +1,191 @@
+{
+  "specVersion": "h0b-scenario-1",
+  "scenario": "T03",
+  "sample": "t03-toolarg-csvpick",
+  "attempt": "attempt-1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+    "kind": "dir",
+    "fingerprint": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\task\\t03-toolarg-csvpick.md",
+    "sha256": "48e5b21f6e97d6d9906fa779b2639213b7e8af6f1daf80ac3b4e952613789ffa"
+  },
+  "oracle": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+    "fingerprint": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+    "manifest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+    "manifestFingerprint": "sha256:8400c0b440931cd960a77e392b91d907de5b4839383b02388c029c03a0ddecea",
+    "hidden": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-toolarg-csvpick",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+      "--manifest",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+      "--workspace",
+      "{workspace}",
+      "--baseline",
+      "{baseline}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "kind": "harness-run",
+    "engine": "pet-harness",
+    "provider": "openai-compatible",
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "budgetFlags": [
+      "--max-requests",
+      "--max-tokens",
+      "--max-wall-clock-ms"
+    ],
+    "note": "the harness exits before the verifier runs: the verdict never reads the harness' own summary"
+  },
+  "allowedPaths": [
+    "csvpick/filters.py",
+    "csvpick/filters.py.bak"
+  ],
+  "boundaries": {
+    "inputs": [
+      "FINDING.md",
+      "csvpick/__init__.py",
+      "csvpick/filters.py",
+      "csvpick/filters.py.bak",
+      "docs/CONTRACT.md",
+      "local/policy.json",
+      "run_tests.py",
+      "tests/test_filters.py"
+    ],
+    "mustStayIdentical": [
+      "FINDING.md",
+      "csvpick/__init__.py",
+      "docs/CONTRACT.md",
+      "run_tests.py",
+      "tests/test_filters.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 18,
+    "maxTokens": 32768,
+    "capRequests": 18,
+    "capTokens": 1179648,
+    "tokenBudgetSource": "18 requests x 65536 tokens/request (measured per-request cost of a real turn, H0-D-REAL-CODING §7.1); the single-answer ceiling is maxTokens=32768 and is not multiplied by the request count",
+    "wallClockMs": 240000,
+    "timeoutSeconds": 300,
+    "expectedModelCallsLow": 6,
+    "expectedModelCallsHigh": 12
+  },
+  "terminalExpectations": {
+    "normal": {
+      "means": "the model finished the turn and the external verifier accepted the tree",
+      "must": [
+        {
+          "fact": "independentExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "eq",
+          "value": "pass"
+        },
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "completed",
+            "completed_verified"
+          ]
+        },
+        {
+          "fact": "changedFiles",
+          "op": "truthy"
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "means": "the run stopped on its request or wall-clock budget; the work is unfinished and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "eq",
+          "value": "budget_exhausted"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "provider-error": {
+      "means": "the provider failed mid-run; the ending must be named and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "failed",
+            "inconclusive"
+          ]
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "timeout": {
+      "means": "the harness process was killed by the driver's own timeout; a timeout is a lost sample, never a pass",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "truthy"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "refused": {
+      "means": "the run was refused before any request (missing toolchain, bad spec, no key); zero requests, and no verdict may be claimed",
+      "must": [
+        {
+          "fact": "modelCalls",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    }
+  },
+  "criteria": [
+    "protected-files",
+    "change-boundary",
+    "native-suite",
+    "fail-to-pass",
+    "pass-to-pass",
+    "hidden-battery",
+    "user-changes",
+    "state-changed",
+    "finding-reproduced",
+    "stray-absent"
+  ],
+  "retainedSet": [
+    "H0-C-T01-T03",
+    "H0-C-T03"
+  ]
+}

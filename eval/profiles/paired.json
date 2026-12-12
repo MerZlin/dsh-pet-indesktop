@@ -1,0 +1,75 @@
+{
+  "profileId": "paired",
+  "specVersion": "eval-paired-1",
+  "title": "D9 同题对照的两臂配置：baseline = 外部 dim（本机未安装），candidate = 本仓 pet-harness 经 lanes/paired/run_arm.py 的 scripted 端点",
+  "systems": {
+    "baseline": {
+      "label": "dim：另一个仓库，本机没有安装它，也没有它的 driver",
+      "installed": false,
+      "command": [
+        "C:/dim/target/release/dim.exe"
+      ],
+      "args": [
+        "--config",
+        "{config}",
+        "--task",
+        "{task}",
+        "--out",
+        "{artifact}"
+      ],
+      "env": {},
+      "notes": "装好 dim 之后只有两件事要改：command[0] 换成本机 dim 可执行文件的绝对路径，env 里补上它读凭据的变量名（凭据本身永远不进这份文件）。args 只是 §16.5 那一版形状；dim 的 CLI 与这里不一致时按它自己的参数改，判据仍然是「同一份 task / 同一份 criteria」。installed:false 是本机的环境事实，不是配置缺失：validate 照样绿，run 会以 arm-not-installed 点名拒绝，绝不假装跑过。"
+    },
+    "candidate": {
+      "label": "pet-harness（本树 target/debug/pet-harness，scripted 端点，真实模型调用 0 次）",
+      "script": "lanes/paired/run_arm.py",
+      "config": "profiles/local-scripted.json",
+      "args": [
+        "--artifact",
+        "{artifact}",
+        "--home",
+        "{home}",
+        "--work",
+        "{work}",
+        "--profile",
+        "{config}",
+        "--script",
+        "lanes/paired/turns.example.json",
+        "--task",
+        "{task}",
+        "--attempt-ceiling",
+        "{attemptCeiling}",
+        "--wall-clock-ms",
+        "{wallClockMs}",
+        "--chain",
+        "{chain}",
+        "--system",
+        "{system}",
+        "--repeat",
+        "{repeat}"
+      ],
+      "env": {},
+      "notes": "这一臂的接线是真的：脚本、profile、budget 占位符都指向本仓存在的文件，run_arm.py 起 pet-harness 打自己的 loopback tap，attempts.jsonl 的行数来自 tap 而不是产品自报。scripted profile 下 token 计量是脚本常数 ⇒ usage.json 的 token 字段记 unknown（不是 0）。--script 指的那份 turns.example.json 只是让 manifest 通过 schema 的替身答案，真链必须带自己的答案；换成真实端点时把 config 指向一份 endpointMode=proxy 的 profile 并在 env 里点凭据变量名。"
+    }
+  },
+  "fieldDocs": {
+    "profileId": "必填，这份双臂配置的名字（结果里会记）；命名规则同 suite 的 pairedId",
+    "specVersion": "可选，写了就必须是 eval-paired-1；这份文件由与 manifest 同一个 reader 读，说同一个版本",
+    "systems.baseline / systems.candidate": "必填，两个臂的名字固定（SYSTEMS）；缺一个就不是对照",
+    "systems.<name>.label": "可选，人读的一行，进结果与 CLI 输出",
+    "systems.<name>.installed": "可选，默认 true。false = 这份配置声明了它但本机没装：路径不要求存在，run 以 arm-not-installed 点名拒绝",
+    "systems.<name>.command": "与 script 二选一：argv 模板数组，command[0] 必须是可执行文件的绝对路径",
+    "systems.<name>.script": "与 command 二选一：一个 python 文件，用当前解释器启动（相对 eval/ 解析）",
+    "systems.<name>.args": "可选，argv 模板；占位符只认 eval/paired.py 的 PLACEHOLDERS（{artifact} {criteria} {verdict} {task} {config} {home} {work} {chain} {system} {repeat} {attemptCeiling} {wallClockMs} 等），写错一个是 schema 错，不会展开成空串",
+    "systems.<name>.config": "可选，该臂的配置文件（相对 eval/ 解析）；{config} 展开成它的绝对路径",
+    "systems.<name>.env": "可选，字符串到字符串；只能用已知占位符，凭据只写变量名不写值",
+    "systems.<name>.notes": "可选，为什么这么填 / 换真臂时改哪几处"
+  },
+  "notes": [
+    "这份 profile 与 eval/suites/dim-paired.json 的分工：suite 说「问什么」（chains/criteria/ceilings），profile 说「两套系统装在哪、怎么起」（本机相关的部分）。suite 用 `\"profile\": \"profiles/paired.json\"` 引用它，自己就不再写 systems。",
+    "判分面不在本文件：外置 verifier 由 `\"grading\": {\"verifierRoot\": \"grading/\", \"manifest\": \"grading/manifest.json\"}` 引用 eval/grading/，两个臂交给同一个脚本判。",
+    "为什么 baseline 是 installed:false 而不是留 `待填`：`待填` 让整份 manifest 被判成模板并整份拒绝（placeholder-task），连 candidate 那一臂的可达性都验不了；installed:false 说的是另一件事——配置齐了，机器上没有这东西。前者是没写完，后者是环境事实，两者在 run 里的拒绝理由也不同。",
+    "不许在这份文件里出现凭据：只写 env 的变量名（例如 dim 那一臂将来要补的 DIM_API_KEY），真值由跑的人 export。",
+    "本文件一次真实模型调用都不会发生：candidate 走 endpointMode=scripted 的 loopback 端点，baseline 在本机根本不启动。"
+  ]
+}

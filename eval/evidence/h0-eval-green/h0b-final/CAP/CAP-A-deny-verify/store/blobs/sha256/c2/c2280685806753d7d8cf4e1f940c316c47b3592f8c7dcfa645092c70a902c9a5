@@ -1,0 +1,85 @@
+{
+  "claim": {
+    "claimId": "claim:oneshot-submission-oneshot-1794820873781-15580-0-1794820873781-15580-1",
+    "claimKind": "task_completion",
+    "claimSummary": "the tool writes reported by this turn satisfy the verification command",
+    "claimedAt": "2026-11-16T09:21:13.824Z",
+    "claimedBy": "model"
+  },
+  "environment": {
+    "arch": "x86_64",
+    "capturedAt": "2026-11-16T09:21:13.897Z",
+    "environmentRef": "env:windows",
+    "os": "windows",
+    "runtimeVersion": "0.1.0",
+    "workingDir": "."
+  },
+  "evidence": [
+    {
+      "capturedAt": "2026-11-16T09:21:13.897Z",
+      "confirms": "pass",
+      "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "evidenceId": "evidence:oneshot-submission-oneshot-1794820873781-15580-0-1794820873781-15580-1-command",
+      "exitCode": 0,
+      "independence": "separate_process",
+      "kind": "command_output",
+      "reference": {
+        "command": {
+          "argv": [
+            "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+            "-c",
+            "raise SystemExit(0)"
+          ],
+          "cwd": ".",
+          "shell": "argv"
+        },
+        "refType": "command"
+      },
+      "summary": "exit Some(0), 0 byte(s) of stdout, 0 byte(s) of stderr; the command finished within its 120000ms deadline; output capture complete\n--- stdout (0 characters) ---\n--- end stdout ---\n--- stderr (0 characters) ---\n--- end stderr ---"
+    },
+    {
+      "capturedAt": "2026-11-16T09:21:13.897Z",
+      "confirms": "pass",
+      "digest": "sha256:dfaad51c7d32f19558720db5f41f1a565f05d8387e7ab32d629a10592fd2f27d",
+      "evidenceId": "evidence:oneshot-submission-oneshot-1794820873781-15580-0-1794820873781-15580-1-exit",
+      "exitCode": 0,
+      "independence": "separate_process",
+      "kind": "exit_code",
+      "reference": {
+        "command": {
+          "argv": [
+            "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+            "-c",
+            "raise SystemExit(0)"
+          ],
+          "cwd": ".",
+          "shell": "argv"
+        },
+        "refType": "command"
+      },
+      "summary": "the command finished within its 120000ms deadline; output capture complete"
+    }
+  ],
+  "notes": "the command finished within its 120000ms deadline; output capture complete",
+  "reasonCodes": [],
+  "schemaVersion": "g1-verification-v1",
+  "selfReportUsedAsEvidence": false,
+  "target": {
+    "backendId": "backend:local-harness",
+    "branchId": "branch:main",
+    "profileId": "profile:local",
+    "sessionId": "session:CAP-A-deny-verify",
+    "turnId": "turn:oneshot-submission-oneshot-1794820873781-15580-0-1794820873781-15580-1"
+  },
+  "verdict": "verified",
+  "verificationId": "verification:oneshot-submission-oneshot-1794820873781-15580-0-1794820873781-15580-1",
+  "verifiedAt": "2026-11-16T09:21:13.897Z",
+  "verifier": {
+    "actorRef": "turn:oneshot-submission-oneshot-1794820873781-15580-0-1794820873781-15580-1",
+    "implementationVersion": "4",
+    "independence": "separate_process",
+    "kind": "process_probe",
+    "ranAt": "2026-11-16T09:21:13.897Z",
+    "verifierId": "pet-harness/process-verifier"
+  }
+}

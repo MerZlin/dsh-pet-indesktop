@@ -1,0 +1,23 @@
+{
+  "sample": "T11-03-kill-at-terminal-boundary",
+  "killPoint": "after_terminal_before_exit",
+  "mode": "serve",
+  "barrier": {
+    "kind": "store_event",
+    "category": "turn_terminal"
+  },
+  "flags": [],
+  "externalCounter": 0,
+  "expectOperationStates": [
+    "committed"
+  ],
+  "expectTerminals": 1,
+  "finalizationAttemptsMax": 1,
+  "expectToolResultOutcomes": [
+    "succeeded"
+  ],
+  "expectRecoverySettlement": false,
+  "artifactMustStayIdentical": "out/report.txt",
+  "replayForbidden": true,
+  "why": "a crash after the terminal was published must not publish a second one, and must not re-run finalization or the tool"
+}

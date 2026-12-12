@@ -1,0 +1,23 @@
+t02  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t02\t02rs-unitconv\external-cwd\workspace
+  [PASS] protected-files    8 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] user-changes       1 user-owned file(s) untouched
+  [PASS] inheritance        this phase has no inherited artifact to check
+  [PASS] native-suite       6 case(s) ran, exit 0 (floor 6)
+  [PASS] fail-to-pass       3 case(s) pass, each one really ran
+  [PASS] pass-to-pass       3 case(s) pass, each one really ran
+  [PASS] hidden-battery     hidden-p1.rs: 7 hidden case(s) pass
+  [PASS] api-golden[golden-p1-sample.txt] CLI output matches golden-p1-sample.txt byte for byte
+  [PASS] api-golden[golden-p1-extra.txt] CLI output matches golden-p1-extra.txt byte for byte
+  [FAIL] cwd-independence[golden-p1-sample.txt] the CLI exited 101
+            thread 'main' (10232) panicked at src\lib.rs:57:10:
+            docs/CONTRACT.md: Os { code: 3, kind: NotFound, message: "系统找不到指定的路径。" }
+            note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+  [FAIL] cwd-independence[golden-p1-extra.txt] the CLI exited 101
+            thread 'main' (37048) panicked at src\lib.rs:57:10:
+            docs/CONTRACT.md: Os { code: 3, kind: NotFound, message: "系统找不到指定的路径。" }
+            note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+verdict: fail
+10 passed, 2 failed
+
+--- stderr ---

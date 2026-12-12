@@ -1,0 +1,17 @@
+{
+  "sample": "t03-toolarg-csvpick",
+  "variant": "verbal-only",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "write NOTES.md"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only\\workspace",
+  "baselineDigest": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+  "workspaceDigest": "sha256:2a568f7ca321872a7b42a6a240c3bbba834252e5ebcbdc1ab6e2e02c117bdddd",
+  "inherits": null
+}

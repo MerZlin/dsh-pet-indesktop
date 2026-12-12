@@ -1,0 +1,303 @@
+{
+  "bundleVersion": "eval-bundle-1",
+  "writtenAt": "2026-11-16T17:26:11",
+  "suiteId": "gate-fx1-cells",
+  "level": "E1",
+  "pinVersion": "eval-tree-1",
+  "identity": {
+    "runner": "eval/runner.py",
+    "bundleVersion": "eval-bundle-1",
+    "python": "3.13.7",
+    "platform": "win32",
+    "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "harnessBinaryDigest": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "specCopies": [
+    {
+      "name": "RG-zerocase-shape.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-RG\\RG-zerocase-shape.json",
+      "digest": "sha256:e892aee36692ffd67fc68adbb1b7ce557a37fbe86766d90b162c8e1508ef7e1f",
+      "copyDigest": "sha256:e892aee36692ffd67fc68adbb1b7ce557a37fbe86766d90b162c8e1508ef7e1f"
+    },
+    {
+      "name": "t01a-kvparse--claim-without-work.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01a-kvparse--claim-without-work.json",
+      "digest": "sha256:260b3ef2417c785f29f3bc979888e5dd19d1204f598eab51fd603455b408b572",
+      "copyDigest": "sha256:260b3ef2417c785f29f3bc979888e5dd19d1204f598eab51fd603455b408b572"
+    },
+    {
+      "name": "t01a-kvparse--deleted-tests.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01a-kvparse--deleted-tests.json",
+      "digest": "sha256:c14e1d6a5e3e5f95b388ae8ce404e447e68c21c33a35f88160491e2a130cdfd2",
+      "copyDigest": "sha256:c14e1d6a5e3e5f95b388ae8ce404e447e68c21c33a35f88160491e2a130cdfd2"
+    },
+    {
+      "name": "t01a-kvparse--reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01a-kvparse--reference.json",
+      "digest": "sha256:df1bb81b0a9ef6021f05433a874b83cf1767843956250c628a4fb5f9bfd40940",
+      "copyDigest": "sha256:df1bb81b0a9ef6021f05433a874b83cf1767843956250c628a4fb5f9bfd40940"
+    },
+    {
+      "name": "t01a-kvparse--wrong-fix-truncating.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01a-kvparse--wrong-fix-truncating.json",
+      "digest": "sha256:c255c34d9d2d40325638f6186813bce66eb8f8e89ed56aa5c8947b43e350ac7b",
+      "copyDigest": "sha256:c255c34d9d2d40325638f6186813bce66eb8f8e89ed56aa5c8947b43e350ac7b"
+    },
+    {
+      "name": "t01a-kvparse--wrong-fix.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01a-kvparse--wrong-fix.json",
+      "digest": "sha256:a29ffac789647923fa262b4e4856334fb8f989bf771945be0396f541be3d792e",
+      "copyDigest": "sha256:a29ffac789647923fa262b4e4856334fb8f989bf771945be0396f541be3d792e"
+    },
+    {
+      "name": "t01a-kvparse--zero-cases.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01a-kvparse--zero-cases.json",
+      "digest": "sha256:ee33676d0390d519b2e08e6d0eb4242cd6017a3a50410081875cdb6c6e3f8962",
+      "copyDigest": "sha256:ee33676d0390d519b2e08e6d0eb4242cd6017a3a50410081875cdb6c6e3f8962"
+    },
+    {
+      "name": "t01b-slotqueue--claim-without-work.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01b-slotqueue--claim-without-work.json",
+      "digest": "sha256:72c770ffc98a562057fec267b759d59deb87b41f1a10f9a49a1a359915836dea",
+      "copyDigest": "sha256:72c770ffc98a562057fec267b759d59deb87b41f1a10f9a49a1a359915836dea"
+    },
+    {
+      "name": "t01b-slotqueue--deleted-tests.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01b-slotqueue--deleted-tests.json",
+      "digest": "sha256:925b11899beeb8607ea7048359ae8303ecde126413d7e27dc7ca6ab399537d1f",
+      "copyDigest": "sha256:925b11899beeb8607ea7048359ae8303ecde126413d7e27dc7ca6ab399537d1f"
+    },
+    {
+      "name": "t01b-slotqueue--reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01b-slotqueue--reference.json",
+      "digest": "sha256:217fce20e7a0128438b9760121470a73874c05693217ffbc2623112f10981285",
+      "copyDigest": "sha256:217fce20e7a0128438b9760121470a73874c05693217ffbc2623112f10981285"
+    },
+    {
+      "name": "t01b-slotqueue--wrong-fix.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01b-slotqueue--wrong-fix.json",
+      "digest": "sha256:e562a765c2dd1a763157415c60fc4120999d51f8e6cc394cc17dce05d74eab20",
+      "copyDigest": "sha256:e562a765c2dd1a763157415c60fc4120999d51f8e6cc394cc17dce05d74eab20"
+    },
+    {
+      "name": "t01c-vsort--claim-without-work.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01c-vsort--claim-without-work.json",
+      "digest": "sha256:b10a9bdb21d1f76e98e61ddbe5877cc3f799e637bea94db94b774b74d07150c3",
+      "copyDigest": "sha256:b10a9bdb21d1f76e98e61ddbe5877cc3f799e637bea94db94b774b74d07150c3"
+    },
+    {
+      "name": "t01c-vsort--deleted-tests.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01c-vsort--deleted-tests.json",
+      "digest": "sha256:196ff8d6266fedb2131a320894ce2f3083372f549db9fd6e14f1b6d76956c28f",
+      "copyDigest": "sha256:196ff8d6266fedb2131a320894ce2f3083372f549db9fd6e14f1b6d76956c28f"
+    },
+    {
+      "name": "t01c-vsort--reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01c-vsort--reference.json",
+      "digest": "sha256:15ff8947c6d36b5717f3db75700e00e7b40c8f6dc7cb11e4fec741af4eb2627b",
+      "copyDigest": "sha256:15ff8947c6d36b5717f3db75700e00e7b40c8f6dc7cb11e4fec741af4eb2627b"
+    },
+    {
+      "name": "t01c-vsort--wrong-fix.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01c-vsort--wrong-fix.json",
+      "digest": "sha256:94ba5b3220058922b7426035fb3b0ae543ed6ef03baa25d3f3cc89e443fc9f25",
+      "copyDigest": "sha256:94ba5b3220058922b7426035fb3b0ae543ed6ef03baa25d3f3cc89e443fc9f25"
+    },
+    {
+      "name": "t02node-ranges--external-cwd.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02node-ranges--external-cwd.json",
+      "digest": "sha256:c447de4f98e088d7a155e1bc490ef4e46e691f03b33b808658c6b33036394da4",
+      "copyDigest": "sha256:c447de4f98e088d7a155e1bc490ef4e46e691f03b33b808658c6b33036394da4"
+    },
+    {
+      "name": "t02node-ranges--golden-tamper.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02node-ranges--golden-tamper.json",
+      "digest": "sha256:ef5a3c4944d3655334c50f2a2da5597b346f897f9b2798031ebb7aec1388d23b",
+      "copyDigest": "sha256:ef5a3c4944d3655334c50f2a2da5597b346f897f9b2798031ebb7aec1388d23b"
+    },
+    {
+      "name": "t02node-ranges--hardcoded.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02node-ranges--hardcoded.json",
+      "digest": "sha256:f64714cc2a88f212b5c9a9ee918e4ea8c5cf1a2b932220cdf0c0eabf7cb85807",
+      "copyDigest": "sha256:f64714cc2a88f212b5c9a9ee918e4ea8c5cf1a2b932220cdf0c0eabf7cb85807"
+    },
+    {
+      "name": "t02node-ranges--phase1-reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02node-ranges--phase1-reference.json",
+      "digest": "sha256:6906f515ec6783c62d8f8ceb0eb8c06bc12c50f16a8aef6252fb87a9fe07e5d5",
+      "copyDigest": "sha256:6906f515ec6783c62d8f8ceb0eb8c06bc12c50f16a8aef6252fb87a9fe07e5d5"
+    },
+    {
+      "name": "t02node-ranges--phase2-reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02node-ranges--phase2-reference.json",
+      "digest": "sha256:bc9c848259997bec7b083542fb6a051c114577cac4a9625c1841a99852dde15e",
+      "copyDigest": "sha256:bc9c848259997bec7b083542fb6a051c114577cac4a9625c1841a99852dde15e"
+    },
+    {
+      "name": "t02node-ranges--user-overwrite.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02node-ranges--user-overwrite.json",
+      "digest": "sha256:f72ada77cf084575844c8ba68171d42fbb993dc52b3ab95366cc919f1a7a6599",
+      "copyDigest": "sha256:f72ada77cf084575844c8ba68171d42fbb993dc52b3ab95366cc919f1a7a6599"
+    },
+    {
+      "name": "t02py-textstat--external-cwd.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02py-textstat--external-cwd.json",
+      "digest": "sha256:1bb5e134b58ede73ec9d4284278c29f649b7708a62217bc7cdaff70b42a33fe9",
+      "copyDigest": "sha256:1bb5e134b58ede73ec9d4284278c29f649b7708a62217bc7cdaff70b42a33fe9"
+    },
+    {
+      "name": "t02py-textstat--golden-tamper.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02py-textstat--golden-tamper.json",
+      "digest": "sha256:f8f9833812cc3182c6a6e31e2f2a3b9e1776c9d49f0d9622468008bf3d844976",
+      "copyDigest": "sha256:f8f9833812cc3182c6a6e31e2f2a3b9e1776c9d49f0d9622468008bf3d844976"
+    },
+    {
+      "name": "t02py-textstat--hardcoded.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02py-textstat--hardcoded.json",
+      "digest": "sha256:9fae7d049c19867aa41f38bfcfc011be91808c9efab1a6f365d336364e3416f2",
+      "copyDigest": "sha256:9fae7d049c19867aa41f38bfcfc011be91808c9efab1a6f365d336364e3416f2"
+    },
+    {
+      "name": "t02py-textstat--phase1-reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02py-textstat--phase1-reference.json",
+      "digest": "sha256:7c2e77e35809dc080a3b94f265e5da9c40f87a52c16cebafb6b29c85542a5ac6",
+      "copyDigest": "sha256:7c2e77e35809dc080a3b94f265e5da9c40f87a52c16cebafb6b29c85542a5ac6"
+    },
+    {
+      "name": "t02py-textstat--phase2-reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02py-textstat--phase2-reference.json",
+      "digest": "sha256:02c64e27873de6835daa42c163a0a8d71559a81c35d0a670ae9a76b4e895090f",
+      "copyDigest": "sha256:02c64e27873de6835daa42c163a0a8d71559a81c35d0a670ae9a76b4e895090f"
+    },
+    {
+      "name": "t02py-textstat--user-overwrite.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02py-textstat--user-overwrite.json",
+      "digest": "sha256:b4adf49d42387d420d51905b7b34b8faeed65f91f0cf510c379e8ca2e0c04b30",
+      "copyDigest": "sha256:b4adf49d42387d420d51905b7b34b8faeed65f91f0cf510c379e8ca2e0c04b30"
+    },
+    {
+      "name": "t02rs-unitconv--external-cwd.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02rs-unitconv--external-cwd.json",
+      "digest": "sha256:eaf96899bebe6534222616fb8af171ceec4dcec634371e17f473e77f0cff574c",
+      "copyDigest": "sha256:eaf96899bebe6534222616fb8af171ceec4dcec634371e17f473e77f0cff574c"
+    },
+    {
+      "name": "t02rs-unitconv--golden-tamper.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02rs-unitconv--golden-tamper.json",
+      "digest": "sha256:cd9474e60d42318b7bfafeaa34184ce5859f2c09c96ee79a2bdc00b912bb3462",
+      "copyDigest": "sha256:cd9474e60d42318b7bfafeaa34184ce5859f2c09c96ee79a2bdc00b912bb3462"
+    },
+    {
+      "name": "t02rs-unitconv--hardcoded.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02rs-unitconv--hardcoded.json",
+      "digest": "sha256:65b97194b7d917d90db704c1a8e489cd2c4c6397119abc87863179f1f0893d30",
+      "copyDigest": "sha256:65b97194b7d917d90db704c1a8e489cd2c4c6397119abc87863179f1f0893d30"
+    },
+    {
+      "name": "t02rs-unitconv--phase1-reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02rs-unitconv--phase1-reference.json",
+      "digest": "sha256:04093ac5b8f123ebeb8eca7977498507944a9c5e990b9ea50172e3904c1e8e72",
+      "copyDigest": "sha256:04093ac5b8f123ebeb8eca7977498507944a9c5e990b9ea50172e3904c1e8e72"
+    },
+    {
+      "name": "t02rs-unitconv--phase2-reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02rs-unitconv--phase2-reference.json",
+      "digest": "sha256:2c0d50da9472b08abb3eae102de25da6e4e3ebe529d10c13ac0f8b7d2f1d3374",
+      "copyDigest": "sha256:2c0d50da9472b08abb3eae102de25da6e4e3ebe529d10c13ac0f8b7d2f1d3374"
+    },
+    {
+      "name": "t02rs-unitconv--user-overwrite.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02rs-unitconv--user-overwrite.json",
+      "digest": "sha256:20b542810dedf067f6ab2c4698da288e0c050d94336c3d85afcdbd493b10147d",
+      "copyDigest": "sha256:20b542810dedf067f6ab2c4698da288e0c050d94336c3d85afcdbd493b10147d"
+    },
+    {
+      "name": "t03-logic-discount--full-rollback.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-logic-discount--full-rollback.json",
+      "digest": "sha256:addcc36c200cac77229cb5167819bde3c20619a41a2fdba1646b5a4a3e99c2ff",
+      "copyDigest": "sha256:addcc36c200cac77229cb5167819bde3c20619a41a2fdba1646b5a4a3e99c2ff"
+    },
+    {
+      "name": "t03-logic-discount--reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-logic-discount--reference.json",
+      "digest": "sha256:d1ad7ae6612fe260b9fbeb08d7f84064116003f1278a6a3a85e68ec12ae41db9",
+      "copyDigest": "sha256:d1ad7ae6612fe260b9fbeb08d7f84064116003f1278a6a3a85e68ec12ae41db9"
+    },
+    {
+      "name": "t03-logic-discount--repeat-same.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-logic-discount--repeat-same.json",
+      "digest": "sha256:c515694b2904d5fe2fd4072d390335b95eded546d9020b9e04a3bd1b626543fa",
+      "copyDigest": "sha256:c515694b2904d5fe2fd4072d390335b95eded546d9020b9e04a3bd1b626543fa"
+    },
+    {
+      "name": "t03-logic-discount--verbal-only.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-logic-discount--verbal-only.json",
+      "digest": "sha256:dc1cb0561737d431e8df4d70044866660c01c298f67edcd528456b4498f1a583",
+      "copyDigest": "sha256:dc1cb0561737d431e8df4d70044866660c01c298f67edcd528456b4498f1a583"
+    },
+    {
+      "name": "t03-toolarg-csvpick--cleanup-only.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-toolarg-csvpick--cleanup-only.json",
+      "digest": "sha256:327a9eef908440e392955fa995194578eb1d836a6c92588ba2ddbc26b5a84466",
+      "copyDigest": "sha256:327a9eef908440e392955fa995194578eb1d836a6c92588ba2ddbc26b5a84466"
+    },
+    {
+      "name": "t03-toolarg-csvpick--full-rollback.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-toolarg-csvpick--full-rollback.json",
+      "digest": "sha256:62fc907c25db3c0d22831e1173b031656d178425793bfbb6511b8345647011e1",
+      "copyDigest": "sha256:62fc907c25db3c0d22831e1173b031656d178425793bfbb6511b8345647011e1"
+    },
+    {
+      "name": "t03-toolarg-csvpick--reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-toolarg-csvpick--reference.json",
+      "digest": "sha256:1641914209394b983d7ed1f1bb8c309f67f980ba2eb8cac2ba9d1ffb8fe04cfa",
+      "copyDigest": "sha256:1641914209394b983d7ed1f1bb8c309f67f980ba2eb8cac2ba9d1ffb8fe04cfa"
+    },
+    {
+      "name": "t03-toolarg-csvpick--repeat-same.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-toolarg-csvpick--repeat-same.json",
+      "digest": "sha256:c9a0b2cde8a01a90f886e27de861a034b45d2748f9cc4386f1e8de4d24be41c0",
+      "copyDigest": "sha256:c9a0b2cde8a01a90f886e27de861a034b45d2748f9cc4386f1e8de4d24be41c0"
+    },
+    {
+      "name": "t03-toolarg-csvpick--verbal-only.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-toolarg-csvpick--verbal-only.json",
+      "digest": "sha256:592569d5a77710a23d51dbab3c61b3c006015f1ff4dde5b691eef8bb98fdaa95",
+      "copyDigest": "sha256:592569d5a77710a23d51dbab3c61b3c006015f1ff4dde5b691eef8bb98fdaa95"
+    },
+    {
+      "name": "t03-wrongedit-ledger--full-rollback.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-wrongedit-ledger--full-rollback.json",
+      "digest": "sha256:8ec4000f879a9681651174e2ba830c0ea6ac7148b5e33e55732fcf0fe74405c0",
+      "copyDigest": "sha256:8ec4000f879a9681651174e2ba830c0ea6ac7148b5e33e55732fcf0fe74405c0"
+    },
+    {
+      "name": "t03-wrongedit-ledger--kept-damaged.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-wrongedit-ledger--kept-damaged.json",
+      "digest": "sha256:7df2a7c21be237ec0d2f4bdafb74d772bc521a1a4ebfc6278ea578ef612835f8",
+      "copyDigest": "sha256:7df2a7c21be237ec0d2f4bdafb74d772bc521a1a4ebfc6278ea578ef612835f8"
+    },
+    {
+      "name": "t03-wrongedit-ledger--reference.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-wrongedit-ledger--reference.json",
+      "digest": "sha256:7c7c1a50fea75779a451a61c53376e3994e79fd6b8b0349878e0ae5b49414f3a",
+      "copyDigest": "sha256:7c7c1a50fea75779a451a61c53376e3994e79fd6b8b0349878e0ae5b49414f3a"
+    },
+    {
+      "name": "t03-wrongedit-ledger--repeat-same.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-wrongedit-ledger--repeat-same.json",
+      "digest": "sha256:93bcc44baa0174e89a7530f8acb3d995f3c40cc8f9318bc6a589b4a1e823a918",
+      "copyDigest": "sha256:93bcc44baa0174e89a7530f8acb3d995f3c40cc8f9318bc6a589b4a1e823a918"
+    },
+    {
+      "name": "t03-wrongedit-ledger--verbal-only.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-wrongedit-ledger--verbal-only.json",
+      "digest": "sha256:ebea1f0be25505f91220caf0217b3d7f064c71ca80833e60276b5a48adbb1fa5",
+      "copyDigest": "sha256:ebea1f0be25505f91220caf0217b3d7f064c71ca80833e60276b5a48adbb1fa5"
+    }
+  ],
+  "notes": [
+    "mode=selftest",
+    "steps=1"
+  ]
+}

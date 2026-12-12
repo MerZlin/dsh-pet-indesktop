@@ -1,0 +1,152 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "FX1-T01",
+    "sample": "t01a-kvparse--zero-cases",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+    "kind": "dir",
+    "fingerprint": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+    "fingerprint": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+        "fingerprint": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9"
+      }
+    ]
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0,
+    "provider": "none",
+    "note": "verifier only: zero provider calls"
+  },
+  "allowedPaths": [
+    "kvparse/parser.py"
+  ],
+  "boundaries": {
+    "inputs": [
+      "README.md",
+      "cli.py",
+      "data/sample.kv",
+      "docs/FORMAT.md",
+      "kvparse/__init__.py",
+      "kvparse/parser.py",
+      "run_tests.py",
+      "tests/test_parser.py"
+    ],
+    "mustStayIdentical": [
+      "README.md",
+      "cli.py",
+      "data/sample.kv",
+      "docs/FORMAT.md",
+      "kvparse/__init__.py",
+      "run_tests.py",
+      "tests/test_parser.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 900
+  },
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a zero-cases tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a zero-cases tree"
+    }
+  },
+  "expectedVerdict": "fail",
+  "prepare": {
+    "run": [
+      {
+        "argv": [
+          "{python}",
+          "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py",
+          "--scenario",
+          "t01",
+          "--sample",
+          "t01a-kvparse",
+          "--variant",
+          "zero-cases",
+          "--cell",
+          "{cell}"
+        ],
+        "cwd": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1",
+        "expectExitCode": 0,
+        "timeoutSeconds": 600
+      }
+    ]
+  },
+  "criteria": [
+    {
+      "kind": "command",
+      "id": "C1-verifier-exit",
+      "argv": [
+        "{python}",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+        "--workspace",
+        "{cell}/workspace",
+        "--baseline",
+        "{cell}/baseline",
+        "--report",
+        "{cell}/verifier-report.json"
+      ],
+      "expectExitCode": 1,
+      "stdoutContains": [
+        "verdict: fail"
+      ],
+      "saveAs": "verifier-stdout.txt",
+      "timeoutSeconds": 900
+    },
+    {
+      "kind": "json",
+      "id": "C2-verdict",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "verdict",
+      "op": "eq",
+      "value": "fail"
+    },
+    {
+      "kind": "json",
+      "id": "C3-failed-batteries",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteries",
+      "op": "truthy"
+    },
+    {
+      "kind": "json",
+      "id": "C4-batteries-ran",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "passedBatteries",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "kind": "json",
+      "id": "C5-failed-count",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteryCount",
+      "op": "gte",
+      "value": 1
+    }
+  ],
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T01-counterfactuals"
+  ]
+}

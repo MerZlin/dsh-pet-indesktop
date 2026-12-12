@@ -1,0 +1,57 @@
+{
+  "caseId": "same-id-isolated-by-backend-and-instance",
+  "purpose": "Identical raw session/turn/cursor tokens are distinct entities under different backends and different external instances. A projection key never collapses them, and asking the local side to reuse a local session id as an external one is refused. Every observation keeps identity (externalRef) and position (its own cursor) in separate fields, exactly as the records are shaped.",
+  "input": {
+    "observations": [
+      {
+        "observationId": "obs:1",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:abc", "turnId": null},
+        "cursor": {"instanceId": "dsh-boot:aaa", "seq": 7},
+        "bodyKind": "assistant_text"
+      },
+      {
+        "observationId": "obs:2",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:bbb", "sessionId": "dsh-session:abc", "turnId": null},
+        "cursor": {"instanceId": "dsh-boot:bbb", "seq": 7},
+        "bodyKind": "assistant_text"
+      },
+      {
+        "observationId": "obs:3",
+        "externalRef": {"backendId": "dsh:external-other", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:abc", "turnId": null},
+        "cursor": {"instanceId": "dsh-boot:aaa", "seq": 7},
+        "bodyKind": "assistant_text"
+      },
+      {
+        "observationId": "obs:4",
+        "externalRef": {"backendId": "harness:local", "instanceId": "harness:instance-1", "sessionId": "harness-session:abc", "turnId": "harness-turn:abc"},
+        "cursor": {"instanceId": "harness:instance-1", "seq": 7},
+        "bodyKind": "assistant_text"
+      }
+    ],
+    "rejectedAttempts": [
+      {
+        "attempt": "use-local-session-id-as-external",
+        "backendId": "dsh:external",
+        "requestedSessionId": "harness-session:abc"
+      },
+      {
+        "attempt": "replay-cursor-across-instance",
+        "fromInstanceId": "dsh-boot:aaa",
+        "requestedCursor": {"instanceId": "dsh-boot:bbb", "seq": 7}
+      }
+    ]
+  },
+  "expected": {
+    "distinctProjectionKeys": 4,
+    "projectionKeyFields": ["backendId", "instanceId", "sessionId", "cursorSeq", "bodyKind"],
+    "crossBackendMerge": false,
+    "crossInstanceCursorCompare": false,
+    "localIdReusedAsExternal": false,
+    "turnIdAbsentRepresentation": "explicit-null",
+    "identityAndPositionAreSeparateFields": true,
+    "rejectionReasons": {
+      "use-local-session-id-as-external": "external_id_collision",
+      "replay-cursor-across-instance": "projection_instance_changed"
+    }
+  }
+}

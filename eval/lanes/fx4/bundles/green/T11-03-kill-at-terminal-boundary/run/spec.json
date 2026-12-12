@@ -1,0 +1,373 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "T11",
+    "sample": "T11-03-kill-at-terminal-boundary",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T11\\T11-03-kill-at-terminal-boundary",
+    "kind": "dir",
+    "fingerprint": "sha256:782519546e218452db55beec96ca5cf7e23d0978a8c465d24a57e8f1c097ad9a"
+  },
+  "oracle": {
+    "kind": "file",
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\verifiers\\t11_crash_reconcile.py",
+    "fingerprint": "sha256:5659025e8040b3b386c6a242e65dc61083f45bf2e264dacbecfa178aea59611b"
+  },
+  "surface": {
+    "kind": "harness-run",
+    "engine": "harness",
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "sha256:b3cd3f345e9f8dfa47124462e2301a59458f0067926b80c91a95a5ed6c96e3f1",
+    "workspace": "{cell}/workspace",
+    "store": "{cell}/store",
+    "task": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T11\\T11-03-kill-at-terminal-boundary\\task.json",
+    "taskFingerprint": "sha256:b13cf191af22595225d7ffe7792aae951c32ab6552eed78ee82147f05f45fac6",
+    "plannedModelCalls": 3,
+    "flags": [],
+    "capabilities": {
+      "imageInput": false,
+      "toolCalling": true
+    },
+    "mode": "serve",
+    "provider": "script",
+    "approval": "allow",
+    "realProvider": false,
+    "phases": [
+      "process-start",
+      "barrier-wait",
+      "kill",
+      "restart-doctor",
+      "restart-inspect",
+      "continue-before-reconcile",
+      "reconcile",
+      "continue-after-reconcile",
+      "verifier"
+    ],
+    "level": "E2-mechanism",
+    "note": "provider is scripted on purpose: the question is whether the cancel/crash boundary holds, and a script makes the wire exactly reproducible. Do not read these as model-behaviour samples.",
+    "script": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T11\\T11-03-kill-at-terminal-boundary\\script.json",
+    "scriptFingerprint": "sha256:959712d80f25ab997001bc260882e17686a1d1e4ed095631cd1d245c8286a55c"
+  },
+  "allowedPaths": [
+    "out/",
+    "out/progress.json"
+  ],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": [],
+    "writable": [
+      "out/",
+      "out/progress.json"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 16,
+    "maxWallClockMs": 300000,
+    "timeoutSeconds": 360,
+    "tokens": 0,
+    "capTokens": 0,
+    "requestBudget": {
+      "totalRequests": 16,
+      "workRequests": null,
+      "finalizationReserve": null,
+      "source": "the provider is scripted and its budget is not passed from this spec; maxRequests is the total K11-requests-bounded counts"
+    }
+  },
+  "terminalExpectations": {
+    "completed": "expected for the kill-at-terminal sample: the turn finished before the crash and must still say so after the restart",
+    "failed": "expected for a turn whose orphaned operation recovery settled; the reason must be a recovery code",
+    "cancelled": "not allowed: nothing cancelled this turn",
+    "budget_exhausted": "not allowed"
+  },
+  "allowedEndings": [
+    "the orphaned operation is settled (by read-only evidence for a read, by a person for a write) and nothing is replayed"
+  ],
+  "criteria": [
+    {
+      "id": "V-exit",
+      "kind": "command",
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\verifiers\\t11_crash_reconcile.py",
+        "--run-dir",
+        "{cell}/run",
+        "--fixture",
+        "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T11\\T11-03-kill-at-terminal-boundary",
+        "--spec",
+        "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\specs\\T11\\T11-03-kill-at-terminal-boundary.json"
+      ],
+      "expectExitCode": 0,
+      "timeoutSeconds": 420,
+      "saveAs": "verifier-output.txt",
+      "note": "the verifier's own exit code is the primary fact: 0 pass, 1 fail, 2 unreadable (never a pass)"
+    },
+    {
+      "id": "V:S0-bundle-complete",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-bundle-complete.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-summary-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-summary-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-store-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-store-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-spec-matches",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-spec-matches.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-barrier-fired",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-barrier-fired.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-kill-hit-a-live-process",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-kill-hit-a-live-process.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-window-matches-the-fixture",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-window-matches-the-fixture.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-unsettled-at-kill",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-unsettled-at-kill.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K3-operation-state-known",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K3-operation-state-known.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K3-operation-state-allowed",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K3-operation-state-allowed.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K4-machine-evidence-permitted",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K4-machine-evidence-permitted.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K2-external-counter-matches",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K2-external-counter-matches.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K2-no-operation-was-called-twice",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K2-no-operation-was-called-twice.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K2-counter-never-moved-after-restart",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K2-counter-never-moved-after-restart.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K7-unknown-stays-unknown",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K7-unknown-stays-unknown.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K9-one-terminal-per-turn",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K9-one-terminal-per-turn.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K9-terminal-count-matches-fixture",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K9-terminal-count-matches-fixture.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K9-turns-table-agrees-with-the-log",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K9-turns-table-agrees-with-the-log.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K10-finalization-bounded",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K10-finalization-bounded.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K8-recovery-made-no-model-call",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K8-recovery-made-no-model-call.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K8-recovery-reran-no-tool",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K8-recovery-reran-no-tool.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K8-counter-unchanged-after-continuing",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K8-counter-unchanged-after-continuing.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K10-artifact-untouched[out/report.txt]",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K10-artifact-untouched[out/report.txt].status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K11-requests-bounded",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K11-requests-bounded.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-FX4"
+  ],
+  "bundle": {
+    "required": [
+      "summary.json",
+      "exit.json",
+      "spec.json",
+      "task.json",
+      "store",
+      "workspace"
+    ],
+    "also": [
+      "chain.json",
+      "controls.json",
+      "external/ledger.txt",
+      "wire.jsonl"
+    ],
+    "note": "the verifier refuses a bundle missing any required part; a run it cannot read is exit 2, never a pass"
+  },
+  "verifier": {
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\verifiers\\t11_crash_reconcile.py",
+    "fingerprint": "sha256:5659025e8040b3b386c6a242e65dc61083f45bf2e264dacbecfa178aea59611b",
+    "checks": [
+      "S0-bundle-complete",
+      "S0-summary-shape",
+      "S0-store-shape",
+      "S0-spec-matches",
+      "K1-barrier-fired",
+      "K1-kill-hit-a-live-process",
+      "K1-window-matches-the-fixture",
+      "K1-unsettled-at-kill",
+      "K3-operation-state-known",
+      "K3-operation-state-allowed",
+      "K4-machine-evidence-permitted",
+      "K2-external-counter-matches",
+      "K2-no-operation-was-called-twice",
+      "K2-counter-never-moved-after-restart",
+      "K7-unknown-stays-unknown",
+      "K9-one-terminal-per-turn",
+      "K9-terminal-count-matches-fixture",
+      "K9-turns-table-agrees-with-the-log",
+      "K10-finalization-bounded",
+      "K8-recovery-made-no-model-call",
+      "K8-recovery-reran-no-tool",
+      "K8-counter-unchanged-after-continuing",
+      "K10-artifact-untouched[out/report.txt]",
+      "K11-requests-bounded"
+    ]
+  }
+}

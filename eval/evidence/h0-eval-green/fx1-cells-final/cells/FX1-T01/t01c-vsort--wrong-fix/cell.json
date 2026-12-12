@@ -1,0 +1,107 @@
+{
+  "scenario": "FX1-T01",
+  "sample": "t01c-vsort--wrong-fix",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01c-vsort--wrong-fix.json",
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T01-counterfactuals"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "capTokens": 0,
+    "timeoutSeconds": 900.0
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix",
+  "expectedVerdict": "fail",
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a wrong-fix tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a wrong-fix tree"
+    }
+  },
+  "startedAt": "2026-11-16T17:24:47",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01c-vsort",
+      "pinned": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+      "actual": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+      "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "ok": true
+    },
+    {
+      "what": "oracle:verify_t01.py",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+      "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "run C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py --scenario t01 --sample t01c-vsort --variant wrong-fix --cell D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix -> exit 0"
+  ],
+  "status": "pass",
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 1; expected exit 1"
+    },
+    {
+      "id": "C2-verdict",
+      "kind": "json",
+      "status": "pass",
+      "detail": "verdict = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C3-failed-batteries",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+    },
+    {
+      "id": "C4-batteries-ran",
+      "kind": "json",
+      "status": "pass",
+      "detail": "passedBatteries = 4, >= 1"
+    },
+    {
+      "id": "C5-failed-count",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteryCount = 3, >= 1"
+    }
+  ],
+  "failedCriteria": [],
+  "commands": {
+    "C1-verifier-exit": {
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01c-vsort\\manifest.json",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix/workspace",
+        "--baseline",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix/baseline",
+        "--report",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix/verifier-report.json"
+      ],
+      "exitCode": 1,
+      "durationMs": 3347.7
+    }
+  },
+  "elapsedSeconds": 3.6
+}

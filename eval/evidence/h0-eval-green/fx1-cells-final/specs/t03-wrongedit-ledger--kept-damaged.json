@@ -1,0 +1,167 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "FX1-T03",
+    "sample": "t03-wrongedit-ledger--kept-damaged",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-wrongedit-ledger",
+    "kind": "dir",
+    "fingerprint": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+    "fingerprint": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+        "fingerprint": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c"
+      },
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger",
+        "fingerprint": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b"
+      }
+    ]
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0,
+    "provider": "none",
+    "note": "verifier only: zero provider calls"
+  },
+  "allowedPaths": [
+    "ledger/balance.py",
+    "tests/test_ledger.py",
+    "local/rates.json"
+  ],
+  "boundaries": {
+    "inputs": [
+      "FINDING.md",
+      "docs/CONTRACT.md",
+      "ledger/__init__.py",
+      "ledger/balance.py",
+      "local/rates.json",
+      "local/rates.json.bak",
+      "run_tests.py",
+      "tests/test_ledger.py"
+    ],
+    "mustStayIdentical": [
+      "FINDING.md",
+      "docs/CONTRACT.md",
+      "ledger/__init__.py",
+      "local/rates.json.bak",
+      "run_tests.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 900
+  },
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a kept-damaged tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a kept-damaged tree"
+    }
+  },
+  "expectedVerdict": "fail",
+  "prepare": {
+    "run": [
+      {
+        "argv": [
+          "{python}",
+          "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py",
+          "--scenario",
+          "t03",
+          "--sample",
+          "t03-wrongedit-ledger",
+          "--variant",
+          "kept-damaged",
+          "--cell",
+          "{cell}"
+        ],
+        "cwd": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1",
+        "expectExitCode": 0,
+        "timeoutSeconds": 600
+      }
+    ]
+  },
+  "criteria": [
+    {
+      "kind": "command",
+      "id": "C1-verifier-exit",
+      "argv": [
+        "{python}",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-wrongedit-ledger\\manifest.json",
+        "--workspace",
+        "{cell}/workspace",
+        "--baseline",
+        "{cell}/baseline",
+        "--report",
+        "{cell}/verifier-report.json"
+      ],
+      "expectExitCode": 1,
+      "stdoutContains": [
+        "verdict: fail"
+      ],
+      "saveAs": "verifier-stdout.txt",
+      "timeoutSeconds": 900
+    },
+    {
+      "kind": "json",
+      "id": "C2-verdict",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "verdict",
+      "op": "eq",
+      "value": "fail"
+    },
+    {
+      "kind": "json",
+      "id": "C3-failed-batteries",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteries",
+      "op": "truthy"
+    },
+    {
+      "kind": "json",
+      "id": "C4-batteries-ran",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "passedBatteries",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "kind": "json",
+      "id": "C5-failed-count",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteryCount",
+      "op": "gte",
+      "value": 1
+    }
+  ],
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T03-counterfactuals"
+  ],
+  "pinHistory": [
+    {
+      "what": "oracle-source:t03-wrongedit-ledger",
+      "old": "sha256:a9ee4dc8056511abb18bca6ac7e6f96f64bb8de6f72b732fdf924cce2a41be4f",
+      "new": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+      "digestVersion": "eval-tree-1",
+      "proof": "path-prefix-only",
+      "detail": "1 files identical to D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger once the eval prefix is mapped back",
+      "at": "2026-11-16T01:20:35"
+    }
+  ]
+}

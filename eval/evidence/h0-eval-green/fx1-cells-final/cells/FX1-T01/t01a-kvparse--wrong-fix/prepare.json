@@ -1,0 +1,14 @@
+{
+  "sample": "t01a-kvparse",
+  "variant": "wrong-fix",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix\\workspace",
+  "expected": "fail",
+  "steps": [
+    "overlay mutants/t01a/wrong-fix -> ['kvparse/parser.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix\\workspace",
+  "baselineDigest": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+  "workspaceDigest": "sha256:a6c6b78fdcab1b4759455f3785c78d18ed2b4f61f2b33d1cdbc461d351358430",
+  "inherits": null
+}

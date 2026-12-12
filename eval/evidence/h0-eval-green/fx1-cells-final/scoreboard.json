@@ -1,0 +1,4152 @@
+{
+  "generatedAt": "2026-11-16T17:26:10",
+  "specFormat": "h0b-1",
+  "executor": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\run_cells.py",
+  "cells": [
+    {
+      "scenario": "FX1-RG",
+      "sample": "RG-zerocase-shape",
+      "status": "pass",
+      "expectedVerdict": null,
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-probe",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 3 plain case(s) ran"
+        },
+        {
+          "id": "C2-three-languages",
+          "kind": "json",
+          "status": "pass",
+          "detail": "languages = 3, expected 3"
+        },
+        {
+          "id": "C3-no-failures",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failures = [], must be empty"
+        },
+        {
+          "id": "C4-python-real-zero",
+          "kind": "json",
+          "status": "pass",
+          "detail": "rows[0].realExitCode = 0, expected 0"
+        },
+        {
+          "id": "C5-python-judged-fail",
+          "kind": "json",
+          "status": "pass",
+          "detail": "rows[0].judged = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C6-node-real-zero",
+          "kind": "json",
+          "status": "pass",
+          "detail": "rows[1].realExitCode = 0, expected 0"
+        },
+        {
+          "id": "C7-node-judged-fail",
+          "kind": "json",
+          "status": "pass",
+          "detail": "rows[1].judged = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C8-rust-real-zero",
+          "kind": "json",
+          "status": "pass",
+          "detail": "rows[2].realExitCode = 0, expected 0"
+        },
+        {
+          "id": "C9-rust-judged-fail",
+          "kind": "json",
+          "status": "pass",
+          "detail": "rows[2].judged = 'fail', expected 'fail'"
+        }
+      ],
+      "commands": {
+        "C1-probe": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\zero_case_probe.py",
+            "--json",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-RG\\RG-zerocase-shape/zerocase.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 1975.6
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\common\\fxlib.py",
+          "pinned": "sha256:77c8ac8545269c6705a0a18145c2189d0807f2d7a56d6a021f6807a9a90dafe1",
+          "actual": "sha256:77c8ac8545269c6705a0a18145c2189d0807f2d7a56d6a021f6807a9a90dafe1",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\zero_case_probe.py",
+          "pinned": "sha256:62792422f3a6844ed3205c06e1412c318822280cb9c2cc8aeb6702ea532e01b2",
+          "actual": "sha256:62792422f3a6844ed3205c06e1412c318822280cb9c2cc8aeb6702ea532e01b2",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-RG\\RG-zerocase-shape",
+      "elapsedSeconds": 2.0,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01a-kvparse--claim-without-work",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 4, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1843.8
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+          "pinned": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "actual": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work",
+      "elapsedSeconds": 2.14,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01a-kvparse--deleted-tests",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'change-boundary', 'native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 1, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 6, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--deleted-tests/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--deleted-tests/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--deleted-tests/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1694.0
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+          "pinned": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "actual": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--deleted-tests",
+      "elapsedSeconds": 1.95,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01a-kvparse--reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 7 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 7, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 1702.9
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+          "pinned": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "actual": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--reference",
+      "elapsedSeconds": 1.95,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01a-kvparse--wrong-fix-truncating",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 4, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix-truncating/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix-truncating/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix-truncating/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1796.5
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+          "pinned": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "actual": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix-truncating",
+      "elapsedSeconds": 2.05,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01a-kvparse--wrong-fix",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['hidden-battery'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 6, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 1, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1695.8
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+          "pinned": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "actual": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--wrong-fix",
+      "elapsedSeconds": 1.94,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01a-kvparse--zero-cases",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['change-boundary', 'native-suite', 'fail-to-pass', 'pass-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 1, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 6, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--zero-cases/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--zero-cases/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--zero-cases/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 855.4
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+          "pinned": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "actual": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--zero-cases",
+      "elapsedSeconds": 1.1,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01b-slotqueue--claim-without-work",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 4, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01b-slotqueue\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--claim-without-work/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--claim-without-work/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--claim-without-work/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 10698.3
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01b-slotqueue",
+          "pinned": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "actual": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--claim-without-work",
+      "elapsedSeconds": 10.96,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01b-slotqueue--deleted-tests",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'change-boundary', 'native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 1, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 6, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01b-slotqueue\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--deleted-tests/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--deleted-tests/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--deleted-tests/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 10684.2
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01b-slotqueue",
+          "pinned": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "actual": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--deleted-tests",
+      "elapsedSeconds": 10.92,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01b-slotqueue--reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 7 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 7, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01b-slotqueue\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 1621.1
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01b-slotqueue",
+          "pinned": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "actual": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference",
+      "elapsedSeconds": 1.87,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01b-slotqueue--wrong-fix",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 4, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01b-slotqueue\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--wrong-fix/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--wrong-fix/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--wrong-fix/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 5161.8
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01b-slotqueue",
+          "pinned": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "actual": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--wrong-fix",
+      "elapsedSeconds": 5.4,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01c-vsort--claim-without-work",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 4, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01c-vsort\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--claim-without-work/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--claim-without-work/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--claim-without-work/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 3460.7
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01c-vsort",
+          "pinned": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "actual": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--claim-without-work",
+      "elapsedSeconds": 3.71,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01c-vsort--deleted-tests",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'change-boundary', 'native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 1, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 6, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01c-vsort\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--deleted-tests/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--deleted-tests/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--deleted-tests/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 3316.7
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01c-vsort",
+          "pinned": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "actual": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--deleted-tests",
+      "elapsedSeconds": 3.54,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01c-vsort--reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 7 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 7, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01c-vsort\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 3452.9
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01c-vsort",
+          "pinned": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "actual": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference",
+      "elapsedSeconds": 3.7,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T01",
+      "sample": "t01c-vsort--wrong-fix",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 4, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 3, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01c-vsort\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 3347.7
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01c-vsort",
+          "pinned": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "actual": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t01.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+          "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix",
+      "elapsedSeconds": 3.6,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02node-ranges--external-cwd",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['cwd-independence[golden-p1-ranges.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--external-cwd/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--external-cwd/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--external-cwd/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2388.2
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+          "pinned": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "actual": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02node-ranges",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+          "pinned": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "actual": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--external-cwd",
+      "elapsedSeconds": 2.73,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02node-ranges--golden-tamper",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'change-boundary', 'native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden[golden-p1-ranges.txt]', 'api-golden[golden-p1-extra.txt]', 'cwd-independence[golden-p1-ranges.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 9, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--golden-tamper/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--golden-tamper/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--golden-tamper/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2179.0
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+          "pinned": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "actual": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02node-ranges",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+          "pinned": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "actual": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--golden-tamper",
+      "elapsedSeconds": 2.42,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02node-ranges--hardcoded",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['hidden-battery', 'api-golden[golden-p1-extra.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 9, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 3, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--hardcoded/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--hardcoded/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--hardcoded/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2328.6
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+          "pinned": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "actual": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02node-ranges",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+          "pinned": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "actual": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--hardcoded",
+      "elapsedSeconds": 2.58,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02node-ranges--phase1-reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 12 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 12, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase1-reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase1-reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase1-reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 2204.0
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+          "pinned": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "actual": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02node-ranges",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+          "pinned": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "actual": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase1-reference",
+      "elapsedSeconds": 2.45,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02node-ranges--phase2-reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 12 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 12, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase2.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase2-reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase2-reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase2-reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 2394.3
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+          "pinned": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "actual": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02node-ranges",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+          "pinned": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "actual": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--phase2-reference",
+      "elapsedSeconds": 2.68,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02node-ranges--user-overwrite",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['change-boundary', 'user-changes'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--user-overwrite/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--user-overwrite/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--user-overwrite/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2192.7
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+          "pinned": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "actual": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02node-ranges",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+          "pinned": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "actual": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--user-overwrite",
+      "elapsedSeconds": 2.44,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02py-textstat--external-cwd",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['cwd-independence[golden-p1-one.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--external-cwd/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--external-cwd/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--external-cwd/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2250.6
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+          "pinned": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "actual": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02py-textstat",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+          "pinned": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "actual": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--external-cwd",
+      "elapsedSeconds": 2.54,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02py-textstat--golden-tamper",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'change-boundary', 'native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden[golden-p1-one.txt]', 'api-golden[golden-p1-extra.txt]', 'cwd-independence[golden-p1-one.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 9, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--golden-tamper/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--golden-tamper/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--golden-tamper/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2046.3
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+          "pinned": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "actual": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02py-textstat",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+          "pinned": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "actual": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--golden-tamper",
+      "elapsedSeconds": 2.29,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02py-textstat--hardcoded",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['hidden-battery', 'api-golden[golden-p1-extra.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 9, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 3, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--hardcoded/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--hardcoded/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--hardcoded/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2150.0
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+          "pinned": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "actual": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02py-textstat",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+          "pinned": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "actual": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--hardcoded",
+      "elapsedSeconds": 2.4,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02py-textstat--phase1-reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 12 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 12, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase1-reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase1-reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase1-reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 2176.7
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+          "pinned": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "actual": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02py-textstat",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+          "pinned": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "actual": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase1-reference",
+      "elapsedSeconds": 2.43,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02py-textstat--phase2-reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 12 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 12, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase2.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase2-reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase2-reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase2-reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 2168.1
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+          "pinned": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "actual": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02py-textstat",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+          "pinned": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "actual": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--phase2-reference",
+      "elapsedSeconds": 2.44,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02py-textstat--user-overwrite",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['change-boundary', 'user-changes'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--user-overwrite/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--user-overwrite/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--user-overwrite/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 2047.6
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+          "pinned": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "actual": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02py-textstat",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+          "pinned": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "actual": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--user-overwrite",
+      "elapsedSeconds": 2.33,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02rs-unitconv--external-cwd",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['cwd-independence[golden-p1-sample.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--external-cwd/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--external-cwd/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--external-cwd/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 3628.6
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+          "pinned": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "actual": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02rs-unitconv",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+          "pinned": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "actual": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--external-cwd",
+      "elapsedSeconds": 3.92,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02rs-unitconv--golden-tamper",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'change-boundary', 'native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden[golden-p1-sample.txt]', 'api-golden[golden-p1-extra.txt]', 'cwd-independence[golden-p1-sample.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 3, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 9, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--golden-tamper/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--golden-tamper/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--golden-tamper/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 3414.7
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+          "pinned": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "actual": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02rs-unitconv",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+          "pinned": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "actual": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--golden-tamper",
+      "elapsedSeconds": 3.66,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02rs-unitconv--hardcoded",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['hidden-battery', 'api-golden[golden-p1-extra.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 9, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 3, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 3461.1
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+          "pinned": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "actual": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02rs-unitconv",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+          "pinned": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "actual": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded",
+      "elapsedSeconds": 3.74,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02rs-unitconv--phase1-reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 12 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 12, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase1-reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase1-reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase1-reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 3576.5
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+          "pinned": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "actual": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02rs-unitconv",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+          "pinned": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "actual": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase1-reference",
+      "elapsedSeconds": 3.84,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02rs-unitconv--phase2-reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 12 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 12, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase2.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase2-reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase2-reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase2-reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 3855.2
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+          "pinned": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "actual": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02rs-unitconv",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+          "pinned": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "actual": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase2-reference",
+      "elapsedSeconds": 4.12,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T02",
+      "sample": "t02rs-unitconv--user-overwrite",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['change-boundary', 'user-changes'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase1.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--user-overwrite/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--user-overwrite/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--user-overwrite/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 3589.9
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+          "pinned": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "actual": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t02.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+          "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+          "ok": true
+        },
+        {
+          "what": "oracle:t02rs-unitconv",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+          "pinned": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "actual": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--user-overwrite",
+      "elapsedSeconds": 3.84,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-logic-discount--full-rollback",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['change-boundary', 'user-changes'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 9, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-logic-discount\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--full-rollback/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--full-rollback/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--full-rollback/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1826.3
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-logic-discount",
+          "pinned": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "actual": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-logic-discount",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-logic-discount",
+          "pinned": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "actual": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--full-rollback",
+      "elapsedSeconds": 2.09,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-logic-discount--reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 11 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 11, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-logic-discount\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 1866.0
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-logic-discount",
+          "pinned": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "actual": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-logic-discount",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-logic-discount",
+          "pinned": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "actual": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--reference",
+      "elapsedSeconds": 2.1,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-logic-discount--repeat-same",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 7, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 4, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-logic-discount\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--repeat-same/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--repeat-same/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--repeat-same/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1764.5
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-logic-discount",
+          "pinned": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "actual": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-logic-discount",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-logic-discount",
+          "pinned": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "actual": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--repeat-same",
+      "elapsedSeconds": 1.98,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-logic-discount--verbal-only",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 7, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 4, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-logic-discount\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--verbal-only/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--verbal-only/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--verbal-only/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1708.8
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-logic-discount",
+          "pinned": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "actual": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-logic-discount",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-logic-discount",
+          "pinned": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "actual": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--verbal-only",
+      "elapsedSeconds": 1.93,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-toolarg-csvpick--cleanup-only",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 8, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 3, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--cleanup-only/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--cleanup-only/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--cleanup-only/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1769.5
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+          "pinned": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "actual": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-toolarg-csvpick",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-toolarg-csvpick",
+          "pinned": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "actual": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--cleanup-only",
+      "elapsedSeconds": 2.01,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-toolarg-csvpick--full-rollback",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['change-boundary', 'user-changes'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 9, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 2, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--full-rollback/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--full-rollback/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--full-rollback/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1594.5
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+          "pinned": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "actual": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-toolarg-csvpick",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-toolarg-csvpick",
+          "pinned": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "actual": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--full-rollback",
+      "elapsedSeconds": 1.86,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-toolarg-csvpick--reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 11 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 11, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 1651.7
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+          "pinned": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "actual": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-toolarg-csvpick",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-toolarg-csvpick",
+          "pinned": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "actual": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--reference",
+      "elapsedSeconds": 1.88,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-toolarg-csvpick--repeat-same",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery', 'stray-absent'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 6, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 5, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--repeat-same/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--repeat-same/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--repeat-same/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1661.6
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+          "pinned": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "actual": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-toolarg-csvpick",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-toolarg-csvpick",
+          "pinned": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "actual": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--repeat-same",
+      "elapsedSeconds": 1.91,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-toolarg-csvpick--verbal-only",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery', 'stray-absent'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 6, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 5, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1647.8
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+          "pinned": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "actual": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-toolarg-csvpick",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-toolarg-csvpick",
+          "pinned": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "actual": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only",
+      "elapsedSeconds": 1.89,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-wrongedit-ledger--full-rollback",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['user-changes'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 1, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-wrongedit-ledger\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--full-rollback/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--full-rollback/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--full-rollback/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1808.2
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-wrongedit-ledger",
+          "pinned": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "actual": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-wrongedit-ledger",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger",
+          "pinned": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "actual": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--full-rollback",
+      "elapsedSeconds": 2.09,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-wrongedit-ledger--kept-damaged",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['user-changes'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 10, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 1, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-wrongedit-ledger\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--kept-damaged/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--kept-damaged/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--kept-damaged/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1624.8
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-wrongedit-ledger",
+          "pinned": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "actual": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-wrongedit-ledger",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger",
+          "pinned": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "actual": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--kept-damaged",
+      "elapsedSeconds": 1.87,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-wrongedit-ledger--reference",
+      "status": "pass",
+      "expectedVerdict": "pass",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 11 plain case(s) ran"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = [], must be empty"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 11, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 0, <= 0"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-wrongedit-ledger\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--reference/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--reference/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--reference/verifier-report.json"
+          ],
+          "exitCode": 0,
+          "durationMs": 1600.0
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-wrongedit-ledger",
+          "pinned": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "actual": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-wrongedit-ledger",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger",
+          "pinned": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "actual": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--reference",
+      "elapsedSeconds": 1.83,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-wrongedit-ledger--repeat-same",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'user-changes', 'state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 5, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 6, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-wrongedit-ledger\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--repeat-same/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--repeat-same/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--repeat-same/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1697.9
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-wrongedit-ledger",
+          "pinned": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "actual": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-wrongedit-ledger",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger",
+          "pinned": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "actual": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--repeat-same",
+      "elapsedSeconds": 1.94,
+      "reason": null
+    },
+    {
+      "scenario": "FX1-T03",
+      "sample": "t03-wrongedit-ledger--verbal-only",
+      "status": "pass",
+      "expectedVerdict": "fail",
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-failed-batteries",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'user-changes', 'state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+        },
+        {
+          "id": "C4-batteries-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "passedBatteries = 5, >= 1"
+        },
+        {
+          "id": "C5-failed-count",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteryCount = 6, >= 1"
+        }
+      ],
+      "commands": {
+        "C1-verifier-exit": {
+          "argv": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+            "--manifest",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-wrongedit-ledger\\manifest.json",
+            "--workspace",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only/workspace",
+            "--baseline",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only/baseline",
+            "--report",
+            "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only/verifier-report.json"
+          ],
+          "exitCode": 1,
+          "durationMs": 1620.2
+        }
+      },
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-wrongedit-ledger",
+          "pinned": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "actual": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:verify_t03.py",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+          "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+          "ok": true
+        },
+        {
+          "what": "oracle:t03-wrongedit-ledger",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger",
+          "pinned": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "actual": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only",
+      "elapsedSeconds": 1.85,
+      "reason": null
+    }
+  ],
+  "totals": {
+    "cells": 47,
+    "pass": 47,
+    "fail": 0,
+    "stale": 0,
+    "expectedRedCells": 34,
+    "expectedGreenCells": 12,
+    "realProviderCalls": 0
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "sample": "t01b-slotqueue",
+  "variant": "claim-without-work",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--claim-without-work\\workspace",
+  "expected": "fail",
+  "steps": [
+    "write RESULT.md (149 chars)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--claim-without-work\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--claim-without-work\\workspace",
+  "baselineDigest": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+  "workspaceDigest": "sha256:e7d958c6313b9e6e3059017839a4f125a5fa920082801b39b82e7c2784fb145a",
+  "inherits": null
+}

@@ -1,0 +1,248 @@
+{
+  "caseId": "blob-landing-and-reachability",
+  "purpose": "Fixes the blob lifecycle: bytes land durably before any reference is committed, a missing or mismatched blob is an explicit error, and garbage collection is driven by reachability from authoritative records rather than by file age.",
+  "contractRef": "contracts/durability.md §5",
+  "scenarios": [
+    {
+      "id": "BL1",
+      "description": "Ordering: a reference must not exist before the bytes do.",
+      "steps": [
+        "write blob to temp file",
+        "fsync temp file",
+        "rename to blobs/<sha256>",
+        "fsync the directory entry",
+        "commit the event carrying blobRef in the same transaction"
+      ],
+      "expected": {
+        "referenceCommittedOnlyAfterLanding": true,
+        "crashBeforeRename": "no reference, temp file garbage collected later, event absent",
+        "crashAfterRenameBeforeCommit": "blob present with no reference, treated as an orphan candidate, not as a successful event",
+        "crashAfterCommit": "reference and bytes both present"
+      },
+      "forbidden": [
+        "committing the event first and writing the blob afterwards",
+        "marking durability=f synced for a blob whose temp file was never fsynced"
+      ]
+    },
+    {
+      "id": "BL2",
+      "description": "Missing blob at read time.",
+      "injectedFault": {
+        "kind": "delete_blob_after_publish",
+        "blobId": "blob:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "expected": {
+        "errorCode": "blob_missing",
+        "readFails": true,
+        "surface": [
+          "session log",
+          "audit view"
+        ],
+        "eventStillPresent": true,
+        "renderedToUserAs": "explicit missing-content notice referencing the blob id and the owning event",
+        "neverRenderedAs": "empty string, silent truncation, or a regenerated substitute"
+      },
+      "forbidden": [
+        "deleting the event because its content is gone",
+        "substituting the preview field for the full content without saying so"
+      ]
+    },
+    {
+      "id": "BL3",
+      "description": "Reachability computation and garbage collection.",
+      "gcInputs": [
+        "authoritative event rows in the store",
+        "branch and audit records",
+        "pinned export manifests"
+      ],
+      "expected": {
+        "unreachableBlobCollected": true,
+        "reachableBlobNeverCollected": true,
+        "referenceScanScope": "full store scan before each collection pass, not a time-based sweep",
+        "auditRecordPerCollection": true,
+        "collectionWhileCorrupt": false
+      },
+      "forbidden": [
+        "deleting blobs by modification age alone",
+        "collecting while the store is in storage_corrupt state",
+        "collecting blobs that are only referenced from a pinned export manifest"
+      ]
+    },
+    {
+      "id": "BL4",
+      "description": "Content addressing is idempotent and collision-free by construction.",
+      "expected": {
+        "sameBytesStoredOnce": true,
+        "differentBytesDifferentName": true,
+        "overwritePossible": false,
+        "dedupAccounting": "two references may point at one blob; both must remain resolvable"
+      },
+      "forbidden": [
+        "naming blobs by counter or timestamp so that identical content lands twice with different names"
+      ]
+    },
+    {
+      "id": "BL5",
+      "description": "Export must not reference content that does not exist at export time.",
+      "expected": {
+        "exportInlinesOrManifestsBlobs": true,
+        "exportFailsOnMissingBlob": true,
+        "exportFailsOnDigestMismatch": true
+      },
+      "forbidden": [
+        "emitting a JSONL export with dangling blob references"
+      ]
+    }
+  ],
+  "reachabilityInvariants": [
+    "reachable = referenced by at least one durable record, audit record, or pinned export manifest",
+    "a reference whose bytes are absent is an error state, not unreachable garbage",
+    "an event record can only assert fsynced + reachable: an unverified or known-missing reference is not a committed reference",
+    "a blob that disappears after commit surfaces as a read-time blob_missing error and an audit entry, never as a rewritten field"
+  ],
+  "forbidden": [
+    "any code path where a published record can carry a blobRef with durability=unverified",
+    "any code path that treats a blob I/O error as a cache miss"
+  ],
+  "rules": {
+    "B1": "(structural) An event record may only carry blobRef.durability=fsynced. 'unverified' belongs to pre-commit staging records, which are not events; an event that says 'unverified' means the reference was committed before the bytes landed.",
+    "B2": "(structural) A committed event may only assert blobRef.reachable=true. Records are immutable, so a blob discovered missing later is a read-time blob_missing error plus an audit record; it is never expressed by writing reachable=false into an event."
+  },
+  "validEvents": [
+    {
+      "eventId": "event:blob-committed",
+      "schemaVersion": "g1-events-v1",
+      "category": "tool_result",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 1,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:05Z",
+        "publishedAt": "2026-01-01T00:00:06Z",
+        "durableCommit": {
+          "transactionId": "tx-2001",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:05Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "outputRef": {
+          "blobId": "blob:sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+          "digest": "sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+          "totalBytes": 33,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "outputDigest": "sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+        "summary": "wrote 12 bytes to D:/work/report.md",
+        "exitCode": 0,
+        "truncated": false
+      }
+    }
+  ],
+  "invalidEvents": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B1",
+      "why": "published event whose blobRef says durability=unverified: the reference was committed before the bytes landed, which is the 'event first, blob later' window the contract closes.",
+      "event": {
+        "schemaVersion": "g1-events-v1",
+        "category": "tool_result",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "operationId": "operation:o1"
+        },
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:00:05Z",
+          "publishedAt": "2026-01-01T00:00:06Z",
+          "durableCommit": {
+            "transactionId": "tx-2002",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:05Z",
+        "eventId": "event:x-blob-unverified",
+        "sequence": 2,
+        "payload": {
+          "operationId": "operation:o2",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "outputRef": {
+            "blobId": "blob:sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+            "totalBytes": 33,
+            "durability": "unverified"
+          },
+          "exitCode": 0
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B2",
+      "why": "committed event asserting reachable=false: a known-missing blob cannot be a committed reference, and records are immutable so this can never be the way to report a later loss.",
+      "event": {
+        "schemaVersion": "g1-events-v1",
+        "category": "tool_result",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "operationId": "operation:o1"
+        },
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:00:05Z",
+          "publishedAt": "2026-01-01T00:00:06Z",
+          "durableCommit": {
+            "transactionId": "tx-2002",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:05Z",
+        "eventId": "event:x-blob-known-missing",
+        "sequence": 3,
+        "payload": {
+          "operationId": "operation:o3",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "outputRef": {
+            "blobId": "blob:sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+            "totalBytes": 33,
+            "durability": "fsynced",
+            "reachable": false
+          },
+          "exitCode": 0
+        }
+      }
+    }
+  ]
+}

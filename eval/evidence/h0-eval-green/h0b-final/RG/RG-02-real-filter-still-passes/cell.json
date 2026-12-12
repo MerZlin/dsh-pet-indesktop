@@ -1,0 +1,73 @@
+{
+  "scenario": "RG",
+  "sample": "RG-02-real-filter-still-passes",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\RG\\RG-02-real-filter-still-passes.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 60000,
+    "capTokens": 0,
+    "timeoutSeconds": 120.0
+  },
+  "terminalExpectations": {
+    "completed": {
+      "expectExitCode": 0
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\RG\\RG-02-real-filter-still-passes",
+  "startedAt": "2026-11-16T17:23:51",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+      "pinned": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+      "actual": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+      "pinned": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+      "actual": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "copy D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace -> D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\RG\\RG-02-real-filter-still-passes\\workspace"
+  ],
+  "status": "pass",
+  "run": {
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "",
+    "durationMs": 0.0,
+    "argv": []
+  },
+  "summary": null,
+  "probe": null,
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": null,
+  "criteria": [
+    {
+      "id": "C1-real-filter-passes",
+      "kind": "commandVerdict",
+      "status": "pass",
+      "detail": "driver judged the command 'pass', expected 'pass' (exit 0; 6 unittest case(s) ran)"
+    },
+    {
+      "id": "C2-cases-really-ran",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 0; expected exit 0; 6 unittest case(s) ran"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.47
+}

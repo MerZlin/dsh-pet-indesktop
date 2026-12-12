@@ -1,0 +1,490 @@
+{
+  "caseId": "operation-state-machine",
+  "purpose": "Fixes the side-effect transaction protocol: which operation transitions are legal, that reconcile carries a method and a resolved state, that outcome_unknown is never silently retried or relabelled, and that a late result is audit material only. Rule id O1 is rule-level; O2, O3 and O4 are now enforced by events.schema.json and their negatives are declared rejectLevel=schema.",
+  "contractRef": "contracts/durability.md §3",
+  "states": [
+    "none",
+    "intent",
+    "authorized",
+    "started",
+    "observed",
+    "committed",
+    "unknown",
+    "reconciled"
+  ],
+  "rules": {
+    "O1": "(rule) Only the transitions listed in allowedTransitions are legal. Skipping intent/authorized before started, re-running an unknown operation, re-executing a committed operation, and any transition back to none are violations. This is a set membership over a pair of enum values, so it stays a rule-level check.",
+    "O2": "(structural) toState=reconciled requires a reconcile block; a closure that names no method and no resolved state is not a closure.",
+    "O3": "(structural) A result with lateNotice=true must have pairState=audit_only. A late result is audit/reconcile material, never the turn's own paired result.",
+    "O4": "(structural) outcome_unknown must never be recorded as pairState=paired. An unknown side effect is not a clean pair."
+  },
+  "allowedTransitions": [
+    {
+      "from": "none",
+      "to": "intent",
+      "requires": [
+        "intentDigest"
+      ]
+    },
+    {
+      "from": "intent",
+      "to": "authorized",
+      "requires": [
+        "authorizationDigest"
+      ]
+    },
+    {
+      "from": "authorized",
+      "to": "started",
+      "requires": [
+        "execute barrier persisted before the side effect"
+      ]
+    },
+    {
+      "from": "started",
+      "to": "observed",
+      "requires": []
+    },
+    {
+      "from": "started",
+      "to": "committed",
+      "requires": []
+    },
+    {
+      "from": "started",
+      "to": "unknown",
+      "requires": [
+        "no automatic retry on recovery"
+      ]
+    },
+    {
+      "from": "observed",
+      "to": "committed",
+      "requires": []
+    },
+    {
+      "from": "observed",
+      "to": "reconciled",
+      "requires": [
+        "reconcile"
+      ]
+    },
+    {
+      "from": "committed",
+      "to": "reconciled",
+      "requires": [
+        "reconcile"
+      ]
+    },
+    {
+      "from": "unknown",
+      "to": "reconciled",
+      "requires": [
+        "reconcile"
+      ]
+    }
+  ],
+  "forbiddenTransitions": [
+    {
+      "from": "none",
+      "to": "started",
+      "why": "skips intent and authorized: the side effect would have no durable intent"
+    },
+    {
+      "from": "none",
+      "to": "committed",
+      "why": "no intent, no evidence, no operation identity"
+    },
+    {
+      "from": "unknown",
+      "to": "started",
+      "why": "re-running an operation whose result is unknown without reconciling it first"
+    },
+    {
+      "from": "committed",
+      "to": "started",
+      "why": "second execution of an already committed operation"
+    },
+    {
+      "from": "intent",
+      "to": "started",
+      "why": "skips authorization evidence"
+    },
+    {
+      "from": "reconciled",
+      "to": "started",
+      "why": "a reconciled operation is closed; new work needs a new operationId"
+    },
+    {
+      "from": "committed",
+      "to": "none",
+      "why": "history is append-only; nothing returns to none"
+    }
+  ],
+  "unknownRules": {
+    "U1": "Recovery that finds started with no result must record unknown, then reconcile. It must not retry the operation on its own initiative.",
+    "U2": "outcome_unknown must never be rewritten as not_started, and must never be presented as 'nothing ran' in the UI, session log, job record or headless output.",
+    "U3": "Reconcile either produces evidence (file version/digest check, idempotency key lookup) or is explicitly manual_required with resolvedState=unknown."
+  },
+  "validEvents": [
+    {
+      "eventId": "event:e-intent",
+      "schemaVersion": "g1-events-v1",
+      "category": "operation_transition",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 4,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 10,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:02Z",
+        "publishedAt": "2026-01-01T00:00:03Z",
+        "durableCommit": {
+          "transactionId": "tx-0010",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:03Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "fromState": "none",
+        "toState": "intent",
+        "intentDigest": "sha256:cbbbdcd27692344de5dbab3abcaba413fb0f45307267de7081401576df1cb176"
+      }
+    },
+    {
+      "eventId": "event:e-unknown",
+      "schemaVersion": "g1-events-v1",
+      "category": "operation_transition",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 5,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 11,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:05Z",
+        "publishedAt": "2026-01-01T00:00:06Z",
+        "durableCommit": {
+          "transactionId": "tx-0011",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:06Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "fromState": "started",
+        "toState": "unknown"
+      }
+    },
+    {
+      "eventId": "event:e-reconciled",
+      "schemaVersion": "g1-events-v1",
+      "category": "operation_transition",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 5,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 12,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:08Z",
+        "publishedAt": "2026-01-01T00:00:09Z",
+        "durableCommit": {
+          "transactionId": "tx-0012",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:09Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "fromState": "unknown",
+        "toState": "reconciled",
+        "reconcile": {
+          "method": "file_version_check",
+          "resolvedState": "committed",
+          "evidenceRef": "evidence:probe-file-digest"
+        }
+      }
+    },
+    {
+      "eventId": "event:e-late-result",
+      "schemaVersion": "g1-events-v1",
+      "category": "tool_result",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 5,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 13,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:11Z",
+        "publishedAt": "2026-01-01T00:00:12Z",
+        "durableCommit": {
+          "transactionId": "tx-0013",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:12Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "outcome": "succeeded",
+        "pairState": "audit_only",
+        "lateNotice": true,
+        "summary": "result observed after the owning turn reached a terminal state"
+      }
+    }
+  ],
+  "invalidEvents": [
+    {
+      "rejectLevel": "rule",
+      "ruleId": "O1",
+      "why": "none -> started: the side effect would begin with no durable intent and no authorization evidence.",
+      "event": {
+        "eventId": "event:e-bad-o1",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 4,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o9"
+        },
+        "sequence": 20,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-0020",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o9",
+          "fromState": "none",
+          "toState": "started"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "O1",
+      "why": "unknown -> started: re-running an operation whose result is unknown, without reconciling first.",
+      "event": {
+        "eventId": "event:e-bad-o1b",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 5,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o10"
+        },
+        "sequence": 21,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-0021",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o10",
+          "fromState": "unknown",
+          "toState": "started"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "O2",
+      "why": "reconciled without a reconcile block: the closure names no method and no resolved state.",
+      "event": {
+        "eventId": "event:e-bad-o2",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 5,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o11"
+        },
+        "sequence": 22,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-0022",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o11",
+          "fromState": "unknown",
+          "toState": "reconciled"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "O3",
+      "why": "lateNotice=true with pairState=paired: a late result would be presented as the turn's own paired result.",
+      "event": {
+        "eventId": "event:e-bad-o3",
+        "schemaVersion": "g1-events-v1",
+        "category": "tool_result",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 5,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o12"
+        },
+        "sequence": 23,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-0023",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o12",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "lateNotice": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "O4",
+      "why": "outcome_unknown recorded as a paired result: an unknown side effect must not be dressed as a clean pair.",
+      "event": {
+        "eventId": "event:e-bad-o4",
+        "schemaVersion": "g1-events-v1",
+        "category": "tool_result",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 5,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o13"
+        },
+        "sequence": 24,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-0024",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o13",
+          "outcome": "outcome_unknown",
+          "pairState": "paired"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "tool_result outcome 'maybe' is outside the outcome enum: the enum exists so unknown is never invented on the fly.",
+      "event": {
+        "eventId": "event:e-bad-outcome",
+        "schemaVersion": "g1-events-v1",
+        "category": "tool_result",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 5,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o14"
+        },
+        "sequence": 25,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": "2026-01-01T00:00:03Z",
+          "durableCommit": {
+            "transactionId": "tx-0025",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:03Z",
+        "payload": {
+          "operationId": "operation:o14",
+          "outcome": "maybe",
+          "pairState": "paired"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,661 @@
+{
+  "caseId": "history-api",
+  "purpose": "ipc/1 originally had no way to discover existing sessions and no way to read the content a user_intent.contentRef points at, so a restart (or a lost local index) left a client unable to find history it already owned. This file fixes the two additive methods that close that gap: session.list enumerates session/branch pairs inside one profile+backend with bounded keyset pagination, and blob.read returns bytes of a content address that an event of that profile already references. Neither method can widen a caller's scope: the first refuses a foreign profile, the second refuses a digest no event references.",
+  "contractRef": "contracts/ipc-v1.md §3.1, §3.2, §12; contracts/ipc.schema.json",
+  "rules": [
+    "P1",
+    "P2",
+    "P3",
+    "P4",
+    "P5",
+    "P6"
+  ],
+  "ruleText": {
+    "P1": "session.list is scoped to exactly one profileId + backendId; a scope naming another profile is refused with -32041 and returns no rows, not an empty page.",
+    "P2": "session.list is bounded and ordered by (sessionId, branchId). limit is 1..200 (default 50); nextCursor is null exactly when hasMore is false; a page never repeats an entry the previous page returned.",
+    "P3": "sessionSummary reports the durable and published watermarks separately plus the most recent published terminal, or terminal=null when the branch has none. terminal=null is 'not finished yet', never 'completed'.",
+    "P4": "blob.read accepts only a sha256 digest that at least one event of this profile references. A digest with no reference is refused with -32602 (reason=blob_not_referenced): the method is not a path read and has no path argument.",
+    "P5": "The bytes are hashed before they leave the store. A referenced blob whose bytes are missing or do not match its address is an error (-32603 with data.storageCode), never a truncated body.",
+    "P6": "One response is bounded by maxBytes (1..1048576, default 262144) and by maxFrameBytes. encoding=utf8 returns text cut back to a character boundary with utf8BoundaryTrimmed=true and a nextOffset that loses no byte; encoding=base64 returns the exact bytes."
+  },
+  "validFrames": [
+    {
+      "caseId": "session-list-request-defaults",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-list-1",
+        "method": "session.list",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          }
+        }
+      },
+      "why": "The minimum legal request: scope only. limit defaults to 50 and cursor to null."
+    },
+    {
+      "caseId": "session-list-request-paged",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-list-2",
+        "method": "session.list",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "cursor": "session:s1|branch:b1",
+          "limit": 2
+        }
+      },
+      "why": "A follow-up page starts strictly after the cursor; the cursor is the last entry of the previous page, not an offset."
+    },
+    {
+      "caseId": "session-list-result-page",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-list-2",
+        "result": {
+          "kind": "sessionList",
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "sessions": [
+            {
+              "sessionId": "session:s2",
+              "branchId": "branch:b0",
+              "updatedAt": "2026-02-01T10:00:05Z",
+              "lastSequence": 9,
+              "lastPublishedSequence": 9,
+              "eventCount": 9,
+              "terminal": {
+                "turnId": "turn:t7",
+                "terminalState": "completed",
+                "recordedAt": "2026-02-01T10:00:05Z"
+              }
+            }
+          ],
+          "nextCursor": "session:s2|branch:b0",
+          "hasMore": true
+        }
+      },
+      "why": "The page is bounded, ordered and resumable. nextCursor names the last returned pair; hasMore=true means another page exists."
+    },
+    {
+      "caseId": "session-list-result-finished",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-list-3",
+        "result": {
+          "kind": "sessionList",
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "sessions": [
+            {
+              "sessionId": "session:s3",
+              "branchId": "branch:main",
+              "updatedAt": "2026-02-01T10:00:09Z",
+              "lastSequence": 4,
+              "lastPublishedSequence": 3,
+              "eventCount": 4,
+              "terminal": null
+            }
+          ],
+          "nextCursor": null,
+          "hasMore": false
+        }
+      },
+      "why": "The last page: nextCursor is null exactly because hasMore is false. lastSequence > lastPublishedSequence says one event is still unpublished; terminal=null says this branch has not finished a turn."
+    },
+    {
+      "caseId": "blob-read-request-utf8",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-blob-1",
+        "method": "blob.read",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1"
+          },
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "offset": 0,
+          "maxBytes": 8,
+          "encoding": "utf8"
+        }
+      },
+      "why": "A bounded text read of a digest the caller saw in a user_intent.contentRef."
+    },
+    {
+      "caseId": "blob-read-result-utf8-boundary",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-blob-1",
+        "result": {
+          "kind": "blob",
+          "blobId": "blob:sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "totalBytes": 15,
+          "offset": 0,
+          "bytesReturned": 6,
+          "complete": false,
+          "nextOffset": 6,
+          "encoding": "utf8",
+          "text": "改一",
+          "base64": null,
+          "hashVerified": true,
+          "utf8BoundaryTrimmed": true
+        }
+      },
+      "why": "maxBytes=8 lands inside the third character, so the response stops at the previous boundary (6 bytes) and says so. nextOffset=6 means the next read continues there: no byte is lost and the text is valid UTF-8."
+    },
+    {
+      "caseId": "blob-read-result-utf8-continued",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-blob-3",
+        "result": {
+          "kind": "blob",
+          "blobId": "blob:sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "totalBytes": 15,
+          "offset": 6,
+          "bytesReturned": 9,
+          "complete": true,
+          "nextOffset": null,
+          "encoding": "utf8",
+          "text": "下日期",
+          "base64": null,
+          "hashVerified": true,
+          "utf8BoundaryTrimmed": false
+        }
+      },
+      "why": "Reading from nextOffset finishes the content: complete=true, nextOffset=null, and the two pages concatenate to exactly the stored text."
+    },
+    {
+      "caseId": "blob-read-request-base64",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-blob-2",
+        "method": "blob.read",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1"
+          },
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000022",
+          "encoding": "base64"
+        }
+      },
+      "why": "Binary content (an attachment preview, a compressed tool output) is read as base64; no text is fabricated for it."
+    },
+    {
+      "caseId": "blob-read-result-base64-complete",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-blob-2",
+        "result": {
+          "kind": "blob",
+          "blobId": "blob:sha256:0f00000000000000000000000000000000000000000000000000000000000022",
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000022",
+          "totalBytes": 3,
+          "offset": 0,
+          "bytesReturned": 3,
+          "complete": true,
+          "nextOffset": null,
+          "encoding": "base64",
+          "text": null,
+          "base64": "AAEC",
+          "hashVerified": true,
+          "utf8BoundaryTrimmed": false
+        }
+      },
+      "why": "complete=true and nextOffset=null: the whole content is covered. base64 is set and text is null for that encoding."
+    }
+  ],
+  "invalidFrames": [
+    {
+      "caseId": "session-list-without-scope",
+      "rejectLevel": "schema",
+      "ruleId": "P1",
+      "why": "A listing without a scope would have to guess whose history to enumerate.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-1",
+        "method": "session.list",
+        "params": {
+          "limit": 10
+        }
+      }
+    },
+    {
+      "caseId": "session-list-scope-with-session",
+      "rejectLevel": "schema",
+      "ruleId": "P1",
+      "why": "sessionScope is closed: a listing is not scoped to one session, so an extra field is a claim the method cannot honour.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-2",
+        "method": "session.list",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "session-list-limit-zero",
+      "rejectLevel": "schema",
+      "ruleId": "P2",
+      "why": "limit=0 would answer an empty page forever and never make progress.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-3",
+        "method": "session.list",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "limit": 0
+        }
+      }
+    },
+    {
+      "caseId": "session-list-limit-too-large",
+      "rejectLevel": "schema",
+      "ruleId": "P2",
+      "why": "An unbounded limit turns a listing into a response that can exceed maxFrameBytes.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-4",
+        "method": "session.list",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "limit": 201
+        }
+      }
+    },
+    {
+      "caseId": "session-list-cursor-without-separator",
+      "rejectLevel": "schema",
+      "ruleId": "P2",
+      "why": "A cursor that is not a (sessionId, branchId) pair cannot name a position; accepting it would silently restart or skip.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-5",
+        "method": "session.list",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "cursor": "session:s1"
+        }
+      }
+    },
+    {
+      "caseId": "session-list-result-without-watermarks",
+      "rejectLevel": "schema",
+      "ruleId": "P3",
+      "why": "An entry without lastSequence cannot tell a client where to attach.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-6",
+        "result": {
+          "kind": "sessionList",
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "sessions": [
+            {
+              "sessionId": "session:s1",
+              "branchId": "branch:b1",
+              "updatedAt": "2026-02-01T10:00:00Z",
+              "lastPublishedSequence": 3,
+              "eventCount": 3,
+              "terminal": null
+            }
+          ],
+          "nextCursor": null,
+          "hasMore": false
+        }
+      }
+    },
+    {
+      "caseId": "session-list-result-unknown-terminal-state",
+      "rejectLevel": "schema",
+      "ruleId": "P3",
+      "why": "The terminal vocabulary is closed at four states; a fifth name would make every client that matches on state wrong.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-7",
+        "result": {
+          "kind": "sessionList",
+          "scope": {
+            "profileId": "profile:p1",
+            "backendId": "backend:local-harness"
+          },
+          "sessions": [
+            {
+              "sessionId": "session:s1",
+              "branchId": "branch:b1",
+              "updatedAt": "2026-02-01T10:00:00Z",
+              "lastSequence": 3,
+              "lastPublishedSequence": 3,
+              "eventCount": 3,
+              "terminal": {
+                "turnId": "turn:t1",
+                "terminalState": "finished",
+                "recordedAt": "2026-02-01T10:00:00Z"
+              }
+            }
+          ],
+          "nextCursor": null,
+          "hasMore": false
+        }
+      }
+    },
+    {
+      "caseId": "blob-read-without-digest",
+      "rejectLevel": "schema",
+      "ruleId": "P4",
+      "why": "blob.read takes a content address and nothing else; without a digest there is no address to resolve.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-8",
+        "method": "blob.read",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "blob-read-with-path",
+      "rejectLevel": "schema",
+      "ruleId": "P4",
+      "why": "A path parameter would turn a content-address read into a file read. The params object is closed so the field cannot even be sent.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-9",
+        "method": "blob.read",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1"
+          },
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "path": "../../secrets.txt"
+        }
+      }
+    },
+    {
+      "caseId": "blob-read-max-bytes-zero",
+      "rejectLevel": "schema",
+      "ruleId": "P6",
+      "why": "A zero-length read makes no progress and is almost always a client bug, not a request for an empty body.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-10",
+        "method": "blob.read",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1"
+          },
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "maxBytes": 0
+        }
+      }
+    },
+    {
+      "caseId": "blob-read-max-bytes-too-large",
+      "rejectLevel": "schema",
+      "ruleId": "P6",
+      "why": "One read may not be able to exceed maxFrameBytes by argument.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-11",
+        "method": "blob.read",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1"
+          },
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "maxBytes": 1048577
+        }
+      }
+    },
+    {
+      "caseId": "blob-read-malformed-digest",
+      "rejectLevel": "schema",
+      "ruleId": "P4",
+      "why": "The digest shape is the only address format; a relative path or a short hash is not an address this method resolves.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-12",
+        "method": "blob.read",
+        "params": {
+          "scope": {
+            "profileId": "profile:p1"
+          },
+          "digest": "C:/Windows/win.ini"
+        }
+      }
+    },
+    {
+      "caseId": "blob-read-utf8-answer-with-base64-body",
+      "rejectLevel": "schema",
+      "ruleId": "P6",
+      "why": "encoding=utf8 must answer with text and a null base64; answering both lets a client render the wrong one.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-13",
+        "result": {
+          "kind": "blob",
+          "blobId": "blob:sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "totalBytes": 15,
+          "offset": 0,
+          "bytesReturned": 6,
+          "complete": false,
+          "nextOffset": 6,
+          "encoding": "utf8",
+          "text": "改一",
+          "base64": "5pS55LiA",
+          "hashVerified": true,
+          "utf8BoundaryTrimmed": true
+        }
+      }
+    },
+    {
+      "caseId": "blob-read-result-without-hash-verification",
+      "rejectLevel": "schema",
+      "ruleId": "P5",
+      "why": "hashVerified is a constant true: a body that was not verified is not a legal answer at all.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-14",
+        "result": {
+          "kind": "blob",
+          "blobId": "blob:sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "digest": "sha256:0f00000000000000000000000000000000000000000000000000000000000011",
+          "totalBytes": 21,
+          "offset": 0,
+          "bytesReturned": 7,
+          "complete": false,
+          "nextOffset": 7,
+          "encoding": "utf8",
+          "text": "改一下日",
+          "base64": null,
+          "utf8BoundaryTrimmed": true
+        }
+      }
+    }
+  ],
+  "refusals": [
+    {
+      "caseId": "session-list-foreign-profile",
+      "ruleId": "P1",
+      "method": "session.list",
+      "error": {
+        "code": -32041,
+        "errorName": "unauthorized",
+        "data": {
+          "reason": "profile_scope_denied"
+        }
+      },
+      "why": "The connection belongs to profile:p1; asking for profile:p2 must be refused, not answered with an empty page that implies p2 has no sessions."
+    },
+    {
+      "caseId": "blob-read-unreferenced-digest",
+      "ruleId": "P4",
+      "method": "blob.read",
+      "error": {
+        "code": -32602,
+        "errorName": "invalid_params",
+        "data": {
+          "reason": "blob_not_referenced"
+        }
+      },
+      "why": "A digest no event references is not this profile's content. Refusing here is what keeps the method from becoming an arbitrary store read."
+    },
+    {
+      "caseId": "blob-read-tampered-content",
+      "ruleId": "P5",
+      "method": "blob.read",
+      "error": {
+        "code": -32603,
+        "errorName": "internal_error",
+        "data": {
+          "storageCode": "blob_missing"
+        }
+      },
+      "why": "The blob was referenced but its bytes no longer hash to the address (or are gone). The honest answer is a storage fault, never a partial body."
+    },
+    {
+      "caseId": "blob-read-offset-past-end",
+      "ruleId": "P6",
+      "method": "blob.read",
+      "result": {
+        "kind": "blob",
+        "bytesReturned": 0,
+        "complete": true,
+        "nextOffset": null,
+        "utf8BoundaryTrimmed": false
+      },
+      "why": "An offset at or past totalBytes yields an empty, complete chunk. It is a legal request (the content may have been re-read from a stale cursor), so it is a result, not an error code a client would retry."
+    },
+    {
+      "caseId": "blob-read-offset-not-a-char-boundary",
+      "ruleId": "P6",
+      "method": "blob.read",
+      "error": {
+        "code": -32602,
+        "errorName": "invalid_params",
+        "data": {
+          "reason": "offset_not_a_char_boundary"
+        }
+      },
+      "why": "offset=1 lands in the middle of the first three-byte character. Starting there would emit bytes that are not valid UTF-8, so the request is refused and the caller can move to a boundary it learned from a previous nextOffset."
+    },
+    {
+      "caseId": "blob-read-max-bytes-too-small",
+      "ruleId": "P6",
+      "method": "blob.read",
+      "error": {
+        "code": -32602,
+        "errorName": "invalid_params",
+        "data": {
+          "reason": "max_bytes_too_small"
+        }
+      },
+      "why": "maxBytes=2 cannot carry one three-byte character, so a text read would make no progress at all. An empty successful chunk would let a client loop forever, so the request itself is refused."
+    },
+    {
+      "caseId": "blob-read-not-utf8",
+      "ruleId": "P4",
+      "method": "blob.read",
+      "error": {
+        "code": -32602,
+        "errorName": "invalid_params",
+        "data": {
+          "reason": "blob_not_utf8",
+          "hint": "retry with encoding=base64"
+        }
+      },
+      "why": "The referenced content is not text (a compressed tool output, an attachment). A text read refuses instead of returning replacement characters, and names the encoding that does return the exact bytes."
+    },
+    {
+      "caseId": "blob-read-exceeds-frame-budget",
+      "ruleId": "P6",
+      "method": "blob.read",
+      "error": {
+        "code": -32602,
+        "errorName": "invalid_params",
+        "data": {
+          "reason": "max_bytes_exceeds_frame",
+          "requiredBytes": 1400000,
+          "maxFrameBytes": 1048576
+        }
+      },
+      "why": "maxBytes is within its own range but the answer would not fit one frame of this connection. Refusing with the ceiling is honest; sending an oversized frame would either be dropped or close the connection."
+    }
+  ],
+  "pagination": {
+    "caseId": "session-list-three-pages",
+    "entries": [
+      "session:s1/branch:main",
+      "session:s1/branch:side",
+      "session:s2/branch:main",
+      "session:s3/branch:main",
+      "session:s3/branch:side"
+    ],
+    "pages": [
+      {
+        "limit": 2,
+        "expect": [
+          "session:s1/branch:main",
+          "session:s1/branch:side"
+        ],
+        "nextCursor": "session:s1|branch:side",
+        "hasMore": true
+      },
+      {
+        "limit": 2,
+        "expect": [
+          "session:s2/branch:main",
+          "session:s3/branch:main"
+        ],
+        "nextCursor": "session:s3|branch:main",
+        "hasMore": true
+      },
+      {
+        "limit": 2,
+        "expect": [
+          "session:s3/branch:side"
+        ],
+        "nextCursor": null,
+        "hasMore": false
+      }
+    ],
+    "why": "Ordering is (sessionId, branchId) ascending and the cursor is the last returned pair, so three pages cover five entries exactly once: no repeat, no gap, and the last page says so.",
+    "ruleId": "P2"
+  },
+  "assertions": [
+    "Every validFrames entry validates against ipc.schema.json.",
+    "Every invalidFrames entry with rejectLevel=schema is rejected by ipc.schema.json.",
+    "Every refusals entry carries a code from the ipc/1 error table and a rule id from P1-P6.",
+    "Walking the pagination case with the declared limits yields the declared pages, ending with hasMore=false and nextCursor=null.",
+    "session.list never returns an entry outside the requested profileId+backendId, and blob.read never returns bytes for a digest no event of that profile references."
+  ]
+}

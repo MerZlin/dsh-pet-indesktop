@@ -1,0 +1,14 @@
+{
+  "sample": "t01c-vsort",
+  "variant": "reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference\\workspace",
+  "expected": "pass",
+  "steps": [
+    "overlay reference/t01c -> ['src/lib.rs']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--reference\\workspace",
+  "baselineDigest": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+  "workspaceDigest": "sha256:37afb6e738d6451680d7ad24b619388995924b0bd7045edae374881072e0ae44",
+  "inherits": null
+}

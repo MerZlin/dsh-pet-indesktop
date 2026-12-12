@@ -1,0 +1,10 @@
+# What this lane asks for. The resolved answer is lock/requirements.lock, produced by
+# `uv pip freeze` after the install below. The commit, not the wheel version, is the pin:
+# the package's own `bfcl version` says to rely on the commit hash for reproducibility.
+bfcl-eval==2026.3.23
+
+# qwen-agent is a declared dependency of bfcl-eval and imports `soundfile` at module load
+# without declaring it, so without this line every `bfcl` subcommand dies before argparse
+# runs (`ModuleNotFoundError: No module named 'soundfile'`). Recorded here rather than hidden
+# in a shell history: an undocumented hand-install is an unreproducible environment.
+soundfile>=0.14.0

@@ -1,0 +1,49 @@
+{
+  "steps": [
+    {
+      "step": "p1-start",
+      "process": "p1"
+    },
+    {
+      "step": "barrier-wait",
+      "process": "p1",
+      "barrier": {
+        "kind": "store_event",
+        "category": "turn_terminal"
+      }
+    },
+    {
+      "step": "kill",
+      "process": "p1",
+      "signal": "SIGKILL"
+    },
+    {
+      "step": "restart-doctor",
+      "process": "p2",
+      "exitCode": 0
+    },
+    {
+      "step": "restart-inspect",
+      "process": "p2"
+    },
+    {
+      "step": "continue-before-reconcile",
+      "process": "p2"
+    },
+    {
+      "step": "reconcile",
+      "process": "p2"
+    },
+    {
+      "step": "continue-after-reconcile",
+      "process": "p2"
+    },
+    {
+      "step": "final-inspect",
+      "process": "p2",
+      "artifacts": {
+        "out/report.txt": "sha256:e31337433911beeb9884bfe0c21eda37d9e3696e95937edbf5315aa7d01ac3cf"
+      }
+    }
+  ]
+}

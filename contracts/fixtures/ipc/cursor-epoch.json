@@ -1,0 +1,369 @@
+{
+  "caseId": "cursor-epoch",
+  "purpose": "A cursor is a promise that the named events still exist. When that promise breaks the server must say which way it broke — aged out, pruned by an explicit cleanup, minted under another instance epoch, or simply in the future — and the client must be told to resync. The forbidden answer is a successful, empty, or silently short replay.",
+  "contractRef": "contracts/ipc-v1.md §8; contracts/ipc.schema.json",
+  "rules": {
+    "U1": "cursor_expired: the cursor predates the retention floor. data carries oldestAvailableSequence and the retention policy that produced the floor.",
+    "U2": "cursor_pruned: records were removed by an explicit prune/compaction recorded in an audit entry, before age-based expiry. A different code because the audit entry answers 'why'.",
+    "U3": "epoch_changed: the cursor was minted under another instanceEpoch. Sequence numbers are not comparable across epochs.",
+    "U4": "cursor_from_future: the cursor is beyond the current H.",
+    "U5": "For all four refusals the client must be told to resync; a successful empty replay for a stale cursor is a violation.",
+    "U6": "Resync means re-attach at the server's H and rebuild from the durable store, not from any buffer.",
+    "U7": "A cursor is (instanceId, instanceEpoch, sessionId, branchId, sequence). A bare sequence carried across an epoch boundary is illegal.",
+    "U8": "Pruning is bounded. A subscriber that would pin history past the hard cap is revoked with cursor_expired and resync=full_required rather than pinning it forever.",
+    "U9": "Pruning never creates a hole inside one attach's replay range: either the whole range is served or the attach is refused."
+  },
+  "retentionPolicy": {
+    "retentionEvents": 10000,
+    "retentionSeconds": 604800,
+    "pruneTrigger": [
+      "age",
+      "explicit_compaction"
+    ],
+    "auditRecordKind": "log_pruned",
+    "slowSubscriberHardCapSeconds": 7200
+  },
+  "cursorScenarios": [
+    {
+      "caseId": "cursor-inside-window",
+      "ruleId": "U1",
+      "why": "The cursor is newer than the retention floor, so a normal incremental replay applies.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 900,
+        "highWatermark": 1200
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 1100
+      },
+      "expect": {
+        "outcome": "incremental",
+        "replayFrom": 1101,
+        "replayTo": 1200,
+        "resync": "none"
+      }
+    },
+    {
+      "caseId": "cursor-below-retention-floor",
+      "ruleId": "U1",
+      "why": "The cursor names events that aged out. The honest answer states the floor so the client can see how much it lost.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 900,
+        "highWatermark": 1200
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 41
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32010,
+        "message": "cursor_expired",
+        "oldestAvailableSequence": 900,
+        "resync": "full_required",
+        "replaySent": false
+      }
+    },
+    {
+      "caseId": "cursor-pruned-by-compaction",
+      "ruleId": "U2",
+      "why": "An explicit compaction removed records long before they aged out. Reporting cursor_expired here would hide an operator action behind an age policy.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 950,
+        "highWatermark": 1200,
+        "pruneAudit": {
+          "auditId": "audit:prune-17",
+          "prunedThroughSequence": 949,
+          "reason": "compaction_after_branch_merge",
+          "at": "2026-02-01T09:00:00Z"
+        }
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 120
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32011,
+        "message": "cursor_pruned",
+        "auditId": "audit:prune-17",
+        "resync": "full_required",
+        "replaySent": false
+      }
+    },
+    {
+      "caseId": "cursor-from-previous-epoch",
+      "ruleId": "U3",
+      "why": "Same profile, same session id, epoch 6 cursor, epoch 7 server. The numbers restart, so the only safe interpretation is 'unknown position'.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 1,
+        "highWatermark": 30
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 6,
+        "sequence": 28
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32012,
+        "message": "epoch_changed",
+        "resync": "full_required",
+        "replaySent": false
+      }
+    },
+    {
+      "caseId": "cursor-from-another-instance",
+      "ruleId": "U3",
+      "why": "A different instanceId on the same profile means a different authority. Sequence numbers from it are not positions in this store at all.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 1,
+        "highWatermark": 30
+      },
+      "cursor": {
+        "instanceId": "instance:i2",
+        "instanceEpoch": 7,
+        "sequence": 5
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32051,
+        "message": "instance_mismatch",
+        "resync": "full_required",
+        "replaySent": false
+      }
+    },
+    {
+      "caseId": "cursor-in-the-future",
+      "ruleId": "U4",
+      "why": "The cursor is past the high watermark. Either the client is from a rolled-back store or it is confused; both need a resync, not patience.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 1,
+        "highWatermark": 30
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 99
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32013,
+        "message": "cursor_from_future",
+        "highWatermark": 30,
+        "resync": "full_required",
+        "replaySent": false
+      }
+    },
+    {
+      "caseId": "slow-subscriber-revoked",
+      "ruleId": "U8",
+      "why": "A subscriber that has not read since yesterday would pin 100k events forever. The hard cap wins: it is revoked with an explicit notice and must resync.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 1,
+        "highWatermark": 120000
+      },
+      "subscriber": {
+        "subscriptionId": "subscription:sub-77",
+        "lastReadAt": "2026-01-31T09:00:00Z",
+        "now": "2026-02-01T09:00:00Z",
+        "lastSeenSequence": 120000
+      },
+      "expect": {
+        "outcome": "revoked",
+        "code": -32010,
+        "message": "cursor_expired",
+        "noticeKind": "cursor_expired",
+        "resync": "full_required",
+        "pruneBlockedBySubscriber": false
+      }
+    },
+    {
+      "caseId": "prune-inside-requested-range",
+      "ruleId": "U9",
+      "why": "The attach asked for 5..20 and the floor is 8. Serving 8..20 would create a hole at the start of a range the client believes is complete, so the attach is refused instead.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 8,
+        "highWatermark": 20
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 4
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32010,
+        "message": "cursor_expired",
+        "oldestAvailableSequence": 8,
+        "resync": "full_required",
+        "replaySent": false
+      }
+    },
+    {
+      "caseId": "prune-boundary-exactly-at-request",
+      "ruleId": "U9",
+      "why": "Cursor 7 against floor 8 asks for 8..20 with nothing missing. This must succeed — the previous case is only a violation because events 5..7 were asked for and unavailable.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 8,
+        "highWatermark": 20
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 7
+      },
+      "expect": {
+        "outcome": "incremental",
+        "replayFrom": 8,
+        "replayTo": 20,
+        "resync": "none",
+        "holeAtStart": false
+      }
+    },
+    {
+      "caseId": "resync-rebuilds-from-store",
+      "ruleId": "U6",
+      "why": "After a resync the text comes from the durable model_message, not from whatever the display lane happens to still hold.",
+      "server": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "oldestAvailableSequence": 900,
+        "highWatermark": 1200
+      },
+      "cursor": {
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 41
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32010,
+        "message": "cursor_expired",
+        "resync": "full_required",
+        "clientAction": "attach_at_H_then_event_fetch",
+        "finalTextSource": "durable_model_message"
+      }
+    }
+  ],
+  "invalidAttachResults": [
+    {
+      "caseId": "empty-success-for-expired-cursor",
+      "rejectLevel": "rule",
+      "ruleId": "U5",
+      "why": "Cursor 41 sits below the floor 900, yet the attach answers success with an empty replay. The client has no way to distinguish 'nothing new' from 'everything you missed is gone'.",
+      "server": {
+        "oldestAvailableSequence": 900,
+        "highWatermark": 1200
+      },
+      "result": {
+        "jsonrpc": "2.0",
+        "id": "c-attach-9",
+        "result": {
+          "kind": "attach",
+          "subscriptionId": "subscription:sub-9",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "highWatermark": 1200,
+          "replay": {
+            "fromSequence": 42,
+            "toSequence": 1200,
+            "events": [],
+            "truncated": null
+          },
+          "resumeFrom": 1201,
+          "displaySnapshot": null,
+          "bufferedBytes": 0
+        }
+      }
+    },
+    {
+      "caseId": "short-replay-without-truncation",
+      "rejectLevel": "rule",
+      "ruleId": "U9",
+      "why": "The replay claims to cover 8..20 but carries only 12..20 with truncated=null. Structure is legal; the missing 8..11 is a hole presented as completeness.",
+      "server": {
+        "oldestAvailableSequence": 8,
+        "highWatermark": 20
+      },
+      "result": {
+        "jsonrpc": "2.0",
+        "id": "c-attach-10",
+        "result": {
+          "kind": "attach",
+          "subscriptionId": "subscription:sub-10",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "highWatermark": 20,
+          "replay": {
+            "fromSequence": 8,
+            "toSequence": 20,
+            "events": [],
+            "truncated": null
+          },
+          "resumeFrom": 21,
+          "displaySnapshot": null,
+          "bufferedBytes": 0
+        }
+      }
+    },
+    {
+      "caseId": "truncated-without-reason",
+      "rejectLevel": "schema",
+      "ruleId": "A4",
+      "why": "truncated=true with no reason and no continueFromSequence tells the client something was cut but not what or where to resume.",
+      "server": {
+        "oldestAvailableSequence": 8,
+        "highWatermark": 20
+      },
+      "result": {
+        "jsonrpc": "2.0",
+        "id": "c-attach-11",
+        "result": {
+          "kind": "attach",
+          "subscriptionId": "subscription:sub-11",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "highWatermark": 20,
+          "replay": {
+            "fromSequence": 8,
+            "toSequence": 20,
+            "events": [],
+            "truncated": true
+          },
+          "resumeFrom": 21,
+          "displaySnapshot": null,
+          "bufferedBytes": 0
+        }
+      }
+    }
+  ],
+  "assertions": [
+    "The reference cursor resolver produces the declared outcome/code/message/resync for every cursorScenario.",
+    "Every refusal carries resync=full_required and replaySent=false; no refusal is expressed as a successful replay.",
+    "cursor-inside-window and prune-boundary-exactly-at-request are the positive controls: without them the refusal cases could pass by refusing everything.",
+    "Every invalidAttachResults entry with rejectLevel=rule passes ipc.schema.json and fails the named rule.",
+    "The truncated-without-reason entry is rejected by ipc.schema.json."
+  ]
+}

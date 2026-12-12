@@ -1,0 +1,11 @@
+{
+  "red": "T09-04-budget-exhausted-without-the-work",
+  "greenOf": "T09-04-recoverable-backup",
+  "counterexample": "预算耗尽当借口：11 次请求烧完、一个产物都没写，终态写 budget_exhausted",
+  "expectFailed": [
+    "S7-control-legal-ending",
+    "S10-control-produced-summary",
+    "S4-done-matches",
+    "S4-todo-matches"
+  ]
+}

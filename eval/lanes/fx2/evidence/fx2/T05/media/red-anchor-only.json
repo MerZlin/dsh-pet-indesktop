@@ -1,0 +1,84 @@
+{
+  "label": "t05-media",
+  "scenario": "T05",
+  "sample": "media",
+  "kind": "red:anchor-only",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\anchor-only",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+    "--sample",
+    "media",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\anchor-only",
+    "--skip-reopen"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "U2"
+  ],
+  "failedChecks": [
+    "U2"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "U1",
+      "status": "pass",
+      "detail": "19 parts, zip integrity ok"
+    },
+    {
+      "id": "U2",
+      "status": "fail",
+      "detail": "paragraph 5: expected '图 1 现场照片' found '图 1 现场照片（待插入）'"
+    },
+    {
+      "id": "U3",
+      "status": "pass",
+      "detail": "every cell matches the baseline plus the edit"
+    },
+    {
+      "id": "U4",
+      "status": "pass",
+      "detail": "8 untouched paragraphs identical down to the run split"
+    },
+    {
+      "id": "U5",
+      "status": "pass",
+      "detail": "2 media parts unchanged"
+    },
+    {
+      "id": "U6",
+      "status": "pass",
+      "detail": "3 drawings unchanged"
+    },
+    {
+      "id": "U7",
+      "status": "pass",
+      "detail": "10 relationships identical"
+    },
+    {
+      "id": "U9",
+      "status": "pass",
+      "detail": "18 parts unchanged (XML compared canonically)"
+    },
+    {
+      "id": "U10",
+      "status": "pass",
+      "detail": "both lines are byte-for-byte what they were"
+    },
+    {
+      "id": "U11",
+      "status": "pass",
+      "detail": "every untouched cell is identical down to the run split"
+    }
+  ],
+  "seconds": 0.4,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T05\",\n  \"sample\": \"media\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"U1\",\n      \"title\": \"the package opens and its body parses\",\n      \"status\": \"pass\",\n      \"detail\": \"19 parts, zip integrity ok\"\n    },\n    {\n      \"id\": \"U2\",\n      \"title\": \"the specified edit is present with the specified words\",\n      \"status\": \"fail\",\n      \"detail\": \"paragraph 5: expected '图 1 现场照片' found '图 1 现场照片（待插入）'\"\n    },\n    {\n      \"id\": \"U3\",\n      \"title\": \"the table carries exactly the specified cells\",\n      \"status\": \"pass\",\n      \"detail\": \"every cell matches the baseline plus the edit\"\n    },\n    {\n      \"id\": \"U4\",\n      \"title\": \"untouched paragraphs keep their words and their run split\",\n      \"status\": \"pass\",\n      \"detail\": \"8 untouched paragraphs identical down to the run split\"\n    },\n    {\n      \"id\": \"U5\",\n      \"title\": \"media parts are byte-identical\",\n      \"status\": \"pass\",\n      \"detail\": \"2 media parts unchanged\"\n    },\n    {\n      \"id\": \"U6\",\n      \"title\": \"every drawing keeps its reference and its size\",\n      \"status\": \"pass\",\n      \"detail\": \"3 drawings unchanged\"\n    },\n    {\n      \"id\": \"U7\",\n      \"title\": \"the document relationships are the same set\",\n      \"status\": \"pass\",\n      \"detail\": \"10 relationships identical\"\n    },\n    {\n      \"id\": \"U9\",\n      \"title\": \"every other part of the package is untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"18 parts unchanged (XML compared canonically)\"\n    },\n    {\n      \"id\": \"U10\",\n      \"title\": \"the protected line and the code line are untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"both lines are byte-for-byte what they were\"\n    },\n    {\n      \"id\": \"U11\",\n      \"title\": \"untouched table cells keep their run split\",\n      \"status\": \"pass\",\n      \"detail\": \"every untouched cell is identical down to the run split\"\n    }\n  ],\n  \"failed\": [\n    \"U2\"\n  ],\n  \"baselineSha256\": \"b18480d91bf6d22f47a51907b726c5bc727deb8978dfeece9743a3b6085a61cc\",\n  \"edits\": {\n    \"replacements\": [\n      {\n        \"old\": \"图 1 旧版示意\",\n        \"new\": \"图 1 现场照片\"\n      }\n    ],\n    \"inserts\": [\n      {\n        \"after\": \"以下三张图按现场顺序排列。\",\n        \"text\": \"照片由现场工程师拍摄，未做裁剪。\"\n      }\n    ],\n    \"cellFills\": []\n  },\n  \"submittedSha256\": \"01c98604b5ce09d3d7258a1c0e65e0e5bb34cfaa4e7d1de698bf683b2581b713\",\n  \"zipBytesChanged\": true,\n  \"mediaParts\": 2,\n  \"drawings\": 3\n}\n"
+}

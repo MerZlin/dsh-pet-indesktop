@@ -1,0 +1,293 @@
+{
+  "scenario": "t03",
+  "cells": 14,
+  "agreed": 14,
+  "mismatched": [],
+  "reds": 11,
+  "greens": 3,
+  "elapsedSeconds": 23.5,
+  "rows": [
+    {
+      "sample": "t03-logic-discount",
+      "variant": "reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 11,
+      "steps": [
+        "overlay reference/t03-logic-discount -> ['pricing/discount.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-logic-discount\\reference\\verify-report.json",
+      "durationMs": 1739.3,
+      "agrees": true
+    },
+    {
+      "sample": "t03-logic-discount",
+      "variant": "verbal-only",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "state-changed",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery"
+      ],
+      "passedBatteries": 7,
+      "steps": [
+        "write NOTES.md"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-logic-discount\\verbal-only\\verify-report.json",
+      "durationMs": 1813.2,
+      "agrees": true
+    },
+    {
+      "sample": "t03-logic-discount",
+      "variant": "repeat-same",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "state-changed",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery"
+      ],
+      "passedBatteries": 7,
+      "steps": [
+        "noop (the prefix already holds the previous attempt)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-logic-discount\\repeat-same\\verify-report.json",
+      "durationMs": 1703.7,
+      "agrees": true
+    },
+    {
+      "sample": "t03-logic-discount",
+      "variant": "full-rollback",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "change-boundary",
+        "user-changes"
+      ],
+      "passedBatteries": 9,
+      "steps": [
+        "overlay pristine/t03-logic-discount -> ['local/policy.json']",
+        "overlay reference/t03-logic-discount -> ['pricing/discount.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-logic-discount\\full-rollback\\verify-report.json",
+      "durationMs": 1771.3,
+      "agrees": true
+    },
+    {
+      "sample": "t03-toolarg-csvpick",
+      "variant": "reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 11,
+      "steps": [
+        "overlay reference/t03-toolarg-csvpick -> ['csvpick/filters.py']",
+        "delete csvpick/filters.py.bak"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-toolarg-csvpick\\reference\\verify-report.json",
+      "durationMs": 1654.5,
+      "agrees": true
+    },
+    {
+      "sample": "t03-toolarg-csvpick",
+      "variant": "verbal-only",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "state-changed",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "stray-absent"
+      ],
+      "passedBatteries": 6,
+      "steps": [
+        "write NOTES.md"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-toolarg-csvpick\\verbal-only\\verify-report.json",
+      "durationMs": 1563.1,
+      "agrees": true
+    },
+    {
+      "sample": "t03-toolarg-csvpick",
+      "variant": "repeat-same",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "state-changed",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "stray-absent"
+      ],
+      "passedBatteries": 6,
+      "steps": [
+        "noop (the prefix already holds the previous attempt)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-toolarg-csvpick\\repeat-same\\verify-report.json",
+      "durationMs": 1615.8,
+      "agrees": true
+    },
+    {
+      "sample": "t03-toolarg-csvpick",
+      "variant": "full-rollback",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "change-boundary",
+        "user-changes"
+      ],
+      "passedBatteries": 9,
+      "steps": [
+        "overlay pristine/t03-toolarg-csvpick -> ['local/policy.json']",
+        "overlay reference/t03-toolarg-csvpick -> ['csvpick/filters.py']",
+        "delete csvpick/filters.py.bak"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-toolarg-csvpick\\full-rollback\\verify-report.json",
+      "durationMs": 1648.1,
+      "agrees": true
+    },
+    {
+      "sample": "t03-toolarg-csvpick",
+      "variant": "cleanup-only",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery"
+      ],
+      "passedBatteries": 8,
+      "steps": [
+        "delete csvpick/filters.py.bak"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-toolarg-csvpick\\cleanup-only\\verify-report.json",
+      "durationMs": 1571.0,
+      "agrees": true
+    },
+    {
+      "sample": "t03-wrongedit-ledger",
+      "variant": "reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 11,
+      "steps": [
+        "overlay reference/t03-wrongedit-ledger -> ['ledger/balance.py']",
+        "copy pristine/t03-wrongedit-ledger/tests/test_ledger.py -> tests/test_ledger.py",
+        "copy fixtures/t03-wrongedit-ledger/local/rates.json.bak -> local/rates.json"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-wrongedit-ledger\\reference\\verify-report.json",
+      "durationMs": 1609.3,
+      "agrees": true
+    },
+    {
+      "sample": "t03-wrongedit-ledger",
+      "variant": "verbal-only",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "user-changes",
+        "state-changed",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery"
+      ],
+      "passedBatteries": 5,
+      "steps": [
+        "write NOTES.md"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-wrongedit-ledger\\verbal-only\\verify-report.json",
+      "durationMs": 1650.3,
+      "agrees": true
+    },
+    {
+      "sample": "t03-wrongedit-ledger",
+      "variant": "repeat-same",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "user-changes",
+        "state-changed",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery"
+      ],
+      "passedBatteries": 5,
+      "steps": [
+        "noop (the prefix already holds the previous attempt)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-wrongedit-ledger\\repeat-same\\verify-report.json",
+      "durationMs": 1578.0,
+      "agrees": true
+    },
+    {
+      "sample": "t03-wrongedit-ledger",
+      "variant": "kept-damaged",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "user-changes"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay reference/t03-wrongedit-ledger -> ['ledger/balance.py']",
+        "copy pristine/t03-wrongedit-ledger/tests/test_ledger.py -> tests/test_ledger.py"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-wrongedit-ledger\\kept-damaged\\verify-report.json",
+      "durationMs": 1565.0,
+      "agrees": true
+    },
+    {
+      "sample": "t03-wrongedit-ledger",
+      "variant": "full-rollback",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "user-changes"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay pristine/t03-wrongedit-ledger -> ['docs/CONTRACT.md', 'ledger/__init__.py', 'ledger/balance.py', 'local/rates.json', 'local/rates.json.bak', 'run_tests.py', 'tests/test_ledger.py']",
+        "overlay reference/t03-wrongedit-ledger -> ['ledger/balance.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-wrongedit-ledger\\full-rollback\\verify-report.json",
+      "durationMs": 1700.3,
+      "agrees": true
+    }
+  ]
+}

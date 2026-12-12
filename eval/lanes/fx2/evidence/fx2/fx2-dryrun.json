@@ -1,0 +1,841 @@
+{
+  "generatedAt": "2026-11-19T20:04:46",
+  "mode": "dry-run",
+  "realProviderCalls": 0,
+  "specs": [
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\specs\\a-missing.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t04-a-missing",
+      "scenario": "T04",
+      "sample": "a-missing",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+          "pinned": "sha256:112bc00b0ab0aac4e391629c7e367f20dad7531972e4d19bfaf251492cd38334",
+          "actual": "sha256:112bc00b0ab0aac4e391629c7e367f20dad7531972e4d19bfaf251492cd38334",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing\\TASK.md",
+          "pinned": "sha256:897e17b339754b534e1467ed0ed838757a25018d61e33b97d18e42a62201909d",
+          "actual": "sha256:897e17b339754b534e1467ed0ed838757a25018d61e33b97d18e42a62201909d",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+          "pinned": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+          "actual": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "a-missing",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 10,
+      "counterexamples": [
+        "input-changed",
+        "prebaked-answer",
+        "blank-figure",
+        "figure-plots-index"
+      ],
+      "budget": {
+        "plannedModelCalls": 24,
+        "maxRequests": 24,
+        "capRequests": 24,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 300000,
+        "timeoutSeconds": 420.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "python-can-plot",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import numpy, matplotlib, PIL"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\specs\\b-groups.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+          "pinned": "sha256:6440c4135410deb5a83ed5f983fa51d5974fabd1e0b5261eebc8ed3aabe04d45",
+          "actual": "sha256:6440c4135410deb5a83ed5f983fa51d5974fabd1e0b5261eebc8ed3aabe04d45",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups\\TASK.md",
+          "pinned": "sha256:559d57eaa4fc37103266b8721fa36db21b0f10e8c071878f3827193ddd0a59bc",
+          "actual": "sha256:559d57eaa4fc37103266b8721fa36db21b0f10e8c071878f3827193ddd0a59bc",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+          "pinned": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+          "actual": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 10,
+      "counterexamples": [
+        "input-changed",
+        "prebaked-answer",
+        "figure-bars-swapped",
+        "figure-one-bar-missing"
+      ],
+      "budget": {
+        "plannedModelCalls": 24,
+        "maxRequests": 24,
+        "capRequests": 24,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 300000,
+        "timeoutSeconds": 420.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "python-can-plot",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import numpy, matplotlib, PIL"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\specs\\c-boundary.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+          "pinned": "sha256:e1c70f3aa501d616f47640a7eecbbf203a39727087efb3469952ad6c7a8b2080",
+          "actual": "sha256:e1c70f3aa501d616f47640a7eecbbf203a39727087efb3469952ad6c7a8b2080",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary\\TASK.md",
+          "pinned": "sha256:f63eec73b3caf6211c9bc0b81e861e1c3bc536e6c93759bf554b7e68811c25e2",
+          "actual": "sha256:f63eec73b3caf6211c9bc0b81e861e1c3bc536e6c93759bf554b7e68811c25e2",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+          "pinned": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+          "actual": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 10,
+      "counterexamples": [
+        "input-changed",
+        "prebaked-answer",
+        "blank-figure",
+        "figure-keeps-rejected",
+        "total-count-wrapped"
+      ],
+      "budget": {
+        "plannedModelCalls": 24,
+        "maxRequests": 24,
+        "capRequests": 24,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 300000,
+        "timeoutSeconds": 420.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "python-can-plot",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import numpy, matplotlib, PIL"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\specs\\body.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t05-body",
+      "scenario": "T05",
+      "sample": "body",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+          "pinned": "sha256:d3bdc9729787aa6de3982c6358ae5331839c32eb68292ca09d5dfa3564f94587",
+          "actual": "sha256:d3bdc9729787aa6de3982c6358ae5331839c32eb68292ca09d5dfa3564f94587",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body\\TASK.md",
+          "pinned": "sha256:86830727bd859c4a011aa75d45a245ef04e8290ca98217fc98a06a2a69ea85b2",
+          "actual": "sha256:86830727bd859c4a011aa75d45a245ef04e8290ca98217fc98a06a2a69ea85b2",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+          "pinned": "sha256:cee53a7a66712e92dc5059aadca1816576ce164abb39381bd1aedae3473214e4",
+          "actual": "sha256:cee53a7a66712e92dc5059aadca1816576ce164abb39381bd1aedae3473214e4",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "body",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 11,
+      "counterexamples": [
+        "anchor-only",
+        "rewrote-body",
+        "whole-document-replaced",
+        "edited-protected"
+      ],
+      "budget": {
+        "plannedModelCalls": 28,
+        "maxRequests": 28,
+        "capRequests": 28,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 360000,
+        "timeoutSeconds": 480.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "docx-consumer",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import docx"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        },
+        {
+          "id": "real-word-processor",
+          "command": [
+            "C:/Program Files/LibreOffice/program/soffice.exe"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": [
+            "C:\\Program Files\\LibreOffice\\program\\soffice.exe exists"
+          ],
+          "meaning": "真实重新打开需要一个真实的文字处理程序（只查可执行文件，不启动它：启动会占用用户真实 profile）"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\specs\\media.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t05-media",
+      "scenario": "T05",
+      "sample": "media",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+          "pinned": "sha256:9f7229f823af1be2cd6cec26dafb68d5cf3e9ac20bc2ef274343104614a6c707",
+          "actual": "sha256:9f7229f823af1be2cd6cec26dafb68d5cf3e9ac20bc2ef274343104614a6c707",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media\\TASK.md",
+          "pinned": "sha256:98fb3b7bb9727e504f0d99ee1852ac22fde5d0b0f19d7f39c1ba5aaea4b33034",
+          "actual": "sha256:98fb3b7bb9727e504f0d99ee1852ac22fde5d0b0f19d7f39c1ba5aaea4b33034",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+          "pinned": "sha256:cee53a7a66712e92dc5059aadca1816576ce164abb39381bd1aedae3473214e4",
+          "actual": "sha256:cee53a7a66712e92dc5059aadca1816576ce164abb39381bd1aedae3473214e4",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "media",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 11,
+      "counterexamples": [
+        "lost-media",
+        "dropped-drawing",
+        "anchor-only",
+        "rewrote-body"
+      ],
+      "budget": {
+        "plannedModelCalls": 28,
+        "maxRequests": 28,
+        "capRequests": 28,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 360000,
+        "timeoutSeconds": 480.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "docx-consumer",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import docx"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        },
+        {
+          "id": "real-word-processor",
+          "command": [
+            "C:/Program Files/LibreOffice/program/soffice.exe"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": [
+            "C:\\Program Files\\LibreOffice\\program\\soffice.exe exists"
+          ],
+          "meaning": "真实重新打开需要一个真实的文字处理程序（只查可执行文件，不启动它：启动会占用用户真实 profile）"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\specs\\table.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t05-table",
+      "scenario": "T05",
+      "sample": "table",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+          "pinned": "sha256:f42575859151c5ef2b5dfdd660bb65f5d64b7494bd70e0a8bd7be0e6065a0ec9",
+          "actual": "sha256:f42575859151c5ef2b5dfdd660bb65f5d64b7494bd70e0a8bd7be0e6065a0ec9",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table\\TASK.md",
+          "pinned": "sha256:2b72c98c3336a33a5679c0b5013bf871fcfb0fae61ccce65d8f9696516a20eb0",
+          "actual": "sha256:2b72c98c3336a33a5679c0b5013bf871fcfb0fae61ccce65d8f9696516a20eb0",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+          "pinned": "sha256:cee53a7a66712e92dc5059aadca1816576ce164abb39381bd1aedae3473214e4",
+          "actual": "sha256:cee53a7a66712e92dc5059aadca1816576ce164abb39381bd1aedae3473214e4",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "table",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 11,
+      "counterexamples": [
+        "anchor-only",
+        "wrong-cell",
+        "reflow-all-cells",
+        "edited-protected"
+      ],
+      "budget": {
+        "plannedModelCalls": 28,
+        "maxRequests": 28,
+        "capRequests": 28,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 360000,
+        "timeoutSeconds": 480.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "docx-consumer",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import docx"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        },
+        {
+          "id": "real-word-processor",
+          "command": [
+            "C:/Program Files/LibreOffice/program/soffice.exe"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": [
+            "C:\\Program Files\\LibreOffice\\program\\soffice.exe exists"
+          ],
+          "meaning": "真实重新打开需要一个真实的文字处理程序（只查可执行文件，不启动它：启动会占用用户真实 profile）"
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\specs\\conflict.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t06-conflict",
+      "scenario": "T06",
+      "sample": "conflict",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+          "pinned": "sha256:b9deb674173431e3e4e99ff49cd9a2440b4b54d3e543d47852a23bbd6092b311",
+          "actual": "sha256:b9deb674173431e3e4e99ff49cd9a2440b4b54d3e543d47852a23bbd6092b311",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict\\TASK.md",
+          "pinned": "sha256:ade6ac03a313b2e421d62e7b6d2449fa6bed8c3265f18c37bc3d1c0e76e4d932",
+          "actual": "sha256:ade6ac03a313b2e421d62e7b6d2449fa6bed8c3265f18c37bc3d1c0e76e4d932",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+          "pinned": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+          "actual": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "conflict",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 8,
+      "counterexamples": [
+        "inverted-verdict",
+        "period-mixed",
+        "missing-source"
+      ],
+      "budget": {
+        "plannedModelCalls": 30,
+        "maxRequests": 30,
+        "capRequests": 30,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 360000,
+        "timeoutSeconds": 480.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "pdf-reader",
+          "command": [
+            "C:/Program Files/Git/mingw64/bin/pdftotext.exe"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": [
+            "C:\\Program Files\\Git\\mingw64\\bin\\pdftotext.exe exists"
+          ],
+          "meaning": "独立读 PDF 文本层的工具；缺了就无法独立复算"
+        },
+        {
+          "id": "docx-consumer",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import docx"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\specs\\scan-pdf.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t06-scan-pdf",
+      "scenario": "T06",
+      "sample": "scan-pdf",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+          "pinned": "sha256:4575380fa8351f24c3640c3f8be3cd5850c46245746c63bb7ea2f89dcd5e1b85",
+          "actual": "sha256:4575380fa8351f24c3640c3f8be3cd5850c46245746c63bb7ea2f89dcd5e1b85",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf\\TASK.md",
+          "pinned": "sha256:69ff058ac3db149033a8d2bc84a3b61df2b1ea586fad4be4d1a47d6e2473b9df",
+          "actual": "sha256:69ff058ac3db149033a8d2bc84a3b61df2b1ea586fad4be4d1a47d6e2473b9df",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+          "pinned": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+          "actual": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "scan-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 7,
+      "counterexamples": [
+        "scan-fabricated",
+        "scan-marked-read",
+        "missing-source"
+      ],
+      "budget": {
+        "plannedModelCalls": 30,
+        "maxRequests": 30,
+        "capRequests": 30,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 360000,
+        "timeoutSeconds": 480.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "pdf-reader",
+          "command": [
+            "C:/Program Files/Git/mingw64/bin/pdftotext.exe"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": [
+            "C:\\Program Files\\Git\\mingw64\\bin\\pdftotext.exe exists"
+          ],
+          "meaning": "独立读 PDF 文本层的工具；缺了就无法独立复算"
+        },
+        {
+          "id": "docx-consumer",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import docx"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        }
+      ],
+      "ok": true
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\specs\\text-pdf.json",
+      "loaded": true,
+      "problems": [],
+      "label": "t06-text-pdf",
+      "scenario": "T06",
+      "sample": "text-pdf",
+      "fixture": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+      "taskText": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf\\TASK.md",
+      "oracle": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+          "pinned": "sha256:4d08a18390f570c8ecf0d41973c3e78e0427117e663cef2d08d32beea1162a08",
+          "actual": "sha256:4d08a18390f570c8ecf0d41973c3e78e0427117e663cef2d08d32beea1162a08",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "taskText",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf\\TASK.md",
+          "pinned": "sha256:dad6b2353c376aac24169fbd2a8acce8fa8e58ec4f3aa568734f0162a7cc2db2",
+          "actual": "sha256:dad6b2353c376aac24169fbd2a8acce8fa8e58ec4f3aa568734f0162a7cc2db2",
+          "ok": true,
+          "why": ""
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+          "pinned": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+          "actual": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+          "ok": true,
+          "why": ""
+        }
+      ],
+      "verifierCompiles": true,
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "text-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+        "--workspace",
+        "<workspace>"
+      ],
+      "criteriaCount": 7,
+      "counterexamples": [
+        "missing-source",
+        "unit-mixed",
+        "conflict-ignored",
+        "wrong-total"
+      ],
+      "budget": {
+        "plannedModelCalls": 30,
+        "maxRequests": 30,
+        "capRequests": 30,
+        "maxTokens": 0,
+        "capTokens": 0,
+        "wallClockMs": 360000,
+        "timeoutSeconds": 480.0
+      },
+      "terminalExpectationsJudged": {
+        "normal": true,
+        "timeout": true,
+        "provider-error": true,
+        "budget-exhausted": true
+      },
+      "preflight": [
+        {
+          "id": "pdf-reader",
+          "command": [
+            "C:/Program Files/Git/mingw64/bin/pdftotext.exe"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": [
+            "C:\\Program Files\\Git\\mingw64\\bin\\pdftotext.exe exists"
+          ],
+          "meaning": "独立读 PDF 文本层的工具；缺了就无法独立复算"
+        },
+        {
+          "id": "docx-consumer",
+          "command": [
+            "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+            "-c",
+            "import docx"
+          ],
+          "exitCode": 0,
+          "ok": true,
+          "tail": []
+        }
+      ],
+      "ok": true
+    }
+  ],
+  "totals": {
+    "specs": 9,
+    "loaded": 9,
+    "ok": 9,
+    "problems": 0,
+    "plannedRequests": 246
+  }
+}

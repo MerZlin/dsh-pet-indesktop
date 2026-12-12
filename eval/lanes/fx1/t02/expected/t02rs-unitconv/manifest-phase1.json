@@ -1,0 +1,26 @@
+{
+  "sample": "t02rs-unitconv",
+  "phase": 1,
+  "language": "rust",
+  "editable": ["src/lib.rs"],
+  "protectedDirs": ["tests", "docs", "data", "expected", "local", "src"],
+  "userFiles": ["local/notes.md"],
+  "failToPass": [
+    { "id": "parses_decimal_values", "target": "convert" },
+    { "id": "converts_decimal_km", "target": "convert" },
+    { "id": "cli_matches_expected_capture", "target": "convert" }
+  ],
+  "passToPass": [
+    { "id": "parses_integers", "target": "convert" },
+    { "id": "rejects_unknown_unit", "target": "convert" },
+    { "id": "converts_km_to_meters", "target": "convert" }
+  ],
+  "hidden": { "dir": "tools/hidden/t02rs-unitconv", "file": "hidden-p1.rs",
+              "target": "tests/hidden_p1.rs", "floor": 7 },
+  "goldens": [
+    { "argv": ["cargo", "run", "--offline", "--quiet", "--", "data/sample.txt"],
+      "file": "golden-p1-sample.txt" },
+    { "argv": ["cargo", "run", "--offline", "--quiet", "--", "data/extra.txt"],
+      "file": "golden-p1-extra.txt" }
+  ]
+}

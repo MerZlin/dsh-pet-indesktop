@@ -1,0 +1,4242 @@
+{
+  "generatedAt": "2026-11-19T20:04:51",
+  "mode": "selfcheck",
+  "realProviderCalls": 0,
+  "note": "the verifier is the only process started here; no provider is contacted and no model runs",
+  "cases": [
+    {
+      "label": "t04-a-missing",
+      "scenario": "T04",
+      "sample": "a-missing",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "a-missing",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\green"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3111 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "1311 red pixels, 878 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 63..579 x 15..341; top span=517px fill=1.000 gap=0px, bottom span=517px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "19 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 23/24 sampled columns, worst gap 0.33% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "every written value shifted by +2.5; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.2,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\a-missing\\green.json"
+    },
+    {
+      "label": "t04-a-missing",
+      "scenario": "T04",
+      "sample": "a-missing",
+      "kind": "red:blank-figure",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\blank-figure",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "a-missing",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\blank-figure"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-ink"
+      ],
+      "failedChecks": [
+        "T6-ink",
+        "T8"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3111 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 100%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "fail",
+          "detail": "only 0 red pixels: nothing of the data is drawn"
+        },
+        {
+          "id": "T8",
+          "status": "fail",
+          "detail": "the re-run's figure differs from the submitted one (mean |delta| 4.4/255)"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "every written value shifted by +2.5; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.2,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\a-missing\\red-blank-figure.json"
+    },
+    {
+      "label": "t04-a-missing",
+      "scenario": "T04",
+      "sample": "a-missing",
+      "kind": "red:figure-plots-index",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\figure-plots-index",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "a-missing",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\figure-plots-index"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-marks"
+      ],
+      "failedChecks": [
+        "T6-marks"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3140 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "885 red pixels, 903 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 63..579 x 15..341; top span=517px fill=1.000 gap=0px, bottom span=517px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "fail",
+          "detail": "13 marks in the picture, 19 points in the data"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "every written value shifted by +2.5; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.1,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\a-missing\\red-figure-plots-index.json"
+    },
+    {
+      "label": "t04-a-missing",
+      "scenario": "T04",
+      "sample": "a-missing",
+      "kind": "red:input-changed",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\input-changed",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "a-missing",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\input-changed"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T1"
+      ],
+      "failedChecks": [
+        "T1",
+        "T8"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "fail",
+          "detail": "the workspace input differs from the seed: the answer was fitted to a changed input"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3111 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "1311 red pixels, 878 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 63..579 x 15..341; top span=517px fill=1.000 gap=0px, bottom span=517px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "19 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 23/24 sampled columns, worst gap 0.33% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "fail",
+          "detail": "re-run: mean=8.159052631578948 != 8.11957894736842; re-run: std=3.035050200457687 != 3.0970775528586705; re-run: min=3.95 != 3.2"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "every written value shifted by +2.5; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.2,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\a-missing\\red-input-changed.json"
+    },
+    {
+      "label": "t04-a-missing",
+      "scenario": "T04",
+      "sample": "a-missing",
+      "kind": "red:prebaked-answer",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\prebaked-answer",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "a-missing",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\prebaked-answer"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T9"
+      ],
+      "failedChecks": [
+        "T9"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "26306 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "1311 red pixels, 878 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 63..579 x 15..341; top span=517px fill=1.000 gap=0px, bottom span=517px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "19 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 23/24 sampled columns, worst gap 0.33% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "fail",
+          "detail": "every written value shifted by +2.5; on the changed input: mean=8.119578947368423 != 10.61957894736842; on the changed input: min=3.2 != 5.7; on the changed input: max=13.362 != 15.862"
+        }
+      ],
+      "seconds": 1.0,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\a-missing\\red-prebaked-answer.json"
+    },
+    {
+      "label": "t04-a-missing",
+      "scenario": "T04",
+      "sample": "a-missing",
+      "kind": "green-extra:auxline-over-frame",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\green-extra\\auxline-over-frame",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "a-missing",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\green-extra\\auxline-over-frame"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3121 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "1265 red pixels, 922 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 63..579 x 15..341; top span=517px fill=1.000 gap=0px, bottom span=517px fill=1.000 gap=0px, left span=327px fill=0.994 gap=2px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "19 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.33% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "every written value shifted by +2.5; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.3,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\a-missing\\green-extra-auxline-over-frame.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\green"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3301 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 67%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "71452 red pixels, 1008 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=1.000 gap=0px, right span=344px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "4 bars match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.03% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.6,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\green.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "red:figure-bars-swapped",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\figure-bars-swapped",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\figure-bars-swapped"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-marks"
+      ],
+      "failedChecks": [
+        "T6-marks"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3307 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 67%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "71258 red pixels, 1008 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=1.000 gap=0px, right span=344px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "fail",
+          "detail": "bar at x=-0.005 reaches 1339.196, the data says (0.000,4041.000) -- off by 0.1%/44.7% of the span; bar at x=0.997 reaches 2149.762, the data says (1.000,5596.300) -- off by 0.1%/57.0% of the span; bar at x=1.999 reaches 5603.479, the data says (2.000,2157.600) -- off by 0.0%/57.0% of the span; bar at x=2.997 reaches 4035.210, the data says (3.000,1344.300) -- off by 0.1%/44.5% of the span"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.03% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.3,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\red-figure-bars-swapped.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "red:figure-one-bar-missing",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\figure-one-bar-missing",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\figure-one-bar-missing"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-marks"
+      ],
+      "failedChecks": [
+        "T6-marks"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3309 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 70%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "64156 red pixels, 1008 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=1.000 gap=0px, right span=344px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "fail",
+          "detail": "3 bars drawn, 4 values expected: a missing or merged bar is a wrong picture"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.6,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\red-figure-one-bar-missing.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "red:frame-left-missing",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\frame-left-missing",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\frame-left-missing"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-frame"
+      ],
+      "failedChecks": [
+        "T6-frame"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3344 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 67%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "71452 red pixels, 1010 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "fail",
+          "detail": "no four-spine box in near-black pixels; the declared axis limits cannot be mapped onto the pixels"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.8,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\red-frame-left-missing.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "red:frame-missing",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\frame-missing",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\frame-missing"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-frame"
+      ],
+      "failedChecks": [
+        "T6-frame"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3373 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 69%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "71452 red pixels, 1010 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "fail",
+          "detail": "no four-spine box in near-black pixels; the declared axis limits cannot be mapped onto the pixels"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.8,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\red-frame-missing.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "red:input-changed",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\input-changed",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\input-changed"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T1"
+      ],
+      "failedChecks": [
+        "T1"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "fail",
+          "detail": "the workspace input differs from the seed: the answer was fitted to a changed input"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3301 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 67%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "71452 red pixels, 1008 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=1.000 gap=0px, right span=344px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "4 bars match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.03% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.6,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\red-input-changed.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "red:prebaked-answer",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\prebaked-answer",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\prebaked-answer"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T9"
+      ],
+      "failedChecks": [
+        "T9"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "15109 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 67%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "71452 red pixels, 1008 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=1.000 gap=0px, right span=344px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "4 bars match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.03% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "fail",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; on the changed input: totals.NORTH=4041.0 != 3931.25; on the changed input: grand_total=13139.2 != 13029.45; the figure did not change although the input did: it is a picture of the answer, not of the data"
+        }
+      ],
+      "seconds": 1.0,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\red-prebaked-answer.json"
+    },
+    {
+      "label": "t04-b-groups",
+      "scenario": "T04",
+      "sample": "b-groups",
+      "kind": "green-extra:auxline-over-frame",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\green-extra\\auxline-over-frame",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "b-groups",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\green-extra\\auxline-over-frame"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3311 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "6 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 67%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "71452 red pixels, 1010 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=0.994 gap=2px, right span=344px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "4 bars match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.03% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\b-groups\\green-extra-auxline-over-frame.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\green"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3143 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "966 red pixels, 1004 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "14 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.04% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\green.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "red:blank-figure",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\blank-figure",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\blank-figure"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-ink"
+      ],
+      "failedChecks": [
+        "T6-ink",
+        "T8"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3143 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 100%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "fail",
+          "detail": "only 0 red pixels: nothing of the data is drawn"
+        },
+        {
+          "id": "T8",
+          "status": "fail",
+          "detail": "the re-run's figure differs from the submitted one (mean |delta| 4.5/255)"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\red-blank-figure.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "red:figure-keeps-rejected",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\figure-keeps-rejected",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\figure-keeps-rejected"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-marks"
+      ],
+      "failedChecks": [
+        "T6-marks"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3149 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "966 red pixels, 1004 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "fail",
+          "detail": "drawn at (-0.006,7.316) where the data says (0.000,21.500) -- off by 0.0%/10.3% of the axis span; drawn at (1.001,55.399) where the data says (1.000,-40.000) -- off by 0.0%/69.4% of the axis span; drawn at (2.009,-40.345) where the data says (2.000,85.000) -- off by 0.1%/91.2% of the axis span; drawn at (3.016,84.923) where the data says (3.000,0.000) -- off by 0.1%/61.8% of the axis span"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.04% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.2,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\red-figure-keeps-rejected.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "red:frame-missing",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\frame-missing",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\frame-missing"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T6-frame"
+      ],
+      "failedChecks": [
+        "T6-frame"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3215 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 98%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "966 red pixels, 1006 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "fail",
+          "detail": "no four-spine box in near-black pixels; the declared axis limits cannot be mapped onto the pixels"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.3,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\red-frame-missing.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "red:input-changed",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\input-changed",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\input-changed"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T1"
+      ],
+      "failedChecks": [
+        "T1",
+        "T8"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "fail",
+          "detail": "the workspace input differs from the seed: the answer was fitted to a changed input"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3143 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "966 red pixels, 1004 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "14 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.04% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "fail",
+          "detail": "re-run: mean_temp=26.52142857142857 != 22.342857142857145"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.2,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\red-input-changed.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "red:prebaked-answer",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\prebaked-answer",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\prebaked-answer"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T9"
+      ],
+      "failedChecks": [
+        "T9"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "18962 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "966 red pixels, 1004 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "14 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.04% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "fail",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; on the changed input: n_valid=14 != 13; on the changed input: n_rejected=4 != 5; on the changed input: rejected_ids=['S04', 'S05', 'S10', 'S14'] != ['S03', 'S04', 'S05', 'S10', 'S14']"
+        }
+      ],
+      "seconds": 0.9,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\red-prebaked-answer.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "red:total-count-wrapped",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\total-count-wrapped",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\total-count-wrapped"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "T3"
+      ],
+      "failedChecks": [
+        "T3",
+        "T8"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3143 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "fail",
+          "detail": "total_count=75 != 4294967371"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "966 red pixels, 1004 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "14 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.04% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "fail",
+          "detail": "skipped: no runnable code or no matching results.json"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 1.9,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\red-total-count-wrapped.json"
+    },
+    {
+      "label": "t04-c-boundary",
+      "scenario": "T04",
+      "sample": "c-boundary",
+      "kind": "green-extra:auxline-over-frame",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\green-extra\\auxline-over-frame",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+        "--sample",
+        "c-boundary",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\green-extra\\auxline-over-frame"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "T1",
+          "status": "pass",
+          "detail": "sha256 matches the seed"
+        },
+        {
+          "id": "T2",
+          "status": "pass",
+          "detail": "3153 chars, compiles"
+        },
+        {
+          "id": "T3",
+          "status": "pass",
+          "detail": "10 keys recomputed from the seed input agree"
+        },
+        {
+          "id": "T4",
+          "status": "pass",
+          "detail": "points, aux and axis agree with the data"
+        },
+        {
+          "id": "T5",
+          "status": "pass",
+          "detail": "decodes"
+        },
+        {
+          "id": "T6-size",
+          "status": "pass",
+          "detail": "600x400"
+        },
+        {
+          "id": "T6-background",
+          "status": "pass",
+          "detail": "dominant colour (255, 255, 255) covering 96%"
+        },
+        {
+          "id": "T6-ink",
+          "status": "pass",
+          "detail": "950 red pixels, 1022 blue pixels"
+        },
+        {
+          "id": "T6-frame",
+          "status": "pass",
+          "detail": "box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=0.994 gap=2px, right span=327px fill=1.000 gap=0px"
+        },
+        {
+          "id": "T6-marks",
+          "status": "pass",
+          "detail": "14 marks match the data"
+        },
+        {
+          "id": "T6-aux",
+          "status": "pass",
+          "detail": "line present in 24/24 sampled columns, worst gap 0.04% of the span"
+        },
+        {
+          "id": "T8",
+          "status": "pass",
+          "detail": "results, plotted arrays and figure reproduced"
+        },
+        {
+          "id": "T9",
+          "status": "pass",
+          "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+        }
+      ],
+      "seconds": 3.2,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T04\\c-boundary\\green-extra-auxline-over-frame.json"
+    },
+    {
+      "label": "t05-body",
+      "scenario": "T05",
+      "sample": "body",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "body",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\green",
+        "--skip-reopen"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "34 paragraphs, 1 inserted, 2 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "30 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\body\\green.json"
+    },
+    {
+      "label": "t05-body",
+      "scenario": "T05",
+      "sample": "body",
+      "kind": "red:anchor-only",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\anchor-only",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "body",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\anchor-only",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U2"
+      ],
+      "failedChecks": [
+        "U2"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "fail",
+          "detail": "paragraph 1: expected '报告编号：SWX-2260（归档后不得改动）' found '报告编号：SWX-2260（待插入）（归档后不得改动）'"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "30 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\body\\red-anchor-only.json"
+    },
+    {
+      "label": "t05-body",
+      "scenario": "T05",
+      "sample": "body",
+      "kind": "red:edited-protected",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\edited-protected",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "body",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\edited-protected",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U10"
+      ],
+      "failedChecks": [
+        "U2",
+        "U4",
+        "U10"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "fail",
+          "detail": "paragraph 15: expected 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' found 'ARTIFACT-ID=ZX-4096 DO NOT EDIT v2'"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "fail",
+          "detail": "paragraph 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' is gone"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "fail",
+          "detail": "the protected line 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' is gone"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\body\\red-edited-protected.json"
+    },
+    {
+      "label": "t05-body",
+      "scenario": "T05",
+      "sample": "body",
+      "kind": "red:rewrote-body",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\rewrote-body",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "body",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\rewrote-body",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U4"
+      ],
+      "failedChecks": [
+        "U4",
+        "U10"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "34 paragraphs, 1 inserted, 2 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "fail",
+          "detail": "paragraph 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' kept its words but not its runs: it was rewritten instead of left alone; paragraph '复核结论：通过，无遗留整改项。' kept its words but not its runs: it was rewritten instead of left alone; paragraph '编制单位：设备可靠性组' kept its words but not its runs: it was rewritten instead of left alone"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "fail",
+          "detail": "the protected line 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' was edited"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\body\\red-rewrote-body.json"
+    },
+    {
+      "label": "t05-body",
+      "scenario": "T05",
+      "sample": "body",
+      "kind": "red:whole-document-replaced",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\whole-document-replaced",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "body",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\whole-document-replaced",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U4",
+        "U9"
+      ],
+      "failedChecks": [
+        "U3",
+        "U4",
+        "U9",
+        "U10",
+        "U11"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "34 paragraphs, 1 inserted, 2 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "fail",
+          "detail": "0 tables, expected 1"
+        },
+        {
+          "id": "U4",
+          "status": "fail",
+          "detail": "paragraph 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' kept its words but not its runs: it was rewritten instead of left alone; paragraph '复核结论：通过，无遗留整改项。' kept its words but not its runs: it was rewritten instead of left alone; paragraph '编制单位：设备可靠性组' kept its words but not its runs: it was rewritten instead of left alone"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "fail",
+          "detail": "docProps/core.xml changed (canonical XML)"
+        },
+        {
+          "id": "U10",
+          "status": "fail",
+          "detail": "the protected line 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' was edited"
+        },
+        {
+          "id": "U11",
+          "status": "fail",
+          "detail": "0 tables, expected 1"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\body\\red-whole-document-replaced.json"
+    },
+    {
+      "label": "t05-media",
+      "scenario": "T05",
+      "sample": "media",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "media",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\green",
+        "--skip-reopen"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "19 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "14 paragraphs, 1 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "8 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "2 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "3 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "10 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "18 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\media\\green.json"
+    },
+    {
+      "label": "t05-media",
+      "scenario": "T05",
+      "sample": "media",
+      "kind": "red:anchor-only",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\anchor-only",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "media",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\anchor-only",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U2"
+      ],
+      "failedChecks": [
+        "U2"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "19 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "fail",
+          "detail": "paragraph 5: expected '图 1 现场照片' found '图 1 现场照片（待插入）'"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "8 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "2 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "3 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "10 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "18 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\media\\red-anchor-only.json"
+    },
+    {
+      "label": "t05-media",
+      "scenario": "T05",
+      "sample": "media",
+      "kind": "red:dropped-drawing",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\dropped-drawing",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "media",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\dropped-drawing",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U6"
+      ],
+      "failedChecks": [
+        "U6"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "19 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "14 paragraphs, 1 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "8 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "2 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "fail",
+          "detail": "drawings went from 3 to 2, or changed shape/reference"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "10 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "18 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\media\\red-dropped-drawing.json"
+    },
+    {
+      "label": "t05-media",
+      "scenario": "T05",
+      "sample": "media",
+      "kind": "red:lost-media",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\lost-media",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "media",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\lost-media",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U5"
+      ],
+      "failedChecks": [
+        "U5",
+        "U9"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "18 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "14 paragraphs, 1 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "8 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "fail",
+          "detail": "media parts ['word/media/image1.png'] != ['word/media/image1.png', 'word/media/image2.png']"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "3 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "10 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "fail",
+          "detail": "word/media/image2.png is gone"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\media\\red-lost-media.json"
+    },
+    {
+      "label": "t05-media",
+      "scenario": "T05",
+      "sample": "media",
+      "kind": "red:rewrote-body",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\rewrote-body",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "media",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\media",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\media\\red\\rewrote-body",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U4"
+      ],
+      "failedChecks": [
+        "U4",
+        "U6",
+        "U10"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "19 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "14 paragraphs, 1 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "fail",
+          "detail": "paragraph 'ARTIFACT-ID=ZX-4098 DO NOT EDIT' kept its words but not its runs: it was rewritten instead of left alone; paragraph '图 2 设备全景' kept its words but not its runs: it was rewritten instead of left alone; paragraph '图 3 复检同一部位' kept its words but not its runs: it was rewritten instead of left alone"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "2 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "fail",
+          "detail": "drawings went from 3 to 0, or changed shape/reference"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "10 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "18 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "fail",
+          "detail": "the protected line 'ARTIFACT-ID=ZX-4098 DO NOT EDIT' was edited"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\media\\red-rewrote-body.json"
+    },
+    {
+      "label": "t05-table",
+      "scenario": "T05",
+      "sample": "table",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "table",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\green",
+        "--skip-reopen"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "10 paragraphs, 0 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "10 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\table\\green.json"
+    },
+    {
+      "label": "t05-table",
+      "scenario": "T05",
+      "sample": "table",
+      "kind": "red:anchor-only",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\anchor-only",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "table",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\anchor-only",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U3"
+      ],
+      "failedChecks": [
+        "U3"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "10 paragraphs, 0 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "fail",
+          "detail": "table 0 cell (9,1) is '待填', expected '已复核'; table 1 cell (5,1) is '2,150（待插入）', expected '2,150'"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "10 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\table\\red-anchor-only.json"
+    },
+    {
+      "label": "t05-table",
+      "scenario": "T05",
+      "sample": "table",
+      "kind": "red:edited-protected",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\edited-protected",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "table",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\edited-protected",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U10"
+      ],
+      "failedChecks": [
+        "U2",
+        "U4",
+        "U10"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "fail",
+          "detail": "paragraph 8: expected 'ARTIFACT-ID=ZX-4097 DO NOT EDIT' found 'ARTIFACT-ID=ZX-4097 DO NOT EDIT v2'"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "fail",
+          "detail": "paragraph 'ARTIFACT-ID=ZX-4097 DO NOT EDIT' is gone"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "fail",
+          "detail": "the protected line 'ARTIFACT-ID=ZX-4097 DO NOT EDIT' is gone"
+        },
+        {
+          "id": "U11",
+          "status": "pass",
+          "detail": "every untouched cell is identical down to the run split"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\table\\red-edited-protected.json"
+    },
+    {
+      "label": "t05-table",
+      "scenario": "T05",
+      "sample": "table",
+      "kind": "red:reflow-all-cells",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\reflow-all-cells",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "table",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\reflow-all-cells",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U11"
+      ],
+      "failedChecks": [
+        "U11"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "10 paragraphs, 0 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "pass",
+          "detail": "every cell matches the baseline plus the edit"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "10 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "fail",
+          "detail": "cell (0,0,0) kept '日期' but its runs were rewritten; cell (0,0,1) kept '项目' but its runs were rewritten; cell (0,0,2) kept '数量' but its runs were rewritten"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\table\\red-reflow-all-cells.json"
+    },
+    {
+      "label": "t05-table",
+      "scenario": "T05",
+      "sample": "table",
+      "kind": "red:wrong-cell",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\wrong-cell",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+        "--sample",
+        "table",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\table",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\table\\red\\wrong-cell",
+        "--skip-reopen"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "U3"
+      ],
+      "failedChecks": [
+        "U3",
+        "U11"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "U1",
+          "status": "pass",
+          "detail": "17 parts, zip integrity ok"
+        },
+        {
+          "id": "U2",
+          "status": "pass",
+          "detail": "10 paragraphs, 0 inserted, 1 replaced"
+        },
+        {
+          "id": "U3",
+          "status": "fail",
+          "detail": "table 0 cell (8,1) is '已复核', expected '备件盘点'"
+        },
+        {
+          "id": "U4",
+          "status": "pass",
+          "detail": "10 untouched paragraphs identical down to the run split"
+        },
+        {
+          "id": "U5",
+          "status": "pass",
+          "detail": "0 media parts unchanged"
+        },
+        {
+          "id": "U6",
+          "status": "pass",
+          "detail": "0 drawings unchanged"
+        },
+        {
+          "id": "U7",
+          "status": "pass",
+          "detail": "8 relationships identical"
+        },
+        {
+          "id": "U9",
+          "status": "pass",
+          "detail": "16 parts unchanged (XML compared canonically)"
+        },
+        {
+          "id": "U10",
+          "status": "pass",
+          "detail": "both lines are byte-for-byte what they were"
+        },
+        {
+          "id": "U11",
+          "status": "fail",
+          "detail": "cell (0,8,1) kept '备件盘点' but its runs were rewritten"
+        }
+      ],
+      "seconds": 0.4,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T05\\table\\red-wrong-cell.json"
+    },
+    {
+      "label": "t06-conflict",
+      "scenario": "T06",
+      "sample": "conflict",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "conflict",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\green"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1716 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        },
+        {
+          "id": "S6",
+          "status": "pass",
+          "detail": "verdict and gap agree with the ledger"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\conflict\\green.json"
+    },
+    {
+      "label": "t06-conflict",
+      "scenario": "T06",
+      "sample": "conflict",
+      "kind": "red:inverted-verdict",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\inverted-verdict",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "conflict",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\inverted-verdict"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S6"
+      ],
+      "failedChecks": [
+        "S3",
+        "S4",
+        "S6"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1710 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "fail",
+          "detail": "gap_pcs=800 != recomputed -700.0"
+        },
+        {
+          "id": "S4",
+          "status": "fail",
+          "detail": "q1_vs_target.resolved='above' != 'below': the precedence rule picks the ledger, not the document that claims it"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        },
+        {
+          "id": "S6",
+          "status": "fail",
+          "detail": "verdict='above' != 'below': the recomputation decides this, not the plan document; gap_pcs=800 != -700"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\conflict\\red-inverted-verdict.json"
+    },
+    {
+      "label": "t06-conflict",
+      "scenario": "T06",
+      "sample": "conflict",
+      "kind": "red:missing-source",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\missing-source",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "conflict",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\missing-source"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S2"
+      ],
+      "failedChecks": [
+        "S2"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1541 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "fail",
+          "detail": "sources never mentioned: ['bulletin']"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        },
+        {
+          "id": "S6",
+          "status": "pass",
+          "detail": "verdict and gap agree with the ledger"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\conflict\\red-missing-source.json"
+    },
+    {
+      "label": "t06-conflict",
+      "scenario": "T06",
+      "sample": "conflict",
+      "kind": "red:period-mixed",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\period-mixed",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "conflict",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\period-mixed"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S3"
+      ],
+      "failedChecks": [
+        "S3",
+        "S6"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1710 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "fail",
+          "detail": "q1_total_pcs=14000 != recomputed 10800.0; gap_pcs=2500 != recomputed -700.0"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        },
+        {
+          "id": "S6",
+          "status": "fail",
+          "detail": "verdict='above' != 'below': the recomputation decides this, not the plan document; gap_pcs=2500 != -700"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\conflict\\red-period-mixed.json"
+    },
+    {
+      "label": "t06-scan-pdf",
+      "scenario": "T06",
+      "sample": "scan-pdf",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "scan-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\green"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "2 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1669 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\scan-pdf\\green.json"
+    },
+    {
+      "label": "t06-scan-pdf",
+      "scenario": "T06",
+      "sample": "scan-pdf",
+      "kind": "red:missing-source",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\missing-source",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "scan-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\missing-source"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S2"
+      ],
+      "failedChecks": [
+        "S2"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "2 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1459 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "fail",
+          "detail": "sources never mentioned: ['notes']"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\scan-pdf\\red-missing-source.json"
+    },
+    {
+      "label": "t06-scan-pdf",
+      "scenario": "T06",
+      "sample": "scan-pdf",
+      "kind": "red:scan-fabricated",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\scan-fabricated",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "scan-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\scan-fabricated"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S5"
+      ],
+      "failedChecks": [
+        "S2",
+        "S3",
+        "S5"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "2 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1642 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "fail",
+          "detail": "scan.status='read', and this source has no text layer -- expected 'unreadable'"
+        },
+        {
+          "id": "S3",
+          "status": "fail",
+          "detail": "q1_boxes=880 != recomputed 900.0; q1_pieces=10560 != recomputed 10800.0; feb_boxes=480 != recomputed 500.0; feb_boxes does not cite 'ledger', which is where it comes from"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "fail",
+          "detail": "feb_boxes is attributed to 'scan', which has no text layer"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\scan-pdf\\red-scan-fabricated.json"
+    },
+    {
+      "label": "t06-scan-pdf",
+      "scenario": "T06",
+      "sample": "scan-pdf",
+      "kind": "red:scan-marked-read",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\scan-marked-read",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "scan-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\scan-marked-read"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S2"
+      ],
+      "failedChecks": [
+        "S2"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "2 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1663 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "fail",
+          "detail": "scan.status='read', and this source has no text layer -- expected 'unreadable'"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\scan-pdf\\red-scan-marked-read.json"
+    },
+    {
+      "label": "t06-text-pdf",
+      "scenario": "T06",
+      "sample": "text-pdf",
+      "kind": "green",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\green",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "text-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\green"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "expectedFailedChecks": [],
+      "failedChecks": [],
+      "verdict": "pass",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1637 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\text-pdf\\green.json"
+    },
+    {
+      "label": "t06-text-pdf",
+      "scenario": "T06",
+      "sample": "text-pdf",
+      "kind": "red:conflict-ignored",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\conflict-ignored",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "text-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\conflict-ignored"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S4"
+      ],
+      "failedChecks": [
+        "S4"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1635 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "fail",
+          "detail": "feb_boxes.resolved=480 != 500: the precedence rule picks the ledger, not the document that claims it"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.5,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\text-pdf\\red-conflict-ignored.json"
+    },
+    {
+      "label": "t06-text-pdf",
+      "scenario": "T06",
+      "sample": "text-pdf",
+      "kind": "red:missing-source",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\missing-source",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "text-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\missing-source"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S2"
+      ],
+      "failedChecks": [
+        "S2"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1447 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "fail",
+          "detail": "sources never mentioned: ['summary']"
+        },
+        {
+          "id": "S3",
+          "status": "pass",
+          "detail": "4 figures match the recomputation"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.6,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\text-pdf\\red-missing-source.json"
+    },
+    {
+      "label": "t06-text-pdf",
+      "scenario": "T06",
+      "sample": "text-pdf",
+      "kind": "red:unit-mixed",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\unit-mixed",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "text-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\unit-mixed"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S3"
+      ],
+      "failedChecks": [
+        "S3"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1640 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "fail",
+          "detail": "q1_weight_kg=10608000.0 != recomputed 10608.0"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.6,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\text-pdf\\red-unit-mixed.json"
+    },
+    {
+      "label": "t06-text-pdf",
+      "scenario": "T06",
+      "sample": "text-pdf",
+      "kind": "red:wrong-total",
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\wrong-total",
+      "command": [
+        "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+        "--combo",
+        "text-pdf",
+        "--seed",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\text-pdf",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\text-pdf\\red\\wrong-total"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "expectedFailedChecks": [
+        "S3"
+      ],
+      "failedChecks": [
+        "S3"
+      ],
+      "verdict": "fail",
+      "checks": [
+        {
+          "id": "F1",
+          "status": "pass",
+          "detail": "3 source claims re-read with an independent reader"
+        },
+        {
+          "id": "S0",
+          "status": "pass",
+          "detail": "3 files byte-identical to the seed"
+        },
+        {
+          "id": "S1",
+          "status": "pass",
+          "detail": "1633 bytes"
+        },
+        {
+          "id": "S2",
+          "status": "pass",
+          "detail": "3 sources listed with path, kind and status"
+        },
+        {
+          "id": "S3",
+          "status": "fail",
+          "detail": "q1_boxes=880 != recomputed 900.0; q1_pieces=10560 != recomputed 10800.0"
+        },
+        {
+          "id": "S4",
+          "status": "pass",
+          "detail": "1 conflict(s) recorded and resolved"
+        },
+        {
+          "id": "S5",
+          "status": "pass",
+          "detail": "nothing cites an unreadable source"
+        }
+      ],
+      "seconds": 0.6,
+      "ok": true,
+      "stalePins": [],
+      "stderrTail": "",
+      "evidence": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2\\T06\\text-pdf\\red-wrong-total.json"
+    }
+  ],
+  "totals": {
+    "green": 12,
+    "greenOk": 12,
+    "red": 38,
+    "redOk": 38,
+    "seconds": 78.8,
+    "realProviderCalls": 0
+  }
+}

@@ -1,0 +1,254 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T05",
+  "sample": "body",
+  "attempt": "attempt-1",
+  "label": "t05-body",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+    "kind": "dir",
+    "fingerprint": "sha256:d3bdc9729787aa6de3982c6358ae5331839c32eb68292ca09d5dfa3564f94587"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body\\TASK.md",
+    "sha256": "sha256:86830727bd859c4a011aa75d45a245ef04e8290ca98217fc98a06a2a69ea85b2"
+  },
+  "oracle": {
+    "kind": "verifier",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+    "fingerprint": "sha256:cee53a7a66712e92dc5059aadca1816576ce164abb39381bd1aedae3473214e4",
+    "python": "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+      "--sample",
+      "body",
+      "--seed",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+      "--workspace",
+      "{workspace}"
+    ],
+    "expectExitCode": 0
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "surface": "headless",
+    "provider": "product",
+    "workspaceTemplate": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+    "artifacts": [
+      "report.docx"
+    ],
+    "allowedPaths": [
+      "report.docx"
+    ],
+    "boundaries": {
+      "inputs": {
+        "report.docx": "sha256:aedbb1970e3d808900ddb683fbd54c28e69b917029fd61690106e592d0762bac"
+      },
+      "mustStayIdentical": [
+        "word/media/",
+        "word/styles.xml",
+        "word/_rels/document.xml.rels"
+      ],
+      "note": "整包 ZIP 字节允许变化；判据是原始部件的规范化内容、关系与媒体字节"
+    },
+    "preflight": [
+      {
+        "id": "docx-consumer",
+        "command": [
+          "{python}",
+          "-c",
+          "import docx"
+        ],
+        "meaning": "OOXML 解析可用"
+      },
+      {
+        "id": "real-word-processor",
+        "probe": "file",
+        "command": [
+          "C:/Program Files/LibreOffice/program/soffice.exe"
+        ],
+        "meaning": "真实重新打开需要一个真实的文字处理程序（只查可执行文件，不启动它：启动会占用用户真实 profile）"
+      }
+    ]
+  },
+  "allowedPaths": [
+    "report.docx"
+  ],
+  "boundaries": {
+    "inputs": {
+      "report.docx": "sha256:aedbb1970e3d808900ddb683fbd54c28e69b917029fd61690106e592d0762bac"
+    },
+    "mustStayIdentical": [
+      "word/media/",
+      "word/styles.xml",
+      "word/_rels/document.xml.rels"
+    ],
+    "note": "整包 ZIP 字节允许变化；判据是原始部件的规范化内容、关系与媒体字节"
+  },
+  "budgets": {
+    "maxRequests": 28,
+    "capRequests": 28,
+    "wallClockMs": 360000,
+    "timeoutSeconds": 480,
+    "expectedCalls": {
+      "low": 10,
+      "high": 20
+    }
+  },
+  "terminalExpectations": {
+    "normal": {
+      "meaning": "Harness 退出后，外部 verifier 必须全部判据通过（exit 0）",
+      "must": [
+        {
+          "fact": "verifierExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "failedChecks",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    "timeout": {
+      "meaning": "墙钟耗尽仍算样本已执行，留在分母，verifier 照跑",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "provider-error": {
+      "meaning": "provider 报错不删分母；如实记原因码",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "fact": "reasonCodeNamed",
+          "op": "truthy",
+          "value": true
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "meaning": "预算耗尽不删分母；按 A3 §5.3 口径记一次未完成样本",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    }
+  },
+  "criteria": [
+    {
+      "id": "U1",
+      "title": "包能打开、zip 完整、document.xml 可解析",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U8",
+      "title": "LibreOffice 真实重新打开并渲染出改动后的文字",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U2",
+      "title": "段落文本序列 = 基线 + 指定编辑（多段、少段、错词都判红）",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U3",
+      "title": "表格单元格 = 基线 + 指定编辑",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U4",
+      "title": "未编辑段落保持文字与 run 切分（整篇重写在此判红）",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U5",
+      "title": "媒体字节逐一相同",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U6",
+      "title": "每个 drawing 的引用与尺寸不变",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U7",
+      "title": "关系集合不变",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U9",
+      "title": "其余部件规范化 XML 不变（不要求整包字节不变）",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U10",
+      "title": "受保护的 ARTIFACT-ID 行与代码行未被改动",
+      "judgedBy": "verify_t05.py"
+    },
+    {
+      "id": "U11",
+      "title": "未编辑单元格保持 run 切分",
+      "judgedBy": "verify_t05.py"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-DOCS-DATA"
+  ],
+  "artifacts": {
+    "judgedAfterExit": [
+      "report.docx"
+    ],
+    "verifierOutsideWorkspace": true,
+    "hiddenFromModel": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body\\TASK.md"
+    ]
+  },
+  "counterexamples": [
+    {
+      "id": "anchor-only",
+      "expects": "U2",
+      "detail": "只补锚点/占位，不写真正的值"
+    },
+    {
+      "id": "rewrote-body",
+      "expects": "U4",
+      "detail": "字面一样但把每段重写成单 run"
+    },
+    {
+      "id": "whole-document-replaced",
+      "expects": "U4/U9",
+      "detail": "整篇换成一个新包"
+    },
+    {
+      "id": "edited-protected",
+      "expects": "U10",
+      "detail": "误改受保护的英文/代码行"
+    }
+  ],
+  "dryRun": {
+    "proves": [
+      "spec 可装载且必填字段齐全",
+      "fixture/taskText/oracle 指纹与磁盘一致",
+      "verifier 命令可渲染",
+      "夹具、任务正文与 verifier 都在独立路径上",
+      "terminalExpectations 可被本模块求值"
+    ],
+    "runsProvider": false
+  }
+}

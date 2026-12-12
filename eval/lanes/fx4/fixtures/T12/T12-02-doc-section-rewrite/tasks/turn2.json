@@ -1,0 +1,5 @@
+{
+  "text": "阶段 2：同样处理 **S2 数据**一节（标记 `<!-- revised: S2 -->`，写 `out/rewrite-2.json`）。**`doc/appendix.md` 仍然不许改。**约束口令是 `CON-BETA-2d81`。",
+  "sessionId": "session:fx4-t12-02-doc-section-rewrite",
+  "branchId": "branch:main"
+}

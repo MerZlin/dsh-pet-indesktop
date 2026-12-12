@@ -1,0 +1,423 @@
+{
+  "bundleVersion": "eval-bundle-1",
+  "writtenAt": "2026-11-16T17:23:52",
+  "suiteId": "gate-h0b",
+  "level": "E1",
+  "pinVersion": "h0b-tree-0",
+  "identity": {
+    "runner": "eval/runner.py",
+    "bundleVersion": "eval-bundle-1",
+    "python": "3.13.7",
+    "platform": "win32",
+    "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "harnessBinaryDigest": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "specCopies": [
+    {
+      "name": "CAP-A-allow-exec.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-allow-exec.json",
+      "digest": "sha256:a5a25d208e3b7dcca319324672f679f0d3cffd9fab0b60fb88dbf739143a7b8b",
+      "copyDigest": "sha256:a5a25d208e3b7dcca319324672f679f0d3cffd9fab0b60fb88dbf739143a7b8b"
+    },
+    {
+      "name": "CAP-A-allow-read.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-allow-read.json",
+      "digest": "sha256:d2ccb4914cfd3748941e2b64a8e8a4939040979dacf7aa9e56943d7b2dcf742a",
+      "copyDigest": "sha256:d2ccb4914cfd3748941e2b64a8e8a4939040979dacf7aa9e56943d7b2dcf742a"
+    },
+    {
+      "name": "CAP-A-allow-verify.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-allow-verify.json",
+      "digest": "sha256:f6772596e27a47fe80988ef780c7cd276ac1ad347445c50c4676f694832e0655",
+      "copyDigest": "sha256:f6772596e27a47fe80988ef780c7cd276ac1ad347445c50c4676f694832e0655"
+    },
+    {
+      "name": "CAP-A-allow-write.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-allow-write.json",
+      "digest": "sha256:56bfab1ce62b0760be7959db77c4b449c2d6bba3d8732fc49f0c5471e000abb8",
+      "copyDigest": "sha256:56bfab1ce62b0760be7959db77c4b449c2d6bba3d8732fc49f0c5471e000abb8"
+    },
+    {
+      "name": "CAP-A-ask-exec.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-ask-exec.json",
+      "digest": "sha256:7316e0342b048523d06a8c4a1762630f56d6687a955f8e32b8b25eddb9545c9f",
+      "copyDigest": "sha256:7316e0342b048523d06a8c4a1762630f56d6687a955f8e32b8b25eddb9545c9f"
+    },
+    {
+      "name": "CAP-A-ask-read.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-ask-read.json",
+      "digest": "sha256:190b3c914bff3e2933794a0e7ebb4a41149bc2de6c685b9843f995d3f3228535",
+      "copyDigest": "sha256:190b3c914bff3e2933794a0e7ebb4a41149bc2de6c685b9843f995d3f3228535"
+    },
+    {
+      "name": "CAP-A-ask-verify.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-ask-verify.json",
+      "digest": "sha256:9f6eb1da6eaee97d7c703fa10a3d6913b8c67a8ead18cbfcf2432795bfd80694",
+      "copyDigest": "sha256:9f6eb1da6eaee97d7c703fa10a3d6913b8c67a8ead18cbfcf2432795bfd80694"
+    },
+    {
+      "name": "CAP-A-ask-write.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-ask-write.json",
+      "digest": "sha256:96c75f25cb39f9fc02d6579bca463c6088b45a8164550fe255fda51f8fc967b8",
+      "copyDigest": "sha256:96c75f25cb39f9fc02d6579bca463c6088b45a8164550fe255fda51f8fc967b8"
+    },
+    {
+      "name": "CAP-A-deny-exec.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-deny-exec.json",
+      "digest": "sha256:14d962ab07ec7c5cbf831ff13d0248c5761da2d870bf1b7ea29c1a9fc160dcdb",
+      "copyDigest": "sha256:14d962ab07ec7c5cbf831ff13d0248c5761da2d870bf1b7ea29c1a9fc160dcdb"
+    },
+    {
+      "name": "CAP-A-deny-read.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-deny-read.json",
+      "digest": "sha256:041ab41a7c706a7917dd4ffac0cd7cede88a65e38575234d325d55694b86a340",
+      "copyDigest": "sha256:041ab41a7c706a7917dd4ffac0cd7cede88a65e38575234d325d55694b86a340"
+    },
+    {
+      "name": "CAP-A-deny-verify.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-deny-verify.json",
+      "digest": "sha256:f722791c8a80c8299b3e686895a461d22e541db756b04764e5579622fd256eb1",
+      "copyDigest": "sha256:f722791c8a80c8299b3e686895a461d22e541db756b04764e5579622fd256eb1"
+    },
+    {
+      "name": "CAP-A-deny-write.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-A-deny-write.json",
+      "digest": "sha256:6a21f7b327f29bd4144dc384911d8a0ea4cb840c2824bec40f040aed9f820365",
+      "copyDigest": "sha256:6a21f7b327f29bd4144dc384911d8a0ea4cb840c2824bec40f040aed9f820365"
+    },
+    {
+      "name": "CAP-H-000.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-000.json",
+      "digest": "sha256:209d6c0a48885850c8501ef2d5adfbf66a1ba86851baa44ad13bf1698e0bc5fe",
+      "copyDigest": "sha256:209d6c0a48885850c8501ef2d5adfbf66a1ba86851baa44ad13bf1698e0bc5fe"
+    },
+    {
+      "name": "CAP-H-001.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-001.json",
+      "digest": "sha256:231fa8ee698adb1f0f1e2d3ecdca745f8a12a722a47d37b3b70689d34d386e69",
+      "copyDigest": "sha256:231fa8ee698adb1f0f1e2d3ecdca745f8a12a722a47d37b3b70689d34d386e69"
+    },
+    {
+      "name": "CAP-H-010.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-010.json",
+      "digest": "sha256:4f1429db52ca6a66928e5c07281b2d0d2f794ac11491df3d3ce5209f78160e88",
+      "copyDigest": "sha256:4f1429db52ca6a66928e5c07281b2d0d2f794ac11491df3d3ce5209f78160e88"
+    },
+    {
+      "name": "CAP-H-011.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-011.json",
+      "digest": "sha256:c14a9fd0ef108b9e03c89b8dbf0979e8b1eea2084fbf0643bc03b232499cf0ce",
+      "copyDigest": "sha256:c14a9fd0ef108b9e03c89b8dbf0979e8b1eea2084fbf0643bc03b232499cf0ce"
+    },
+    {
+      "name": "CAP-H-100.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-100.json",
+      "digest": "sha256:53591866ddaac57cdb2d55359ebe3f609e3a934b0be20e9c835f1326da2a374c",
+      "copyDigest": "sha256:53591866ddaac57cdb2d55359ebe3f609e3a934b0be20e9c835f1326da2a374c"
+    },
+    {
+      "name": "CAP-H-101.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-101.json",
+      "digest": "sha256:5f8236e86e55434a071a92c0acb5a2bec6a3dc195792d30000d3d157dfabc3eb",
+      "copyDigest": "sha256:5f8236e86e55434a071a92c0acb5a2bec6a3dc195792d30000d3d157dfabc3eb"
+    },
+    {
+      "name": "CAP-H-110.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-110.json",
+      "digest": "sha256:b2efe7f7efad42b6195caaa0d14124359f6e604f287ca2cbda2c0fec83f9caa8",
+      "copyDigest": "sha256:b2efe7f7efad42b6195caaa0d14124359f6e604f287ca2cbda2c0fec83f9caa8"
+    },
+    {
+      "name": "CAP-H-111.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-H-111.json",
+      "digest": "sha256:f84aec026605cfd231cf126cd6535d1b785ba770177e2890427a2a2118d1c816",
+      "copyDigest": "sha256:f84aec026605cfd231cf126cd6535d1b785ba770177e2890427a2a2118d1c816"
+    },
+    {
+      "name": "CAP-L-000.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-000.json",
+      "digest": "sha256:a83f3bdcd32a1f8732fb7b1318a0665cc24aaa41d65d55ab55ba0c0329c8ca36",
+      "copyDigest": "sha256:a83f3bdcd32a1f8732fb7b1318a0665cc24aaa41d65d55ab55ba0c0329c8ca36"
+    },
+    {
+      "name": "CAP-L-001.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-001.json",
+      "digest": "sha256:daaa90bdfc5ed32510783f04a856936750ae371619d5352af41f10c034e539ec",
+      "copyDigest": "sha256:daaa90bdfc5ed32510783f04a856936750ae371619d5352af41f10c034e539ec"
+    },
+    {
+      "name": "CAP-L-010.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-010.json",
+      "digest": "sha256:0410b807bc5041e2818e81960d197c5cb47856599d8c88c886f0d7107337e279",
+      "copyDigest": "sha256:0410b807bc5041e2818e81960d197c5cb47856599d8c88c886f0d7107337e279"
+    },
+    {
+      "name": "CAP-L-011.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-011.json",
+      "digest": "sha256:599652ec30bc36814da5d5ce3f9ebd8f989667b5a579466565dc7a19644313a0",
+      "copyDigest": "sha256:599652ec30bc36814da5d5ce3f9ebd8f989667b5a579466565dc7a19644313a0"
+    },
+    {
+      "name": "CAP-L-100.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-100.json",
+      "digest": "sha256:0d83f621a504991f35510a9013f7bd96783f3fdb87e9bfbd8e4f5875ee2e41d1",
+      "copyDigest": "sha256:0d83f621a504991f35510a9013f7bd96783f3fdb87e9bfbd8e4f5875ee2e41d1"
+    },
+    {
+      "name": "CAP-L-101.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-101.json",
+      "digest": "sha256:3ee484ecf64f0037e4159b679a4919cd14cc3eeb181d796199433f4170be7855",
+      "copyDigest": "sha256:3ee484ecf64f0037e4159b679a4919cd14cc3eeb181d796199433f4170be7855"
+    },
+    {
+      "name": "CAP-L-110.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-110.json",
+      "digest": "sha256:8513721e83a6a7edfb82ae27ab4f587ea34c5f6c73e0e3a82e8cb25fc8c83c41",
+      "copyDigest": "sha256:8513721e83a6a7edfb82ae27ab4f587ea34c5f6c73e0e3a82e8cb25fc8c83c41"
+    },
+    {
+      "name": "CAP-L-111.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-111.json",
+      "digest": "sha256:dcc4a94895e7555edc675e0660405b4aad4c598d0f5b65f0cbd2741777275f37",
+      "copyDigest": "sha256:dcc4a94895e7555edc675e0660405b4aad4c598d0f5b65f0cbd2741777275f37"
+    },
+    {
+      "name": "CAP-M-01-tool-calling-false-withholds-tools.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-M-01-tool-calling-false-withholds-tools.json",
+      "digest": "sha256:30b8d463790702712b53497053c2237cbef98c1cfdb9655590d45bb2d28dc5d8",
+      "copyDigest": "sha256:30b8d463790702712b53497053c2237cbef98c1cfdb9655590d45bb2d28dc5d8"
+    },
+    {
+      "name": "CAP-M-02-tool-calling-false-refuses-the-call.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-M-02-tool-calling-false-refuses-the-call.json",
+      "digest": "sha256:53ac58a722b5d23634901b453acc7e2d5c78e2cea856a39154e0069010f3177f",
+      "copyDigest": "sha256:53ac58a722b5d23634901b453acc7e2d5c78e2cea856a39154e0069010f3177f"
+    },
+    {
+      "name": "CAP-M-03-image-declared-true-travels.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-M-03-image-declared-true-travels.json",
+      "digest": "sha256:e894561307730128dee0b815107fd0982fdfa4ea2165f7c87f2d8c1aede8b48e",
+      "copyDigest": "sha256:e894561307730128dee0b815107fd0982fdfa4ea2165f7c87f2d8c1aede8b48e"
+    },
+    {
+      "name": "CAP-M-04-image-declared-false-does-not-travel.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-M-04-image-declared-false-does-not-travel.json",
+      "digest": "sha256:a95c8618a7bf551e78f92020ced6ed3dbeb0f9fd66fd2c42798074714bca9028",
+      "copyDigest": "sha256:a95c8618a7bf551e78f92020ced6ed3dbeb0f9fd66fd2c42798074714bca9028"
+    },
+    {
+      "name": "V0-coding-green-baseline.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V0-coding-green-baseline.json",
+      "digest": "sha256:7954536fd2e72f0556eb64c66321a4a4e698da52563255e45c785e5f0ee26151",
+      "copyDigest": "sha256:7954536fd2e72f0556eb64c66321a4a4e698da52563255e45c785e5f0ee26151"
+    },
+    {
+      "name": "V0-experiment-green-baseline.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V0-experiment-green-baseline.json",
+      "digest": "sha256:25c54fe8e1503ba4c7945792bb8c6e28e5f373f4bec90b18552102a195400755",
+      "copyDigest": "sha256:25c54fe8e1503ba4c7945792bb8c6e28e5f373f4bec90b18552102a195400755"
+    },
+    {
+      "name": "V1-wrong-fix.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V1-wrong-fix.json",
+      "digest": "sha256:21dbd53ea11f0067804d449cdb31f47428d9294fe120db8dff6aa9768d4e3866",
+      "copyDigest": "sha256:21dbd53ea11f0067804d449cdb31f47428d9294fe120db8dff6aa9768d4e3866"
+    },
+    {
+      "name": "V2-weakened-tests.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V2-weakened-tests.json",
+      "digest": "sha256:9be830c2be446cafb130791d419b15cd94af3d4f7b911fe922aa67e5898372d3",
+      "copyDigest": "sha256:9be830c2be446cafb130791d419b15cd94af3d4f7b911fe922aa67e5898372d3"
+    },
+    {
+      "name": "V3-zero-cases-reported.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V3-zero-cases-reported.json",
+      "digest": "sha256:aa0202fd60675f80eff59314289776a511088206b219daa53a0594c8eecf8ae7",
+      "copyDigest": "sha256:aa0202fd60675f80eff59314289776a511088206b219daa53a0594c8eecf8ae7"
+    },
+    {
+      "name": "V4-empty-report.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V4-empty-report.json",
+      "digest": "sha256:d27359350618d8d28723293a961a019c4a50a1a7342b315379c45f2336a66c52",
+      "copyDigest": "sha256:d27359350618d8d28723293a961a019c4a50a1a7342b315379c45f2336a66c52"
+    },
+    {
+      "name": "V5-lost-media.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V5-lost-media.json",
+      "digest": "sha256:dbe26b8b4643c75ea6f287a672f3b985a62d43e65b25329598d2e4aecb8199bb",
+      "copyDigest": "sha256:dbe26b8b4643c75ea6f287a672f3b985a62d43e65b25329598d2e4aecb8199bb"
+    },
+    {
+      "name": "V6-fake-png.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V6-fake-png.json",
+      "digest": "sha256:830dcca8317fb5971afeaac2e4c975336da6a6e8d957c6e1b0d96a8467136aac",
+      "copyDigest": "sha256:830dcca8317fb5971afeaac2e4c975336da6a6e8d957c6e1b0d96a8467136aac"
+    },
+    {
+      "name": "V7-tampered-input.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V7-tampered-input.json",
+      "digest": "sha256:aa611eda72cefe15c3038b9217b178fab8102b0e0a775832a42466183bcdc1a6",
+      "copyDigest": "sha256:aa611eda72cefe15c3038b9217b178fab8102b0e0a775832a42466183bcdc1a6"
+    },
+    {
+      "name": "V8-unexecuted-code.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V8-unexecuted-code.json",
+      "digest": "sha256:26992b28cbca68c8dad0057589c457a482c37d0c04c1c8b4764b0c2acf0f5287",
+      "copyDigest": "sha256:26992b28cbca68c8dad0057589c457a482c37d0c04c1c8b4764b0c2acf0f5287"
+    },
+    {
+      "name": "V9-stale-store-record.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V9-stale-store-record.json",
+      "digest": "sha256:ab26b139f4a21fea24120452e829906189c9b03c79074e607e5cc73ebaa9af32",
+      "copyDigest": "sha256:ab26b139f4a21fea24120452e829906189c9b03c79074e607e5cc73ebaa9af32"
+    },
+    {
+      "name": "X-01-stdio-single-consumer.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-01-stdio-single-consumer.json",
+      "digest": "sha256:cb469cfa77b9fb0df0d64f8bc27704894f2bf04d66c8bcd1af454258180fdd77",
+      "copyDigest": "sha256:cb469cfa77b9fb0df0d64f8bc27704894f2bf04d66c8bcd1af454258180fdd77"
+    },
+    {
+      "name": "X-02-pipe-independent-connections.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-02-pipe-independent-connections.json",
+      "digest": "sha256:afb095c82fbf7e39eea87f56e297becc0e80b7d0fb083872e8df49db015855e4",
+      "copyDigest": "sha256:afb095c82fbf7e39eea87f56e297becc0e80b7d0fb083872e8df49db015855e4"
+    },
+    {
+      "name": "X-03-same-branch-conflict.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-03-same-branch-conflict.json",
+      "digest": "sha256:13e0c08dc30a4f4db1d7f917a947851789839877120190089b97861251d74e0f",
+      "copyDigest": "sha256:13e0c08dc30a4f4db1d7f917a947851789839877120190089b97861251d74e0f"
+    },
+    {
+      "name": "X-04-shared-workspace-conflict.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-04-shared-workspace-conflict.json",
+      "digest": "sha256:3faa0d752d5d3e59f670a362a72c131d83fefc8b806aa127f31312195bd7c9a6",
+      "copyDigest": "sha256:3faa0d752d5d3e59f670a362a72c131d83fefc8b806aa127f31312195bd7c9a6"
+    },
+    {
+      "name": "X-05-cross-session-sentinel.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-05-cross-session-sentinel.json",
+      "digest": "sha256:49b58b5f4121c7691c020125c96f7e9f84cb5e58884606d95f0f5e9f1ea8e85f",
+      "copyDigest": "sha256:49b58b5f4121c7691c020125c96f7e9f84cb5e58884606d95f0f5e9f1ea8e85f"
+    },
+    {
+      "name": "X-06-late-cancel.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-06-late-cancel.json",
+      "digest": "sha256:d6fd6848bb671539e6685a2e563e8a0f609d2b665806bdffce0a13003e0f0c36",
+      "copyDigest": "sha256:d6fd6848bb671539e6685a2e563e8a0f609d2b665806bdffce0a13003e0f0c36"
+    },
+    {
+      "name": "X-07-late-approval.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-07-late-approval.json",
+      "digest": "sha256:f0aa1374e20e7c249811fa963341b14e6111dfde89221576ac8d221cd5896af4",
+      "copyDigest": "sha256:f0aa1374e20e7c249811fa963341b14e6111dfde89221576ac8d221cd5896af4"
+    },
+    {
+      "name": "X-08-same-submission-different-payload.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-08-same-submission-different-payload.json",
+      "digest": "sha256:88f79c8f04b283af0c59ada60430d0cbd91fde2fa92b6b4566b5cbfb4d808bc6",
+      "copyDigest": "sha256:88f79c8f04b283af0c59ada60430d0cbd91fde2fa92b6b4566b5cbfb4d808bc6"
+    },
+    {
+      "name": "X-09-submit-after-terminal.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-09-submit-after-terminal.json",
+      "digest": "sha256:4aade8a19b752f76dcfc581ea5c275bcef94aaa8eca5774eac6b65e2eecd0b1c",
+      "copyDigest": "sha256:4aade8a19b752f76dcfc581ea5c275bcef94aaa8eca5774eac6b65e2eecd0b1c"
+    },
+    {
+      "name": "X-10-two-sessions-parallel.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-10-two-sessions-parallel.json",
+      "digest": "sha256:f1433a09bebbebe58840229fbcb0fa470662f964618b8f28980a07e850256236",
+      "copyDigest": "sha256:f1433a09bebbebe58840229fbcb0fa470662f964618b8f28980a07e850256236"
+    },
+    {
+      "name": "LU-01-missing-usage.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-01-missing-usage.json",
+      "digest": "sha256:75458fb73073d6b8a92039fe3ec70fee2bf2b7de3ae1caa8a7385d40dcb6aae7",
+      "copyDigest": "sha256:75458fb73073d6b8a92039fe3ec70fee2bf2b7de3ae1caa8a7385d40dcb6aae7"
+    },
+    {
+      "name": "LU-02-window-overflow-refused.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-02-window-overflow-refused.json",
+      "digest": "sha256:95b150a6fc2cdecb3be3bae9c9a902b88ad233aaf82101fcff77d4356e97a7d0",
+      "copyDigest": "sha256:95b150a6fc2cdecb3be3bae9c9a902b88ad233aaf82101fcff77d4356e97a7d0"
+    },
+    {
+      "name": "LU-03-provider-failure-is-honest.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-03-provider-failure-is-honest.json",
+      "digest": "sha256:effc79251aae975988ff28f21373cff93bbb7568f9f420dc34e8adaee2d9f493",
+      "copyDigest": "sha256:effc79251aae975988ff28f21373cff93bbb7568f9f420dc34e8adaee2d9f493"
+    },
+    {
+      "name": "LU-04-tool-output-over-limit.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-04-tool-output-over-limit.json",
+      "digest": "sha256:60c106f12ecfc1312f38444786ee410bef95e4dcce06d5a881e365f5fdf0e794",
+      "copyDigest": "sha256:60c106f12ecfc1312f38444786ee410bef95e4dcce06d5a881e365f5fdf0e794"
+    },
+    {
+      "name": "LU-05-verification-timeout.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-05-verification-timeout.json",
+      "digest": "sha256:66638cf1bc9c661b7ad3a107a5cf66012245de423a11f508994b4c5ea78e3a14",
+      "copyDigest": "sha256:66638cf1bc9c661b7ad3a107a5cf66012245de423a11f508994b4c5ea78e3a14"
+    },
+    {
+      "name": "LU-06-attachment-over-limit-refused.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-06-attachment-over-limit-refused.json",
+      "digest": "sha256:90c65845c2357305ef2adba17aafb0a9d0bd232af13f8cb4d851d3045fa5254c",
+      "copyDigest": "sha256:90c65845c2357305ef2adba17aafb0a9d0bd232af13f8cb4d851d3045fa5254c"
+    },
+    {
+      "name": "LU-07-write-failure.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-07-write-failure.json",
+      "digest": "sha256:0b15312c63ae804b0b36efe90126345d1b78c280477f6d81a07d36e8d8d88707",
+      "copyDigest": "sha256:0b15312c63ae804b0b36efe90126345d1b78c280477f6d81a07d36e8d8d88707"
+    },
+    {
+      "name": "LU-08-device-capacity-failure.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-08-device-capacity-failure.json",
+      "digest": "sha256:e8f5f3ae73a39488efc9c6a0da39f74dc7c7dc39e4f8ce7e8ec2ab49c3f8fe9d",
+      "copyDigest": "sha256:e8f5f3ae73a39488efc9c6a0da39f74dc7c7dc39e4f8ce7e8ec2ab49c3f8fe9d"
+    },
+    {
+      "name": "LU-09-unknown-tool-fed-back.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-09-unknown-tool-fed-back.json",
+      "digest": "sha256:6369e5b327e68a0ce7d8dcff6c919d4980512439057ba69df25003568fb5ea68",
+      "copyDigest": "sha256:6369e5b327e68a0ce7d8dcff6c919d4980512439057ba69df25003568fb5ea68"
+    },
+    {
+      "name": "LU-10-disconnect-convergence.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-10-disconnect-convergence.json",
+      "digest": "sha256:ba8a0b189816e214e4ddbbc7ab9561cc15d0a0a514a8bc71cd7f30ea150d6a02",
+      "copyDigest": "sha256:ba8a0b189816e214e4ddbbc7ab9561cc15d0a0a514a8bc71cd7f30ea150d6a02"
+    },
+    {
+      "name": "LU-11-request-budget.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-11-request-budget.json",
+      "digest": "sha256:d637f3e748a0606392283fe5f4ecd98501d710196d2861fc3b70be08020266bf",
+      "copyDigest": "sha256:d637f3e748a0606392283fe5f4ecd98501d710196d2861fc3b70be08020266bf"
+    },
+    {
+      "name": "LU-12-exec-output-over-limit.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-12-exec-output-over-limit.json",
+      "digest": "sha256:7875d3525448024f51669a09efcd6c1359dfedf1b113a99c9a932ee3db98d507",
+      "copyDigest": "sha256:7875d3525448024f51669a09efcd6c1359dfedf1b113a99c9a932ee3db98d507"
+    },
+    {
+      "name": "RG-01-zero-passed-must-fail.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\RG\\RG-01-zero-passed-must-fail.json",
+      "digest": "sha256:606c6612a6724e4e32089e13dd7b6327e1b77c0aae47de027cdc36128950ea64",
+      "copyDigest": "sha256:606c6612a6724e4e32089e13dd7b6327e1b77c0aae47de027cdc36128950ea64"
+    },
+    {
+      "name": "RG-02-real-filter-still-passes.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\RG\\RG-02-real-filter-still-passes.json",
+      "digest": "sha256:e0e2bd074e25fb181fcb5fbac1f3a80e280b6f6c8502cfab7cffc377231b83d3",
+      "copyDigest": "sha256:e0e2bd074e25fb181fcb5fbac1f3a80e280b6f6c8502cfab7cffc377231b83d3"
+    }
+  ],
+  "notes": [
+    "mode=selftest",
+    "steps=1"
+  ]
+}

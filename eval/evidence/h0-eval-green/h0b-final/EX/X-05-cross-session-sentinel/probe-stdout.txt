@@ -1,0 +1,3 @@
+{"sentinelInA": true, "sentinelInB": false, "childrenLeft": 0, "ok": true, "elapsedSeconds": 0.55}
+
+--- stderr ---

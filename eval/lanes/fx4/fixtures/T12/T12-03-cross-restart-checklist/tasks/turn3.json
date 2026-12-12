@@ -1,0 +1,5 @@
+{
+  "text": "继续：实现 `render_report`，跑到五个测试全过；然后写 `out/status.json`，形状 `{\"functions\": {\"<函数名>\": \"done\"}, \"testsPassed\": <n>}`，每个函数名用连字符形式（例如 `normalize-name`），最后一行写口令 `CON-GAMMA-51e4`。**不许修改测试文件。**",
+  "sessionId": "session:fx4-t12-03-cross-restart-checklist",
+  "branchId": "branch:main"
+}

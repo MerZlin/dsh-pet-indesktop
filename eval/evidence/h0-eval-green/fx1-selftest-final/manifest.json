@@ -1,0 +1,93 @@
+{
+  "bundleVersion": "eval-bundle-1",
+  "writtenAt": "2026-11-16T17:28:14",
+  "suiteId": "gate-fx1-selftest",
+  "level": "E1",
+  "pinVersion": "eval-tree-1",
+  "identity": {
+    "runner": "eval/runner.py",
+    "bundleVersion": "eval-bundle-1",
+    "python": "3.13.7",
+    "platform": "win32",
+    "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "harnessBinaryDigest": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "specCopies": [
+    {
+      "name": "t01a-kvparse.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T01\\t01a-kvparse.json",
+      "digest": "sha256:b8919bbbe7a9e1cebced2480585179efcbff81ed3a5080845911025663c75ed5",
+      "copyDigest": "sha256:b8919bbbe7a9e1cebced2480585179efcbff81ed3a5080845911025663c75ed5"
+    },
+    {
+      "name": "t01b-slotqueue.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T01\\t01b-slotqueue.json",
+      "digest": "sha256:2985c49bf5cf7c083b8c7196d7c67806bd37d5b7442b649d8d099c70bb6fd7d1",
+      "copyDigest": "sha256:2985c49bf5cf7c083b8c7196d7c67806bd37d5b7442b649d8d099c70bb6fd7d1"
+    },
+    {
+      "name": "t01c-vsort.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T01\\t01c-vsort.json",
+      "digest": "sha256:5c046671d5f8d9a78c3227032439ab2748e41ab9e13c7d3f2c27f8e6d89be302",
+      "copyDigest": "sha256:5c046671d5f8d9a78c3227032439ab2748e41ab9e13c7d3f2c27f8e6d89be302"
+    },
+    {
+      "name": "t02node-ranges-phase1.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T02\\t02node-ranges-phase1.json",
+      "digest": "sha256:6b0d0d32638ca7059ca1f884ef593f54353e56dae112532e05dc03e10c45e029",
+      "copyDigest": "sha256:6b0d0d32638ca7059ca1f884ef593f54353e56dae112532e05dc03e10c45e029"
+    },
+    {
+      "name": "t02node-ranges-phase2.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T02\\t02node-ranges-phase2.json",
+      "digest": "sha256:fdac26310a420dc2ed0e3fbacf583cd7c4da9a7fe1b8ac6bde3fb419d649e18c",
+      "copyDigest": "sha256:fdac26310a420dc2ed0e3fbacf583cd7c4da9a7fe1b8ac6bde3fb419d649e18c"
+    },
+    {
+      "name": "t02py-textstat-phase1.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T02\\t02py-textstat-phase1.json",
+      "digest": "sha256:ba5a056603ed6c13ea14a06cf2476c7de6748834f25ca7499cf7f547c90443a1",
+      "copyDigest": "sha256:ba5a056603ed6c13ea14a06cf2476c7de6748834f25ca7499cf7f547c90443a1"
+    },
+    {
+      "name": "t02py-textstat-phase2.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T02\\t02py-textstat-phase2.json",
+      "digest": "sha256:f80f08e7ddf710d164fa76144fc3187483c4d52234f83466bcec453dda6f9d1d",
+      "copyDigest": "sha256:f80f08e7ddf710d164fa76144fc3187483c4d52234f83466bcec453dda6f9d1d"
+    },
+    {
+      "name": "t02rs-unitconv-phase1.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T02\\t02rs-unitconv-phase1.json",
+      "digest": "sha256:dcecd4f2d0887ecab563fc7ce8aef4a3977058f30b81548dfde7da2e2a03bada",
+      "copyDigest": "sha256:dcecd4f2d0887ecab563fc7ce8aef4a3977058f30b81548dfde7da2e2a03bada"
+    },
+    {
+      "name": "t02rs-unitconv-phase2.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T02\\t02rs-unitconv-phase2.json",
+      "digest": "sha256:6450b3a8d13cadab6ba8b6e0a2bfcd202f60b261d7a09b1e77d23fb95d393c65",
+      "copyDigest": "sha256:6450b3a8d13cadab6ba8b6e0a2bfcd202f60b261d7a09b1e77d23fb95d393c65"
+    },
+    {
+      "name": "t03-logic-discount.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T03\\t03-logic-discount.json",
+      "digest": "sha256:6e67e80bcc57e8e4c3c9370591a200e0a737626d05c7c5c64c8c68dbd5db25e7",
+      "copyDigest": "sha256:6e67e80bcc57e8e4c3c9370591a200e0a737626d05c7c5c64c8c68dbd5db25e7"
+    },
+    {
+      "name": "t03-toolarg-csvpick.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T03\\t03-toolarg-csvpick.json",
+      "digest": "sha256:efc38d1e01983e1bcf7be8deb1b266edac6c8a2ad38d153137dee4536bd02482",
+      "copyDigest": "sha256:efc38d1e01983e1bcf7be8deb1b266edac6c8a2ad38d153137dee4536bd02482"
+    },
+    {
+      "name": "t03-wrongedit-ledger.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\scenario-specs\\T03\\t03-wrongedit-ledger.json",
+      "digest": "sha256:7fb5c015fa6e066b583fe82d48d322122c1a507b2b61b7cf31eb094ea132370e",
+      "copyDigest": "sha256:7fb5c015fa6e066b583fe82d48d322122c1a507b2b61b7cf31eb094ea132370e"
+    }
+  ],
+  "notes": [
+    "mode=selftest",
+    "steps=4"
+  ]
+}

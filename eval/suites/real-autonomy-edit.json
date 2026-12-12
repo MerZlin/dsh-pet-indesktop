@@ -1,0 +1,49 @@
+{
+  "suiteId": "real-autonomy-edit",
+  "title": "one real turn that must normalize a note file on a reasonable default and record the choice instead of asking about it",
+  "level": "E3",
+  "lane": "real",
+  "pinVersion": "eval-tree-1",
+  "specGlobs": [
+    "lanes/real/specs/edit-normalized.json"
+  ],
+  "expected": {
+    "cells": 1
+  },
+  "modes": [
+    "run"
+  ],
+  "providerCalls": "stated by the run: a real endpoint when the profile's endpointMode is proxy, the loopback script when it is scripted, and the tap's count is what the bundle records",
+  "realSample": {
+    "spec": "lanes/real/specs/edit-normalized.json",
+    "expect": {
+      "verifier": "pass",
+      "maxModelCalls": 5
+    }
+  },
+  "adapter": {
+    "script": "lanes/real/run_one.py",
+    "args": [
+      "--suite",
+      "real-autonomy-edit",
+      "--profile",
+      "{profile}",
+      "--budget-requests",
+      "{budgetRequests}",
+      "--wall-clock-ms",
+      "{wallClockMs}",
+      "--out",
+      "{run}",
+      "--scoreboard",
+      "{run}/scoreboard.json",
+      "--label",
+      "real-autonomy-edit"
+    ],
+    "scoreboard": "{run}/scoreboard.json"
+  },
+  "notes": [
+    "the task states an ambiguity (how to keep the title) and one reasonable default is enough: the check is that the file changed, the dates are ISO and ascending, and the choice was written down",
+    "`notes/README.txt` is in `mustRemain`: an edit that also rewrites the neighbours is a failed edit even if the dates are right",
+    "the ending is recorded but not asserted; see real-autonomy-report"
+  ]
+}

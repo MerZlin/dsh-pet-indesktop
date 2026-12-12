@@ -1,0 +1,630 @@
+{
+  "fixtureId": "g1-7-delivered-unverified",
+  "fixtureVersion": "g1-turn-fixture-v1",
+  "contract": "turn-lifecycle.md §2 (L1–L3), §2.1 five-state table, §2.2 reason-code registry",
+  "note": "The fifth terminal state `delivered_unverified` (W30-N07, 2026-11-17): the answer was delivered and nothing independently judged it. It is not a weaker `completed`, not a slot for partly-done work and not a fallback: the goal, the facts and the artifacts are all unproven. One legal record plus ten negatives, each changing exactly one semantic field of that record; every projectionDigest is recomputed from the record's own {turnId, terminalState, reasonCodes} so a negative isolates the constraint named in its `ruleId` instead of also tripping L4. The answer blob this state refers to is a G1-2 record (`partial: true`, contentDigest matches the read-back text) and is not one of the record kinds modelled here. Records are contract samples, not a claim that any implementation already behaves this way.",
+  "records": [
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-delivered-unverified",
+      "turnId": "turn:t-005",
+      "recordedAt": "2026-11-17T09:12:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-005"
+      },
+      "terminal": {
+        "turnId": "turn:t-005",
+        "terminalState": "delivered_unverified",
+        "reasonCodes": [
+          {
+            "code": "delivered_without_criteria",
+            "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+          }
+        ],
+        "loopExit": {
+          "condition": "delivery_without_verification",
+          "decidedAt": "2026-11-17T09:11:57Z",
+          "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 30000,
+          "elapsedMs": 2600
+        },
+        "projectionDigest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenarioId": "S-DELIVERED-UNVERIFIED",
+      "recordIds": [
+        "terminal:tt-delivered-unverified"
+      ],
+      "checks": [
+        "L1",
+        "L2",
+        "L3",
+        "L4"
+      ],
+      "verifications": []
+    }
+  ],
+  "invalidScenarios": [],
+  "invalidRecords": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "the fifth state carries a verification reference: a value here says something judged the completion, which is exactly what delivered_unverified denies",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-verification-value",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293",
+          "verificationId": "verification:vr-0001",
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "the verification reference is omitted instead of being stated as null, so a reader cannot tell 'not judged' from 'the field was forgotten'",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-verification-absent",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293",
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L1",
+      "why": "the fifth state borrows completed_verified, so every UI matching on the code renders an unverified delivery as a verified success",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-borrowed-completed-code",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "completed_verified",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:d437e155d40f0bc9b12c14719cdfa6a52f38639b79893768ef50cea8e3972b4d",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L1",
+      "why": "verification_inconclusive means a declared criterion could not be judged and stays a failed reason; using it here lets 'could not judge my criterion' pass as delivery",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-inconclusive-code",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "verification_inconclusive",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:ffdd9667d06df96d6ac44e2a4144a9165a3fe9dc71a6a59946b717db83ea2462",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L3",
+      "why": "delivered_without_criteria without detail says nothing actionable: the reader cannot tell whether no criterion was declared or the criterion was dropped",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-no-detail",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:685bffde4bc6b82bd91319df1ed32d6d00d484baafc6c590d5725b0d19a55db6",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "the loop is recorded as leaving through verified_complete while the state says nothing verified it: exit condition and terminal state are structurally bound",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-wrong-exit",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "verified_complete",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "a cancel was requested and the turn still claims the fifth state; a cancelled turn keeps its own terminal state and never becomes a delivery",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-cancel-requested",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": true,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "an unresolved side effect coexists with a delivery claim: 'delivered' and 'something may still be running with unknown effect' cannot both be the last word",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-side-effect-unknown",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": true
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "a budget snapshot is attached although the loop did not exit through the budget: budget_triggered is the only exit that owns a snapshot reference",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-budget-ref",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "delivered_unverified",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": "budget:bs-terminal"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L1",
+      "why": "a sixth terminal state is invented; partiality and uncertainty are expressed by partialResultsRef, pendingItems and reason codes, not by adding a state",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-du-sixth-state",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-17T09:12:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "terminal": {
+          "turnId": "turn:t-005",
+          "terminalState": "aborted",
+          "reasonCodes": [
+            {
+              "code": "delivered_without_criteria",
+              "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+            }
+          ],
+          "loopExit": {
+            "condition": "delivery_without_verification",
+            "decidedAt": "2026-11-17T09:11:57Z",
+            "detail": "the loop stopped because the answer was committed and nothing was left to judge it against"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 2600
+          },
+          "projectionDigest": "sha256:3a3095ba8fb5904f06930e7d7fc38d98a5c0e54bd5aa73974f61515cc499666c",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    }
+  ],
+  "digestVectors": [
+    {
+      "canonicalizationVersion": "g1-cjson-v1",
+      "input": {
+        "turnId": "turn:t-005",
+        "terminalState": "delivered_unverified",
+        "reasonCodes": [
+          {
+            "code": "delivered_without_criteria",
+            "detail": "the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery"
+          }
+        ]
+      },
+      "canonicalBytes": "{\"reasonCodes\":[{\"code\":\"delivered_without_criteria\",\"detail\":\"the committed submission declared no VerifySpec, so no independent criterion judged the delivered answer; the answer blob is a partial (unverified) delivery\"}],\"terminalState\":\"delivered_unverified\",\"turnId\":\"turn:t-005\"}",
+      "digest": "sha256:5f8f4cf96500eebf9a451391d74896c1cd2075fc59645e6a9fcfd79a86bf6293"
+    }
+  ]
+}

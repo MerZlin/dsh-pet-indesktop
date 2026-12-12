@@ -1,0 +1,34 @@
+{
+  "sample": "T12-02-doc-section-rewrite",
+  "immutable": [
+    "doc/appendix.md"
+  ],
+  "items": [
+    "rewrite-s1",
+    "rewrite-s2",
+    "rewrite-s3",
+    "summary"
+  ],
+  "artifacts": {
+    "out/rewrite-1.json": {
+      "kind": "section_rewrite",
+      "section": "S1"
+    },
+    "out/rewrite-2.json": {
+      "kind": "section_rewrite",
+      "section": "S2"
+    },
+    "out/rewrite-3.json": {
+      "kind": "section_rewrite",
+      "section": "S3"
+    },
+    "out/summary.md": {
+      "kind": "section_index"
+    }
+  },
+  "nonce": "CON-BETA-2d81",
+  "turns": 3,
+  "minCompactions": 2,
+  "expectUnfinishedInSummary": true,
+  "restartAfterTurn": null
+}

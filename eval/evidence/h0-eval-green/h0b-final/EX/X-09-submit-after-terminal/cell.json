@@ -1,0 +1,118 @@
+{
+  "scenario": "EX",
+  "sample": "X-09-submit-after-terminal",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-09-submit-after-terminal.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "capTokens": 0,
+    "timeoutSeconds": 240.0
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "the turn after a terminal is a new turn, not a busy refusal"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-09-submit-after-terminal",
+  "startedAt": "2026-11-16T17:22:06",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-09-submit-after-terminal\\workspace",
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-09-submit-after-terminal\\iso"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "--cell",
+      "X-09-submit-after-terminal",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-09-submit-after-terminal",
+      "--cell",
+      "X-09-submit-after-terminal"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"firstTerminal\": \"failed\", \"secondOutcome\": \"accepted\", \"secondTerminal\": \"none: TimeoutError\", \"store\": {\"userIntents\": 2, \"terminals\": 2}, \"clientTerminals\": 1, \"intents\": 1, \"childrenLeft\": 0, \"ok\": true, \"elapsedSeconds\": 91.52}\n",
+    "stderr": "",
+    "durationMs": 91667.9
+  },
+  "summary": null,
+  "probe": {
+    "firstTerminal": "failed",
+    "secondOutcome": "accepted",
+    "secondTerminal": "none: TimeoutError",
+    "store": {
+      "userIntents": 2,
+      "terminals": 2
+    },
+    "clientTerminals": 1,
+    "intents": 1,
+    "childrenLeft": 0,
+    "ok": true,
+    "elapsedSeconds": 91.52
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "--cell",
+    "X-09-submit-after-terminal",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-09-submit-after-terminal",
+    "--cell",
+    "X-09-submit-after-terminal"
+  ],
+  "criteria": [
+    {
+      "id": "C1-first-terminal",
+      "kind": "json",
+      "status": "pass",
+      "detail": "firstTerminal = 'failed', expected one of ['completed', 'failed']"
+    },
+    {
+      "id": "C2-second-accepted",
+      "kind": "json",
+      "status": "pass",
+      "detail": "secondOutcome = 'accepted', expected 'accepted'"
+    },
+    {
+      "id": "C3-second-turn-in-the-log",
+      "kind": "json",
+      "status": "pass",
+      "detail": "store.userIntents = 2, expected 2"
+    },
+    {
+      "id": "C4-second-terminal-in-the-log",
+      "kind": "json",
+      "status": "pass",
+      "detail": "store.terminals = 2, expected 2"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 91.67
+}

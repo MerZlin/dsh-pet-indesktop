@@ -1,0 +1,853 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/context.schema.json",
+  "title": "G1-8 context projection, cache epoch, compaction cut, per-request usage",
+  "oneOf": [
+    {"$ref": "#/$defs/cacheEpoch"},
+    {"$ref": "#/$defs/requestProjection"},
+    {"$ref": "#/$defs/prefixAssertion"},
+    {"$ref": "#/$defs/tokenEstimate"},
+    {"$ref": "#/$defs/usageRequest"},
+    {"$ref": "#/$defs/usageRollup"},
+    {"$ref": "#/$defs/b03Scope"}
+  ],
+  "description": "Discriminated union over the artifacts of the G1-8 contract (selected by `kind`): cache_epoch, request_projection, prefix_assertion, token_estimate, usage_request, usage_rollup, b03_scope. Semantics live in contracts/context.md; this file only pins the shapes that must be unrepresentable when wrong. It does not describe a product implementation and does not claim any of these records are produced today.",
+  "$defs": {
+    "namespacedId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}:[A-Za-z0-9][A-Za-z0-9._~-]{0,219}$",
+      "minLength": 3,
+      "maxLength": 256
+    },
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "blobRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "digest", "totalBytes", "durability"],
+      "properties": {
+        "blobId": {"type": "string", "pattern": "^blob:sha256:[0-9a-f]{64}$"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "totalBytes": {"type": "integer", "minimum": 0},
+        "preview": {"type": "string", "maxLength": 4096},
+        "durability": {"const": "fsynced"},
+        "reachable": {"const": true}
+      },
+      "description": "Same constraints as events.schema.json#/$defs/blobRef: a committed reference asserts the bytes landed and were fsynced. A usage row that names a provider object uses this rather than an inline object, so the unparsed vendor fields stay schema-checked by reference."
+    },
+    "timestamp": {"type": "string", "format": "date-time", "minLength": 20, "maxLength": 40},
+    "providerId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}$",
+      "description": "Provider adapter identity (openai-compat / anthropic / ...). Part of the cache epoch: a provider change is a new epoch."
+    },
+    "modelId": {"type": "string", "minLength": 1, "maxLength": 128},
+    "tokenCount": {"type": "integer", "minimum": 0},
+    "toolSchemaIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["toolSchemaId", "digest", "toolNames"],
+      "properties": {
+        "toolSchemaId": {"$ref": "#/$defs/namespacedId"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "toolNames": {
+          "type": "array",
+          "minItems": 0,
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        }
+      },
+      "description": "Tool-schema identity of an epoch. digest = sha256 over the g1-cjson-v1 bytes of [{toolName, definitionDigest}, ...] in wire order, so the identity is recomputable from a projection's own toolSchemas array (rule E3)."
+    },
+    "epochIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contextRevision",
+        "profileId",
+        "sessionId",
+        "branchId",
+        "provider",
+        "model",
+        "roleId",
+        "toolSchema"
+      ],
+      "properties": {
+        "contextRevision": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The **stable** context revision of the (session, branch): it moves when the stable identity moves (a compaction, a fork, another model/provider/role/tool table, a replaced prefix) and never once per assembly. A build that bumps it on every request has made every request a new epoch, which is the defect rule E1 exists for."
+        },
+        "profileId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "The profile that asked. It is an epoch **input** and not only a table key: two profiles are two caches, and an epoch that merged them would let one profile's measurement describe the other."
+        },
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {"$ref": "#/$defs/namespacedId"},
+        "provider": {"$ref": "#/$defs/providerId"},
+        "model": {"$ref": "#/$defs/modelId"},
+        "roleId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "The role the work is done as (a fish-school role id). Empty = no configured role, which is a fact about the run and not a default role name."
+        },
+        "toolSchema": {"$ref": "#/$defs/toolSchemaIdentity"},
+        "connectionId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "The connection the request went out on (`conn:…`). A connection is one credential plus one endpoint, so it is the narrowest name for 'the same deployment answered'. Optional: a record written before the identity carried it, or a caller with no connection (a scripted provider, a bare assembler), states none, and an absent connection is not a claim about any endpoint. Empty is a fact about the record, never a default name. It is an epoch **input**: two connections of one adapter are two caches (review P2-1, endpoint-identity-gap)."
+        },
+        "endpoint": {
+          "type": "string",
+          "maxLength": 2048,
+          "description": "The endpoint, normalized by the layer that resolved it: `scheme://host[:port]/path`, lowercased where the scheme says so, with a scheme's default port dropped and userinfo, query and fragment removed — so a credential written into a URL can never reach a record. Scheme, host, port and path are kept exactly because each of them selects a different cache at the provider. Optional for the same reason as connectionId."
+        },
+        "endpointDigest": {
+          "$ref": "#/$defs/digest",
+          "description": "sha256 over the same normalized endpoint **including its query**, in canonical (sorted) order. The query selects a cache domain (`?api-version=`) and can be a credential (`?key=`), so it enters the identity as a digest and never as text. Two spellings of one URL (parameter order, host case, an explicit default port) are one digest; any change of scheme, host, port, path or query is another. Optional for the same reason as connectionId."
+        }
+      },
+      "description": "The inputs that define a cache epoch: who asked (profile, session, branch), what answers (provider, model, role), which deployment answered (connectionId, endpoint, endpointDigest) and what it may call (toolSchema). Any change among them opens a new epoch; no other field may open one. The stable bytes and the replaced-prefix generation are not identity fields — they are stated by `cacheEpoch.derivation` and `cacheEpoch.stableBytes`. The three deployment fields are optional only so that records written before they existed keep validating: a record that omits them states no deployment, which is different from stating an empty one."
+    },
+    "epochInvalidation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "closedAt", "cacheLoss"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "compaction",
+            "branch_fork",
+            "model_switch",
+            "provider_switch",
+            "endpoint_switch",
+            "role_switch",
+            "tool_schema_change",
+            "content_drift",
+            "context_revision_bump",
+            "finalization_downgrade",
+            "unknown"
+          ],
+          "description": "One name per cause. Permission revision changes surface either as context_revision_bump (policy text changed) or as tool_schema_change (tool definitions changed). role_switch is the fish school's own cause: the same words under another role are another cache. endpoint_switch is the deployment's: the same adapter and model behind another connection or endpoint is another cache, and naming it provider_switch would send a reader looking for a protocol change that did not happen. content_drift is the one cause nobody chose — the records were rewritten, dropped or reordered under an unchanged identity — which is why its verdict is a violation and not a legal invalidation (rule S2)."
+        },
+        "closedAt": {"$ref": "#/$defs/timestamp"},
+        "cacheLoss": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["reason", "recorded"],
+          "properties": {
+            "reason": {
+              "type": "string",
+              "enum": [
+                "compaction",
+                "branch_fork",
+                "model_switch",
+                "provider_switch",
+                "endpoint_switch",
+                "role_switch",
+                "tool_schema_change",
+                "content_drift",
+                "context_revision_bump",
+                "finalization_downgrade",
+                "unknown"
+              ]
+            },
+            "lostPrefixTokens": {
+              "oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}],
+              "description": "The prefix the assembler was sending, in **estimated** tokens. Optional and nullable: a transition can be recorded without an estimate, and an estimate is never a measurement."
+            },
+            "estimatorVersion": {
+              "oneOf": [{"type": "string", "minLength": 1, "maxLength": 64}, {"type": "null"}],
+              "description": "Which estimator produced lostPrefixTokens, so a stored number can be re-derived rather than trusted."
+            },
+            "actualLostTokens": {
+              "oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}],
+              "description": "What the provider reported losing. null = it reported nothing, which cannot be derived from a local epoch change: never filled in from an estimate, never written as 0."
+            },
+            "recorded": {"const": true}
+          },
+          "description": "Cross-epoch invalidation records the loss instead of failing the guard. recorded is a constant: an invalidation that is not recorded is a silent epoch change, which is exactly what rule E4 forbids."
+        }
+      }
+    },
+    "cacheEpoch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "epochVersion",
+        "epochId",
+        "profileId",
+        "identity",
+        "derivation",
+        "stableBytes",
+        "openedAt",
+        "closedAt",
+        "invalidation"
+      ],
+      "properties": {
+        "kind": {"const": "cache_epoch"},
+        "epochVersion": {"const": "g1-epoch-v1"},
+        "epochId": {"$ref": "#/$defs/namespacedId"},
+        "profileId": {"$ref": "#/$defs/namespacedId"},
+        "identity": {"$ref": "#/$defs/epochIdentity"},
+        "derivation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["canonicalizationVersion", "digest", "stableBytesDigest", "idRule"],
+          "properties": {
+            "canonicalizationVersion": {"const": "g1-cjson-v1"},
+            "digest": {
+              "$ref": "#/$defs/digest",
+              "description": "sha256 over the g1-cjson-v1 bytes of {identity, stableBytes}: the identity above plus the stable bytes this epoch was opened with. It is what `epochId` is taken from and what rule E2 recomputes."
+            },
+            "stableBytesDigest": {
+              "$ref": "#/$defs/digest",
+              "description": "sha256 over the stable bytes themselves (the system prompt, the durable summary and the replaced-prefix generation named in `stableBytes`), so the digest above can be checked without re-reading a prompt nobody kept."
+            },
+            "idRule": {
+              "type": "string",
+              "enum": ["sha256-first-16-hex", "sha256-first-32-hex"],
+              "description": "How many leading hex digits of `derivation.digest` the `epochId` carries. The length is the record writer's choice and must be stated, because two writers that took different lengths would emit different ids for one digest — and E2 could not tell that from a derivation bug."
+            }
+          }
+        },
+        "stableBytes": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["systemPromptDigest", "summaryDigest", "driftGeneration"],
+          "properties": {
+            "systemPromptDigest": {"$ref": "#/$defs/digest"},
+            "summaryDigest": {
+              "oneOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}],
+              "description": "The durable summary this epoch's prompt carries; `null` = no cut has been made in this (session, branch)."
+            },
+            "driftGeneration": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "How many times this conversation's prefix was **replaced** instead of extended. Zero for a healthy conversation: it moves only when rule S2 finds a broken prefix, and a build that moves it for anything else splits one domain into two for no reason."
+            }
+          },
+          "description": "The stable bytes an epoch's id is derived from — as digests, not as text: the prompt belongs to the event log, and a record that copied it would be a second source for bytes that must be one."
+        },
+        "openedAt": {"$ref": "#/$defs/timestamp"},
+        "closedAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+        "invalidation": {"oneOf": [{"$ref": "#/$defs/epochInvalidation"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["closedAt"], "properties": {"closedAt": {"type": "null"}}},
+          "then": {"properties": {"invalidation": {"type": "null"}}}
+        },
+        {
+          "if": {"required": ["closedAt"], "properties": {"closedAt": {"type": "string"}}},
+          "then": {"properties": {"invalidation": {"$ref": "#/$defs/epochInvalidation"}}}
+        }
+      ],
+      "description": "One cache epoch record (authoritative table cache_epoch). Open epoch: closedAt=null and invalidation=null. Closed epoch: both set. epochId is derived, not chosen (rule E2), from the identity **and** the stable bytes. profileId is both an epoch input and the table key, so the key is (profileId, epochId) and two profiles can never share one cache domain."
+    },
+    "requestIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "instanceId",
+        "instanceEpoch",
+        "backendId",
+        "sessionId",
+        "branchId",
+        "turnId",
+        "requestId"
+      ],
+      "properties": {
+        "profileId": {"$ref": "#/$defs/namespacedId"},
+        "instanceId": {"$ref": "#/$defs/namespacedId"},
+        "instanceEpoch": {"type": "integer", "minimum": 1},
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {"$ref": "#/$defs/namespacedId"},
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "requestId": {"$ref": "#/$defs/namespacedId"},
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "petId": {"type": "integer", "minimum": 0, "maximum": 128},
+        "origin": {"type": "string", "minLength": 1, "maxLength": 256}
+      },
+      "description": "Superset of the G1-1 identity: the same six required fields with the same wire types, plus turnId and requestId (a model request always has both). Field names and types must stay identical to identity.schema.json properties.identity."
+    },
+    "toolSchemaItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["toolName", "orderIndex", "definition", "definitionDigest"],
+      "properties": {
+        "toolName": {"type": "string", "minLength": 1, "maxLength": 64},
+        "orderIndex": {"type": "integer", "minimum": 0},
+        "definition": {"type": "object"},
+        "definitionDigest": {"$ref": "#/$defs/digest"}
+      },
+      "description": "One tool definition exactly as sent to the provider. definitionDigest = sha256 over the g1-cjson-v1 bytes of definition. The definition lives in the projection because the projection IS the wire content; a digest over an unstated object would not be checkable."
+    },
+    "stablePrefix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["encoding", "systemPrompt", "toolSchemas", "stableFields", "prefixDigest"],
+      "properties": {
+        "encoding": {"const": "utf-8"},
+        "systemPrompt": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "digest"],
+          "properties": {
+            "text": {"type": "string", "minLength": 1},
+            "digest": {"$ref": "#/$defs/digest"}
+          }
+        },
+        "toolSchemas": {"type": "array", "minItems": 0, "items": {"$ref": "#/$defs/toolSchemaItem"}},
+        "stableFields": {
+          "type": "object",
+          "additionalProperties": {"type": "string", "maxLength": 2048}
+        },
+        "prefixDigest": {"$ref": "#/$defs/digest"}
+      },
+      "description": "The byte-stable head of the request. No volatile value may live here (rule P3): timestamps, request ids, nonces, progress and workspace state belong to dynamicTail. additionalProperties:false is what makes 'a new volatile field in the prefix' a structure error instead of a review comment."
+    },
+    "messageItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "role", "contentRef", "pairRole", "toolCallId", "messageDigest"],
+      "properties": {
+        "index": {"type": "integer", "minimum": 0},
+        "role": {"type": "string", "enum": ["system", "user", "assistant", "tool"]},
+        "contentRef": {"$ref": "#/$defs/namespacedId"},
+        "pairRole": {"type": "string", "enum": ["none", "call", "result"]},
+        "toolCallId": {
+          "oneOf": [{"type": "string", "minLength": 1, "maxLength": 128}, {"type": "null"}]
+        },
+        "messageDigest": {"$ref": "#/$defs/digest"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["pairRole"], "properties": {"pairRole": {"enum": ["call", "result"]}}},
+          "then": {
+            "properties": {"toolCallId": {"type": "string", "minLength": 1, "maxLength": 128}}
+          }
+        },
+        {
+          "if": {"required": ["pairRole"], "properties": {"pairRole": {"const": "none"}}},
+          "then": {"properties": {"toolCallId": {"type": "null"}}}
+        }
+      ],
+      "description": "A message as a digest-bearing unit. messageDigest = sha256 over the g1-cjson-v1 bytes of {role, contentRef, toolCallId, pairRole}. Bodies stay in events/blobs; the projection only carries identity, which is all a structured prefix comparison needs."
+    },
+    "dynamicTailItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "position", "text", "digest"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "now",
+            "task_progress",
+            "workspace_state",
+            "permission_state",
+            "reminder",
+            "attachment_fact"
+          ]
+        },
+        "position": {"const": "after_messages"},
+        "text": {"type": "string", "minLength": 1},
+        "digest": {"$ref": "#/$defs/digest"}
+      },
+      "description": "A volatile fact injected at the end of the request, after the messages. It may change on every request inside one epoch without invalidating anything."
+    },
+    "cacheObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requested", "hitReportedByProvider", "providerCacheKeyRef"],
+      "properties": {
+        "requested": {"type": "boolean"},
+        "hitReportedByProvider": {"oneOf": [{"type": "boolean"}, {"type": "null"}]},
+        "providerCacheKeyRef": {
+          "oneOf": [{"type": "string", "minLength": 1, "maxLength": 256}, {"type": "null"}]
+        }
+      },
+      "description": "What the provider said about caching. An observation, never a promise: a stable prefix does not guarantee a hit, a miss is not a contract violation, and a hit does not mean only the increment was transferred (rule L8 keeps the full input counted)."
+    },
+    "requestProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "schemaVersion",
+        "projectionId",
+        "identity",
+        "epochId",
+        "epochIdentity",
+        "prefix",
+        "messages",
+        "dynamicTail",
+        "cache",
+        "recordedAt"
+      ],
+      "properties": {
+        "kind": {"const": "request_projection"},
+        "schemaVersion": {"const": "g1-context-v1"},
+        "projectionId": {"$ref": "#/$defs/namespacedId"},
+        "identity": {"$ref": "#/$defs/requestIdentity"},
+        "epochId": {"$ref": "#/$defs/namespacedId"},
+        "epochIdentity": {"$ref": "#/$defs/epochIdentity"},
+        "prefix": {"$ref": "#/$defs/stablePrefix"},
+        "messages": {"type": "array", "minItems": 0, "items": {"$ref": "#/$defs/messageItem"}},
+        "recordsComplete": {
+          "type": "boolean",
+          "description": "Whether `prefix`/`messages` cover **everything this request sent**. True for a record this build writes: the list is the whole conversation the assembly still sends, not only the part old enough to be folded into the stable prefix. A record written before the list covered the request reads false — its records describe part of the prompt, so comparing them proves something about part of it, and the guard answers not_verified instead of reporting a partial comparison as a clean prefix (rule S5)."
+        },
+        "injected": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["tokens", "digest", "blocks"],
+              "properties": {
+                "tokens": {"$ref": "#/$defs/tokenCount"},
+                "digest": {"$ref": "#/$defs/digest"},
+                "blocks": {"type": "integer", "minimum": 0, "maximum": 16}
+              }
+            },
+            {"type": "null"}
+          ],
+          "description": "The per-request state the caller appended after this prompt, which is **not** history: a finished child's result block, the coordinates of children still in flight. It has no durable id, it is rebuilt from live state on every round, and next round's copy sits after whatever the conversation grew by — so a wire-level comparison finds its common prefix ending where the previous request's block began, while the record list correctly extends. Stated beside the records so the two accounts cannot disagree silently; never compared, and never a reason to open an epoch. Absent = this request carried no such block."
+        },
+        "dynamicTail": {
+          "type": "array",
+          "minItems": 0,
+          "items": {"$ref": "#/$defs/dynamicTailItem"}
+        },
+        "cache": {"$ref": "#/$defs/cacheObservation"},
+        "recordedAt": {"$ref": "#/$defs/timestamp"}
+      },
+      "description": "One model request as the provider sees it, described structurally: stable prefix + ordered messages + dynamic tail. This is what the prefix guard compares; it is not the durable event log (G1-2) and it carries no message bodies."
+    },
+    "prefixComparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "bytesStartWithCheckUsed",
+        "referenceComplete",
+        "stableFieldsEqual",
+        "toolSchemaOrderEqual",
+        "messagePrefix"
+      ],
+      "properties": {
+        "method": {
+          "type": "string",
+          "enum": ["structured_message_prefix", "whole_json_starts_with"]
+        },
+        "bytesStartWithCheckUsed": {"const": false},
+        "referenceComplete": {
+          "type": "boolean",
+          "description": "False when the previous projection is a truncated/partial capture. Such a basis cannot support a prefix claim (rule S5) even though its bytes may be a literal prefix."
+        },
+        "stableFieldsEqual": {
+          "type": "boolean",
+          "description": "Whether the stable fields (system prompt, summary, identity) were equal. False with a replacement reason is the ordinary cross-epoch case; false with verdict=violation is a replaced prefix."
+        },
+        "toolSchemaOrderEqual": {"type": "boolean"},
+        "messagePrefix": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["isPrefix", "comparedMessages", "firstDivergentIndex"],
+              "properties": {
+                "isPrefix": {"type": "boolean"},
+                "comparedMessages": {"$ref": "#/$defs/tokenCount"},
+                "firstDivergentIndex": {
+                  "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]
+                }
+              }
+            },
+            {"type": "null"}
+          ],
+          "description": "Required for a same_epoch assertion **that compared at least one record**, forbidden for a cross_epoch one (rule S4), and null when the reference carried no records at all (verdict not_verified): an isPrefix of true over zero records is a true statement about nothing, and it must not be readable as a verified prefix. comparedMessages is how many of the previous request's records were examined and found identical — for a rewritten pair, how far the two agreed before they diverged."
+        }
+      },
+      "description": "The comparison that produced a prefix assertion. bytesStartWithCheckUsed is a constant false: a guard that compares whole JSON text cannot express this record, so the forbidden method is unrepresentable rather than merely discouraged."
+    },
+    "prefixAssertion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "assertionId",
+        "previousProjectionId",
+        "currentProjectionId",
+        "previousEpochId",
+        "currentEpochId",
+        "epochRelation",
+        "verdict",
+        "comparison",
+        "violations",
+        "cacheLoss"
+      ],
+      "properties": {
+        "kind": {"const": "prefix_assertion"},
+        "assertionId": {"$ref": "#/$defs/namespacedId"},
+        "previousProjectionId": {"$ref": "#/$defs/namespacedId"},
+        "currentProjectionId": {"$ref": "#/$defs/namespacedId"},
+        "previousEpochId": {"$ref": "#/$defs/namespacedId"},
+        "currentEpochId": {"$ref": "#/$defs/namespacedId"},
+        "epochRelation": {"type": "string", "enum": ["same_epoch", "cross_epoch"]},
+        "verdict": {
+          "type": "string",
+          "enum": ["ok", "violation", "legal_invalidation", "not_verified"],
+          "description": "The guard's answer for this pair. ok = the records were compared and every one of the previous request's is present, in order, with the same identity and payload digest. violation = the prefix was replaced (rule S2). legal_invalidation = a switch somebody made (rule E5). not_verified = **no record was compared** — the reference carried none, so every statement about it is a statement about the empty set; it is neither a pass nor a failure, and a reader that folds it into ok reads \"verified\" out of \"not looked at\". A writer must not report ok with comparedMessages = 0."
+        },
+        "comparison": {"$ref": "#/$defs/prefixComparison"},
+        "violations": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["ruleId", "detail"],
+            "properties": {
+              "ruleId": {"type": "string", "pattern": "^[A-Z][A-Z0-9]*-?[0-9]{0,2}$"},
+              "detail": {"type": "string", "minLength": 1, "maxLength": 512}
+            }
+          }
+        },
+        "cacheLoss": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reason", "recorded"],
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "compaction",
+                    "branch_fork",
+                    "model_switch",
+                    "provider_switch",
+                    "endpoint_switch",
+                    "role_switch",
+                    "tool_schema_change",
+                    "content_drift",
+                    "context_revision_bump",
+                    "finalization_downgrade",
+                    "unknown"
+                  ]
+                },
+                "lostPrefixTokens": {
+                  "oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}],
+                  "description": "The prefix the assembler was sending, in **estimated** tokens. Optional and nullable: a transition can be recorded without an estimate, and an estimate is never a measurement."
+                },
+                "estimatorVersion": {
+                  "oneOf": [{"type": "string", "minLength": 1, "maxLength": 64}, {"type": "null"}],
+                  "description": "Which estimator produced lostPrefixTokens, so a stored number can be re-derived rather than trusted."
+                },
+                "actualLostTokens": {
+                  "oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}],
+                  "description": "What the provider reported losing. null = it reported nothing, which cannot be derived from a local epoch change: never filled in from an estimate, never written as 0."
+                },
+                "recorded": {"const": true}
+              }
+            },
+            {"type": "null"}
+          ]
+        }
+      },
+      "description": "The guard's own record for an adjacent request pair, produced per request and not only in tests. Cross-epoch legal invalidation is a first-class verdict (legal_invalidation) with a recorded cache loss; it is never a failure. verdict=violation is the answer for a prefix that was **replaced** instead of extended — an edit, a removal or a reordering — and it never blocks the request: the request is sent, the epoch opens a new domain (derivation.stableBytes.driftGeneration moves), and this record says why. A violation whose epochRelation is cross_epoch is therefore normal for that one pair; the same-epoch case is kept for a baseline this build did not produce, and asserts the messages."
+    },
+    "tokenEstimate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "estimateId",
+        "projectionId",
+        "estimatorVersion",
+        "provider",
+        "model",
+        "baseline",
+        "increments",
+        "estimatedInputTokens",
+        "estimatedOutputTokens",
+        "notUsage"
+      ],
+      "properties": {
+        "kind": {"const": "token_estimate"},
+        "estimateId": {"$ref": "#/$defs/namespacedId"},
+        "projectionId": {"$ref": "#/$defs/namespacedId"},
+        "estimatorVersion": {"const": "g1-est-v1"},
+        "provider": {"$ref": "#/$defs/providerId"},
+        "model": {"$ref": "#/$defs/modelId"},
+        "baseline": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "systemPromptTokens",
+            "toolSchemaTokens",
+            "protocolOverheadTokens",
+            "totalTokens"
+          ],
+          "properties": {
+            "systemPromptTokens": {"$ref": "#/$defs/tokenCount"},
+            "toolSchemaTokens": {"$ref": "#/$defs/tokenCount"},
+            "protocolOverheadTokens": {"$ref": "#/$defs/tokenCount"},
+            "totalTokens": {"$ref": "#/$defs/tokenCount"}
+          },
+          "description": "Baseline for this provider+model only; it must not be reused across providers (rule T2)."
+        },
+        "increments": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "index", "tokens"],
+            "properties": {
+              "source": {
+                "type": "string",
+                "enum": ["message", "dynamic_tail"],
+                "description": "Where the increment comes from: a projection message or the dynamic tail. Tool results are messages with pairRole=result, so they are counted as source=message at their message index - there is a separate source only where there is a separate index space, and there is none here (rule T4)."
+              },
+              "index": {"$ref": "#/$defs/tokenCount"},
+              "tokens": {"$ref": "#/$defs/tokenCount"}
+            }
+          }
+        },
+        "estimatedInputTokens": {"$ref": "#/$defs/tokenCount"},
+        "estimatedOutputTokens": {"oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}]},
+        "notUsage": {"const": true}
+      },
+      "description": "A provider baseline plus per-unit increments. The two halves are separate on purpose: only a split estimate can be re-derived (rules T1, T1b, T4). notUsage is a constant so an estimate can never be mistaken for a usage record."
+    },
+    "usageMissing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "estimatesRef"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": ["provider_did_not_report", "http_error_no_body", "cancelled_before_first_usage"]
+        },
+        "estimatesRef": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]}
+      },
+      "description": "Explicit absence. An estimate may be referenced here as an aid; it never fills the token fields (rule L6)."
+    },
+    "usageRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "usageId",
+        "identity",
+        "epochId",
+        "attempt",
+        "requestKind",
+        "usageSource",
+        "accountingBasis",
+        "inputTokens",
+        "cachedInputTokens",
+        "cacheWriteTokens",
+        "outputTokens",
+        "reasoningTokens",
+        "totalTokens",
+        "missing",
+        "recordedAt"
+      ],
+      "properties": {
+        "kind": {"const": "usage_request"},
+        "usageId": {"$ref": "#/$defs/namespacedId"},
+        "identity": {"$ref": "#/$defs/requestIdentity"},
+        "epochId": {"$ref": "#/$defs/namespacedId"},
+        "attempt": {"type": "integer", "minimum": 1},
+        "requestKind": {
+          "type": "string",
+          "enum": ["planner", "answer", "compaction", "finalization"]
+        },
+        "usageSource": {
+          "type": "string",
+          "enum": ["provider_reported", "provider_stream_final", "provider_missing"]
+        },
+        "accountingBasis": {"const": "full_input"},
+        "inputTokens": {"$ref": "#/$defs/tokenCount"},
+        "cachedInputTokens": {
+          "oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}],
+          "description": "The part of inputTokens the provider reported as a cache hit; null when it reported no cache detail. Null is the honest value: a fabricated 0 reads as a measured miss and makes every hit rate wrong."
+        },
+        "cacheWriteTokens": {"oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}]},
+        "outputTokens": {"$ref": "#/$defs/tokenCount"},
+        "reasoningTokens": {"oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}]},
+        "providerRaw": {
+          "oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}],
+          "description": "The provider's own usage object, verbatim, as an fsynced blob reference — the same reference the durable model_message carries, so a row exported from the ledger can still reach the vendor fields this build does not parse. Null or absent means the provider sent no object; it is not an empty one, and no field is inferred from it."
+        },
+        "totalTokens": {"$ref": "#/$defs/tokenCount"},
+        "missing": {"oneOf": [{"$ref": "#/$defs/usageMissing"}, {"type": "null"}]},
+        "recordedAt": {"$ref": "#/$defs/timestamp"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["usageSource"],
+            "properties": {"usageSource": {"const": "provider_missing"}}
+          },
+          "then": {"properties": {"missing": {"$ref": "#/$defs/usageMissing"}}}
+        },
+        {
+          "if": {
+            "required": ["usageSource"],
+            "properties": {"usageSource": {"enum": ["provider_reported", "provider_stream_final"]}}
+          },
+          "then": {"properties": {"missing": {"type": "null"}}}
+        }
+      ],
+      "description": "One authoritative per-request usage row (table usage_request). accountingBasis is a constant 'full_input': cached tokens are a subset of the input, so 'incremental_only' accounting is unrepresentable (rule L8). usageSource never includes an estimate (rule T3)."
+    },
+    "usageRollup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "rollupId",
+        "profileId",
+        "scope",
+        "scopeId",
+        "derivedFrom",
+        "attemptCount",
+        "requestCount",
+        "supersededAttemptIds",
+        "inputTokens",
+        "cachedInputTokens",
+        "outputTokens",
+        "totalTokens",
+        "usageComplete",
+        "missingRequestIds",
+        "authoritative",
+        "rebuildable",
+        "rebuiltAt"
+      ],
+      "properties": {
+        "kind": {"const": "usage_rollup"},
+        "rollupId": {"$ref": "#/$defs/namespacedId"},
+        "profileId": {"$ref": "#/$defs/namespacedId"},
+        "scope": {"type": "string", "enum": ["turn", "session", "branch"]},
+        "scopeId": {"$ref": "#/$defs/namespacedId"},
+        "derivedFrom": {"type": "array", "minItems": 0, "items": {"$ref": "#/$defs/namespacedId"}},
+        "attemptCount": {
+          "$ref": "#/$defs/tokenCount",
+          "description": "Number of usage_request rows (attempts) this rollup was computed from; must equal len(derivedFrom) (rule L7)."
+        },
+        "requestCount": {
+          "$ref": "#/$defs/tokenCount",
+          "description": "Number of distinct logical requests among the derived rows (identity without attempt). A retried request counts once (rule L7)."
+        },
+        "supersededAttemptIds": {
+          "type": "array",
+          "minItems": 0,
+          "items": {"$ref": "#/$defs/namespacedId"},
+          "description": "usageIds of provider_missing rows whose logical request later got a provider-reported attempt. Those attempts are missing but not outstanding, so they never appear in missingRequestIds (rule L9)."
+        },
+        "inputTokens": {"$ref": "#/$defs/tokenCount"},
+        "cachedInputTokens": {
+          "oneOf": [{"$ref": "#/$defs/tokenCount"}, {"type": "null"}],
+          "description": "Sum of the derived rows' cached input, or null when any row's value is null: a total of partly unknown figures is unknown, not zero."
+        },
+        "outputTokens": {"$ref": "#/$defs/tokenCount"},
+        "totalTokens": {"$ref": "#/$defs/tokenCount"},
+        "usageComplete": {
+          "type": "boolean",
+          "description": "True iff missingRequestIds is empty, i.e. every logical request's last attempt reported usage. An unresolved attempt left behind by a successful retry does not make the figure incomplete (rule L9)."
+        },
+        "missingRequestIds": {
+          "type": "array",
+          "minItems": 0,
+          "items": {"$ref": "#/$defs/namespacedId"},
+          "description": "Logical requestIds (not usageIds) whose latest attempt is still provider_missing or has no row at all (rule L9)."
+        },
+        "authoritative": {"const": false},
+        "rebuildable": {"const": true},
+        "rebuiltAt": {"$ref": "#/$defs/timestamp"}
+      },
+      "description": "A turn/session aggregate that is a cache, not a fact: authoritative is a constant false and rebuildable a constant true. Every value must be reproducible from its derivedFrom rows (rules L5, L7, L9); a total without rows is not a ledger. Two ledgers live here: attemptCount counts usage_request rows (one per attempt), requestCount counts distinct logical requests (identity without attempt). Completeness is a logical-request question: a missing attempt that a later attempt of the same request superseded does not make the cumulative figure incomplete."
+    },
+    "b03Table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tableName",
+        "recordKind",
+        "authoritative",
+        "keyColumns",
+        "writtenBy",
+        "rebuildable",
+        "purpose"
+      ],
+      "properties": {
+        "tableName": {"type": "string", "pattern": "^[a-z][a-z0-9_]{2,63}$"},
+        "recordKind": {"type": "string", "enum": ["usage_request", "cache_epoch", "usage_rollup"]},
+        "authoritative": {"type": "boolean"},
+        "keyColumns": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        },
+        "writtenBy": {"const": "harness-service"},
+        "rebuildable": {"type": "boolean"},
+        "purpose": {"type": "string", "minLength": 1, "maxLength": 512}
+      }
+    },
+    "b03Excluded": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["itemId", "owner", "reason"],
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "enum": [
+            "projection_body",
+            "provider_cache_hit_claim",
+            "token_estimate",
+            "turn_budget_counter"
+          ]
+        },
+        "owner": {"type": "string", "minLength": 1, "maxLength": 128},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 512}
+      },
+      "description": "Things deliberately not in this ledger. The enum makes omission structural: a manifest that forgets token estimates cannot be written."
+    },
+    "b03Aggregate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "from", "to", "fields"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Z][A-Z0-9-]{0,15}$"},
+        "from": {"const": "usage_request"},
+        "to": {"const": "usage_rollup"},
+        "fields": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        }
+      },
+      "description": "One aggregate mapping: which rollup fields are reproducible from which source rows. A numeric field absent from every mapping has no path back to a row."
+    },
+    "b03Scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "scopeVersion", "tables", "excluded", "aggregates"],
+      "properties": {
+        "kind": {"const": "b03_scope"},
+        "scopeVersion": {"const": "g1-b03-v1"},
+        "tables": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/b03Table"}},
+        "excluded": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/b03Excluded"}},
+        "aggregates": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/b03Aggregate"}}
+      },
+      "description": "The B-03 answer: the table/record scope of the usage and cache-epoch ledger. Authoritative set is small and explicit; everything else is either a rebuildable cache or declared out of scope."
+    }
+  }
+}

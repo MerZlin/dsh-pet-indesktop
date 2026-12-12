@@ -1,0 +1,91 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-09-submit-after-terminal",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:86303bd1a03cc20d91e5ea3687dced570b08e543f2df0be073963643eeae43d3"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:86303bd1a03cc20d91e5ea3687dced570b08e543f2df0be073963643eeae43d3"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-09-submit-after-terminal"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "the turn after a terminal is a new turn, not a busy refusal"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-first-terminal",
+      "kind": "json",
+      "source": "probe",
+      "path": "firstTerminal",
+      "op": "in",
+      "value": [
+        "delivered_unverified",
+        "failed"
+      ]
+    },
+    {
+      "id": "C2-second-accepted",
+      "kind": "json",
+      "source": "probe",
+      "path": "secondOutcome",
+      "op": "eq",
+      "value": "accepted"
+    },
+    {
+      "id": "C3-second-turn-in-the-log",
+      "kind": "json",
+      "source": "probe",
+      "path": "store.userIntents",
+      "op": "eq",
+      "value": 2
+    },
+    {
+      "id": "C4-second-terminal-in-the-log",
+      "kind": "json",
+      "source": "probe",
+      "path": "store.terminals",
+      "op": "eq",
+      "value": 2
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

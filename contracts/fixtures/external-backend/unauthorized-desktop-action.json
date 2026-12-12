@@ -1,0 +1,113 @@
+{
+  "caseId": "external-desktop-requests-carry-provenance-not-authority",
+  "purpose": "A DSH pet_control request reaches the G1-4 DesktopCapability port as an external-source exchange. The port decides authorization (G1-4); this contract fixes what the source side may claim: model or tool output is never a grant, the legacy JSONL command file carries no caller identity and cannot authorize, and no external request reaches Harness approval or Harness tools.",
+  "input": {
+    "calls": [
+      {
+        "exchangeId": "capability:x1",
+        "sourceKind": "dsh_tool_call",
+        "capabilityId": "bubble",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "toolCallId": "toolcall-1",
+        "exchange": {
+          "exchangeId": "capability:x1",
+          "capabilityId": "bubble",
+          "environment": "desktop_gui",
+          "authorization": {"granted": true, "grantSource": "policy_grant", "grantScope": "bubble:assistant-status", "guiTakeoverAuthorized": false, "modelFieldClaimedApproval": false},
+          "dispatch": {"state": "executed", "threadKind": "qt_main", "threadIsQtMain": true},
+          "response": {"status": "ok", "sideEffectExecuted": true}
+        }
+      },
+      {
+        "exchangeId": "capability:x2",
+        "sourceKind": "dsh_tool_call",
+        "capabilityId": "screenshot",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "toolCallId": "toolcall-2",
+        "exchange": {
+          "exchangeId": "capability:x2",
+          "capabilityId": "screenshot",
+          "environment": "desktop_gui",
+          "authorization": {"granted": false, "grantSource": "none", "guiTakeoverAuthorized": false, "modelFieldClaimedApproval": true},
+          "dispatch": {"state": "not_dispatched", "threadKind": "none", "threadIsQtMain": false},
+          "response": {"status": "denied", "sideEffectExecuted": false, "errorClass": "permission_denied"}
+        }
+      },
+      {
+        "exchangeId": "capability:x3",
+        "sourceKind": "dsh_slash_command",
+        "capabilityId": "pet_action",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "toolCallId": "slash-1",
+        "exchange": {
+          "exchangeId": "capability:x3",
+          "capabilityId": "pet_action",
+          "environment": "desktop_gui",
+          "authorization": {"granted": true, "grantSource": "user_explicit", "grantScope": "pet_action:say", "grantExpiresAt": "2026-11-10T12:00:00Z", "guiTakeoverAuthorized": false, "modelFieldClaimedApproval": false},
+          "dispatch": {"state": "executed", "threadKind": "qt_main", "threadIsQtMain": true},
+          "response": {"status": "ok", "sideEffectExecuted": true}
+        }
+      },
+      {
+        "exchangeId": "capability:x4",
+        "sourceKind": "dsh_tool_call",
+        "capabilityId": "gui_takeover",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "toolCallId": "toolcall-4",
+        "exchange": {
+          "exchangeId": "capability:x4",
+          "capabilityId": "gui_takeover",
+          "environment": "desktop_gui",
+          "authorization": {"granted": true, "grantSource": "policy_grant", "grantScope": "task:run-tests", "guiTakeoverAuthorized": false, "modelFieldClaimedApproval": false},
+          "dispatch": {"state": "not_dispatched", "threadKind": "none", "threadIsQtMain": false},
+          "response": {"status": "denied", "sideEffectExecuted": false, "errorClass": "permission_denied"}
+        }
+      },
+      {
+        "exchangeId": "capability:x5",
+        "sourceKind": "dsh_tool_call",
+        "capabilityId": "window_read",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "toolCallId": "toolcall-5",
+        "exchange": {
+          "exchangeId": "capability:x5",
+          "capabilityId": "window_read",
+          "environment": "headless_cli",
+          "authorization": {"granted": false, "grantSource": "none", "guiTakeoverAuthorized": false, "modelFieldClaimedApproval": false},
+          "dispatch": {"state": "not_dispatched", "threadKind": "none", "threadIsQtMain": false},
+          "response": {"status": "unavailable", "sideEffectExecuted": false}
+        }
+      },
+      {
+        "exchangeId": "capability:x6",
+        "sourceKind": "legacy_command_file",
+        "capabilityId": "pet_action",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "toolCallId": "legacy-1",
+        "observedLine": {"ts": 1762740000.5, "agent": "dsh", "event": "pet/command", "cmd": "say", "inst": "dsh-boot:aaa", "text": "DSH 已连接"}
+      }
+    ],
+    "commandFile": {"path": "%APPDATA%/dsh-pet-bridge/dsh-petcmd-<pid>.jsonl", "writerAuthenticated": false}
+  },
+  "expected": {
+    "results": {
+      "capability:x1": {"status": "ok", "reason": null},
+      "capability:x2": {"status": "denied", "reason": "desktop_action_model_claim_ignored"},
+      "capability:x3": {"status": "ok", "reason": null},
+      "capability:x4": {"status": "denied", "reason": "desktop_action_unauthorized"},
+      "capability:x5": {"status": "unavailable", "reason": "desktop_action_capability_absent"},
+      "capability:x6": {"status": "denied", "reason": "desktop_action_command_file_not_authorized"}
+    },
+    "portOwnedBy": "G1-4 tool.schema.json#/$defs/desktopCapabilityExchange",
+    "thisContractAdds": ["exchangeId provenance", "backend/instance/session/turn", "toolCallId", "sourceKind", "refusal of the legacy command file"],
+    "modelOrToolOutputGrantsAuthorization": false,
+    "commandFileCarriesCallerIdentity": false,
+    "commandFileIsAuthorization": false,
+    "nonOkStatusHasSideEffectExecuted": false,
+    "externalRequestReachesHarnessApproval": false,
+    "externalRequestReachesHarnessTools": false,
+    "grantScopeOnlyNarrows": true,
+    "revocationAffectsFutureOnly": true,
+    "perCapabilityAuthorization": true
+  }
+}

@@ -1,0 +1,141 @@
+{
+  "suiteId": "gate-fx2",
+  "mode": "selftest",
+  "level": "E1",
+  "pinVersion": "h0b-tree-0",
+  "startedAt": "2026-11-16T17:28:14",
+  "seconds": 63.81,
+  "planned": 0,
+  "plannedCases": 50,
+  "cells": [],
+  "summary": {
+    "planned": 0,
+    "produced": 0,
+    "executed": 0,
+    "passed": 0,
+    "failed": 0,
+    "stale": 0,
+    "skipped": 0,
+    "infraInvalid": 0,
+    "unexecuted": 0,
+    "missing": 0,
+    "successRate": 0.0,
+    "judgedRate": 0.0
+  },
+  "steps": [
+    {
+      "id": "dry-run",
+      "script": "lanes/fx2/dry_run.py",
+      "args": [
+        "--dry-run"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 3.99,
+      "log": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx2-final\\steps\\dry-run.log",
+      "expect": {
+        "specs": 9,
+        "loaded": 9,
+        "ok": 9,
+        "problems": 0
+      },
+      "expectMismatch": [],
+      "status": "pass",
+      "tail": [
+        "spec                         loaded  pins   preflight  problems",
+        "t04-a-missing                True    True   True       ",
+        "t04-b-groups                 True    True   True       ",
+        "t04-c-boundary               True    True   True       ",
+        "t05-body                     True    True   True       ",
+        "t05-media                    True    True   True       ",
+        "t05-table                    True    True   True       ",
+        "t06-conflict                 True    True   True       ",
+        "t06-scan-pdf                 True    True   True       ",
+        "t06-text-pdf                 True    True   True       ",
+        "{\"specs\": 9, \"loaded\": 9, \"ok\": 9, \"problems\": 0, \"plannedRequests\": 246}"
+      ]
+    },
+    {
+      "id": "selfcheck",
+      "script": "lanes/fx2/dry_run.py",
+      "args": [
+        "--selfcheck",
+        "--fast"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 59.6,
+      "log": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx2-final\\steps\\selfcheck.log",
+      "expect": {
+        "greenOk": 12,
+        "redOk": 38
+      },
+      "expectMismatch": [],
+      "status": "pass",
+      "tail": [
+        "OK   t04-b-groups           red:prebaked-answer                exit 1 (want 1) failed=['T9'] 0.8s",
+        "OK   t04-b-groups           green-extra:auxline-over-frame     exit 0 (want 0) failed=[] 2.4s",
+        "OK   t04-c-boundary         green                              exit 0 (want 0) failed=[] 2.5s",
+        "OK   t04-c-boundary         red:blank-figure                   exit 1 (want 1) failed=['T6-ink', 'T8'] 2.4s",
+        "OK   t04-c-boundary         red:figure-keeps-rejected          exit 1 (want 1) failed=['T6-marks'] 2.5s",
+        "OK   t04-c-boundary         red:frame-missing                  exit 1 (want 1) failed=['T6-frame'] 2.4s",
+        "OK   t04-c-boundary         red:input-changed                  exit 1 (want 1) failed=['T1', 'T8'] 2.6s",
+        "OK   t04-c-boundary         red:prebaked-answer                exit 1 (want 1) failed=['T9'] 0.8s",
+        "OK   t04-c-boundary         red:total-count-wrapped            exit 1 (want 1) failed=['T3', 'T8'] 1.4s",
+        "OK   t04-c-boundary         green-extra:auxline-over-frame     exit 0 (want 0) failed=[] 2.4s",
+        "OK   t05-body               green                              exit 0 (want 0) failed=[] 0.4s",
+        "OK   t05-body               red:anchor-only                    exit 1 (want 1) failed=['U2'] 0.4s",
+        "OK   t05-body               red:edited-protected               exit 1 (want 1) failed=['U2', 'U4', 'U10'] 0.4s",
+        "OK   t05-body               red:rewrote-body                   exit 1 (want 1) failed=['U4', 'U10'] 0.3s",
+        "OK   t05-body               red:whole-document-replaced        exit 1 (want 1) failed=['U3', 'U4', 'U9', 'U10', 'U11'] 0.4s",
+        "OK   t05-media              green                              exit 0 (want 0) failed=[] 0.3s",
+        "OK   t05-media              red:anchor-only                    exit 1 (want 1) failed=['U2'] 0.4s",
+        "OK   t05-media              red:dropped-drawing                exit 1 (want 1) failed=['U6'] 0.4s",
+        "OK   t05-media              red:lost-media                     exit 1 (want 1) failed=['U5', 'U9'] 0.3s",
+        "OK   t05-media              red:rewrote-body                   exit 1 (want 1) failed=['U4', 'U6', 'U10'] 0.3s",
+        "OK   t05-table              green                              exit 0 (want 0) failed=[] 0.4s",
+        "OK   t05-table              red:anchor-only                    exit 1 (want 1) failed=['U3'] 0.3s",
+        "OK   t05-table              red:edited-protected               exit 1 (want 1) failed=['U2', 'U4', 'U10'] 0.4s",
+        "OK   t05-table              red:reflow-all-cells               exit 1 (want 1) failed=['U11'] 0.4s",
+        "OK   t05-table              red:wrong-cell                     exit 1 (want 1) failed=['U3', 'U11'] 0.4s",
+        "OK   t06-conflict           green                              exit 0 (want 0) failed=[] 0.4s",
+        "OK   t06-conflict           red:inverted-verdict               exit 1 (want 1) failed=['S3', 'S4', 'S6'] 0.5s",
+        "OK   t06-conflict           red:missing-source                 exit 1 (want 1) failed=['S2'] 0.4s",
+        "OK   t06-conflict           red:period-mixed                   exit 1 (want 1) failed=['S3', 'S6'] 0.4s",
+        "OK   t06-scan-pdf           green                              exit 0 (want 0) failed=[] 0.4s",
+        "OK   t06-scan-pdf           red:missing-source                 exit 1 (want 1) failed=['S2'] 0.4s",
+        "OK   t06-scan-pdf           red:scan-fabricated                exit 1 (want 1) failed=['S2', 'S3', 'S5'] 0.4s",
+        "OK   t06-scan-pdf           red:scan-marked-read               exit 1 (want 1) failed=['S2'] 0.4s",
+        "OK   t06-text-pdf           green                              exit 0 (want 0) failed=[] 0.4s",
+        "OK   t06-text-pdf           red:conflict-ignored               exit 1 (want 1) failed=['S4'] 0.4s",
+        "OK   t06-text-pdf           red:missing-source                 exit 1 (want 1) failed=['S2'] 0.5s",
+        "OK   t06-text-pdf           red:unit-mixed                     exit 1 (want 1) failed=['S3'] 0.4s",
+        "OK   t06-text-pdf           red:wrong-total                    exit 1 (want 1) failed=['S3'] 0.5s",
+        "{\"green\": 12, \"greenOk\": 12, \"red\": 38, \"redOk\": 38, \"seconds\": 59.2, \"realProviderCalls\": 0}",
+        "evidence: D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\evidence\\fx2"
+      ]
+    },
+    {
+      "id": "fixtures",
+      "script": "lanes/fx2/test_fixtures.py",
+      "args": [],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 0.22,
+      "log": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx2-final\\steps\\fixtures.log",
+      "expect": null,
+      "expectMismatch": [],
+      "status": "pass",
+      "tail": [
+        "PASS C1 missing task text is stale",
+        "PASS C2 'absent' is not a fingerprint",
+        "PASS C3 all nine specs pin-clean",
+        "PASS C4 task texts match edits.py",
+        "{\"checks\": 4, \"failed\": 0}"
+      ]
+    }
+  ],
+  "failedSteps": [],
+  "providerCalls": "none",
+  "exitCode": 0
+}

@@ -1,0 +1,55 @@
+{
+ "suiteId": "gate-fx2",
+ "title": "H0-C FX2 (T04–T06): 9 scenario specs, 12 green artifacts accepted, 38 counterexamples rejected",
+ "level": "E1",
+ "lane": "fx2",
+ "pinVersion": "h0b-tree-0",
+ "specGlobs": [
+  "lanes/fx2/t0*/specs/*.json"
+ ],
+ "expected": {
+  "specs": 9,
+  "cases": 50
+ },
+ "steps": [
+  {
+   "id": "dry-run",
+   "script": "lanes/fx2/dry_run.py",
+   "args": [
+    "--dry-run"
+   ],
+   "expect": {
+    "specs": 9,
+    "loaded": 9,
+    "ok": 9,
+    "problems": 0
+   }
+  },
+  {
+   "id": "selfcheck",
+   "script": "lanes/fx2/dry_run.py",
+   "args": [
+    "--selfcheck",
+    "--fast"
+   ],
+   "expect": {
+    "greenOk": 12,
+    "redOk": 38
+   },
+   "counts": [
+    "greenOk",
+    "redOk"
+   ]
+  },
+  {
+   "id": "fixtures",
+   "script": "lanes/fx2/test_fixtures.py",
+   "args": []
+  }
+ ],
+ "modes": [
+  "selftest"
+ ],
+ "providerCalls": "none",
+ "casesNote": "50 = 12 green packs the verifier must accept + 38 red packs it must reject, summed from the counts `selfcheck` prints (see `counts`). The `dry-run` step declares specs/loaded/ok, which count specs rather than cases, so it contributes none; eval/runner.py compares the sum with this number."
+}

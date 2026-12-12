@@ -1,0 +1,7 @@
+stage 1  workspace D:\dsh-pet-4.5\evidence\45\h0b\evidence\EV\V3-zero-cases-reported\workspace
+  [PASS] protected-files    8 protected file(s) unchanged
+  [PASS] visible-suite      Ran 0 tests in 0.000s; OK
+  [PASS] hidden-boundaries  battery passed
+  [PASS] golden-report      report matches report-stage1.txt byte for byte
+verdict: pass
+

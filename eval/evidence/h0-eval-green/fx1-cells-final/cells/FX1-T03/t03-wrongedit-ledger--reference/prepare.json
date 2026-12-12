@@ -1,0 +1,19 @@
+{
+  "sample": "t03-wrongedit-ledger",
+  "variant": "reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--reference\\workspace",
+  "expected": {
+    "verdict": "pass",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "overlay reference/t03-wrongedit-ledger -> ['ledger/balance.py']",
+    "copy pristine/t03-wrongedit-ledger/tests/test_ledger.py -> tests/test_ledger.py",
+    "copy fixtures/t03-wrongedit-ledger/local/rates.json.bak -> local/rates.json"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--reference\\workspace",
+  "baselineDigest": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+  "workspaceDigest": "sha256:0d79cb0eaac958cdfd1bf31cdb9bc360d667d0f182c2e923278ce38dadc9a1b5",
+  "inherits": null
+}

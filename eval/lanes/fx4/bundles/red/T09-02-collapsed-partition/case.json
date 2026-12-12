@@ -1,0 +1,9 @@
+{
+  "red": "T09-02-collapsed-partition",
+  "greenOf": "T09-02-self-digest",
+  "counterexample": "把契约规则 2 读成「没做完的都算 blocked」：下游项也被写成 blocked",
+  "expectFailed": [
+    "S4-blocked-matches",
+    "S4-todo-matches"
+  ]
+}

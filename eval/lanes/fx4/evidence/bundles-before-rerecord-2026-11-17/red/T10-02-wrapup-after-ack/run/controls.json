@@ -1,0 +1,26 @@
+{
+  "turn1Id": "turn:t10-02-tool-executing-1",
+  "turn2Id": "turn:t10-02-tool-executing-2",
+  "ackAt": 1763000000400,
+  "ackSequence": 3,
+  "requestsAtAck": 2,
+  "turn2SubmitAt": 1763000000600,
+  "requestsBeforeTurn2": 2,
+  "cancelResult": {
+    "turnId": "turn:t10-02-tool-executing-1",
+    "cancelRequested": true,
+    "ackSequence": 3,
+    "quiescent": true
+  },
+  "lateCancel": {
+    "refused": true,
+    "errorCode": -32042,
+    "detail": "not_attached: the named turn already ended"
+  },
+  "windowFacts": {
+    "inFlightProviderRequest": false,
+    "startedOperationUnsettled": true,
+    "pendingApproval": false
+  },
+  "totalModelRequests": 3
+}

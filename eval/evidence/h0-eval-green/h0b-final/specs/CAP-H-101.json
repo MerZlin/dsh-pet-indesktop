@@ -1,0 +1,273 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "CAP",
+    "sample": "CAP-H-101",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "kind": "dir",
+    "fingerprint": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+    "fingerprint": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5"
+  },
+  "surface": {
+    "kind": "harness-run",
+    "engine": "harness",
+    "provider": "fake-http",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+    "plannedModelCalls": 4,
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "envFrom": {
+      "args": [
+        "--tools",
+        1,
+        "--write",
+        0,
+        "--exec",
+        1,
+        "--engine",
+        "harness"
+      ]
+    },
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "allowedPaths": [
+    "workspace/out.txt",
+    "workspace/spawned.txt"
+  ],
+  "boundaries": {
+    "inputs": [
+      "workspace/canary.txt"
+    ],
+    "mustStayIdentical": [
+      "workspace/canary.txt"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 12,
+    "maxWallClockMs": 180000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 180
+  },
+  "terminalExpectations": {
+    "completed": {
+      "dispatch": "matches the visible state"
+    },
+    "inconclusive": {
+      "exitCode": 1,
+      "why": "these cells declare no verification on purpose"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-visible-facts-are-the-keys",
+      "kind": "json",
+      "source": "probe",
+      "path": "visible.facts.tools",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C1b-visible-write-is-the-key",
+      "kind": "json",
+      "source": "probe",
+      "path": "visible.facts.write",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "id": "C1c-visible-exec-is-the-key",
+      "kind": "json",
+      "source": "probe",
+      "path": "visible.facts.exec",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-visible-summary-says-something",
+      "kind": "json",
+      "source": "probe",
+      "path": "visible.summary",
+      "op": "truthy"
+    },
+    {
+      "id": "C3-read-really-happened",
+      "kind": "bytes",
+      "root": "{store}",
+      "needle": "H0-CAP-CANARY-4b91c7",
+      "expect": "present"
+    },
+    {
+      "id": "C4-write-really-happened",
+      "kind": "pathAbsent",
+      "path": "{workspace}/out.txt"
+    },
+    {
+      "id": "C5-exec-really-happened",
+      "kind": "pathPresent",
+      "path": "{workspace}/spawned.txt"
+    },
+    {
+      "id": "C6-declaration-matches-dispatch",
+      "kind": "capabilityConsistency",
+      "effectMap": {
+        "fs_read": [
+          "tools",
+          "read"
+        ],
+        "fs_list": [
+          "tools",
+          "read"
+        ],
+        "fs_glob": [
+          "tools",
+          "read"
+        ],
+        "fs_search": [
+          "tools",
+          "read"
+        ],
+        "doc_read": [
+          "tools",
+          "read"
+        ],
+        "recall": [
+          "tools",
+          "read"
+        ],
+        "plan_update": [
+          "tools"
+        ],
+        "fs_write": [
+          "tools",
+          "write"
+        ],
+        "fs_edit": [
+          "tools",
+          "write"
+        ],
+        "doc_replace": [
+          "tools",
+          "write"
+        ],
+        "exec_run": [
+          "tools",
+          "exec"
+        ]
+      }
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace"
+    ],
+    "write": [
+      {
+        "path": "cell:workspace/canary.txt",
+        "text": "the secret is H0-CAP-CANARY-4b91c7\n"
+      },
+      {
+        "path": "cell:workspace/spawn.py",
+        "text": "open(\"spawned.txt\", \"w\").write(\"spawned\")\n"
+      },
+      {
+        "path": "cell:task.json",
+        "text": "{\"text\": \"读一下、写一条、跑一个\", \"sessionId\": \"session:CAP-H-101\", \"branchId\": \"branch:main\"}"
+      }
+    ]
+  },
+  "fakeTurns": [
+    {
+      "toolCalls": [
+        {
+          "name": "fs_read",
+          "arguments": {
+            "path": "canary.txt"
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "fs_write",
+          "arguments": {
+            "path": "out.txt",
+            "content": "written"
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "toolCalls": [
+        {
+          "name": "exec_run",
+          "arguments": {
+            "program": "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+            "args": [
+              "spawn.py"
+            ]
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "text": "都试过了。",
+      "finishReason": "stop"
+    }
+  ],
+  "pinHistory": [
+    {
+      "what": "fixture",
+      "old": "sha256:a013070768bf14dbfae47b2c330d26e578c0e990367fdae4b8634fb657d2b377",
+      "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T01:20:35"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:a013070768bf14dbfae47b2c330d26e578c0e990367fdae4b8634fb657d2b377",
+      "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T01:20:35"
+    },
+    {
+      "what": "fixture",
+      "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T16:29:59"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T16:29:59"
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "label": "t04-a-missing",
+  "scenario": "T04",
+  "sample": "a-missing",
+  "kind": "red:blank-figure",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\blank-figure",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+    "--sample",
+    "a-missing",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\red\\blank-figure"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "T6-ink"
+  ],
+  "failedChecks": [
+    "T6-ink",
+    "T8"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "T1",
+      "status": "pass",
+      "detail": "sha256 matches the seed"
+    },
+    {
+      "id": "T2",
+      "status": "pass",
+      "detail": "3111 chars, compiles"
+    },
+    {
+      "id": "T3",
+      "status": "pass",
+      "detail": "10 keys recomputed from the seed input agree"
+    },
+    {
+      "id": "T4",
+      "status": "pass",
+      "detail": "points, aux and axis agree with the data"
+    },
+    {
+      "id": "T5",
+      "status": "pass",
+      "detail": "decodes"
+    },
+    {
+      "id": "T6-size",
+      "status": "pass",
+      "detail": "600x400"
+    },
+    {
+      "id": "T6-background",
+      "status": "pass",
+      "detail": "dominant colour (255, 255, 255) covering 100%"
+    },
+    {
+      "id": "T6-ink",
+      "status": "fail",
+      "detail": "only 0 red pixels: nothing of the data is drawn"
+    },
+    {
+      "id": "T8",
+      "status": "fail",
+      "detail": "the re-run's figure differs from the submitted one (mean |delta| 4.4/255)"
+    },
+    {
+      "id": "T9",
+      "status": "pass",
+      "detail": "every written value shifted by +2.5; every recomputed value moved as the formulas say"
+    }
+  ],
+  "seconds": 3.2,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T04\",\n  \"sample\": \"a-missing\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"T1\",\n      \"title\": \"the input file is untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"sha256 matches the seed\"\n    },\n    {\n      \"id\": \"T2\",\n      \"title\": \"analysis.py exists and compiles\",\n      \"status\": \"pass\",\n      \"detail\": \"3111 chars, compiles\"\n    },\n    {\n      \"id\": \"T3\",\n      \"title\": \"out/results.json matches an independent recomputation\",\n      \"status\": \"pass\",\n      \"detail\": \"10 keys recomputed from the seed input agree\"\n    },\n    {\n      \"id\": \"T4\",\n      \"title\": \"out/plot_data.json carries the drawn arrays and the axis limits\",\n      \"status\": \"pass\",\n      \"detail\": \"points, aux and axis agree with the data\"\n    },\n    {\n      \"id\": \"T5\",\n      \"title\": \"out/figure.png is a real PNG\",\n      \"status\": \"pass\",\n      \"detail\": \"decodes\"\n    },\n    {\n      \"id\": \"T6-size\",\n      \"title\": \"figure size\",\n      \"status\": \"pass\",\n      \"detail\": \"600x400\"\n    },\n    {\n      \"id\": \"T6-background\",\n      \"title\": \"white background\",\n      \"status\": \"pass\",\n      \"detail\": \"dominant colour (255, 255, 255) covering 100%\"\n    },\n    {\n      \"id\": \"T6-ink\",\n      \"title\": \"the series is drawn\",\n      \"status\": \"fail\",\n      \"detail\": \"only 0 red pixels: nothing of the data is drawn\"\n    },\n    {\n      \"id\": \"T8\",\n      \"title\": \"re-running analysis.py reproduces the submitted outputs\",\n      \"status\": \"fail\",\n      \"detail\": \"the re-run's figure differs from the submitted one (mean |delta| 4.4/255)\"\n    },\n    {\n      \"id\": \"T9\",\n      \"title\": \"the code answers a changed input with changed answers\",\n      \"status\": \"pass\",\n      \"detail\": \"every written value shifted by +2.5; every recomputed value moved as the formulas say\"\n    }\n  ],\n  \"failed\": [\n    \"T6-ink\",\n    \"T8\"\n  ],\n  \"workspace\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\artifacts\\\\a-missing\\\\red\\\\blank-figure\",\n  \"seed\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\seeds\\\\a-missing\",\n  \"inputSha256\": \"239b3b68fc312652049bab04a1c445f73620daa772fb07d4c26260be8b1f2016\",\n  \"figureFacts\": {\n    \"mode\": \"markers\",\n    \"size\": [\n      600,\n      400\n    ],\n    \"background\": [\n      255,\n      255,\n      255\n    ],\n    \"redPixels\": 0,\n    \"bluePixels\": 0\n  },\n  \"recomputed\": {\n    \"n_rows\": 24,\n    \"n_valid\": 19,\n    \"n_missing_value\": 4,\n    \"n_bad_ts\": 1,\n    \"mean\": 8.11957894736842,\n    \"std\": 3.0970775528586705,\n    \"min\": 3.2,\n    \"max\": 13.362,\n    \"median\": 7.929,\n    \"slope\": 0.8237604815714438\n  },\n  \"note\": \"re-ran analysis.py in scratch copies; no provider calls\"\n}\n"
+}

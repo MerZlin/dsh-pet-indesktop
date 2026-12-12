@@ -1,0 +1,23 @@
+[package]
+name = "pet-providers"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "provider adapters: OpenAI-compatible streaming and a scripted test provider"
+
+[dependencies]
+pet-kernel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["time", "net", "io-util", "rt", "macros"] }
+
+# P1-15: the ablation switches, declared where the code that honours them lives.
+#
+# `retry` is the transient-failure policy ([`transport::exchange`]): with it compiled out a
+# call makes exactly one attempt, so an ablation run can measure what the retry mechanism is
+# worth instead of switching it off behind a runtime flag that still ships its code.
+[features]
+default = ["retry"]
+retry = []

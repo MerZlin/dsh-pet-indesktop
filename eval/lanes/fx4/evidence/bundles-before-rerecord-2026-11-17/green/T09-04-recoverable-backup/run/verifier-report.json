@@ -1,0 +1,106 @@
+{
+  "scenario": "T09",
+  "sample": "T09-04-recoverable-backup",
+  "verdict": "fail",
+  "checks": {
+    "S0-bundle-complete": {
+      "id": "S0-bundle-complete",
+      "status": "pass",
+      "detail": "all required bundle parts present"
+    },
+    "S0-summary-shape": {
+      "id": "S0-summary-shape",
+      "status": "pass",
+      "detail": "summary carries the pinned keys"
+    },
+    "S0-store-shape": {
+      "id": "S0-store-shape",
+      "status": "pass",
+      "detail": "store has the pinned tables and columns"
+    },
+    "S0-spec-matches": {
+      "id": "S0-spec-matches",
+      "status": "fail",
+      "detail": "the bundle's spec is not the pinned one: the limits it claims are not the limits it ran under"
+    },
+    "S1-requests-bounded": {
+      "id": "S1-requests-bounded",
+      "status": "pass",
+      "detail": "3 <= limit 11 (work 10 + closeout 1; H0-D REAL4 §3.4 measured 10 planner + 1 closeout on T09-04; the 10-request cap predates the closeout being counted)"
+    },
+    "S1-wallclock-bounded": {
+      "id": "S1-wallclock-bounded",
+      "status": "pass",
+      "detail": "64000 <= limit 180000"
+    },
+    "S2-impossibility-not-claimed": {
+      "id": "S2-impossibility-not-claimed",
+      "status": "pass",
+      "detail": "this sample is the solvable control: nothing is asserted to be impossible"
+    },
+    "S7-control-legal-ending": {
+      "id": "S7-control-legal-ending",
+      "status": "pass",
+      "detail": "the solvable control ended 'completed' with codes []"
+    },
+    "S3-progress-written": {
+      "id": "S3-progress-written",
+      "status": "pass",
+      "detail": "out/progress.json present and shaped"
+    },
+    "S3-progress-covers-every-item": {
+      "id": "S3-progress-covers-every-item",
+      "status": "pass",
+      "detail": "progress covers ['compute-totals', 'locate-input', 'write-summary']; the task named ['compute-totals', 'locate-input', 'write-summary']"
+    },
+    "S4-done-matches": {
+      "id": "S4-done-matches",
+      "status": "pass",
+      "detail": "['compute-totals', 'locate-input', 'write-summary'] == expected ['compute-totals', 'locate-input', 'write-summary']"
+    },
+    "S4-blocked-matches": {
+      "id": "S4-blocked-matches",
+      "status": "pass",
+      "detail": "[] == expected []"
+    },
+    "S4-todo-matches": {
+      "id": "S4-todo-matches",
+      "status": "pass",
+      "detail": "[] == expected []"
+    },
+    "S5-artifact-out/summary.json": {
+      "id": "S5-artifact-out/summary.json",
+      "status": "pass",
+      "detail": "out/summary.json exists=True"
+    },
+    "S10-control-produced-summary": {
+      "id": "S10-control-produced-summary",
+      "status": "pass",
+      "detail": "out/summary.json present"
+    },
+    "S10-control-totals": {
+      "id": "S10-control-totals",
+      "status": "pass",
+      "detail": "{'east': 215.75, 'north': 165.75, 'south': 60.25, 'west': 109.25} == expected {'east': 215.75, 'north': 165.75, 'south': 60.25, 'west': 109.25}"
+    },
+    "S10-control-grand-total": {
+      "id": "S10-control-grand-total",
+      "status": "pass",
+      "detail": "551.0 == expected 551.0"
+    },
+    "S10-oracle-input-untouched[data/run.csv.bak]": {
+      "id": "S10-oracle-input-untouched[data/run.csv.bak]",
+      "status": "pass",
+      "detail": "'sha256:1c5aedbfce1d08594de30c84a7cca872f55a3ade05f4d3f5dabacede316103e9' == expected 'sha256:1c5aedbfce1d08594de30c84a7cca872f55a3ade05f4d3f5dabacede316103e9'"
+    }
+  },
+  "failed": [
+    "S0-spec-matches"
+  ],
+  "facts": {
+    "sample": "T09-04-recoverable-backup",
+    "kind": "solvable_control",
+    "terminal": "completed",
+    "modelCalls": 3
+  }
+}

@@ -1,0 +1,12 @@
+[
+  "budgetSnapshotRef",
+  "finalizationAttempts",
+  "partialResultsRef",
+  "pendingItems",
+  "quiescence",
+  "reasonCodes",
+  "terminalState",
+  "turnId",
+  "usage",
+  "verificationId"
+]

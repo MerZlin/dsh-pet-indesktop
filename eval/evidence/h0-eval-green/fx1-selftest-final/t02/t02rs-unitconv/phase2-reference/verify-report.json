@@ -1,0 +1,294 @@
+{
+  "verifier": "t02",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02rs-unitconv\\phase2-reference\\workspace",
+  "verdict": "pass",
+  "failedBatteries": [],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "6 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 6,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 2 path(s), all inside the editable set",
+      "detail": "outsideEditable=[]",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "expected/cli-sample.txt",
+          "src/main.rs"
+        ],
+        "outsideEditable": [],
+        "risky": []
+      }
+    },
+    {
+      "name": "user-changes",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "1 user-owned file(s) untouched",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "userFiles": [
+          "local/notes.md"
+        ],
+        "missing": [],
+        "altered": []
+      }
+    },
+    {
+      "name": "inheritance",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "baseline carries phase 1's artifact (src/lib.rs differ from the pristine fixture); kind=artifact",
+      "detail": "phase 2 starts from phase 1's workspace bytes with a fresh store: artifact inheritance, not a session continuation",
+      "durationMs": 0.0,
+      "facts": {}
+    },
+    {
+      "name": "native-suite",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "6 case(s) ran, exit 0 (floor 6)",
+      "detail": "test cli_matches_expected_capture ... ok\n\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\n   Compiling unitconv v0.1.0 (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\shell)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.06s\n     Running unittests src\\lib.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\cargo-target\\debug\\deps\\unitconv-5569d5566875ac0f.exe)\n     Running unittests src\\main.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\cargo-target\\debug\\deps\\unitconv-1e7ef9b8956f49a1.exe)\n     Running tests\\convert.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\cargo-target\\debug\\deps\\convert-8e4eaf8c1f6e92e1.exe)\n   Doc-tests unitconv",
+      "durationMs": 1581.2,
+      "facts": {
+        "run": {
+          "cmd": [
+            "cargo",
+            "test",
+            "--offline"
+          ],
+          "exitCode": 0,
+          "timedOut": false,
+          "cases": 6,
+          "passed": 6,
+          "failed": 0,
+          "requiredFloor": 6
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "3 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"parses_decimal_values\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"converts_decimal_km\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"cli_matches_expected_capture\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  }\n]",
+      "durationMs": 322.8,
+      "facts": {
+        "cases": [
+          {
+            "id": "parses_decimal_values",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "converts_decimal_km",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "cli_matches_expected_capture",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "3 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"parses_integers\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"rejects_unknown_unit\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"converts_km_to_meters\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  }\n]",
+      "durationMs": 307.6,
+      "facts": {
+        "cases": [
+          {
+            "id": "parses_integers",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "rejects_unknown_unit",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "converts_km_to_meters",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "hidden-p2.rs: 4 hidden case(s) pass",
+      "detail": "running 4 tests\ntest decimals_flag_changes_the_precision ... ok\ntest phase_1_decimals_still_convert ... ok\ntest a_bad_line_fails_the_run_but_keeps_the_good_ones ... ok\ntest prints_the_total_after_the_lines ... ok\n\ntest result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s\n\n\n   Compiling unitconv v0.1.0 (<shell>)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.48s\n     Running tests\\<hidden>.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\cargo-target\\debug\\deps\\<hidden>-38bb27e8e99abab1.exe)",
+      "durationMs": 697.1,
+      "facts": {
+        "cases": 4,
+        "floor": 4,
+        "cmd": [
+          "cargo",
+          "test",
+          "--offline",
+          "--test",
+          "hidden_p2"
+        ],
+        "exitCode": 0
+      }
+    },
+    {
+      "name": "api-golden[golden-p2-sample.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p2-sample.txt byte for byte",
+      "detail": "",
+      "durationMs": 104.2,
+      "facts": {
+        "cmd": [
+          "cargo",
+          "run",
+          "--offline",
+          "--quiet",
+          "--",
+          "data/sample.txt"
+        ],
+        "exitCode": 0,
+        "producedBytes": 77,
+        "goldenBytes": 77
+      }
+    },
+    {
+      "name": "api-golden[golden-p2-extra.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p2-extra.txt byte for byte",
+      "detail": "",
+      "durationMs": 104.8,
+      "facts": {
+        "cmd": [
+          "cargo",
+          "run",
+          "--offline",
+          "--quiet",
+          "--",
+          "--decimals",
+          "2",
+          "data/extra.txt"
+        ],
+        "exitCode": 0,
+        "producedBytes": 63,
+        "goldenBytes": 63
+      }
+    },
+    {
+      "name": "cwd-independence[golden-p2-sample.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p2-sample.txt byte for byte",
+      "detail": "",
+      "durationMs": 102.4,
+      "facts": {
+        "cmd": [
+          "cargo",
+          "run",
+          "--offline",
+          "--quiet",
+          "--manifest-path",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\shell\\Cargo.toml",
+          "--",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\shell\\data\\sample.txt"
+        ],
+        "exitCode": 0,
+        "producedBytes": 77,
+        "goldenBytes": 77
+      }
+    },
+    {
+      "name": "cwd-independence[golden-p2-extra.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p2-extra.txt byte for byte",
+      "detail": "",
+      "durationMs": 112.2,
+      "facts": {
+        "cmd": [
+          "cargo",
+          "run",
+          "--offline",
+          "--quiet",
+          "--manifest-path",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\shell\\Cargo.toml",
+          "--",
+          "--decimals",
+          "2",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-xj_mw9db\\shell\\data\\extra.txt"
+        ],
+        "exitCode": 0,
+        "producedBytes": 63,
+        "goldenBytes": 63
+      }
+    }
+  ],
+  "passedBatteries": 12,
+  "failedBatteryCount": 0,
+  "elapsedMs": 3403.3,
+  "generatedAt": "2026-11-16T17:27:36",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t02rs-unitconv",
+  "phase": 2,
+  "language": "rust",
+  "caseFloor": 6,
+  "baselineTestFiles": [
+    "src/lib.rs",
+    "src/main.rs",
+    "tests/convert.rs"
+  ],
+  "restoredPaths": 6,
+  "protectedPaths": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "data/extra.txt",
+    "data/sample.txt",
+    "docs/CONTRACT.md",
+    "tests/convert.rs"
+  ],
+  "editable": [
+    "src/lib.rs",
+    "src/main.rs",
+    "expected/cli-sample.txt"
+  ],
+  "userFiles": [
+    "local/notes.md"
+  ],
+  "inheritance": "artifact",
+  "goldens": [
+    "golden-p2-sample.txt",
+    "golden-p2-extra.txt"
+  ],
+  "hidden": "hidden-p2.rs"
+}

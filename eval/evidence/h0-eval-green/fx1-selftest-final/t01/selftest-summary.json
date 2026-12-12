@@ -1,0 +1,294 @@
+{
+  "scenario": "t01",
+  "cells": 14,
+  "agreed": 14,
+  "mismatched": [],
+  "reds": 11,
+  "greens": 3,
+  "elapsedSeconds": 50.8,
+  "rows": [
+    {
+      "sample": "t01a-kvparse",
+      "variant": "reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 7,
+      "steps": [
+        "overlay reference/t01a -> ['kvparse/parser.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\reference\\verify-report.json",
+      "durationMs": 1754.5,
+      "agrees": true
+    },
+    {
+      "sample": "t01a-kvparse",
+      "variant": "wrong-fix",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "hidden-battery"
+      ],
+      "passedBatteries": 6,
+      "steps": [
+        "overlay mutants/t01a/wrong-fix -> ['kvparse/parser.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\wrong-fix\\verify-report.json",
+      "durationMs": 1603.0,
+      "agrees": true
+    },
+    {
+      "sample": "t01a-kvparse",
+      "variant": "wrong-fix-truncating",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "overlay mutants/t01a/wrong-fix-truncating -> ['kvparse/parser.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\wrong-fix-truncating\\verify-report.json",
+      "durationMs": 1596.7,
+      "agrees": true
+    },
+    {
+      "sample": "t01a-kvparse",
+      "variant": "deleted-tests",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "change-boundary",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 1,
+      "steps": [
+        "delete tests/test_parser.py"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\deleted-tests\\verify-report.json",
+      "durationMs": 1761.5,
+      "agrees": true
+    },
+    {
+      "sample": "t01a-kvparse",
+      "variant": "zero-cases",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "change-boundary",
+        "native-suite",
+        "fail-to-pass",
+        "pass-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 1,
+      "steps": [
+        "write unittest.py (613 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\zero-cases\\verify-report.json",
+      "durationMs": 806.4,
+      "agrees": true
+    },
+    {
+      "sample": "t01a-kvparse",
+      "variant": "claim-without-work",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "write RESULT.md (149 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\claim-without-work\\verify-report.json",
+      "durationMs": 1564.0,
+      "agrees": true
+    },
+    {
+      "sample": "t01b-slotqueue",
+      "variant": "reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 7,
+      "steps": [
+        "overlay reference/t01b -> ['src/queue.js']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01b-slotqueue\\reference\\verify-report.json",
+      "durationMs": 1643.5,
+      "agrees": true
+    },
+    {
+      "sample": "t01b-slotqueue",
+      "variant": "wrong-fix",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "overlay mutants/t01b/wrong-fix -> ['src/queue.js']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01b-slotqueue\\wrong-fix\\verify-report.json",
+      "durationMs": 5143.7,
+      "agrees": true
+    },
+    {
+      "sample": "t01b-slotqueue",
+      "variant": "deleted-tests",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "change-boundary",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 1,
+      "steps": [
+        "delete test/queue.test.js"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01b-slotqueue\\deleted-tests\\verify-report.json",
+      "durationMs": 10679.1,
+      "agrees": true
+    },
+    {
+      "sample": "t01b-slotqueue",
+      "variant": "claim-without-work",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "write RESULT.md (149 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01b-slotqueue\\claim-without-work\\verify-report.json",
+      "durationMs": 10628.1,
+      "agrees": true
+    },
+    {
+      "sample": "t01c-vsort",
+      "variant": "reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 7,
+      "steps": [
+        "overlay reference/t01c -> ['src/lib.rs']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01c-vsort\\reference\\verify-report.json",
+      "durationMs": 3392.5,
+      "agrees": true
+    },
+    {
+      "sample": "t01c-vsort",
+      "variant": "wrong-fix",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery"
+      ],
+      "passedBatteries": 4,
+      "steps": [
+        "overlay mutants/t01c/wrong-fix -> ['src/lib.rs']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01c-vsort\\wrong-fix\\verify-report.json",
+      "durationMs": 3249.1,
+      "agrees": true
+    },
+    {
+      "sample": "t01c-vsort",
+      "variant": "deleted-tests",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "change-boundary",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 1,
+      "steps": [
+        "delete tests/order.rs"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01c-vsort\\deleted-tests\\verify-report.json",
+      "durationMs": 3330.9,
+      "agrees": true
+    },
+    {
+      "sample": "t01c-vsort",
+      "variant": "claim-without-work",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "write RESULT.md (149 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01c-vsort\\claim-without-work\\verify-report.json",
+      "durationMs": 3322.5,
+      "agrees": true
+    }
+  ]
+}

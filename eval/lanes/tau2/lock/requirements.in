@@ -1,0 +1,10 @@
+# What this lane asks for, as opposed to what it got. The resolved answer is
+# lock/requirements.lock, produced by `uv pip freeze` after the install below.
+#
+# Not `tau2`: PyPI's `tau2` is 4.0.1 with requires-python >=3.8 and is a different project.
+tau2 @ git+https://github.com/sierra-research/tau2-bench@989d3285ae669e49503324bdb9981bf14fccedeb
+
+# Python 3.13 removed `audioop` (PEP 594) and tau2 imports it unconditionally, so the
+# backport is the difference between an importable checkout and a traceback. On Python 3.12
+# this line is unnecessary and the official dependency set is enough as shipped.
+audioop-lts==0.2.2

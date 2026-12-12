@@ -1,0 +1,1777 @@
+{
+  "fixtureId": "g1-7-terminal-same-source",
+  "fixtureVersion": "g1-turn-fixture-v1",
+  "contract": "turn-lifecycle.md §2 (L1–L9)",
+  "note": "Four terminal states, each with the four view projections that must reproduce the authority's terminalState and reasonCodes. A view is a projection; the durable terminal record is the only source. Records here are contract samples, not a claim that any implementation already behaves this way.",
+  "records": [
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-completed",
+      "turnId": "turn:t-001",
+      "recordedAt": "2026-11-10T00:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-001"
+      },
+      "terminal": {
+        "turnId": "turn:t-001",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "loopExit": {
+          "condition": "verified_complete",
+          "decidedAt": "2026-11-10T00:09:58Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 30000,
+          "elapsedMs": 4200
+        },
+        "projectionDigest": "sha256:6568e611bdfe8d145eccda61e7c86ae202e96984ed1e54917266f9765b7aaa62",
+        "verificationId": "verification:vr-0001",
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-completed-ui",
+      "turnId": "turn:t-001",
+      "recordedAt": "2026-11-10T00:10:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-001"
+      },
+      "projection": {
+        "view": "ui_panel",
+        "sourceEventId": "terminal:tt-completed",
+        "turnId": "turn:t-001",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "projectionDigest": "sha256:6568e611bdfe8d145eccda61e7c86ae202e96984ed1e54917266f9765b7aaa62",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:10:01Z",
+        "progressState": "ended",
+        "humanTextRef": "text:completed-verified-zh"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-completed-session",
+      "turnId": "turn:t-001",
+      "recordedAt": "2026-11-10T00:10:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-001"
+      },
+      "projection": {
+        "view": "session_record",
+        "sourceEventId": "terminal:tt-completed",
+        "turnId": "turn:t-001",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "projectionDigest": "sha256:6568e611bdfe8d145eccda61e7c86ae202e96984ed1e54917266f9765b7aaa62",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:10:01Z",
+        "progressState": "not_applicable"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-completed-job",
+      "turnId": "turn:t-001",
+      "recordedAt": "2026-11-10T00:10:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-001"
+      },
+      "projection": {
+        "view": "job_record",
+        "sourceEventId": "terminal:tt-completed",
+        "turnId": "turn:t-001",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "projectionDigest": "sha256:6568e611bdfe8d145eccda61e7c86ae202e96984ed1e54917266f9765b7aaa62",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:10:01Z",
+        "progressState": "ended"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-completed-headless",
+      "turnId": "turn:t-001",
+      "recordedAt": "2026-11-10T00:10:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-001"
+      },
+      "projection": {
+        "view": "headless_receipt",
+        "sourceEventId": "terminal:tt-completed",
+        "turnId": "turn:t-001",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "projectionDigest": "sha256:6568e611bdfe8d145eccda61e7c86ae202e96984ed1e54917266f9765b7aaa62",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:10:01Z",
+        "progressState": "not_applicable",
+        "exitCode": 0
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-failed",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T00:20:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "terminal": {
+        "turnId": "turn:t-002",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "length_limit_exhausted",
+            "detail": "final answer still ended at the output limit after the single allowed downgrade",
+            "retryable": true
+          },
+          {
+            "code": "reasoning_only_no_text",
+            "detail": "both attempts returned reasoning blocks with zero text blocks"
+          }
+        ],
+        "loopExit": {
+          "condition": "cannot_continue",
+          "decidedAt": "2026-11-10T00:19:55Z",
+          "detail": "finalization bound exhausted"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 44012
+        },
+        "projectionDigest": "sha256:1f1f8e2f656416fc2d7de1e95320e83cee604b5fac12eeea324be76b2717a7ed",
+        "verificationId": null,
+        "partialResultsRef": {
+          "blobId": "blob:sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "totalBytes": 812,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "verified: 4 files changed, 2 tests green"
+        },
+        "pendingItems": [
+          "final answer not delivered: output limit reached twice",
+          "user must either disable thinking or raise the output budget explicitly"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-failed-ui",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T00:20:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "projection": {
+        "view": "ui_panel",
+        "sourceEventId": "terminal:tt-failed",
+        "turnId": "turn:t-002",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "length_limit_exhausted",
+            "detail": "final answer still ended at the output limit after the single allowed downgrade",
+            "retryable": true
+          },
+          {
+            "code": "reasoning_only_no_text",
+            "detail": "both attempts returned reasoning blocks with zero text blocks"
+          }
+        ],
+        "projectionDigest": "sha256:1f1f8e2f656416fc2d7de1e95320e83cee604b5fac12eeea324be76b2717a7ed",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:20:01Z",
+        "progressState": "ended",
+        "humanTextRef": "text:failed-length-zh"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-failed-session",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T00:20:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "projection": {
+        "view": "session_record",
+        "sourceEventId": "terminal:tt-failed",
+        "turnId": "turn:t-002",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "length_limit_exhausted",
+            "detail": "final answer still ended at the output limit after the single allowed downgrade",
+            "retryable": true
+          },
+          {
+            "code": "reasoning_only_no_text",
+            "detail": "both attempts returned reasoning blocks with zero text blocks"
+          }
+        ],
+        "projectionDigest": "sha256:1f1f8e2f656416fc2d7de1e95320e83cee604b5fac12eeea324be76b2717a7ed",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:20:01Z",
+        "progressState": "not_applicable"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-failed-job",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T00:20:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "projection": {
+        "view": "job_record",
+        "sourceEventId": "terminal:tt-failed",
+        "turnId": "turn:t-002",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "length_limit_exhausted",
+            "detail": "final answer still ended at the output limit after the single allowed downgrade",
+            "retryable": true
+          },
+          {
+            "code": "reasoning_only_no_text",
+            "detail": "both attempts returned reasoning blocks with zero text blocks"
+          }
+        ],
+        "projectionDigest": "sha256:1f1f8e2f656416fc2d7de1e95320e83cee604b5fac12eeea324be76b2717a7ed",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:20:01Z",
+        "progressState": "ended"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-failed-headless",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T00:20:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "projection": {
+        "view": "headless_receipt",
+        "sourceEventId": "terminal:tt-failed",
+        "turnId": "turn:t-002",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "length_limit_exhausted",
+            "detail": "final answer still ended at the output limit after the single allowed downgrade",
+            "retryable": true
+          },
+          {
+            "code": "reasoning_only_no_text",
+            "detail": "both attempts returned reasoning blocks with zero text blocks"
+          }
+        ],
+        "projectionDigest": "sha256:1f1f8e2f656416fc2d7de1e95320e83cee604b5fac12eeea324be76b2717a7ed",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:20:01Z",
+        "progressState": "not_applicable",
+        "exitCode": 1
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-cancelled",
+      "turnId": "turn:t-003",
+      "recordedAt": "2026-11-10T00:30:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-003"
+      },
+      "terminal": {
+        "turnId": "turn:t-003",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "user pressed stop while a write tool was running"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write may have been applied; reconcile runs against the target version"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T00:29:59Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": false,
+          "sideEffectUnknown": true
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:0cedfe0ff8f3d3cf110046c604a08977a092ab15587c1892b9f03f6490a6e58d",
+        "verificationId": null,
+        "partialResultsRef": {
+          "blobId": "blob:sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "digest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "totalBytes": 341,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "deterministic summary: 2 files read, 1 edit committed, 1 write unresolved"
+        },
+        "pendingItems": [
+          "confirm or revert the unresolved write",
+          "finish the remaining edit list"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-cancelled-ui",
+      "turnId": "turn:t-003",
+      "recordedAt": "2026-11-10T00:30:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-003"
+      },
+      "projection": {
+        "view": "ui_panel",
+        "sourceEventId": "terminal:tt-cancelled",
+        "turnId": "turn:t-003",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "user pressed stop while a write tool was running"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write may have been applied; reconcile runs against the target version"
+          }
+        ],
+        "projectionDigest": "sha256:0cedfe0ff8f3d3cf110046c604a08977a092ab15587c1892b9f03f6490a6e58d",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:30:01Z",
+        "progressState": "ended",
+        "humanTextRef": "text:cancelled-honest-zh"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-cancelled-session",
+      "turnId": "turn:t-003",
+      "recordedAt": "2026-11-10T00:30:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-003"
+      },
+      "projection": {
+        "view": "session_record",
+        "sourceEventId": "terminal:tt-cancelled",
+        "turnId": "turn:t-003",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "user pressed stop while a write tool was running"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write may have been applied; reconcile runs against the target version"
+          }
+        ],
+        "projectionDigest": "sha256:0cedfe0ff8f3d3cf110046c604a08977a092ab15587c1892b9f03f6490a6e58d",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:30:01Z",
+        "progressState": "not_applicable"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-cancelled-job",
+      "turnId": "turn:t-003",
+      "recordedAt": "2026-11-10T00:30:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-003"
+      },
+      "projection": {
+        "view": "job_record",
+        "sourceEventId": "terminal:tt-cancelled",
+        "turnId": "turn:t-003",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "user pressed stop while a write tool was running"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write may have been applied; reconcile runs against the target version"
+          }
+        ],
+        "projectionDigest": "sha256:0cedfe0ff8f3d3cf110046c604a08977a092ab15587c1892b9f03f6490a6e58d",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:30:01Z",
+        "progressState": "ended"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-cancelled-headless",
+      "turnId": "turn:t-003",
+      "recordedAt": "2026-11-10T00:30:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-003"
+      },
+      "projection": {
+        "view": "headless_receipt",
+        "sourceEventId": "terminal:tt-cancelled",
+        "turnId": "turn:t-003",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "user pressed stop while a write tool was running"
+          },
+          {
+            "code": "side_effect_unknown_unresolved",
+            "detail": "one write may have been applied; reconcile runs against the target version"
+          }
+        ],
+        "projectionDigest": "sha256:0cedfe0ff8f3d3cf110046c604a08977a092ab15587c1892b9f03f6490a6e58d",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:30:01Z",
+        "progressState": "not_applicable",
+        "exitCode": 4
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-budget",
+      "turnId": "turn:t-004",
+      "recordedAt": "2026-11-10T00:40:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-004"
+      },
+      "terminal": {
+        "turnId": "turn:t-004",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_tokens",
+            "detail": "cumulative 203,688 output+input tokens exceeded the frozen turn budget; wrap-up preserved 6 verified facts"
+          }
+        ],
+        "loopExit": {
+          "condition": "budget_triggered",
+          "decidedAt": "2026-11-10T00:39:50Z",
+          "detail": "tokens dimension exhausted"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 39000
+        },
+        "projectionDigest": "sha256:f1493d6729c95492d32e90c35b377df2b3643b49fdb3e1c1fbef7a24bc3276cc",
+        "verificationId": null,
+        "partialResultsRef": {
+          "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "totalBytes": 1502,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "6 verified facts, 3 open questions"
+        },
+        "pendingItems": [
+          "remaining 5 of the 11 requested files were not analyzed",
+          "final answer was delivered from the wrap-up with explicit gaps"
+        ],
+        "budgetSnapshotRef": "budget:bs-terminal"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-budget-ui",
+      "turnId": "turn:t-004",
+      "recordedAt": "2026-11-10T00:40:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-004"
+      },
+      "projection": {
+        "view": "ui_panel",
+        "sourceEventId": "terminal:tt-budget",
+        "turnId": "turn:t-004",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_tokens",
+            "detail": "cumulative 203,688 output+input tokens exceeded the frozen turn budget; wrap-up preserved 6 verified facts"
+          }
+        ],
+        "projectionDigest": "sha256:f1493d6729c95492d32e90c35b377df2b3643b49fdb3e1c1fbef7a24bc3276cc",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:40:01Z",
+        "progressState": "ended",
+        "humanTextRef": "text:budget-tokens-zh"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-budget-session",
+      "turnId": "turn:t-004",
+      "recordedAt": "2026-11-10T00:40:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-004"
+      },
+      "projection": {
+        "view": "session_record",
+        "sourceEventId": "terminal:tt-budget",
+        "turnId": "turn:t-004",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_tokens",
+            "detail": "cumulative 203,688 output+input tokens exceeded the frozen turn budget; wrap-up preserved 6 verified facts"
+          }
+        ],
+        "projectionDigest": "sha256:f1493d6729c95492d32e90c35b377df2b3643b49fdb3e1c1fbef7a24bc3276cc",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:40:01Z",
+        "progressState": "not_applicable"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-budget-job",
+      "turnId": "turn:t-004",
+      "recordedAt": "2026-11-10T00:40:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-004"
+      },
+      "projection": {
+        "view": "job_record",
+        "sourceEventId": "terminal:tt-budget",
+        "turnId": "turn:t-004",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_tokens",
+            "detail": "cumulative 203,688 output+input tokens exceeded the frozen turn budget; wrap-up preserved 6 verified facts"
+          }
+        ],
+        "projectionDigest": "sha256:f1493d6729c95492d32e90c35b377df2b3643b49fdb3e1c1fbef7a24bc3276cc",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:40:01Z",
+        "progressState": "ended"
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-budget-headless",
+      "turnId": "turn:t-004",
+      "recordedAt": "2026-11-10T00:40:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-004"
+      },
+      "projection": {
+        "view": "headless_receipt",
+        "sourceEventId": "terminal:tt-budget",
+        "turnId": "turn:t-004",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_tokens",
+            "detail": "cumulative 203,688 output+input tokens exceeded the frozen turn budget; wrap-up preserved 6 verified facts"
+          }
+        ],
+        "projectionDigest": "sha256:f1493d6729c95492d32e90c35b377df2b3643b49fdb3e1c1fbef7a24bc3276cc",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:40:01Z",
+        "progressState": "not_applicable",
+        "exitCode": 3
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-terminal",
+      "turnId": "turn:t-004",
+      "recordedAt": "2026-11-10T00:39:55Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-004"
+      },
+      "budget": {
+        "turnId": "turn:t-004",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 11,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 6,
+            "limit": 2,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 203688,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "exhausted",
+            "breakdown": {
+              "requests": 11,
+              "inputTokens": 181204,
+              "outputTokens": 22484,
+              "cachedInputTokens": 120000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "tokens",
+          "observed": 203688,
+          "limit": 200000,
+          "limitProvenance": "policy_frozen",
+          "firedAt": "2026-11-10T00:39:50Z",
+          "detail": "cumulative per-request usage, not a single-request number"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining 5 of the 11 requested files were not analyzed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-bad-digest",
+      "turnId": "turn:t-001",
+      "recordedAt": "2026-11-10T00:10:02Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-001"
+      },
+      "projection": {
+        "view": "headless_receipt",
+        "sourceEventId": "terminal:tt-completed",
+        "turnId": "turn:t-001",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "projectionDigest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:10:02Z",
+        "progressState": "not_applicable",
+        "exitCode": 0
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-bad-code",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T00:20:02Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "projection": {
+        "view": "headless_receipt",
+        "sourceEventId": "terminal:tt-failed",
+        "turnId": "turn:t-002",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "the receipt claims a cancellation the authority never recorded"
+          }
+        ],
+        "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:20:02Z",
+        "progressState": "not_applicable",
+        "exitCode": 4
+      }
+    },
+    {
+      "recordKind": "terminal_projection",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "projection:prj-failed-headless-wrongcode",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T00:20:03Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "projection": {
+        "view": "headless_receipt",
+        "sourceEventId": "terminal:tt-failed",
+        "turnId": "turn:t-002",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "length_limit_exhausted",
+            "detail": "final answer still ended at the output limit after the single allowed downgrade",
+            "retryable": true
+          },
+          {
+            "code": "reasoning_only_no_text",
+            "detail": "both attempts returned reasoning blocks with zero text blocks"
+          }
+        ],
+        "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "renderedAt": "2026-11-10T00:20:03Z",
+        "progressState": "not_applicable",
+        "exitCode": 0
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenarioId": "S-COMPLETED-SAME-SOURCE",
+      "recordIds": [
+        "terminal:tt-completed",
+        "projection:prj-completed-ui",
+        "projection:prj-completed-session",
+        "projection:prj-completed-job",
+        "projection:prj-completed-headless"
+      ],
+      "checks": [
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L8"
+      ],
+      "verifications": [
+        {
+          "verificationId": "verification:vr-0001",
+          "verdict": "verified"
+        }
+      ]
+    },
+    {
+      "scenarioId": "S-FAILED-SAME-SOURCE",
+      "recordIds": [
+        "terminal:tt-failed",
+        "projection:prj-failed-ui",
+        "projection:prj-failed-session",
+        "projection:prj-failed-job",
+        "projection:prj-failed-headless"
+      ],
+      "checks": [
+        "L4",
+        "L5",
+        "L6",
+        "L7"
+      ],
+      "verifications": []
+    },
+    {
+      "scenarioId": "S-CANCELLED-SAME-SOURCE",
+      "recordIds": [
+        "terminal:tt-cancelled",
+        "projection:prj-cancelled-ui",
+        "projection:prj-cancelled-session",
+        "projection:prj-cancelled-job",
+        "projection:prj-cancelled-headless"
+      ],
+      "checks": [
+        "L4",
+        "L5",
+        "L6",
+        "L7"
+      ],
+      "verifications": []
+    },
+    {
+      "scenarioId": "S-BUDGET-SAME-SOURCE",
+      "recordIds": [
+        "terminal:tt-budget",
+        "projection:prj-budget-ui",
+        "projection:prj-budget-session",
+        "projection:prj-budget-job",
+        "projection:prj-budget-headless",
+        "budget:bs-terminal"
+      ],
+      "checks": [
+        "L4",
+        "L5",
+        "L6",
+        "L7",
+        "L9"
+      ],
+      "verifications": []
+    }
+  ],
+  "invalidScenarios": [
+    {
+      "scenarioId": "N-BAD-DIGEST",
+      "ruleId": "L5",
+      "why": "the headless receipt's projectionDigest does not reproduce the authority digest, so the view is a second truth",
+      "recordIds": [
+        "terminal:tt-completed",
+        "projection:prj-completed-ui",
+        "projection:prj-completed-session",
+        "projection:prj-completed-job",
+        "projection:prj-bad-digest"
+      ]
+    },
+    {
+      "scenarioId": "N-VIEW-DISAGREES-ON-STATE",
+      "ruleId": "L5",
+      "why": "the headless receipt says cancelled while the authority says failed: the classic 'three places, three stories' failure",
+      "recordIds": [
+        "terminal:tt-failed",
+        "projection:prj-failed-ui",
+        "projection:prj-failed-session",
+        "projection:prj-failed-job",
+        "projection:prj-bad-code"
+      ]
+    },
+    {
+      "scenarioId": "N-EXIT-CODE-CONTRADICTS",
+      "ruleId": "L7",
+      "why": "a failed turn exits 0, so scripts would read a failure as success",
+      "recordIds": [
+        "terminal:tt-failed",
+        "projection:prj-failed-ui",
+        "projection:prj-failed-session",
+        "projection:prj-failed-job",
+        "projection:prj-failed-headless-wrongcode"
+      ]
+    },
+    {
+      "scenarioId": "N-MISSING-VIEW",
+      "ruleId": "L5",
+      "why": "only three views are present; the fourth view being absent is not agreement",
+      "recordIds": [
+        "terminal:tt-completed",
+        "projection:prj-completed-ui",
+        "projection:prj-completed-session",
+        "projection:prj-completed-job"
+      ]
+    }
+  ],
+  "invalidRecords": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L1",
+      "why": "a fifth terminal state is invented; partiality must be expressed with codes and partial results",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-partial",
+        "turnId": "turn:t-001",
+        "recordedAt": "2026-11-10T00:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-001"
+        },
+        "terminal": {
+          "turnId": "turn:t-001",
+          "terminalState": "partial",
+          "reasonCodes": [
+            {
+              "code": "completed_verified"
+            }
+          ],
+          "loopExit": {
+            "condition": "verified_complete",
+            "decidedAt": "2026-11-10T00:09:58Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 4200
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L1",
+      "why": "empty reasonCodes: a terminal state with no codes cannot be reported identically in four views",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-noreason",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T00:20:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "terminal": {
+          "turnId": "turn:t-002",
+          "terminalState": "failed",
+          "reasonCodes": [],
+          "loopExit": {
+            "condition": "cannot_continue",
+            "decidedAt": "2026-11-10T00:19:55Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 1,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 45000,
+            "elapsedMs": 4000
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L3",
+      "why": "a failed turn carries the completed code, so a UI matching on codes would show success",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-crosscode",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T00:20:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "terminal": {
+          "turnId": "turn:t-002",
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "completed_verified",
+              "detail": "wrong registry"
+            }
+          ],
+          "loopExit": {
+            "condition": "cannot_continue",
+            "decidedAt": "2026-11-10T00:19:55Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 1,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 45000,
+            "elapsedMs": 4000
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L3",
+      "why": "a failed reason without detail is not an actionable reason",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-nodetail",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T00:20:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "terminal": {
+          "turnId": "turn:t-002",
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "provider_error"
+            }
+          ],
+          "loopExit": {
+            "condition": "cannot_continue",
+            "decidedAt": "2026-11-10T00:19:55Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 45000,
+            "elapsedMs": 4000
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "completed without an independent verification reference: the model cannot approve its own completion",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-noverify",
+        "turnId": "turn:t-001",
+        "recordedAt": "2026-11-10T00:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-001"
+        },
+        "terminal": {
+          "turnId": "turn:t-001",
+          "terminalState": "completed",
+          "reasonCodes": [
+            {
+              "code": "completed_verified"
+            }
+          ],
+          "loopExit": {
+            "condition": "verified_complete",
+            "decidedAt": "2026-11-10T00:09:58Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 4200
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "a cancelled turn that consumed a finalization attempt: the cancelled branch called the model to finalize",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-cancelfinal",
+        "turnId": "turn:t-003",
+        "recordedAt": "2026-11-10T00:30:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-003"
+        },
+        "terminal": {
+          "turnId": "turn:t-003",
+          "terminalState": "cancelled",
+          "reasonCodes": [
+            {
+              "code": "user_cancelled",
+              "detail": "stop"
+            }
+          ],
+          "loopExit": {
+            "condition": "user_cancel",
+            "decidedAt": "2026-11-10T00:29:59Z"
+          },
+          "quiescence": {
+            "cancelRequested": true,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 1,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 900
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L2",
+      "why": "completed with a cannot_continue loop exit: the state and the exit condition tell different stories",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-exitmismatch",
+        "turnId": "turn:t-001",
+        "recordedAt": "2026-11-10T00:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-001"
+        },
+        "terminal": {
+          "turnId": "turn:t-001",
+          "terminalState": "completed",
+          "reasonCodes": [
+            {
+              "code": "completed_verified"
+            }
+          ],
+          "loopExit": {
+            "condition": "cannot_continue",
+            "decidedAt": "2026-11-10T00:09:58Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 30000,
+            "elapsedMs": 4200
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": "verification:vr-0001",
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L9",
+      "why": "budget_exhausted without a budget snapshot reference: the reason cannot be decomposed",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-budget-noref",
+        "turnId": "turn:t-004",
+        "recordedAt": "2026-11-10T00:40:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-004"
+        },
+        "terminal": {
+          "turnId": "turn:t-004",
+          "terminalState": "budget_exhausted",
+          "reasonCodes": [
+            {
+              "code": "budget_tokens",
+              "detail": "tokens"
+            }
+          ],
+          "loopExit": {
+            "condition": "budget_triggered",
+            "decidedAt": "2026-11-10T00:39:50Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 1,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 45000,
+            "elapsedMs": 39000
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L6",
+      "why": "a job projection still says it is running after the turn is terminal: 'job.note: organizing the answer' never clears",
+      "record": {
+        "recordKind": "terminal_projection",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "projection:prj-job-running",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T00:20:01Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "projection": {
+          "view": "job_record",
+          "sourceEventId": "terminal:tt-failed",
+          "turnId": "turn:t-002",
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "provider_error",
+              "detail": "provider returned 503"
+            }
+          ],
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "canonicalizationVersion": "g1-cjson-v1",
+          "renderedAt": "2026-11-10T00:20:01Z",
+          "progressState": "running"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L5",
+      "why": "a projection without a source reference is its own truth",
+      "record": {
+        "recordKind": "terminal_projection",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "projection:prj-nosource",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T00:20:01Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "projection": {
+          "view": "session_record",
+          "turnId": "turn:t-002",
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "provider_error",
+              "detail": "provider returned 503"
+            }
+          ],
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "canonicalizationVersion": "g1-cjson-v1",
+          "renderedAt": "2026-11-10T00:20:01Z",
+          "progressState": "not_applicable"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L7",
+      "why": "a headless receipt without an exit code cannot be consumed by a script",
+      "record": {
+        "recordKind": "terminal_projection",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "projection:prj-headless-noexit",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T00:20:01Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "projection": {
+          "view": "headless_receipt",
+          "sourceEventId": "terminal:tt-failed",
+          "turnId": "turn:t-002",
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "provider_error",
+              "detail": "provider returned 503"
+            }
+          ],
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "canonicalizationVersion": "g1-cjson-v1",
+          "renderedAt": "2026-11-10T00:20:01Z",
+          "progressState": "not_applicable"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "L0",
+      "why": "an unknown field on the terminal payload: extension by drift is how two truths start",
+      "record": {
+        "recordKind": "turn_terminal",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "terminal:tt-extra",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T00:20:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "terminal": {
+          "turnId": "turn:t-002",
+          "terminalState": "failed",
+          "reasonCodes": [
+            {
+              "code": "provider_error",
+              "detail": "provider returned 503"
+            }
+          ],
+          "loopExit": {
+            "condition": "cannot_continue",
+            "decidedAt": "2026-11-10T00:19:55Z"
+          },
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalization": {
+            "attempts": 0,
+            "phaseRequired": true,
+            "phaseCompleted": true,
+            "deadlineMs": 45000,
+            "elapsedMs": 4000
+          },
+          "projectionDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "verificationId": null,
+          "partialResultsRef": null,
+          "pendingItems": [],
+          "budgetSnapshotRef": null,
+          "uiHeadline": "task finished"
+        }
+      }
+    }
+  ],
+  "digestVectors": [
+    {
+      "canonicalizationVersion": "g1-cjson-v1",
+      "input": {
+        "turnId": "turn:t-001",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ]
+      },
+      "canonicalBytes": "{\"reasonCodes\":[{\"code\":\"completed_verified\"}],\"terminalState\":\"completed\",\"turnId\":\"turn:t-001\"}",
+      "digest": "sha256:6568e611bdfe8d145eccda61e7c86ae202e96984ed1e54917266f9765b7aaa62"
+    },
+    {
+      "canonicalizationVersion": "g1-cjson-v1",
+      "input": {
+        "turnId": "turn:t-003",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "stop"
+          }
+        ]
+      },
+      "canonicalBytes": "{\"reasonCodes\":[{\"code\":\"user_cancelled\",\"detail\":\"stop\"}],\"terminalState\":\"cancelled\",\"turnId\":\"turn:t-003\"}",
+      "digest": "sha256:a3563694c70443b14fd717a0ae5955a7893150be354f19f82a0f2649fdede8ea"
+    }
+  ]
+}

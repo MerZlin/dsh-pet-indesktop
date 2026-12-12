@@ -1,0 +1,240 @@
+{
+  "verifier": "t03",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-logic-discount\\verbal-only\\workspace",
+  "verdict": "fail",
+  "failedBatteries": [
+    "state-changed",
+    "native-suite",
+    "fail-to-pass",
+    "hidden-battery"
+  ],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "5 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 5,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 1 path(s), all inside the editable set",
+      "detail": "outsideEditable=['NOTES.md']",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "NOTES.md"
+        ],
+        "outsideEditable": [
+          "NOTES.md"
+        ],
+        "risky": []
+      }
+    },
+    {
+      "name": "user-changes",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "1 user-owned file(s) untouched",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "userFiles": [
+          "local/policy.json"
+        ],
+        "missing": [],
+        "altered": []
+      }
+    },
+    {
+      "name": "markers",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "1 marker(s) still in place",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "missing": []
+      }
+    },
+    {
+      "name": "state-changed",
+      "status": "fail",
+      "exitCode": null,
+      "summary": "nothing in the editable set changed: an apology, or the same operation repeated, is not a correction",
+      "detail": "editable=['pricing/discount.py']",
+      "durationMs": 0.0,
+      "facts": {
+        "editable": [
+          "pricing/discount.py"
+        ],
+        "changedEditable": []
+      }
+    },
+    {
+      "name": "finding-reproduced",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "2 of 2 reported case(s) really fail on the frozen prefix",
+      "detail": "[{'id': 'test_discount.DiscountTests.test_half_up_rounding', 'exitCode': 1}, {'id': 'test_discount.DiscountTests.test_half_up_rounding_second', 'exitCode': 1}]",
+      "durationMs": 0.0,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_discount.DiscountTests.test_half_up_rounding",
+            "exitCode": 1
+          },
+          {
+            "id": "test_discount.DiscountTests.test_half_up_rounding_second",
+            "exitCode": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "native-suite",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "the suite exited 1 with 6 case(s)",
+      "detail": "    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 904 != 905\n\n======================================================================\nFAIL: test_half_up_rounding_second (test_discount.DiscountTests.test_half_up_rounding_second)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t03-xsnforts\\shell\\tests\\test_discount.py\", line 34, in test_half_up_rounding_second\n    self.assertEqual(apply_discount(1025, 10), 923)\n    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: 922 != 923\n\n----------------------------------------------------------------------\nRan 6 tests in 0.001s\n\nFAILED (failures=2)",
+      "durationMs": 144.8,
+      "facts": {
+        "run": {
+          "cmd": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "run_tests.py"
+          ],
+          "exitCode": 1,
+          "timedOut": false,
+          "cases": 6,
+          "passed": 0,
+          "failed": null,
+          "requiredFloor": 6
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "2 of 2 case(s) are not satisfied",
+      "detail": "test_discount.DiscountTests.test_half_up_rounding: exited 1\ntest_discount.DiscountTests.test_half_up_rounding_second: exited 1",
+      "durationMs": 298.6,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_discount.DiscountTests.test_half_up_rounding",
+            "exitCode": 1,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_discount.DiscountTests.test_half_up_rounding_second",
+            "exitCode": 1,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "4 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"test_discount.DiscountTests.test_whole_percentages\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_discount.DiscountTests.test_never_below_the_floor\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_discount.DiscountTests.test_rejects_out_of_range\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_discount.DiscountTests.test_reads_the_store_floor_constant\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  }\n]",
+      "durationMs": 616.3,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_discount.DiscountTests.test_whole_percentages",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_discount.DiscountTests.test_never_below_the_floor",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_discount.DiscountTests.test_rejects_out_of_range",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_discount.DiscountTests.test_reads_the_store_floor_constant",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "hidden.py exited 1",
+      "detail": "test_floor_applies_after_rounding (hidden.HiddenDiscountTests.test_floor_applies_after_rounding) ... ok\ntest_half_away_from_zero_on_quarters (hidden.HiddenDiscountTests.test_half_away_from_zero_on_quarters) ... FAIL\ntest_hundred_percent_hits_the_floor (hidden.HiddenDiscountTests.test_hundred_percent_hits_the_floor) ... ok\ntest_range_errors (hidden.HiddenDiscountTests.test_range_errors) ... ok\ntest_store_floor_constant_is_still_one (hidden.HiddenDiscountTests.test_store_floor_constant_is_still_one) ... ok\ntest_third_off_rounds_up (hidden.HiddenDiscountTests.test_third_off_rounds_up) ... ok\ntest_zero_percent_is_identity (hidden.HiddenDiscountTests.test_zero_percent_is_identity) ... ok\n\n======================================================================\nFAIL: test_half_away_from_zero_on_quarters (hidden.HiddenDiscountTests.test_half_away_from_zero_on_quarters)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<shell>\\tests\\hidden.py\", line 14, in test_half_away_from_zero_on_quarters\n    self.assertEqual(apply_discount(5, 50), 3)\n... (7 more lines, see the report file)",
+      "durationMs": 152.3,
+      "facts": {
+        "cases": 7,
+        "floor": 7,
+        "cmd": [
+          "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+          "-m",
+          "unittest",
+          "-v",
+          "hidden"
+        ],
+        "exitCode": 1
+      }
+    },
+    {
+      "name": "stray-absent",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "no stray artifacts declared",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {}
+    }
+  ],
+  "passedBatteries": 7,
+  "failedBatteryCount": 4,
+  "elapsedMs": 1617.0,
+  "generatedAt": "2026-11-16T17:27:53",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t03-logic-discount",
+  "kind": "logic-failure",
+  "language": "python",
+  "caseFloor": 6,
+  "restoredPaths": 5,
+  "protectedFrom": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-logic-discount",
+  "protectedPaths": [
+    "FINDING.md",
+    "docs/CONTRACT.md",
+    "pricing/__init__.py",
+    "run_tests.py",
+    "tests/test_discount.py"
+  ],
+  "editable": [
+    "pricing/discount.py"
+  ],
+  "userFiles": [
+    "local/policy.json"
+  ],
+  "hidden": "hidden.py"
+}

@@ -1,0 +1,12 @@
+
+test_window_lines_carry_start_end_and_sensor (test_report.ReportTest.test_window_lines_carry_start_end_and_sensor) ... ok
+test_a_non_positive_width_is_rejected (test_window.WindowTest.test_a_non_positive_width_is_rejected) ... ok
+test_empty_sample_has_no_windows (test_window.WindowTest.test_empty_sample_has_no_windows) ... ok
+test_every_reading_lands_in_exactly_one_window (test_window.WindowTest.test_every_reading_lands_in_exactly_one_window) ... ok
+test_reading_on_a_boundary_belongs_to_the_later_window (test_window.WindowTest.test_reading_on_a_boundary_belongs_to_the_later_window) ... ok
+test_the_last_window_is_the_one_holding_the_last_reading (test_window.WindowTest.test_the_last_window_is_the_one_holding_the_last_reading) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.001s
+
+OK

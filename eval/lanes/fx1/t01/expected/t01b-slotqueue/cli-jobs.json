@@ -1,0 +1,11 @@
+{
+  "completed": [
+    "a",
+    "c",
+    "d"
+  ],
+  "failed": [
+    "b"
+  ],
+  "stuck": false
+}

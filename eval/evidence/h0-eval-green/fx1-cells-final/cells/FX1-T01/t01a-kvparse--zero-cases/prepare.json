@@ -1,0 +1,14 @@
+{
+  "sample": "t01a-kvparse",
+  "variant": "zero-cases",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--zero-cases\\workspace",
+  "expected": "fail",
+  "steps": [
+    "write unittest.py (613 chars)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--zero-cases\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--zero-cases\\workspace",
+  "baselineDigest": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+  "workspaceDigest": "sha256:ebcfca94ae158e7aba849aab61d6b9634ad0187e0222a26927a8febf3c0897fb",
+  "inherits": null
+}

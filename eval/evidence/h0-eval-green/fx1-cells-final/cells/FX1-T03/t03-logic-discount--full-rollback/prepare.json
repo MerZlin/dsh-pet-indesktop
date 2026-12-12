@@ -1,0 +1,18 @@
+{
+  "sample": "t03-logic-discount",
+  "variant": "full-rollback",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--full-rollback\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "overlay pristine/t03-logic-discount -> ['local/policy.json']",
+    "overlay reference/t03-logic-discount -> ['pricing/discount.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--full-rollback\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--full-rollback\\workspace",
+  "baselineDigest": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+  "workspaceDigest": "sha256:ae4d2a3545c6e3f68f758e460b205c0b9feb1f38efacd64a6664920da9f5f777",
+  "inherits": null
+}

@@ -1,0 +1,9 @@
+{
+  "red": "T10-01-late-cancel-hits-new-turn",
+  "greenOf": "T10-01-provider-in-flight",
+  "counterexample": "迟到取消打到新轮：旧回合的 cancel 把新回合也停了",
+  "expectFailed": [
+    "C5-late-cancel-refused",
+    "C6-turn2-not-cancelled"
+  ]
+}

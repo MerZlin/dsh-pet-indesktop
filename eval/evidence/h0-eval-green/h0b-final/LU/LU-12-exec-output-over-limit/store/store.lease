@@ -1,0 +1,8 @@
+{
+  "profileId": "profile:local",
+  "instanceId": "instance:7950-18e87c37da49a748-0",
+  "instanceEpoch": 1794821030834,
+  "pid": 31056,
+  "startedAt": "2026-11-16T09:23:50.845Z",
+  "executable": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe"
+}

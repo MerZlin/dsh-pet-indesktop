@@ -1,0 +1,62 @@
+[package]
+name = "pet-tools"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "controlled tool implementations with version-bound targets and exec-point recheck"
+
+[dependencies]
+# A page's bytes are not UTF-8 because the tool wishes they were: the GBK-era Chinese web is
+# still served, and `web.fetch` must hand over those pages' own words. `encoding_rs` is the
+# WHATWG encodings implementation — the same tables a browser uses to read `<meta charset=gbk>` —
+# and it is not a new compile unit here: reqwest's `charset` feature already builds it for this
+# binary (see `Cargo.lock`), so declaring it directly adds no bytes and no build time.
+encoding_rs = "0.8.44"
+base64 = "0.22.1"
+getrandom = "0.2.17"
+# `fs.search` / `fs.glob` walk with ripgrep's traversal library: the ignore files a
+# repository already carries are the real noise list, and re-deriving their precedence by
+# hand is how a tool ends up ignoring the wrong half of them.
+ignore.workspace = true
+# `pdf-extract` panics on a composite font whose `/Encoding` is a predefined CMap *name*
+# other than Identity-H/V, and offers no hook to ask first. The same parser reads the
+# document's objects here so the encoding can be spelled into something it accepts (see
+# `pdf_text`); `lopdf` is already in the graph as that parser's own dependency, at the same
+# feature set — declaring it with defaults would pull in `rayon`, `chrono` and `jiff` for
+# nothing, so this crate keeps the features `pdf-extract` already asked for.
+lopdf = { version = "0.42.0", default-features = false }
+pdf-extract = "0.12.1"
+pet-kernel.workspace = true
+quick-xml = "0.42.0"
+# `web.fetch` / `web.search` speak real HTTP: the tools read pages a user asked for, and a
+# client that cannot do TLS is not a page reader. `net` is what gives the tokio runtime an IO
+# driver, so `enable_all()` in the tests and in `pet-harness` actually drives sockets.
+# `blocking` is what lets the MCP client (W15-D4) speak to an HTTP endpoint from the same
+# blocking code path the stdio transport uses; without it the client would have to be async at
+# the transport seam and sync everywhere above it.
+reqwest = { workspace = true, features = ["blocking"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+# Verify-on-Write reads a written `.toml` with the same parser the workspace already links
+# for its own configuration, so the check costs no new compile unit.
+toml.workspace = true
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "time"] }
+zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
+
+# A command's descendants are only provably gone inside a Job Object: waiting on the
+# direct child's exit says nothing about what it started (`exec.run`).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+# Fixtures only: a test that says "an 8000×8000 screenshot is scaled before it travels" needs
+# an 8000×8000 image a decoder will actually decode, not a header with zeros behind it.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

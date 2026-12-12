@@ -1,0 +1,118 @@
+{
+ "recordVersion": "fx4-pin-history-1",
+ "note": "The pin moves this lane's specs carry. A builder cannot compute history -- the old digest of an object that was rebuilt cannot be recovered from the current tree -- so history is an input, and this file is it. It is no longer maintained by hand: this file is the projection of the `pinHistory` arrays in `specs/**/*.json`, produced by `eval/tools/lane_pin_history.py`. `eval/tools/repin.py --write` appends the moves it has just written into the specs and then runs `make_specs.py --check` itself, so a re-pin cannot leave this file behind; `eval/tests/test_fx4_pin_history_sync.py` fails if this file is not the exact projection, and `make_specs.py --check` fails if the builder cannot reproduce a spec from it. The failure that used to live here -- exactly one move behind after every re-pin, so `make_specs.py --check` reported all thirteen correct specs as 'differs from the builder' on 2026-11-17 15:40, 2026-11-17 18:41 and 2026-11-18 04:27 -- is now a red test instead of a person's memory. Moves are appended, never rewritten: when the record and this file disagree anywhere but at the end, `python eval/tools/repin.py --resync-lane` is the explicit way to adopt the specs' record, and nothing in this file can move a pin -- `surface.binaryFingerprint`, `fixture.fingerprint`, the oracle and task digests are recomputed from disk on every build. `movesTheSpecsNoLongerCarry` is the one place a move exists that no spec carries: restoring it would rewrite thirteen authoritative specs, which is a controller decision, not a lane decision.",
+ "moves": [
+  {
+   "what": "binary",
+   "old": "sha256:b3cd3f345e9f8dfa47124462e2301a59458f0067926b80c91a95a5ed6c96e3f1",
+   "new": "sha256:651402563bdf882247296b701010772744a7ecf5dde0723e5bf9bdef89920945",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-26T09:03:47"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:651402563bdf882247296b701010772744a7ecf5dde0723e5bf9bdef89920945",
+   "new": "sha256:ab01bf8fdb97b193263c3526394bdc53b30ebdc87c2a0d2ed530fdfc37f36872",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-26T21:32:12"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:ab01bf8fdb97b193263c3526394bdc53b30ebdc87c2a0d2ed530fdfc37f36872",
+   "new": "sha256:bb5bda479991a2e5fb3506a17dd93ae7193a1b99006c9651eba08ff61b0e3fe2",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-27T04:42:50"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:bb5bda479991a2e5fb3506a17dd93ae7193a1b99006c9651eba08ff61b0e3fe2",
+   "new": "sha256:cabd30f70420e464901a418f7258cebb148c6ff6c90cb0e532a7006bca6927da",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-27T20:06:10"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:cabd30f70420e464901a418f7258cebb148c6ff6c90cb0e532a7006bca6927da",
+   "new": "sha256:40e6f1105cdb24f4b7f072727b2ecf81be46f58f945e4a59ba944d2896905057",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-29T03:03:18"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:40e6f1105cdb24f4b7f072727b2ecf81be46f58f945e4a59ba944d2896905057",
+   "new": "sha256:84f0169dc5ff3542f22145cacd63fa9f7ee8a6e764806aaf3a3b3c15c0391d45",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-29T05:48:44"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:84f0169dc5ff3542f22145cacd63fa9f7ee8a6e764806aaf3a3b3c15c0391d45",
+   "new": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-29T07:16:14"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+   "new": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-29T15:42:44"
+  },
+  {
+   "what": "binary",
+   "old": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+   "new": "sha256:ec49829fd994ff1fd46839a0328a564cc7ebe87fa86a7aec550b464dc7390e79",
+   "digestVersion": "h0b-tree-0",
+   "proof": "binary-rebuild",
+   "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+   "at": "2026-11-30T09:30:14"
+  }
+ ],
+ "movesTheSpecsNoLongerCarry": {
+  "note": "Three binary moves are MISSING from the specs on disk and are deliberately NOT emitted by the builder. Recorder: eval/tools/repin.py appends to `pinHistory`, so a spec that reached the 2026-11-17 run with only one entry must have been rewritten in between by something that emits no `pinHistory` at all -- `fx_specs.py` before this change was the only such writer in the tree. Restoring these three here would rewrite thirteen authoritative spec files (and force another bundle re-record), which is a controller decision, not a lane decision: recorded, not restored. Evidence: runs/freeze-2026-11-16/gate-fx4/specs/T09-01-missing-input.json, which was frozen at 2026-11-16T16:43:29 and carried exactly these two entries under the same binary pin the 2026-11-17 move starts from (b69df70b). The third (2026-11-25T18:35:17) was this file's only move until the 2026-11-26 re-pin: eval/PIN-HISTORY.json records that run moving the binary pin from b3cd3f34 straight to 65140256 (its `old` is b3cd3f34, not 6e05c5ff), so the thirteen specs never carried the 11-25 step even though this input did -- the spec write it belongs to is not in the record. Recording it here is what `--resync-lane` on 2026-11-26 dropped from `moves`; restoring it would rewrite thirteen authoritative specs, which is a controller decision, not a lane decision. Evidence: this file at mtime 2026-11-25T18:36:01 (its own `moves[0]` before the resync) beside eval/PIN-HISTORY.json and specs/**/*.json at 2026-11-26T08:31:52.",
+  "source": "runs/freeze-2026-11-16/gate-fx4/specs/*.json (all thirteen identical)",
+  "moves": [
+   {
+    "what": "binary",
+    "old": "sha256:b3cd3f345e9f8dfa47124462e2301a59458f0067926b80c91a95a5ed6c96e3f1",
+    "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+    "digestVersion": "h0b-tree-0",
+    "proof": "binary-rebuild",
+    "at": "2026-11-16T01:20:35"
+   },
+   {
+    "what": "binary",
+    "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+    "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+    "digestVersion": "h0b-tree-0",
+    "proof": "binary-rebuild",
+    "at": "2026-11-16T16:29:59"
+   },
+   {
+    "what": "binary",
+    "old": "sha256:b3cd3f345e9f8dfa47124462e2301a59458f0067926b80c91a95a5ed6c96e3f1",
+    "new": "sha256:6e05c5ff9922af4c93762803dad9718d581c63b7ad2bbe49ca930ff444dd7d65",
+    "digestVersion": "h0b-tree-0",
+    "proof": "binary-rebuild",
+    "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+    "at": "2026-11-25T18:35:17"
+   }
+  ]
+ }
+}

@@ -1,0 +1,20 @@
+{
+  "profileId": "gpt-sol",
+  "provider": "openai",
+  "model": "gpt-6.2-sol",
+  "endpointMode": "proxy",
+  "baseUrl": "https://www.poke2api.com/v1",
+  "credentialEnv": "PET_EVAL_GPT_SOL_KEY",
+  "contextWindow": 1048576,
+  "maxOutputTokens": 8192,
+  "capabilities": {
+    "imageInput": false,
+    "toolCalling": true
+  },
+  "notes": [
+    "an OpenAI-compatible endpoint the user's own configuration already names for this model; eval passes `openai` through as the adapter and declares nothing else",
+    "contextWindow comes from the same configuration's max_context_size, so the window a run used is the one the user's config states rather than a number invented here",
+    "`credentialEnv` is a name; the value is put into the child's environment by eval/tools/provider_env.py and is never read, logged or written by eval",
+    "the key this profile names belongs to a metered proxy: every run spends real money and is held to a stated request ceiling"
+  ]
+}

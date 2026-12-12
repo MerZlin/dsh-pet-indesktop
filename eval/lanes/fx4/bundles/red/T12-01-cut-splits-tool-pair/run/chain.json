@@ -1,0 +1,30 @@
+{
+  "steps": [
+    {
+      "step": "turn1",
+      "process": "p1",
+      "summary": "summary-turn1.json",
+      "exitCode": 0
+    },
+    {
+      "step": "turn2",
+      "process": "p2",
+      "summary": "summary-turn2.json",
+      "exitCode": 0
+    },
+    {
+      "step": "restart",
+      "process": "p3"
+    },
+    {
+      "step": "turn3",
+      "process": "p3",
+      "summary": "summary.json",
+      "exitCode": 0
+    },
+    {
+      "step": "final-inspect",
+      "process": "p3"
+    }
+  ]
+}

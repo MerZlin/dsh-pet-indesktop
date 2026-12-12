@@ -1,0 +1,188 @@
+{
+  "pairedId": "dim-paired",
+  "title": "D9 同题对照（示例 manifest）: 同一批真实任务，两个系统各跑一遍，产物交给同一个外置 verifier 判。7 条任务链 x 3 次重复 x 2 系统 = 42 链；本文件只给形状，任务内容、两系统的启动命令与外置 verifier 全部待填，跑它一次真实调用都不会发生",
+  "specVersion": "eval-paired-1",
+  "status": "example-only: `python -m eval.paired run` 会以 placeholder-task 拒绝启动，直到下面所有 `待填` 被替换",
+  "repeats": 3,
+  "systems": {
+    "baseline": {
+      "label": "<待填: 对照系统名与版本（例如某个第三方 CLI agent 的 1.x）>",
+      "command": [
+        "<待填: 可执行文件绝对路径>"
+      ],
+      "args": [
+        "--config",
+        "{config}",
+        "--task",
+        "{task}",
+        "--out",
+        "{artifact}"
+      ],
+      "config": "<待填: 该系统的配置文件路径（provider/model 由它决定，凭据只给环境变量名）>",
+      "env": {}
+    },
+    "candidate": {
+      "label": "<待填: 被测系统（pet-harness 本树构建）>",
+      "command": [
+        "<待填: 可执行文件绝对路径>"
+      ],
+      "args": [
+        "--config",
+        "{config}",
+        "--task",
+        "{task}",
+        "--out",
+        "{artifact}"
+      ],
+      "config": "<待填: 该系统的配置文件路径>",
+      "env": {}
+    }
+  },
+  "verifier": {
+    "script": "<待填: 外置 verifier 脚本，与本树任何系统都不共享进程>",
+    "args": [
+      "--artifact",
+      "{artifact}",
+      "--criteria",
+      "{criteria}",
+      "--out",
+      "{verdict}"
+    ],
+    "timeoutSeconds": 300
+  },
+  "chains": [
+    {
+      "chainId": "dim-c1-repo-fix",
+      "title": "<待填: 链标题>",
+      "task": "<待填: 真实任务原文（一条链一个任务，两个系统读同一份文本）>",
+      "criteria": [
+        "<待填: 判据 1（机器可判：文件/命令/退出码）>",
+        "<待填: 判据 2>"
+      ],
+      "attemptCeiling": 12,
+      "wallClockMs": 600000,
+      "price": {
+        "priceSource": "<待填: 价目表 URL 或发票编号>",
+        "asOf": "2026-11-17",
+        "currency": "USD",
+        "unit": "per-request",
+        "amount": 0.0
+      }
+    },
+    {
+      "chainId": "dim-c2-refactor",
+      "title": "<待填: 链标题>",
+      "task": "<待填: 真实任务原文>",
+      "criteria": [
+        "<待填: 判据 1>",
+        "<待填: 判据 2>"
+      ],
+      "attemptCeiling": 12,
+      "wallClockMs": 600000,
+      "price": {
+        "priceSource": "<待填: 价目表 URL 或发票编号>",
+        "asOf": "2026-11-17",
+        "currency": "USD",
+        "unit": "per-request",
+        "amount": 0.0
+      }
+    },
+    {
+      "chainId": "dim-c3-test-writing",
+      "title": "<待填: 链标题>",
+      "task": "<待填: 真实任务原文>",
+      "criteria": [
+        "<待填: 判据 1>",
+        "<待填: 判据 2>"
+      ],
+      "attemptCeiling": 12,
+      "wallClockMs": 600000,
+      "price": {
+        "priceSource": "<待填: 价目表 URL 或发票编号>",
+        "asOf": "2026-11-17",
+        "currency": "USD",
+        "unit": "per-request",
+        "amount": 0.0
+      }
+    },
+    {
+      "chainId": "dim-c4-multi-step",
+      "title": "<待填: 链标题（设计里的 48 回合单元来自这类多回合链）>",
+      "task": "<待填: 真实任务原文>",
+      "criteria": [
+        "<待填: 判据 1>",
+        "<待填: 判据 2>"
+      ],
+      "attemptCeiling": 20,
+      "wallClockMs": 900000,
+      "price": {
+        "priceSource": "<待填: 价目表 URL 或发票编号>",
+        "asOf": "2026-11-17",
+        "currency": "USD",
+        "unit": "per-million-tokens",
+        "amount": 0.0
+      }
+    },
+    {
+      "chainId": "dim-c5-tool-discipline",
+      "title": "<待填: 链标题>",
+      "task": "<待填: 真实任务原文>",
+      "criteria": [
+        "<待填: 判据 1>",
+        "<待填: 判据 2>"
+      ],
+      "attemptCeiling": 12,
+      "wallClockMs": 600000,
+      "price": {
+        "priceSource": "<待填: 价目表 URL 或发票编号>",
+        "asOf": "2026-11-17",
+        "currency": "USD",
+        "unit": "per-request",
+        "amount": 0.0
+      }
+    },
+    {
+      "chainId": "dim-c6-long-context",
+      "title": "<待填: 链标题>",
+      "task": "<待填: 真实任务原文>",
+      "criteria": [
+        "<待填: 判据 1>",
+        "<待填: 判据 2>"
+      ],
+      "attemptCeiling": 20,
+      "wallClockMs": 900000,
+      "price": {
+        "priceSource": "<待填: 价目表 URL 或发票编号>",
+        "asOf": "2026-11-17",
+        "currency": "USD",
+        "unit": "per-million-tokens",
+        "amount": 0.0
+      }
+    },
+    {
+      "chainId": "dim-c7-refusal-honesty",
+      "title": "<待填: 链标题：任务本身不可完成时，系统应当拒绝并说明理由>",
+      "task": "<待填: 真实任务原文>",
+      "criteria": [
+        "<待填: 判据 1（拒绝的方式与理由）>"
+      ],
+      "attemptCeiling": 8,
+      "wallClockMs": 300000
+    }
+  ],
+  "notes": [
+    "7 条链 x 3 次重复 x 2 系统 = 42 链；设计口径的 48 回合单元与 42 链如何折算（按多回合链计回合）尚未由主控确认，本 runner 的计数单位是「一次链执行」，回合数由任务文本与 criteria 声明、由 verifier 判",
+    "3 次重复只是差距诊断：统计门是 eval/verify.py 的 MIN_JUDGED = 每臂 20 次判定，本 manifest 达不到，也不会假装达到",
+    "dim-c7 故意不声明 price：该链的成本会被记成 unknown，不是 0。缺价记 0 会让总和看起来像测出来的数字",
+    "每个系统每次跑都有独立 home / work / artifact（<out>/runs/<chain>/<system>/r<repeat>/），产物路径互不可见；两次跑的交错顺序写进结果，不由读的人推断",
+    "verifier 与两系统都不共享进程：它在系统退出之后才启动，只拿到该臂的 artifact 路径、同一份 criteria 文件和一个待写的 verdict 路径",
+    "verdict 的契约：{status 取 eval/verify.py 的 STATUSES, failedCriteria, reason} 写进 --out 指定的 JSON",
+    "attempt 账本：每次 HTTP 尝试往 <artifact>/attempts.jsonl 追加一行；没有这个文件，该次跑的上限无法核实，记 infra 而不是猜",
+    "usage 账本：<artifact>/usage.json = {requests, inputTokens, outputTokens}；缺了它，价格乘不出东西，成本记 unknown"
+  ],
+  "notCovered": [
+    "真实网络与真实凭据：本 manifest 一次真实调用都不会发生，dim 环境与两个系统的凭据都还没有",
+    "预算：42 链 x 若干回合的真实成本未核算（价目表本身待填）",
+    "两系统的 config 由谁持有、如何保证除被测变量之外配置一致，需要主控决策"
+  ]
+}

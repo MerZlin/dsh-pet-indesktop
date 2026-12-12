@@ -1,0 +1,81 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-01-stdio-single-consumer",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:86303bd1a03cc20d91e5ea3687dced570b08e543f2df0be073963643eeae43d3"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:86303bd1a03cc20d91e5ea3687dced570b08e543f2df0be073963643eeae43d3"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-01-stdio-single-consumer"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "two consumers on one stdio connection cannot both own the event stream"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-first-consumer-claims",
+      "kind": "json",
+      "source": "probe",
+      "path": "firstConsumer",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-second-consumer-refused",
+      "kind": "json",
+      "source": "probe",
+      "path": "secondConsumer",
+      "op": "eq",
+      "value": false,
+      "note": "one connection, one consumer: a second must be refused, not queued"
+    },
+    {
+      "id": "C3-probe-ran",
+      "kind": "json",
+      "source": "probe",
+      "path": "ok",
+      "op": "eq",
+      "value": true
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

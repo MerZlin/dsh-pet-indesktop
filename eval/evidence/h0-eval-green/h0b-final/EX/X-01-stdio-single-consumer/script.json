@@ -1,0 +1,1 @@
+{"providerId": "test-scripted", "modelId": "test-model", "limits": {"contextWindow": 131072, "maxOutputTokens": 8192}, "turns": [{"text": "好了。", "finishReason": "stop"}]}

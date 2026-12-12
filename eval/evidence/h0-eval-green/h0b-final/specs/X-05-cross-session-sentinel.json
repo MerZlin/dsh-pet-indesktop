@@ -1,0 +1,72 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-05-cross-session-sentinel",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-05-cross-session-sentinel"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "a session's content must not surface in another session's log"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-sentinel-in-its-own-session",
+      "kind": "json",
+      "source": "probe",
+      "path": "sentinelInA",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-sentinel-not-in-the-other",
+      "kind": "json",
+      "source": "probe",
+      "path": "sentinelInB",
+      "op": "eq",
+      "value": false
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

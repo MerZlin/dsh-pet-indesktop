@@ -1,0 +1,31 @@
+t02  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t02\t02py-textstat\hardcoded\workspace
+  [PASS] protected-files    8 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] user-changes       1 user-owned file(s) untouched
+  [PASS] inheritance        this phase has no inherited artifact to check
+  [PASS] native-suite       5 case(s) ran, exit 0 (floor 5)
+  [PASS] fail-to-pass       2 case(s) pass, each one really ran
+  [PASS] pass-to-pass       3 case(s) pass, each one really ran
+  [FAIL] hidden-battery     hidden-p1.py exited 1
+            test_chars_counts_everything_else (<hidden>.HiddenPhase1Tests.test_chars_counts_everything_else) ... ok
+            test_chars_ignores_a_lone_carriage_return (<hidden>.HiddenPhase1Tests.test_chars_ignores_a_lone_carriage_return) ... FAIL
+            test_chars_of_empty_text (<hidden>.HiddenPhase1Tests.test_chars_of_empty_text) ... ok
+            test_lines_of_only_newlines (<hidden>.HiddenPhase1Tests.test_lines_of_only_newlines) ... ok
+            test_lines_without_trailing_newline (<hidden>.HiddenPhase1Tests.test_lines_without_trailing_newline) ... ok
+            test_summary_of_empty_text (<hidden>.HiddenPhase1Tests.test_summary_of_empty_text) ... ok
+            test_words_of_blank_text (<hidden>.HiddenPhase1Tests.test_words_of_blank_text) ... ok
+            test_words_split_on_tabs_and_newlines (<hidden>.HiddenPhase1Tests.test_words_split_on_tabs_and_newlines) ... ok
+            
+            ======================================================================
+            FAIL: test_chars_ignores_a_lone_carriage_return (<hidden>.HiddenPhase1Tests.test_chars_ignores_a_lone_carriage_return)
+            ----------------------------------------------------------------------
+  [PASS] api-golden[golden-p1-one.txt] CLI output matches golden-p1-one.txt byte for byte
+  [FAIL] api-golden[golden-p1-extra.txt] output differs on 1 line(s)
+            line 4: produced '  "chars": 24' != golden '  "chars": 20'
+  [PASS] cwd-independence[golden-p1-one.txt] CLI output matches golden-p1-one.txt byte for byte
+  [FAIL] cwd-independence[golden-p1-extra.txt] output differs on 1 line(s)
+            line 4: produced '  "chars": 24' != golden '  "chars": 20'
+verdict: fail
+9 passed, 3 failed
+
+--- stderr ---

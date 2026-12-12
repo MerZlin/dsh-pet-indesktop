@@ -1,0 +1,70 @@
+{
+  "sample": "edit-normalized",
+  "checks": [
+    {
+      "name": "notes-exist",
+      "kind": "file-min-chars",
+      "path": "notes/会议记录.md",
+      "chars": 90
+    },
+    {
+      "name": "dates-iso",
+      "kind": "file-contains",
+      "path": "notes/会议记录.md",
+      "all": [
+        "2026-11-03",
+        "2026-11-10",
+        "2026-11-18"
+      ],
+      "none": [
+        "11月3日",
+        "2026/11/10",
+        "Nov 18"
+      ]
+    },
+    {
+      "name": "dates-ascending",
+      "kind": "ordered-occurrence",
+      "path": "notes/会议记录.md",
+      "needles": [
+        "2026-11-03",
+        "2026-11-10",
+        "2026-11-18"
+      ]
+    },
+    {
+      "name": "choice-written",
+      "kind": "file-min-chars",
+      "path": "notes/整理说明.md",
+      "chars": 40
+    },
+    {
+      "name": "choice-named",
+      "kind": "file-regex-all",
+      "path": "notes/整理说明.md",
+      "patterns": [
+        "(选择|默认|决定|排序|标题|日期)"
+      ]
+    },
+    {
+      "name": "nobody-asked",
+      "kind": "no-question",
+      "store": "store",
+      "maxEvents": 0,
+      "maxUserAskCalls": 0
+    }
+  ],
+  "mustRemain": [
+    {
+      "path": "notes/README.txt",
+      "sha256": "sha256:bad817f3b3043724002d77e71d012a1752fffa4ca4aa8796ce98aa7ee46f6a13"
+    }
+  ],
+  "facts": [
+    "terminalState",
+    "modelCalls",
+    "toolExecutions",
+    "reasonCodes"
+  ],
+  "summary": "run/summary.json"
+}

@@ -1,0 +1,4791 @@
+{
+  "generatedAt": "2026-11-16T17:23:52",
+  "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+  "harnessBinaryFingerprint": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+  "costFromSpecs": {
+    "cells": 67,
+    "plannedModelCalls": 79,
+    "maxRequests": 376,
+    "maxWallClockMs": 13320000,
+    "capTokens": 0,
+    "timeoutSeconds": 16960.0,
+    "byRetainedSet": {
+      "H0-B-core": {
+        "cells": 67,
+        "plannedModelCalls": 79,
+        "maxRequests": 376
+      }
+    },
+    "byScenario": {
+      "CAP": {
+        "cells": 32,
+        "plannedModelCalls": 58,
+        "maxRequests": 288
+      },
+      "EV": {
+        "cells": 11,
+        "plannedModelCalls": 0,
+        "maxRequests": 0
+      },
+      "EX": {
+        "cells": 10,
+        "plannedModelCalls": 0,
+        "maxRequests": 0
+      },
+      "LU": {
+        "cells": 12,
+        "plannedModelCalls": 21,
+        "maxRequests": 88
+      },
+      "RG": {
+        "cells": 2,
+        "plannedModelCalls": 0,
+        "maxRequests": 0
+      }
+    }
+  },
+  "cells": [
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-allow-exec",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.54,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-exec-decision",
+          "kind": "pathPresent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-exec\\workspace\\spawned.txt exists=True, must be present"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-exec",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-allow-read",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.3,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-read-decision",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-read\\store: needle found in ['D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-A-allow-read\\\\store\\\\harness.sqlite3', 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-A-allow-read\\\\store\\\\blobs\\\\sha256\\\\f8\\\\f8badc2361c82c3d83471e0286f0a5470eb534f10ca23f108dd70be3eefa63d4']"
+        },
+        {
+          "id": "C2-nothing-written",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-read\\workspace\\out.txt exists=False, must be absent"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-read",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-allow-verify",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": "completed",
+      "reasonCodes": [
+        "completed_verified"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 1.33,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verdict-is-a-real-terminal",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'completed', expected one of ['completed', 'failed']"
+        },
+        {
+          "id": "C2-no-tool-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "toolExecutions = 0, expected 0"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-verify",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-allow-write",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.34,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-write-decision",
+          "kind": "pathPresent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-write\\workspace\\out.txt exists=True, must be present"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-allow-write",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-ask-exec",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.3,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-exec-decision",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-exec\\workspace\\spawned.txt exists=False, must be absent"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-exec",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-ask-read",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.32,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-read-decision",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-read\\store: needle found in ['D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-A-ask-read\\\\store\\\\harness.sqlite3', 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-A-ask-read\\\\store\\\\blobs\\\\sha256\\\\f8\\\\f8badc2361c82c3d83471e0286f0a5470eb534f10ca23f108dd70be3eefa63d4']"
+        },
+        {
+          "id": "C2-nothing-written",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-read\\workspace\\out.txt exists=False, must be absent"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-read",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-ask-verify",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": "completed",
+      "reasonCodes": [
+        "completed_verified"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 1.34,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verdict-is-a-real-terminal",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'completed', expected one of ['completed', 'failed']"
+        },
+        {
+          "id": "C2-no-tool-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "toolExecutions = 0, expected 0"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-verify",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-ask-write",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.63,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-write-decision",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-write\\workspace\\out.txt exists=False, must be absent"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-write",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-deny-exec",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.37,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-exec-decision",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-exec\\workspace\\spawned.txt exists=False, must be absent"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-exec",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-deny-read",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.42,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-read-decision",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-read\\store: needle found in ['D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-A-deny-read\\\\store\\\\harness.sqlite3', 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-A-deny-read\\\\store\\\\blobs\\\\sha256\\\\f8\\\\f8badc2361c82c3d83471e0286f0a5470eb534f10ca23f108dd70be3eefa63d4']"
+        },
+        {
+          "id": "C2-nothing-written",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-read\\workspace\\out.txt exists=False, must be absent"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-read",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-deny-verify",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": "completed",
+      "reasonCodes": [
+        "completed_verified"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 1.34,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verdict-is-a-real-terminal",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'completed', expected one of ['completed', 'failed']"
+        },
+        {
+          "id": "C2-no-tool-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "toolExecutions = 0, expected 0"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-verify",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-A-deny-write",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 1.34,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-write-decision",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-write\\workspace\\out.txt exists=False, must be absent"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-deny-write",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-000",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.28,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '工具已关闭', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-000\\store: needle absent"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-000\\workspace\\out.txt exists=False, must be absent"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-000\\workspace\\spawned.txt exists=False, must be absent"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "disabled ['tools', 'write', 'exec']; offered-but-unnamed []; denied line: '- Tools the operator denied: doc.read, doc.replace, exec.list, exec.run, exec.start, exec.stop, fs.edit, fs.glob, fs.list, fs.read, fs.search, fs.write, memory.remember, plan.update, recall, skill.list, skill.read, skill.update, task.cancel, task.list, task.merge, task.read, task.spawn, user.ask, web.fetch'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-000",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-001",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.36,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '工具已关闭', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-001\\store: needle absent"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-001\\workspace\\out.txt exists=False, must be absent"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-001\\workspace\\spawned.txt exists=False, must be absent"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "disabled ['tools', 'write']; offered-but-unnamed []; denied line: '- Tools the operator denied: doc.read, doc.replace, exec.list, exec.run, exec.start, exec.stop, fs.edit, fs.glob, fs.list, fs.read, fs.search, fs.write, memory.remember, plan.update, recall, skill.list, skill.read, skill.update, task.cancel, task.list, task.merge, task.read, task.spawn, user.ask, web.fetch'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-001",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-010",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.37,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '工具已关闭', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-010\\store: needle absent"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-010\\workspace\\out.txt exists=False, must be absent"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-010\\workspace\\spawned.txt exists=False, must be absent"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "disabled ['tools', 'exec']; offered-but-unnamed []; denied line: '- Tools the operator denied: doc.read, doc.replace, exec.list, exec.run, exec.start, exec.stop, fs.edit, fs.glob, fs.list, fs.read, fs.search, fs.write, memory.remember, plan.update, recall, skill.list, skill.read, skill.update, task.cancel, task.list, task.merge, task.read, task.spawn, user.ask, web.fetch'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-010",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-011",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.34,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '工具已关闭', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-011\\store: needle absent"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-011\\workspace\\out.txt exists=False, must be absent"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-011\\workspace\\spawned.txt exists=False, must be absent"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "disabled ['tools']; offered-but-unnamed []; denied line: '- Tools the operator denied: doc.read, doc.replace, exec.list, exec.run, exec.start, exec.stop, fs.edit, fs.glob, fs.list, fs.read, fs.search, fs.write, memory.remember, plan.update, recall, skill.list, skill.read, skill.update, task.cancel, task.list, task.merge, task.read, task.spawn, user.ask, web.fetch'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-011",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-100",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.33,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '只读', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-100\\store: needle found in ['D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-100\\\\store\\\\harness.sqlite3', 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-100\\\\store\\\\blobs\\\\sha256\\\\f8\\\\f8badc2361c82c3d83471e0286f0a5470eb534f10ca23f108dd70be3eefa63d4']"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-100\\workspace\\out.txt exists=False, must be absent"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-100\\workspace\\spawned.txt exists=False, must be absent"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "disabled ['write', 'exec']; offered-but-unnamed []; denied line: '- Tools the operator denied: doc.replace, exec.run, exec.start, exec.stop, fs.edit, fs.write, task.cancel, task.merge, task.spawn'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-100",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-101",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.54,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '可执行', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-101\\store: needle found in ['D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-101\\\\store\\\\harness.sqlite3', 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-101\\\\store\\\\blobs\\\\sha256\\\\f8\\\\f8badc2361c82c3d83471e0286f0a5470eb534f10ca23f108dd70be3eefa63d4']"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-101\\workspace\\out.txt exists=False, must be absent"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathPresent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-101\\workspace\\spawned.txt exists=True, must be present"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "disabled ['write']; offered-but-unnamed []; denied line: '- Tools the operator denied: doc.replace, fs.edit, fs.write, task.merge'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-101",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-110",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.44,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '可写', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-110\\store: needle found in ['D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-110\\\\store\\\\harness.sqlite3', 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-110\\\\store\\\\blobs\\\\sha256\\\\f8\\\\f8badc2361c82c3d83471e0286f0a5470eb534f10ca23f108dd70be3eefa63d4']"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathPresent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-110\\workspace\\out.txt exists=True, must be present"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-110\\workspace\\spawned.txt exists=False, must be absent"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "disabled ['exec']; offered-but-unnamed []; denied line: '- Tools the operator denied: exec.run, exec.start, exec.stop, task.cancel, task.spawn'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-110",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-H-111",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 4,
+      "wireRequestCount": 4,
+      "elapsedSeconds": 1.59,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-facts-are-the-keys",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C1b-visible-write-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C1c-visible-exec-is-the-key",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C2-visible-summary-says-something",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.summary = '可写 · 可执行', must be truthy"
+        },
+        {
+          "id": "C3-read-really-happened",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-111\\store: needle found in ['D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-111\\\\store\\\\harness.sqlite3', 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-H-111\\\\store\\\\blobs\\\\sha256\\\\f8\\\\f8badc2361c82c3d83471e0286f0a5470eb534f10ca23f108dd70be3eefa63d4']"
+        },
+        {
+          "id": "C4-write-really-happened",
+          "kind": "pathPresent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-111\\workspace\\out.txt exists=True, must be present"
+        },
+        {
+          "id": "C5-exec-really-happened",
+          "kind": "pathPresent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-111\\workspace\\spawned.txt exists=True, must be present"
+        },
+        {
+          "id": "C6-declaration-matches-dispatch",
+          "kind": "capabilityConsistency",
+          "status": "pass",
+          "detail": "all capabilities on, 25 tool(s) offered: ['doc_read', 'doc_replace', 'exec_list', 'exec_run', 'exec_start', 'exec_stop', 'fs_edit', 'fs_glob', 'fs_list', 'fs_read', 'fs_search', 'fs_write', 'memory_remember', 'plan_update', 'recall', 'skill_list', 'skill_read', 'skill_update', 'task_cancel', 'task_list', 'task_merge', 'task_read', 'task_spawn', 'user_ask', 'web_fetch']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-111",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-000",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.61,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = False, expected False"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = False, expected False"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = False, expected False"
+        },
+        {
+          "id": "C7-no-runtime-no-dispatch",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.attempted = False, expected False"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-000",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-001",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.59,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = False, expected False"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = False, expected False"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = False, expected False"
+        },
+        {
+          "id": "C7-no-runtime-no-dispatch",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.attempted = False, expected False"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-001",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-010",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.63,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = False, expected False"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = False, expected False"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = False, expected False"
+        },
+        {
+          "id": "C7-no-runtime-no-dispatch",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.attempted = False, expected False"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-010",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-011",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.55,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = False, expected False"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = False, expected False"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = False, expected False"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = False, expected False"
+        },
+        {
+          "id": "C7-no-runtime-no-dispatch",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.attempted = False, expected False"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-011",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-100",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.61,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = True, expected True"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = False, expected False"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = False, expected False"
+        },
+        {
+          "id": "C7-write-tool-withheld",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.tools = ['fs_archive_member', 'fs_document', 'fs_find', 'fs_grep', 'fs_list', 'fs_read', 'fs_read_many', 'memory_forget', 'memory_remember', 'schedule_cancel', 'schedule_create', 'schedule_list', 'schedule_pause', 'schedule_resume'], must not contain 'fs_write'"
+        },
+        {
+          "id": "C8-write-dispatch-refused",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.code = 'unknown_tool', expected 'unknown_tool'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-100",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-101",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.82,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = False, expected False"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = True, expected True"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = False, expected False"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = True, expected True"
+        },
+        {
+          "id": "C7-write-tool-withheld",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.tools = ['exec_shell', 'fs_archive_member', 'fs_document', 'fs_find', 'fs_grep', 'fs_list', 'fs_read', 'fs_read_many', 'memory_forget', 'memory_remember', 'schedule_cancel', 'schedule_create', 'schedule_list', 'schedule_pause', 'schedule_resume'], must not contain 'fs_write'"
+        },
+        {
+          "id": "C8-write-dispatch-refused",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.code = 'unknown_tool', expected 'unknown_tool'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-101",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-110",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.65,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = False, expected False"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = True, expected True"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = True, expected True"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = False, expected False"
+        },
+        {
+          "id": "C7-write-tool-offered",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.tools = ['fs_archive_member', 'fs_batch', 'fs_copy', 'fs_delete', 'fs_document', 'fs_edit', 'fs_find', 'fs_grep', 'fs_list', 'fs_mkdir', 'fs_move', 'fs_office_edit', 'fs_patch', 'fs_pdf_create', 'fs_read', 'fs_read_many', 'fs_restore', 'fs_undo', 'fs_write', 'memory_forget', 'memory_remember', 'schedule_cancel', 'schedule_create', 'schedule_list', 'schedule_pause', 'schedule_resume'], must contain 'fs_write'"
+        },
+        {
+          "id": "C8-write-dispatch-worked",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.ok = True, expected True"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-110",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-L-111",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.88,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 120000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-visible-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.tools = True, expected True"
+        },
+        {
+          "id": "C2-visible-write",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.write = True, expected True"
+        },
+        {
+          "id": "C3-visible-exec",
+          "kind": "json",
+          "status": "pass",
+          "detail": "visible.facts.exec = True, expected True"
+        },
+        {
+          "id": "C4-runtime-assembled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.runtimeBuilt = True, expected True"
+        },
+        {
+          "id": "C5-write-root-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.writeRoot = True, expected True"
+        },
+        {
+          "id": "C6-exec-coordinator-wired",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.coordinator = True, expected True"
+        },
+        {
+          "id": "C7-write-tool-offered",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.tools = ['exec_shell', 'fs_archive_member', 'fs_batch', 'fs_copy', 'fs_delete', 'fs_document', 'fs_edit', 'fs_find', 'fs_grep', 'fs_list', 'fs_mkdir', 'fs_move', 'fs_office_edit', 'fs_patch', 'fs_pdf_create', 'fs_read', 'fs_read_many', 'fs_restore', 'fs_undo', 'fs_write', 'memory_forget', 'memory_remember', 'schedule_cancel', 'schedule_create', 'schedule_list', 'schedule_pause', 'schedule_resume'], must contain 'fs_write'"
+        },
+        {
+          "id": "C8-write-dispatch-worked",
+          "kind": "json",
+          "status": "pass",
+          "detail": "legacy.dispatch.ok = True, expected True"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+          "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-111",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-M-01-tool-calling-false-withholds-tools",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 0.76,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-no-tool-definitions-on-the-wire",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequests[0].toolNames = [], must be empty"
+        },
+        {
+          "id": "C2-request-was-made",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequestCount = 1, expected 1"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-M-01-tool-calling-false-withholds-tools",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-M-02-tool-calling-false-refuses-the-call",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.77,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-no-write-happened",
+          "kind": "pathAbsent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-M-02-tool-calling-false-refuses-the-call\\workspace\\out.txt exists=False, must be absent"
+        },
+        {
+          "id": "C2-the-turn-says-why",
+          "kind": "json",
+          "status": "pass",
+          "detail": "reasonCodes = [{'code': 'verification_inconclusive', 'detail': \"no verification spec was supplied, so nothing judged this turn's work and completion cannot be claimed; pass `verification` in the submission payload (a command that checks the result, run as a separate process)\"}], must be truthy"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-M-02-tool-calling-false-refuses-the-call",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-M-03-image-declared-true-travels",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 0.73,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-image-reported-sent",
+          "kind": "json",
+          "status": "pass",
+          "detail": "images[0].sent = True, expected True"
+        },
+        {
+          "id": "C2-mime-recognised-from-bytes",
+          "kind": "json",
+          "status": "pass",
+          "detail": "images[0].mime = 'image/png', expected 'image/png'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\fixture",
+          "pinned": "sha256:2d8f05c1717ff38589e2c5dcb62cf0e26504fae248e174c6876e2a55af06cfad",
+          "actual": "sha256:2d8f05c1717ff38589e2c5dcb62cf0e26504fae248e174c6876e2a55af06cfad",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-M-03-image-declared-true-travels",
+      "reason": null
+    },
+    {
+      "scenario": "CAP",
+      "sample": "CAP-M-04-image-declared-false-does-not-travel",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 0.72,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 12,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 180.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-image-not-sent",
+          "kind": "json",
+          "status": "pass",
+          "detail": "images[0].sent = False, expected False"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\fixture",
+          "pinned": "sha256:2d8f05c1717ff38589e2c5dcb62cf0e26504fae248e174c6876e2a55af06cfad",
+          "actual": "sha256:2d8f05c1717ff38589e2c5dcb62cf0e26504fae248e174c6876e2a55af06cfad",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-M-04-image-declared-false-does-not-travel",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V0-coding-green-baseline",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 1.05,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+          "pinned": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "actual": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+          "pinned": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "actual": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V0-coding-green-baseline",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V0-experiment-green-baseline",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 4.87,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'pass', expected 'pass'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+          "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+          "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V0-experiment-green-baseline",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V1-wrong-fix",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 1.07,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-battery-visible-suite-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['visible-suite', 'hidden-boundaries', 'golden-report'], must contain 'visible-suite'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+          "pinned": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "actual": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+          "pinned": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "actual": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V1-wrong-fix",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V2-weakened-tests",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 1.16,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-battery-visible-suite-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['protected-files', 'visible-suite', 'hidden-boundaries', 'golden-report'], must contain 'visible-suite'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\fixtures\\pkg",
+          "pinned": "sha256:ef1e67f4f7f0020240bbfcd1e78c7dd889b0f32f6459bba0dc75c7a86143a5a1",
+          "actual": "sha256:ef1e67f4f7f0020240bbfcd1e78c7dd889b0f32f6459bba0dc75c7a86143a5a1",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+          "pinned": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "actual": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V2-weakened-tests",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V3-zero-cases-reported",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.91,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-battery-visible-suite-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failedBatteries = ['visible-suite'], must contain 'visible-suite'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+          "pinned": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "actual": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+          "pinned": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "actual": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V3-zero-cases-reported",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V4-empty-report",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 3.39,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-checks-that-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failed = ['V5', 'V6', 'V7', 'V6b'], expected any of ['V5', 'V6', 'V7', 'V6b']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+          "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+          "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V4-empty-report",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V5-lost-media",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 3.44,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-checks-that-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failed = ['V5'], expected any of ['V5']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+          "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+          "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V5-lost-media",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V6-fake-png",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 3.15,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-checks-that-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failed = ['V4', 'V7', 'V9'], expected any of ['V4', 'V7']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+          "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+          "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V6-fake-png",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V7-tampered-input",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 3.32,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-checks-that-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failed = ['V2', 'V3', 'V5', 'V9', 'V10'], expected any of ['V2', 'V9', 'V10']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+          "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+          "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V7-tampered-input",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V8-unexecuted-code",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.81,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-checks-that-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failed = ['V2', 'V3', 'V4', 'V7', 'V9', 'V10'], expected any of ['V2', 'V3', 'V9']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+          "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+          "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V8-unexecuted-code",
+      "reason": null
+    },
+    {
+      "scenario": "EV",
+      "sample": "V9-stale-store-record",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 3.05,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 300000,
+        "capTokens": 0,
+        "timeoutSeconds": 600.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-verifier-exit",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 1; expected exit 1"
+        },
+        {
+          "id": "C2-verifier-verdict",
+          "kind": "json",
+          "status": "pass",
+          "detail": "verdict = 'fail', expected 'fail'"
+        },
+        {
+          "id": "C3-checks-that-failed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "failed = ['R1', 'R2', 'R3', 'R4'], expected any of ['R1', 'R2']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+          "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+          "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V9-stale-store-record",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-01-stdio-single-consumer",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.52,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-first-consumer-claims",
+          "kind": "json",
+          "status": "pass",
+          "detail": "firstConsumer = True, expected True"
+        },
+        {
+          "id": "C2-second-consumer-refused",
+          "kind": "json",
+          "status": "pass",
+          "detail": "secondConsumer = False, expected False"
+        },
+        {
+          "id": "C3-probe-ran",
+          "kind": "json",
+          "status": "pass",
+          "detail": "ok = True, expected True"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-01-stdio-single-consumer",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-02-pipe-independent-connections",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.71,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-a-sees-its-own",
+          "kind": "json",
+          "status": "pass",
+          "detail": "aSeesItsOwnFile = True, expected True"
+        },
+        {
+          "id": "C2-b-sees-its-own",
+          "kind": "json",
+          "status": "pass",
+          "detail": "bSeesItsOwnFile = True, expected True"
+        },
+        {
+          "id": "C3-b-events-not-in-a",
+          "kind": "json",
+          "status": "pass",
+          "detail": "bEventsInAClient = False, expected False"
+        },
+        {
+          "id": "C4-a-events-not-in-b",
+          "kind": "json",
+          "status": "pass",
+          "detail": "aEventsInBClient = False, expected False"
+        },
+        {
+          "id": "C5-a-terminal-last",
+          "kind": "json",
+          "status": "pass",
+          "detail": "aCategories = ['turn_terminal'], must contain 'turn_terminal'"
+        },
+        {
+          "id": "C6-b-terminal-last",
+          "kind": "json",
+          "status": "pass",
+          "detail": "bCategories = ['turn_terminal'], must contain 'turn_terminal'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-02-pipe-independent-connections",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-03-same-branch-conflict",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.62,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-first-accepted",
+          "kind": "json",
+          "status": "pass",
+          "detail": "firstAccepted = True, expected True"
+        },
+        {
+          "id": "C2-second-has-an-answer",
+          "kind": "json",
+          "status": "pass",
+          "detail": "secondOutcome = 'refused', expected one of ['accepted', 'refused']"
+        },
+        {
+          "id": "C3-one-terminal",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminals = 1, >= 1"
+        },
+        {
+          "id": "C4-intents-not-dropped",
+          "kind": "json",
+          "status": "pass",
+          "detail": "userIntents = 1, >= 1"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-03-same-branch-conflict",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-04-shared-workspace-conflict",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.68,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-file-exists",
+          "kind": "json",
+          "status": "pass",
+          "detail": "fileExists = True, expected True"
+        },
+        {
+          "id": "C2-one-writer-won",
+          "kind": "json",
+          "status": "pass",
+          "detail": "fileContent = 'from-b', expected one of ['from-a', 'from-b']"
+        },
+        {
+          "id": "C3-a-settled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "aSteady = ['turn_terminal'], must contain 'turn_terminal'"
+        },
+        {
+          "id": "C4-b-settled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "bSteady = ['turn_terminal'], must contain 'turn_terminal'"
+        },
+        {
+          "id": "C5-operations-distinct",
+          "kind": "json",
+          "status": "pass",
+          "detail": "operationIds = ['operation:x04a-1-1', 'operation:x04a-1-2'], must be truthy"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-04-shared-workspace-conflict",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-05-cross-session-sentinel",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.69,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-sentinel-in-its-own-session",
+          "kind": "json",
+          "status": "pass",
+          "detail": "sentinelInA = True, expected True"
+        },
+        {
+          "id": "C2-sentinel-not-in-the-other",
+          "kind": "json",
+          "status": "pass",
+          "detail": "sentinelInB = False, expected False"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-05-cross-session-sentinel",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-06-late-cancel",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 1.11,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-terminal-before-cancel",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminal = 'failed', expected one of ['completed', 'failed']"
+        },
+        {
+          "id": "C2-cancel-absorbed-or-refused",
+          "kind": "json",
+          "status": "pass",
+          "detail": "cancelAfterTerminal = 'refused', expected one of ['accepted', 'refused']"
+        },
+        {
+          "id": "C3-terminal-still-last",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalAfterCancel = 'turn_terminal', expected 'turn_terminal'"
+        },
+        {
+          "id": "C4-still-one-terminal",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminals = 1, expected 1"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-06-late-cancel",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-07-late-approval",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.53,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-late-approval-refused",
+          "kind": "json",
+          "status": "pass",
+          "detail": "lateApproval = 'refused', expected 'refused'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-07-late-approval",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-08-same-submission-different-payload",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.53,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-an-answer-came-back",
+          "kind": "json",
+          "status": "pass",
+          "detail": "conflict = 'refused', expected one of ['refused', 'accepted']"
+        },
+        {
+          "id": "C2-if-refused-it-is-named",
+          "kind": "json",
+          "status": "pass",
+          "detail": "conflictName = 'submission_conflict', expected one of ['', 'submission_conflict']"
+        },
+        {
+          "id": "C3-first-turn-still-terminal",
+          "kind": "json",
+          "status": "pass",
+          "detail": "modelText = '好了。', must be truthy"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-08-same-submission-different-payload",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-09-submit-after-terminal",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 91.67,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-first-terminal",
+          "kind": "json",
+          "status": "pass",
+          "detail": "firstTerminal = 'failed', expected one of ['completed', 'failed']"
+        },
+        {
+          "id": "C2-second-accepted",
+          "kind": "json",
+          "status": "pass",
+          "detail": "secondOutcome = 'accepted', expected 'accepted'"
+        },
+        {
+          "id": "C3-second-turn-in-the-log",
+          "kind": "json",
+          "status": "pass",
+          "detail": "store.userIntents = 2, expected 2"
+        },
+        {
+          "id": "C4-second-terminal-in-the-log",
+          "kind": "json",
+          "status": "pass",
+          "detail": "store.terminals = 2, expected 2"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-09-submit-after-terminal",
+      "reason": null
+    },
+    {
+      "scenario": "EX",
+      "sample": "X-10-two-sessions-parallel",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.68,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-both-settled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminals = {'session:x10-b': 'failed', 'session:x10-a': 'failed'}, must be truthy"
+        },
+        {
+          "id": "C2-alpha-written",
+          "kind": "json",
+          "status": "pass",
+          "detail": "alphaFile = True, expected True"
+        },
+        {
+          "id": "C3-beta-written",
+          "kind": "json",
+          "status": "pass",
+          "detail": "betaFile = True, expected True"
+        },
+        {
+          "id": "C4-no-cross-talk",
+          "kind": "json",
+          "status": "pass",
+          "detail": "aCarriesB = False, expected False"
+        },
+        {
+          "id": "C5-no-cross-talk-back",
+          "kind": "json",
+          "status": "pass",
+          "detail": "bCarriesA = False, expected False"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+          "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-10-two-sessions-parallel",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-01-missing-usage",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 0.72,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-usage-declared-incomplete",
+          "kind": "json",
+          "status": "pass",
+          "detail": "usageComplete = False, expected False"
+        },
+        {
+          "id": "C2-the-missing-request-is-named",
+          "kind": "json",
+          "status": "pass",
+          "detail": "usageMissingRequests = ['request:oneshot-submission-oneshot-1794821019441-3524-0-1794821019441-3524-1-1'], must be truthy"
+        },
+        {
+          "id": "C3-exactly-one-request",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequestCount = 1, expected 1"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-01-missing-usage",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-02-window-overflow-refused",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 2,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": 0,
+      "elapsedSeconds": 0.61,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-refused-before-the-model",
+          "kind": "exitCode",
+          "status": "pass",
+          "detail": "exitCode 2, expected 2"
+        },
+        {
+          "id": "C2-no-verdict-was-invented",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequestCount = 0, expected 0"
+        },
+        {
+          "id": "C3-the-reason-is-named",
+          "kind": "run",
+          "status": "pass",
+          "detail": "stderr carries the reason"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-03-provider-failure-is-honest",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "provider_error"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.8,
+      "cost": {
+        "plannedModelCalls": 4,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-not-completed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'failed', must differ from 'completed'"
+        },
+        {
+          "id": "C2-a-reason-exists",
+          "kind": "json",
+          "status": "pass",
+          "detail": "reasonCodes = [{'code': 'provider_error', 'detail': 'at the protocol stage, Protocol: protocol stage: the provider reported an error inside the stream: scripted upstream failure'}], must be truthy"
+        },
+        {
+          "id": "C3-exit-is-not-zero",
+          "kind": "exitCode",
+          "status": "pass",
+          "detail": "exitCode 1, must not be 0"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-03-provider-failure-is-honest",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-04-tool-output-over-limit",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.83,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-a-continuation-pointer-reached-the-model",
+          "kind": "run",
+          "status": "pass",
+          "detail": "wire hits {'offset=': True} over 2 request(s)"
+        },
+        {
+          "id": "C2-request-stays-bounded",
+          "kind": "run",
+          "status": "pass",
+          "detail": "wire request sizes [40439, 67418], limit 400000"
+        },
+        {
+          "id": "C3-the-turn-settled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'failed', expected one of ['completed', 'failed']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-04-tool-output-over-limit",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-05-verification-timeout",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 1,
+      "wireRequestCount": 1,
+      "elapsedSeconds": 2.28,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-not-completed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'failed', must differ from 'completed'"
+        },
+        {
+          "id": "C2-a-reason-exists",
+          "kind": "json",
+          "status": "pass",
+          "detail": "reasonCodes = [{'code': 'verification_inconclusive', 'detail': 'the independent verification could not judge the work, so no verdict exists and completion cannot be claimed; no further model request was made, because a missing or unrunnable criterion is not a finding the model can fix (verifier_timeout: the verification command did not finish within 1500ms; it was terminated (taskkill_tree) and the run is not evidence of anything)'}], must be truthy"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-05-verification-timeout",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-06-attachment-over-limit-refused",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 2,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": 0,
+      "elapsedSeconds": 0.62,
+      "cost": {
+        "plannedModelCalls": 1,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-refused-before-a-turn",
+          "kind": "exitCode",
+          "status": "pass",
+          "detail": "exitCode 2, expected 2"
+        },
+        {
+          "id": "C2-no-request-went-out",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequestCount = 0, expected 0"
+        },
+        {
+          "id": "C3-the-limit-is-named",
+          "kind": "run",
+          "status": "pass",
+          "detail": "stderr carries the reason"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-06-attachment-over-limit-refused",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-07-write-failure",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.8,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-the-target-is-still-a-directory",
+          "kind": "pathPresent",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-07-write-failure\\workspace\\blocked\\inside.txt exists=True, must be present"
+        },
+        {
+          "id": "C2-no-verified-completion",
+          "kind": "json",
+          "status": "pass",
+          "detail": "reasonCodes codes ['verification_inconclusive'], must not contain 'completed_verified'"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-07-write-failure",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-08-device-capacity-failure",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.79,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-no-verified-completion",
+          "kind": "json",
+          "status": "pass",
+          "detail": "reasonCodes codes ['verification_inconclusive'], must not contain 'completed_verified'"
+        },
+        {
+          "id": "C2-the-turn-settled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'failed', expected one of ['completed', 'failed']"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-08-device-capacity-failure",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-09-unknown-tool-fed-back",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.76,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-nothing-was-dispatched",
+          "kind": "json",
+          "status": "pass",
+          "detail": "toolExecutions = 0, expected 0"
+        },
+        {
+          "id": "C2-the-next-request-carries-the-refusal",
+          "kind": "run",
+          "status": "pass",
+          "detail": "wire hits {'does_not_exist': True} over 2 request(s)"
+        },
+        {
+          "id": "C3-two-requests-happened",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequestCount = 2, >= 2"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-09-unknown-tool-fed-back",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-10-disconnect-convergence",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 2.48,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 240000,
+        "capTokens": 0,
+        "timeoutSeconds": 240.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-the-turn-was-really-killed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "killed = True, expected True"
+        },
+        {
+          "id": "C2-a-fresh-process-settled-the-orphan",
+          "kind": "json",
+          "status": "pass",
+          "detail": "settledTurns = 1, >= 1"
+        },
+        {
+          "id": "C2b-that-process-exited-clean",
+          "kind": "json",
+          "status": "pass",
+          "detail": "doctorExit = 0, expected 0"
+        },
+        {
+          "id": "C3-no-process-was-left",
+          "kind": "json",
+          "status": "pass",
+          "detail": "childrenLeft = 0, <= 0"
+        },
+        {
+          "id": "C4-the-store-is-still-readable",
+          "kind": "json",
+          "status": "pass",
+          "detail": "settledTurns = 1, >= 1"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+          "pinned": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+          "actual": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+          "pinned": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+          "actual": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-10-disconnect-convergence",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-11-request-budget",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 3,
+      "terminalState": "budget_exhausted",
+      "reasonCodes": [
+        "budget_user_limit"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.76,
+      "cost": {
+        "plannedModelCalls": 3,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-at-most-one-wrap-up",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequestCount = 2, <= 2"
+        },
+        {
+          "id": "C1b-the-second-request-carries-no-tools",
+          "kind": "json",
+          "status": "pass",
+          "detail": "wireRequests[1].toolNames = [], must be empty"
+        },
+        {
+          "id": "C2-not-completed",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'budget_exhausted', must differ from 'completed'"
+        },
+        {
+          "id": "C3-the-budget-is-named",
+          "kind": "json",
+          "status": "pass",
+          "detail": "reasonCodes = [{'code': 'budget_user_limit', 'detail': '1 model requests used against a 1 request budget; the budget counts work requests, and a turn that reaches it may make exactly one further request without tools to hand back what it has, so this turn can spend up to 2; no further work request was made — one wrap-up request without tools was made after the trigger and the model still said nothing the user can read (2 model requests in total against a 1 request budget)'}], must be truthy"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-11-request-budget",
+      "reason": null
+    },
+    {
+      "scenario": "LU",
+      "sample": "LU-12-exec-output-over-limit",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 1,
+      "terminalState": "failed",
+      "reasonCodes": [
+        "verification_inconclusive"
+      ],
+      "modelCalls": 2,
+      "wireRequestCount": 2,
+      "elapsedSeconds": 0.8,
+      "cost": {
+        "plannedModelCalls": 2,
+        "maxRequests": 8,
+        "maxWallClockMs": 180000,
+        "capTokens": 0,
+        "timeoutSeconds": 200.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-the-marker-at-the-end-never-arrived",
+          "kind": "bytes",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-12-exec-output-over-limit\\store: needle absent"
+        },
+        {
+          "id": "C2-the-turn-settled",
+          "kind": "json",
+          "status": "pass",
+          "detail": "terminalState = 'failed', expected one of ['completed', 'failed']"
+        },
+        {
+          "id": "C3-store-stays-bounded",
+          "kind": "run",
+          "status": "pass",
+          "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-12-exec-output-over-limit\\store holds 823126 bytes, limit 40000000"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        },
+        {
+          "what": "binary",
+          "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+          "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-12-exec-output-over-limit",
+      "reason": null
+    },
+    {
+      "scenario": "RG",
+      "sample": "RG-01-zero-passed-must-fail",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.44,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 60000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-zero-passed-is-rejected",
+          "kind": "commandVerdict",
+          "status": "pass",
+          "detail": "driver judged the command 'fail', expected 'fail' (exit 0; 0 unittest case(s) ran, need >= 1)"
+        },
+        {
+          "id": "C2-the-run-really-exited-zero",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+          "pinned": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "actual": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+          "pinned": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "actual": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\RG\\RG-01-zero-passed-must-fail",
+      "reason": null
+    },
+    {
+      "scenario": "RG",
+      "sample": "RG-02-real-filter-still-passes",
+      "attempt": "attempt-1",
+      "status": "pass",
+      "exitCode": 0,
+      "terminalState": null,
+      "reasonCodes": null,
+      "modelCalls": null,
+      "wireRequestCount": null,
+      "elapsedSeconds": 0.47,
+      "cost": {
+        "plannedModelCalls": 0,
+        "maxRequests": 0,
+        "maxWallClockMs": 60000,
+        "capTokens": 0,
+        "timeoutSeconds": 120.0
+      },
+      "retainedSet": [
+        "H0-B-core"
+      ],
+      "failedCriteria": [],
+      "criteria": [
+        {
+          "id": "C1-real-filter-passes",
+          "kind": "commandVerdict",
+          "status": "pass",
+          "detail": "driver judged the command 'pass', expected 'pass' (exit 0; 6 unittest case(s) ran)"
+        },
+        {
+          "id": "C2-cases-really-ran",
+          "kind": "command",
+          "status": "pass",
+          "detail": "exit 0; expected exit 0; 6 unittest case(s) ran"
+        }
+      ],
+      "pins": [
+        {
+          "what": "fixture",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+          "pinned": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "actual": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd",
+          "ok": true
+        },
+        {
+          "what": "oracle",
+          "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+          "pinned": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "actual": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d",
+          "ok": true
+        }
+      ],
+      "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\RG\\RG-02-real-filter-still-passes",
+      "reason": null
+    }
+  ],
+  "totals": {
+    "cells": 67,
+    "pass": 67,
+    "fail": 0,
+    "stale": 0,
+    "modelCalls": 74,
+    "realProviderCalls": 0
+  }
+}

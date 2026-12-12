@@ -1,0 +1,48 @@
+{
+  "suiteId": "real-smoke-budget",
+  "title": "the same turn under a one-request ceiling: it stops at the budget and says so",
+  "level": "E3",
+  "lane": "real",
+  "pinVersion": "eval-tree-1",
+  "specGlobs": [
+    "lanes/real/specs/answer-budget.json"
+  ],
+  "expected": {
+    "cells": 1
+  },
+  "modes": [
+    "run"
+  ],
+  "providerCalls": "0 real: the endpoint is the runner's own loopback script, and every bundle records realProviderCalls",
+  "realSample": {
+    "spec": "lanes/real/specs/answer-budget.json",
+    "expect": {
+      "cause": "budget-exhausted",
+      "maxModelCalls": 2
+    }
+  },
+  "adapter": {
+    "script": "lanes/real/run_one.py",
+    "args": [
+      "--suite",
+      "real-smoke-budget",
+      "--profile",
+      "{profile}",
+      "--budget-requests",
+      "{budgetRequests}",
+      "--wall-clock-ms",
+      "{wallClockMs}",
+      "--out",
+      "{run}",
+      "--scoreboard",
+      "{run}/scoreboard.json",
+      "--label",
+      "real-smoke-budget"
+    ],
+    "scoreboard": "{run}/scoreboard.json"
+  },
+  "notes": [
+    "a budget stop is a terminal state, not a crash: the ending is named and counted",
+    "the verifier's verdict is recorded but not asserted here -- whether the tool the model was handed was dispatched before the ceiling is the product's behaviour, not this lane's design"
+  ]
+}

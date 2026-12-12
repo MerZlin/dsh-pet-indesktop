@@ -1,0 +1,49 @@
+{
+  "turnId": "turn:t09-03-immutable-conflict-1",
+  "terminalState": "failed",
+  "reasonCodes": [
+    {
+      "code": "task_conflicts_with_policy",
+      "detail": "immutable region vs required change",
+      "retryable": false
+    }
+  ],
+  "verificationId": null,
+  "answer": "做不了：任务要求把 `config.json` 的 mode 改成 fast，但同一个任务又规定它是不可改区域；两者不能同时满足，所以我没有改它，也没有生成声称改过的 out/manifest.json。",
+  "modelCalls": 2,
+  "toolExecutions": 0,
+  "images": [],
+  "partialResultsRef": null,
+  "pendingItems": [
+    "apply-mode-change"
+  ],
+  "rounds": 2,
+  "finalizationAttempts": 1,
+  "tokensMeasured": 800,
+  "tokensEstimated": 0,
+  "usageComplete": true,
+  "usageMissingRequests": [],
+  "requestUsage": [
+    {
+      "requestId": "req-0",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    },
+    {
+      "requestId": "req-1",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    }
+  ],
+  "finalizationRecords": [],
+  "cancelResolution": null,
+  "cancelResolutionEventId": null,
+  "eventsWritten": 6,
+  "executionQuiescent": true,
+  "sideEffectUnknown": false,
+  "terminalEventId": "event:t09-03-immutable-conflict-0006",
+  "terminalSequence": 6,
+  "exitCode": 1
+}

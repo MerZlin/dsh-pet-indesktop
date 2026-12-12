@@ -1,0 +1,116 @@
+{
+  "scenario": "FX1-RG",
+  "sample": "RG-zerocase-shape",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-RG\\RG-zerocase-shape.json",
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-reverse-gate"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 300000,
+    "capTokens": 0,
+    "timeoutSeconds": 300.0
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-RG\\RG-zerocase-shape",
+  "expectedVerdict": null,
+  "terminalExpectations": {
+    "pass": {
+      "means": "all three real zero-case runs were judged failures"
+    },
+    "fail": {
+      "means": "at least one zero-case run was accepted, or a run did not exit 0 and so did not exercise the trap"
+    }
+  },
+  "startedAt": "2026-11-16T17:23:53",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\common\\fxlib.py",
+      "pinned": "sha256:77c8ac8545269c6705a0a18145c2189d0807f2d7a56d6a021f6807a9a90dafe1",
+      "actual": "sha256:77c8ac8545269c6705a0a18145c2189d0807f2d7a56d6a021f6807a9a90dafe1",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\zero_case_probe.py",
+      "pinned": "sha256:62792422f3a6844ed3205c06e1412c318822280cb9c2cc8aeb6702ea532e01b2",
+      "actual": "sha256:62792422f3a6844ed3205c06e1412c318822280cb9c2cc8aeb6702ea532e01b2",
+      "ok": true
+    }
+  ],
+  "prepare": [],
+  "status": "pass",
+  "criteria": [
+    {
+      "id": "C1-probe",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 0; expected exit 0; 3 plain case(s) ran"
+    },
+    {
+      "id": "C2-three-languages",
+      "kind": "json",
+      "status": "pass",
+      "detail": "languages = 3, expected 3"
+    },
+    {
+      "id": "C3-no-failures",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failures = [], must be empty"
+    },
+    {
+      "id": "C4-python-real-zero",
+      "kind": "json",
+      "status": "pass",
+      "detail": "rows[0].realExitCode = 0, expected 0"
+    },
+    {
+      "id": "C5-python-judged-fail",
+      "kind": "json",
+      "status": "pass",
+      "detail": "rows[0].judged = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C6-node-real-zero",
+      "kind": "json",
+      "status": "pass",
+      "detail": "rows[1].realExitCode = 0, expected 0"
+    },
+    {
+      "id": "C7-node-judged-fail",
+      "kind": "json",
+      "status": "pass",
+      "detail": "rows[1].judged = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C8-rust-real-zero",
+      "kind": "json",
+      "status": "pass",
+      "detail": "rows[2].realExitCode = 0, expected 0"
+    },
+    {
+      "id": "C9-rust-judged-fail",
+      "kind": "json",
+      "status": "pass",
+      "detail": "rows[2].judged = 'fail', expected 'fail'"
+    }
+  ],
+  "failedCriteria": [],
+  "commands": {
+    "C1-probe": {
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\zero_case_probe.py",
+        "--json",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-RG\\RG-zerocase-shape/zerocase.json"
+      ],
+      "exitCode": 0,
+      "durationMs": 1975.6
+    }
+  },
+  "elapsedSeconds": 2.0
+}

@@ -1,0 +1,13 @@
+{
+  "formatMarker": "pet-store/g1-events-v1",
+  "formatVersion": 1,
+  "maxReaderVersion": 1,
+  "minReaderVersion": 1,
+  "objectCounts": {
+    "formatVersion": 1,
+    "tables": 6
+  },
+  "upgradeChain": [],
+  "writtenAt": "2026-11-16T09:21:15.040Z",
+  "writtenBy": "instance:8488-18e87c1391ed42f8-0"
+}

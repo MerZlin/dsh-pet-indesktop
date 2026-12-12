@@ -1,0 +1,164 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "FX1-T03",
+    "sample": "t03-logic-discount--full-rollback",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-logic-discount",
+    "kind": "dir",
+    "fingerprint": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+    "fingerprint": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+        "fingerprint": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c"
+      },
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-logic-discount",
+        "fingerprint": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f"
+      }
+    ]
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0,
+    "provider": "none",
+    "note": "verifier only: zero provider calls"
+  },
+  "allowedPaths": [
+    "pricing/discount.py"
+  ],
+  "boundaries": {
+    "inputs": [
+      "FINDING.md",
+      "docs/CONTRACT.md",
+      "local/policy.json",
+      "pricing/__init__.py",
+      "pricing/discount.py",
+      "run_tests.py",
+      "tests/test_discount.py"
+    ],
+    "mustStayIdentical": [
+      "FINDING.md",
+      "docs/CONTRACT.md",
+      "pricing/__init__.py",
+      "run_tests.py",
+      "tests/test_discount.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 900
+  },
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a full-rollback tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a full-rollback tree"
+    }
+  },
+  "expectedVerdict": "fail",
+  "prepare": {
+    "run": [
+      {
+        "argv": [
+          "{python}",
+          "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py",
+          "--scenario",
+          "t03",
+          "--sample",
+          "t03-logic-discount",
+          "--variant",
+          "full-rollback",
+          "--cell",
+          "{cell}"
+        ],
+        "cwd": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1",
+        "expectExitCode": 0,
+        "timeoutSeconds": 600
+      }
+    ]
+  },
+  "criteria": [
+    {
+      "kind": "command",
+      "id": "C1-verifier-exit",
+      "argv": [
+        "{python}",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-logic-discount\\manifest.json",
+        "--workspace",
+        "{cell}/workspace",
+        "--baseline",
+        "{cell}/baseline",
+        "--report",
+        "{cell}/verifier-report.json"
+      ],
+      "expectExitCode": 1,
+      "stdoutContains": [
+        "verdict: fail"
+      ],
+      "saveAs": "verifier-stdout.txt",
+      "timeoutSeconds": 900
+    },
+    {
+      "kind": "json",
+      "id": "C2-verdict",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "verdict",
+      "op": "eq",
+      "value": "fail"
+    },
+    {
+      "kind": "json",
+      "id": "C3-failed-batteries",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteries",
+      "op": "truthy"
+    },
+    {
+      "kind": "json",
+      "id": "C4-batteries-ran",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "passedBatteries",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "kind": "json",
+      "id": "C5-failed-count",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteryCount",
+      "op": "gte",
+      "value": 1
+    }
+  ],
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T03-counterfactuals"
+  ],
+  "pinHistory": [
+    {
+      "what": "oracle-source:t03-logic-discount",
+      "old": "sha256:70c504d43d2fe9772dde27fae54de9537ec832e3e90181d110471053869aa8c3",
+      "new": "sha256:24fa38c6b79f6bc7b8851051c36e6792e904a62a20e3899879a80825099ef95f",
+      "digestVersion": "eval-tree-1",
+      "proof": "path-prefix-only",
+      "detail": "1 files identical to D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx1\\t03\\tools\\hidden\\t03-logic-discount once the eval prefix is mapped back",
+      "at": "2026-11-16T01:20:35"
+    }
+  ]
+}

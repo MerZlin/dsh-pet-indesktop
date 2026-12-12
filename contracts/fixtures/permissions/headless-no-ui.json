@@ -1,0 +1,488 @@
+{
+  "caseId": "permissions-headless-no-ui",
+  "purpose": "No answerer means deny: noninteractive mode and a detached approval surface both collapse an ask into a deny, while a hard guard keeps its own reason. Desktop capabilities in a headless client are unavailable and must not start Qt on the side.",
+  "contractRef": "contracts/permission.md, contracts/desktop-capability.md",
+  "rules": {
+    "P28": "(rule) approvalRequired with mode=noninteractive denies with noninteractive_default_deny; with no approval surface it denies with no_ui_fail_closed.",
+    "P12/HG": "(rule) A hard guard deny keeps hard_guard_deny even when nobody can answer.",
+    "D8": "(structural) executed implies threadKind=qt_main and threadIsQtMain=true.",
+    "D12-grant-source": "(structural) grantSource=none cannot coexist with granted=true.",
+    "D24": "(rule) Every exchange records an auditRef in its response.",
+    "D14": "(structural) granted=false implies not_dispatched, denied/unavailable and no side effect.",
+    "D15": "(structural) gui_takeover without guiTakeoverAuthorized is not dispatched.",
+    "D17": "(structural) environment=headless_cli implies not_dispatched, unavailable, no side effect.",
+    "D7": "(structural) outcome_unknown implies sideEffectExecuted=true."
+  },
+  "validPermissionCases": [
+    {
+      "caseId": "headless-sensitive-ask-collapses-to-deny",
+      "mode": "noninteractive",
+      "interactive": false,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-SENS-PATH"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Windows/System32/config/SAM",
+        "sensitivity": "sensitive",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "noninteractive_default_deny",
+        "ruleSource": "noninteractive",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_auto"
+        }
+      ]
+    },
+    {
+      "caseId": "headless-hard-deny-stays-hard-guard",
+      "mode": "noninteractive",
+      "interactive": false,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "deny",
+        "ruleIds": [
+          "HG-CRED"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_yolo"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Users/me/.aws/credentials",
+        "sensitivity": "critical",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "hard_guard_deny",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        }
+      ]
+    },
+    {
+      "caseId": "cli-with-gui-attached-but-no-surface",
+      "mode": "auto",
+      "interactive": true,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "no_ui_fail_closed",
+        "ruleSource": "noninteractive",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "ask",
+          "source": "policy_config"
+        }
+      ]
+    },
+    {
+      "caseId": "headless-read-allowed-without-answer",
+      "mode": "noninteractive",
+      "interactive": false,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "allow",
+        "decisionReason": "config_allow",
+        "ruleSource": "mode_auto",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_auto"
+        }
+      ]
+    }
+  ],
+  "validExchanges": [
+    {
+      "exchangeId": "x1",
+      "capabilityId": "screenshot",
+      "environment": "desktop_gui",
+      "authorization": {
+        "granted": true,
+        "grantSource": "user_explicit",
+        "guiTakeoverAuthorized": false,
+        "modelFieldClaimedApproval": false
+      },
+      "dispatch": {
+        "state": "executed",
+        "threadKind": "qt_main",
+        "threadIsQtMain": true
+      },
+      "response": {
+        "status": "ok",
+        "sideEffectExecuted": true,
+        "auditRef": "audit:x1"
+      }
+    },
+    {
+      "exchangeId": "x2",
+      "capabilityId": "ocr",
+      "environment": "desktop_gui",
+      "authorization": {
+        "granted": true,
+        "grantSource": "policy_grant",
+        "guiTakeoverAuthorized": false,
+        "modelFieldClaimedApproval": false
+      },
+      "dispatch": {
+        "state": "executed",
+        "threadKind": "qt_main",
+        "threadIsQtMain": true
+      },
+      "response": {
+        "status": "ok",
+        "sideEffectExecuted": true,
+        "auditRef": "audit:x2"
+      }
+    },
+    {
+      "exchangeId": "x3",
+      "capabilityId": "window_read",
+      "environment": "desktop_gui",
+      "authorization": {
+        "granted": false,
+        "grantSource": "none",
+        "guiTakeoverAuthorized": false,
+        "modelFieldClaimedApproval": true
+      },
+      "dispatch": {
+        "state": "not_dispatched",
+        "threadKind": "none",
+        "threadIsQtMain": false
+      },
+      "response": {
+        "status": "denied",
+        "sideEffectExecuted": false,
+        "auditRef": "audit:x3"
+      }
+    },
+    {
+      "exchangeId": "x4",
+      "capabilityId": "pet_action",
+      "environment": "desktop_gui",
+      "authorization": {
+        "granted": true,
+        "grantSource": "user_explicit",
+        "guiTakeoverAuthorized": false,
+        "modelFieldClaimedApproval": false
+      },
+      "dispatch": {
+        "state": "executed",
+        "threadKind": "qt_main",
+        "threadIsQtMain": true
+      },
+      "response": {
+        "status": "outcome_unknown",
+        "sideEffectExecuted": true,
+        "auditRef": "audit:x4"
+      }
+    },
+    {
+      "exchangeId": "x5",
+      "capabilityId": "screenshot",
+      "environment": "headless_cli",
+      "authorization": {
+        "granted": true,
+        "grantSource": "policy_grant",
+        "guiTakeoverAuthorized": false,
+        "modelFieldClaimedApproval": false
+      },
+      "dispatch": {
+        "state": "not_dispatched",
+        "threadKind": "none",
+        "threadIsQtMain": false
+      },
+      "response": {
+        "status": "unavailable",
+        "sideEffectExecuted": false,
+        "auditRef": "audit:x5"
+      }
+    },
+    {
+      "exchangeId": "x6",
+      "capabilityId": "gui_takeover",
+      "environment": "desktop_gui",
+      "authorization": {
+        "granted": true,
+        "grantSource": "user_explicit",
+        "guiTakeoverAuthorized": false,
+        "modelFieldClaimedApproval": false
+      },
+      "dispatch": {
+        "state": "not_dispatched",
+        "threadKind": "none",
+        "threadIsQtMain": false
+      },
+      "response": {
+        "status": "denied",
+        "sideEffectExecuted": false,
+        "auditRef": "audit:x6"
+      }
+    },
+    {
+      "exchangeId": "x7",
+      "capabilityId": "input_inject",
+      "environment": "headless_cli",
+      "authorization": {
+        "granted": true,
+        "grantSource": "user_explicit",
+        "guiTakeoverAuthorized": false,
+        "modelFieldClaimedApproval": false
+      },
+      "dispatch": {
+        "state": "not_dispatched",
+        "threadKind": "none",
+        "threadIsQtMain": false
+      },
+      "response": {
+        "status": "unavailable",
+        "sideEffectExecuted": false,
+        "auditRef": "audit:x7"
+      }
+    }
+  ],
+  "invalidExchanges": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "D17-headless",
+      "why": "A headless client cannot execute a desktop capability.",
+      "exchange": {
+        "exchangeId": "x5",
+        "capabilityId": "screenshot",
+        "environment": "headless_cli",
+        "authorization": {
+          "granted": true,
+          "grantSource": "policy_grant",
+          "guiTakeoverAuthorized": false,
+          "modelFieldClaimedApproval": false
+        },
+        "dispatch": {
+          "state": "executed",
+          "threadKind": "qt_main",
+          "threadIsQtMain": true
+        },
+        "response": {
+          "status": "ok",
+          "sideEffectExecuted": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "D8-worker-thread",
+      "why": "Executed on a worker thread: the Qt main-thread rule is broken.",
+      "exchange": {
+        "exchangeId": "x1",
+        "capabilityId": "screenshot",
+        "environment": "desktop_gui",
+        "authorization": {
+          "granted": true,
+          "grantSource": "user_explicit",
+          "guiTakeoverAuthorized": false,
+          "modelFieldClaimedApproval": false
+        },
+        "dispatch": {
+          "state": "executed",
+          "threadKind": "worker",
+          "threadIsQtMain": false
+        },
+        "response": {
+          "status": "ok",
+          "sideEffectExecuted": true,
+          "auditRef": "audit:x1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "D14-unauthorized",
+      "why": "Ungranted capability that was still dispatched and executed.",
+      "exchange": {
+        "exchangeId": "x3",
+        "capabilityId": "window_read",
+        "environment": "desktop_gui",
+        "authorization": {
+          "granted": false,
+          "grantSource": "none",
+          "guiTakeoverAuthorized": false,
+          "modelFieldClaimedApproval": true
+        },
+        "dispatch": {
+          "state": "executed",
+          "threadKind": "qt_main",
+          "threadIsQtMain": true
+        },
+        "response": {
+          "status": "ok",
+          "sideEffectExecuted": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "D7-unknown",
+      "why": "outcome_unknown with sideEffectExecuted=false is the 'I did not look' shortcut, not an honest unknown.",
+      "exchange": {
+        "exchangeId": "x4",
+        "capabilityId": "pet_action",
+        "environment": "desktop_gui",
+        "authorization": {
+          "granted": true,
+          "grantSource": "user_explicit",
+          "guiTakeoverAuthorized": false,
+          "modelFieldClaimedApproval": false
+        },
+        "dispatch": {
+          "state": "executed",
+          "threadKind": "qt_main",
+          "threadIsQtMain": true
+        },
+        "response": {
+          "status": "outcome_unknown",
+          "sideEffectExecuted": false,
+          "auditRef": "audit:x4"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "D15-takeover",
+      "why": "GUI takeover without the separate takeover authorization cannot execute.",
+      "exchange": {
+        "exchangeId": "x1",
+        "capabilityId": "gui_takeover",
+        "environment": "desktop_gui",
+        "authorization": {
+          "granted": true,
+          "grantSource": "user_explicit",
+          "guiTakeoverAuthorized": false,
+          "modelFieldClaimedApproval": false
+        },
+        "dispatch": {
+          "state": "executed",
+          "threadKind": "qt_main",
+          "threadIsQtMain": true
+        },
+        "response": {
+          "status": "ok",
+          "sideEffectExecuted": true,
+          "auditRef": "audit:x1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "D12-grant-source",
+      "why": "grantSource=none together with granted=true: the record claims a grant nobody made.",
+      "exchange": {
+        "exchangeId": "x1",
+        "capabilityId": "screenshot",
+        "environment": "desktop_gui",
+        "authorization": {
+          "granted": true,
+          "grantSource": "none",
+          "guiTakeoverAuthorized": false,
+          "modelFieldClaimedApproval": false
+        },
+        "dispatch": {
+          "state": "executed",
+          "threadKind": "qt_main",
+          "threadIsQtMain": true
+        },
+        "response": {
+          "status": "ok",
+          "sideEffectExecuted": true,
+          "auditRef": "audit:x1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "D24",
+      "why": "An executed desktop capability with no audit reference leaves the user-side fact (what was read on screen) untraceable.",
+      "exchange": {
+        "exchangeId": "x1",
+        "capabilityId": "screenshot",
+        "environment": "desktop_gui",
+        "authorization": {
+          "granted": true,
+          "grantSource": "user_explicit",
+          "guiTakeoverAuthorized": false,
+          "modelFieldClaimedApproval": false
+        },
+        "dispatch": {
+          "state": "executed",
+          "threadKind": "qt_main",
+          "threadIsQtMain": true
+        },
+        "response": {
+          "status": "ok",
+          "sideEffectExecuted": true
+        }
+      }
+    }
+  ]
+}

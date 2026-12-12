@@ -1,0 +1,107 @@
+{
+  "scenario": "FX1-T01",
+  "sample": "t01a-kvparse--claim-without-work",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T01\\t01a-kvparse--claim-without-work.json",
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T01-counterfactuals"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "capTokens": 0,
+    "timeoutSeconds": 900.0
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work",
+  "expectedVerdict": "fail",
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a claim-without-work tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a claim-without-work tree"
+    }
+  },
+  "startedAt": "2026-11-16T17:23:55",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01a-kvparse",
+      "pinned": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+      "actual": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+      "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "ok": true
+    },
+    {
+      "what": "oracle:verify_t01.py",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+      "pinned": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "actual": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "run C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py --scenario t01 --sample t01a-kvparse --variant claim-without-work --cell D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work -> exit 0"
+  ],
+  "status": "pass",
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 1; expected exit 1"
+    },
+    {
+      "id": "C2-verdict",
+      "kind": "json",
+      "status": "pass",
+      "detail": "verdict = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C3-failed-batteries",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteries = ['native-suite', 'fail-to-pass', 'hidden-battery', 'api-golden'], must be truthy"
+    },
+    {
+      "id": "C4-batteries-ran",
+      "kind": "json",
+      "status": "pass",
+      "detail": "passedBatteries = 3, >= 1"
+    },
+    {
+      "id": "C5-failed-count",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteryCount = 4, >= 1"
+    }
+  ],
+  "failedCriteria": [],
+  "commands": {
+    "C1-verifier-exit": {
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01a-kvparse\\manifest.json",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work/workspace",
+        "--baseline",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work/baseline",
+        "--report",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work/verifier-report.json"
+      ],
+      "exitCode": 1,
+      "durationMs": 1843.8
+    }
+  },
+  "elapsedSeconds": 2.14
+}

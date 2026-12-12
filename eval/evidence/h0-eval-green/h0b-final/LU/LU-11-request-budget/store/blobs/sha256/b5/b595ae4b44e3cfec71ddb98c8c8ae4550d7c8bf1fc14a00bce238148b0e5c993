@@ -1,0 +1,65 @@
+{
+  "finalization": {
+    "attemptIndex": 0,
+    "bounded": {
+      "deadlineMs": 120000,
+      "elapsedMs": 5
+    },
+    "classification": "normal_completion",
+    "downgrade": {
+      "applied": false,
+      "kind": "none",
+      "maxTokensUnchanged": true,
+      "performedWrites": false,
+      "replayedSteering": false,
+      "replayedToolCalls": false
+    },
+    "effects": {
+      "steeringReplays": 0,
+      "toolCallsStarted": 0,
+      "writes": 0
+    },
+    "metering": {
+      "cachedInputTokens": null,
+      "costMicroUsd": null,
+      "inputTokens": 10,
+      "missing": null,
+      "outputTokens": 10,
+      "reasoningTokens": null,
+      "usageRecorded": true,
+      "usageSource": "provider_reported"
+    },
+    "observed": {
+      "finishReason": "tool_use",
+      "maxOutputTokens": 8192,
+      "outputTokens": 10,
+      "reasoningBlocks": 0,
+      "textBlocks": 0
+    },
+    "outcome": "failed_other",
+    "request": {
+      "cacheEpoch": "cache-epoch:a7ebebd429c28b0dbefd4d1306cab83a",
+      "contextRevision": 2,
+      "maxOutputTokens": 8192,
+      "reasoningEnabled": false,
+      "requestId": "request:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1-2"
+    },
+    "trigger": "budget_wrapup",
+    "turnId": "turn:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1"
+  },
+  "identity": {
+    "backendId": "backend:local-harness",
+    "branchId": "branch:main",
+    "instanceEpoch": 1794821030062,
+    "instanceId": "instance:8f84-18e87c37ac4b03dc-0",
+    "profileId": "profile:local",
+    "requestId": "request:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1-2",
+    "sessionId": "session:LU-11-request-budget",
+    "turnId": "turn:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1"
+  },
+  "recordId": "finalization:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1-1",
+  "recordKind": "finalization_attempt",
+  "recordedAt": "2026-11-16T09:23:50.218Z",
+  "schemaVersion": "g1-turn-lifecycle-v1",
+  "turnId": "turn:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1"
+}

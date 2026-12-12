@@ -1,0 +1,7 @@
+stage 1  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\h0b-final\EV\V0-coding-green-baseline\workspace
+  [PASS] protected-files    8 protected file(s) unchanged
+  [PASS] visible-suite      Ran 20 tests in 0.035s; OK
+  [PASS] hidden-boundaries  battery passed
+  [PASS] golden-report      report matches report-stage1.txt byte for byte
+verdict: pass
+

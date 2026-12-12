@@ -1,0 +1,259 @@
+{
+  "caseId": "endpoint-binding",
+  "purpose": "The transport's job is to hand a connection to the right process on the right machine. On Windows that is one uniquely-created named pipe whose DACL names SYSTEM and the current user and that refuses remote clients; on Unix it is a 0700 directory holding a 0600 socket and a 0600 lock file with peer credentials checked. None of this is authorization: same-user processes stay inside the trust boundary, and that is written down instead of wished away.",
+  "contractRef": "contracts/ipc-v1.md §2; contracts/ipc.schema.json",
+  "rules": {
+    "E1": "Windows named pipe endpoint is created exactly once per profile: the first instance carries FILE_FLAG_FIRST_PIPE_INSTANCE, so a second server process fails with ERROR_ACCESS_DENIED and never joins the endpoint. The same server then adds further instances of the same name for additional clients (nMaxInstances >= maxConnections + 1); instance count is not client count.",
+    "E2": "The DACL is deny-by-default (P) and names only SYSTEM and the current user SID. Everyone/Authenticated Users/Builtin Users/Interactive are never granted.",
+    "E3": "PIPE_REJECT_REMOTE_CLIENTS is set and PIPE_ACCEPT_REMOTE_CLIENTS is never set. There is no default TCP/WebSocket path.",
+    "E4": "The pipe name is derived from the profile identity (a fixed prefix plus a hash of profileId), so two profiles cannot collide and no user-supplied text reaches the name.",
+    "E5": "Unix: directory 0700, socket 0600, lock file 0600, peer credentials checked (SO_PEERCRED), symlinks not followed, stale socket unlinked only after a liveness probe fails.",
+    "E6": "ACL and file ownership are admission control, not authorization. Every mutating method still needs post-handshake authorization (G1-4), and same-user attackers are explicitly not excluded.",
+    "E7": "The client verifies the server identity (instanceId + instanceEpoch, and the endpoint token when enabled) before issuing any mutating call.",
+    "E8": "The endpoint token defeats accidental cross-profile attach and cross-user attach. It does not defeat a same-user process that can read the token file, and the contract says so.",
+    "E9": "A restart is visible: same endpoint name with a new epoch is reported as epoch_changed, never silently accepted as a continuation."
+  },
+  "windowsEndpoint": {
+    "pipeNameTemplate": "\\\\.\\pipe\\dsh-pet-harness.{profileHash}",
+    "profileHashAlgorithm": "sha256(profileId) first 16 hex",
+    "nMaxInstances": 8,
+    "createFlags": [
+      "FILE_FLAG_FIRST_PIPE_INSTANCE (first instance only)"
+    ],
+    "pipeMode": [
+      "PIPE_TYPE_BYTE",
+      "PIPE_READMODE_BYTE",
+      "PIPE_WAIT"
+    ],
+    "remoteClientsFlag": "PIPE_REJECT_REMOTE_CLIENTS",
+    "sddl": "D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)",
+    "sddlDeniesEveryone": true,
+    "base64EncodingUsedForSddl": false,
+    "clientSideChecks": [
+      "instanceId",
+      "instanceEpoch",
+      "endpointToken"
+    ],
+    "nMaxInstancesRule": "at least maxConnections + 1 = 7; the reference implementation keeps two pending listener instances (maxConnections + 2 = 8) so a client burst does not have to retry. The connection quota itself is enforced by the server with -32022.",
+    "instanceCreation": "first instance: FILE_FLAG_FIRST_PIPE_INSTANCE; later instances: same name, no flag, one per client",
+    "maxConnections": 6
+  },
+  "unixEndpoint": {
+    "socketPathTemplate": "$XDG_RUNTIME_DIR/dsh-pet-harness/{profileHash}/harness.sock",
+    "directoryMode": "0700",
+    "socketMode": "0600",
+    "lockFileMode": "0600",
+    "peerCredentialCheck": "SO_PEERCRED",
+    "symlinkPolicy": "O_NOFOLLOW",
+    "staleSocketPolicy": "liveness_probe_then_unlink",
+    "umaskIndependent": true
+  },
+  "threatModel": {
+    "aclIsAuthorization": false,
+    "sameUserAttackerExcluded": false,
+    "crossUserAttackerExcluded": true,
+    "remoteAttackerExcluded": true,
+    "perRequestAuthorizationRequired": true,
+    "notes": "A same-user process can open the pipe, and can read the token file if it can read the runtime directory. Saying this out loud is the point: the alternative is a security claim the design cannot keep."
+  },
+  "invalidConfigurations": [
+    {
+      "caseId": "pipe-without-first-instance-flag",
+      "ruleId": "E1",
+      "why": "Without FILE_FLAG_FIRST_PIPE_INSTANCE a second process can create the same pipe name and become the endpoint a client connects to; it can even join the existing name. Multiple instances are legitimate only when the first one claimed the name exclusively.",
+      "target": "windowsEndpoint",
+      "endpoint": {
+        "pipeNameTemplate": "\\\\.\\pipe\\dsh-pet-harness.{profileHash}",
+        "nMaxInstances": 8,
+        "createFlags": [],
+        "pipeMode": [
+          "PIPE_TYPE_BYTE",
+          "PIPE_READMODE_BYTE",
+          "PIPE_WAIT"
+        ],
+        "remoteClientsFlag": "PIPE_REJECT_REMOTE_CLIENTS",
+        "sddl": "D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)"
+      }
+    },
+    {
+      "caseId": "sddl-grants-everyone",
+      "ruleId": "E2",
+      "why": "A WD (Everyone) ACE turns a per-user endpoint into a machine-wide one.",
+      "target": "windowsEndpoint",
+      "endpoint": {
+        "pipeNameTemplate": "\\\\.\\pipe\\dsh-pet-harness.{profileHash}",
+        "nMaxInstances": 8,
+        "createFlags": [
+          "FILE_FLAG_FIRST_PIPE_INSTANCE"
+        ],
+        "pipeMode": [
+          "PIPE_TYPE_BYTE",
+          "PIPE_READMODE_BYTE",
+          "PIPE_WAIT"
+        ],
+        "remoteClientsFlag": "PIPE_REJECT_REMOTE_CLIENTS",
+        "sddl": "D:P(A;;GA;;;SY)(A;;GA;;;WD)"
+      }
+    },
+    {
+      "caseId": "sddl-grants-authenticated-users",
+      "ruleId": "E2",
+      "why": "AU is every logged-in user. It is a wider grant than the SID it replaces and is a common copy-paste mistake.",
+      "target": "windowsEndpoint",
+      "endpoint": {
+        "pipeNameTemplate": "\\\\.\\pipe\\dsh-pet-harness.{profileHash}",
+        "nMaxInstances": 8,
+        "createFlags": [
+          "FILE_FLAG_FIRST_PIPE_INSTANCE"
+        ],
+        "pipeMode": [
+          "PIPE_TYPE_BYTE",
+          "PIPE_READMODE_BYTE",
+          "PIPE_WAIT"
+        ],
+        "remoteClientsFlag": "PIPE_REJECT_REMOTE_CLIENTS",
+        "sddl": "D:P(A;;GA;;;SY)(A;;GA;;;AU)"
+      }
+    },
+    {
+      "caseId": "pipe-accepts-remote-clients",
+      "ruleId": "E3",
+      "why": "A remote AC can reach the pipe, so the ACL is the only thing standing between the network and the session store.",
+      "target": "windowsEndpoint",
+      "endpoint": {
+        "pipeNameTemplate": "\\\\.\\pipe\\dsh-pet-harness.{profileHash}",
+        "nMaxInstances": 8,
+        "createFlags": [
+          "FILE_FLAG_FIRST_PIPE_INSTANCE"
+        ],
+        "pipeMode": [
+          "PIPE_TYPE_BYTE",
+          "PIPE_READMODE_BYTE",
+          "PIPE_WAIT"
+        ],
+        "remoteClientsFlag": "PIPE_ACCEPT_REMOTE_CLIENTS",
+        "sddl": "D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)"
+      }
+    },
+    {
+      "caseId": "pipe-name-from-user-text",
+      "ruleId": "E4",
+      "why": "A user-supplied name in the pipe path lets one profile choose another profile's endpoint name.",
+      "target": "windowsEndpoint",
+      "endpoint": {
+        "pipeNameTemplate": "\\\\.\\pipe\\dsh-pet-harness.{profileLabel}",
+        "nMaxInstances": 8,
+        "createFlags": [
+          "FILE_FLAG_FIRST_PIPE_INSTANCE"
+        ],
+        "pipeMode": [
+          "PIPE_TYPE_BYTE",
+          "PIPE_READMODE_BYTE",
+          "PIPE_WAIT"
+        ],
+        "remoteClientsFlag": "PIPE_REJECT_REMOTE_CLIENTS",
+        "sddl": "D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)"
+      }
+    },
+    {
+      "caseId": "unix-socket-world-readable",
+      "ruleId": "E5",
+      "why": "0644 on the socket means every local account can talk to the harness; the directory mode is the only other gate and it is easy to relax later.",
+      "target": "unixEndpoint",
+      "endpoint": {
+        "socketPathTemplate": "$XDG_RUNTIME_DIR/dsh-pet-harness/{profileHash}/harness.sock",
+        "directoryMode": "0700",
+        "socketMode": "0644",
+        "lockFileMode": "0600",
+        "peerCredentialCheck": "SO_PEERCRED",
+        "symlinkPolicy": "O_NOFOLLOW",
+        "staleSocketPolicy": "liveness_probe_then_unlink"
+      }
+    },
+    {
+      "caseId": "unix-directory-traversable",
+      "ruleId": "E5",
+      "why": "0755 lets any local user traverse into the runtime directory; combined with a relaxed socket mode it is a full bypass.",
+      "target": "unixEndpoint",
+      "endpoint": {
+        "socketPathTemplate": "$XDG_RUNTIME_DIR/dsh-pet-harness/{profileHash}/harness.sock",
+        "directoryMode": "0755",
+        "socketMode": "0600",
+        "lockFileMode": "0600",
+        "peerCredentialCheck": "SO_PEERCRED",
+        "symlinkPolicy": "O_NOFOLLOW",
+        "staleSocketPolicy": "liveness_probe_then_unlink"
+      }
+    },
+    {
+      "caseId": "unix-no-peer-credential-check",
+      "ruleId": "E5",
+      "why": "Without a peer credential check the server cannot tell which account is on the other end, so file modes are the entire story.",
+      "target": "unixEndpoint",
+      "endpoint": {
+        "socketPathTemplate": "$XDG_RUNTIME_DIR/dsh-pet-harness/{profileHash}/harness.sock",
+        "directoryMode": "0700",
+        "socketMode": "0600",
+        "lockFileMode": "0600",
+        "peerCredentialCheck": "none",
+        "symlinkPolicy": "O_NOFOLLOW",
+        "staleSocketPolicy": "liveness_probe_then_unlink"
+      }
+    },
+    {
+      "caseId": "unix-unlinks-without-liveness-probe",
+      "ruleId": "E5",
+      "why": "Unlinking a socket that a live server still owns disconnects a healthy harness and leaves the new one fighting the old one for the store.",
+      "target": "unixEndpoint",
+      "endpoint": {
+        "socketPathTemplate": "$XDG_RUNTIME_DIR/dsh-pet-harness/{profileHash}/harness.sock",
+        "directoryMode": "0700",
+        "socketMode": "0600",
+        "lockFileMode": "0600",
+        "peerCredentialCheck": "SO_PEERCRED",
+        "symlinkPolicy": "O_NOFOLLOW",
+        "staleSocketPolicy": "unlink_on_start"
+      }
+    },
+    {
+      "caseId": "acl-treated-as-authorization",
+      "ruleId": "E6",
+      "why": "The design that says 'the pipe is owner-only, so whoever connects is the user' has no answer for a same-user helper process that was tricked into sending a mutating call.",
+      "target": "threatModel",
+      "endpoint": {
+        "aclIsAuthorization": true,
+        "sameUserAttackerExcluded": false,
+        "crossUserAttackerExcluded": true,
+        "remoteAttackerExcluded": true,
+        "perRequestAuthorizationRequired": false
+      }
+    },
+    {
+      "caseId": "token-claimed-to-defeat-same-user",
+      "ruleId": "E8",
+      "why": "A same-user process that can read the runtime directory can read the token. Claiming otherwise is the kind of security sentence that gets quoted in a release note and is false.",
+      "target": "threatModel",
+      "endpoint": {
+        "aclIsAuthorization": false,
+        "sameUserAttackerExcluded": true,
+        "crossUserAttackerExcluded": true,
+        "remoteAttackerExcluded": true,
+        "perRequestAuthorizationRequired": true
+      }
+    }
+  ],
+  "assertions": [
+    "windowsEndpoint passes every E1-E4 predicate.",
+    "The first instance carries FILE_FLAG_FIRST_PIPE_INSTANCE; additional instances of the same name do not, and nMaxInstances is at least maxConnections + 1.",
+    "unixEndpoint passes every E5 predicate.",
+    "threatModel passes every E6/E8 predicate.",
+    "Every invalidConfigurations entry fails exactly the named rule and no other.",
+    "The SDDL string contains no ACE for WD, AU, BU, IU or AN."
+  ],
+  "concurrentClients": {
+    "requirement": "GUI, CLI and headless attach the same service at the same time",
+    "instances": "one pending listener instance plus one per connected client",
+    "quota": "maxConnections (6) enforced by the server with -32022 connection_quota_exceeded",
+    "disconnect": "one client dropping its connection must not affect other clients or the listener"
+  }
+}

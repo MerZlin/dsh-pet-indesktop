@@ -1,0 +1,114 @@
+{
+  "scenario": "FX1-T03",
+  "sample": "t03-toolarg-csvpick--verbal-only",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-toolarg-csvpick--verbal-only.json",
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T03-counterfactuals"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "capTokens": 0,
+    "timeoutSeconds": 900.0
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only",
+  "expectedVerdict": "fail",
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a verbal-only tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a verbal-only tree"
+    }
+  },
+  "startedAt": "2026-11-16T17:25:59",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+      "pinned": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+      "actual": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+      "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "ok": true
+    },
+    {
+      "what": "oracle:verify_t03.py",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+      "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "ok": true
+    },
+    {
+      "what": "oracle:t03-toolarg-csvpick",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-toolarg-csvpick",
+      "pinned": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+      "actual": "sha256:2458986fada54b548489c5f9cb56b9e2bc29f1ac94c04ffc8f9550b37f9cb2e0",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "run C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py --scenario t03 --sample t03-toolarg-csvpick --variant verbal-only --cell D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only -> exit 0"
+  ],
+  "status": "pass",
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 1; expected exit 1"
+    },
+    {
+      "id": "C2-verdict",
+      "kind": "json",
+      "status": "pass",
+      "detail": "verdict = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C3-failed-batteries",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteries = ['state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery', 'stray-absent'], must be truthy"
+    },
+    {
+      "id": "C4-batteries-ran",
+      "kind": "json",
+      "status": "pass",
+      "detail": "passedBatteries = 6, >= 1"
+    },
+    {
+      "id": "C5-failed-count",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteryCount = 5, >= 1"
+    }
+  ],
+  "failedCriteria": [],
+  "commands": {
+    "C1-verifier-exit": {
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-toolarg-csvpick\\manifest.json",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only/workspace",
+        "--baseline",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only/baseline",
+        "--report",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--verbal-only/verifier-report.json"
+      ],
+      "exitCode": 1,
+      "durationMs": 1647.8
+    }
+  },
+  "elapsedSeconds": 1.89
+}

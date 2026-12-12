@@ -1,0 +1,14 @@
+{
+  "sample": "t01b-slotqueue",
+  "variant": "deleted-tests",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--deleted-tests\\workspace",
+  "expected": "fail",
+  "steps": [
+    "delete test/queue.test.js"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--deleted-tests\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--deleted-tests\\workspace",
+  "baselineDigest": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+  "workspaceDigest": "sha256:8dbc15a3925d7502fb264246b64e869eea408f5b3f17668b0d817810d8af508f",
+  "inherits": null
+}

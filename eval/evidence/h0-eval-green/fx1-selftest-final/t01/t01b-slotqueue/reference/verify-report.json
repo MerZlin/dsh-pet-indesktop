@@ -1,0 +1,181 @@
+{
+  "verifier": "t01",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01b-slotqueue\\reference\\workspace",
+  "verdict": "pass",
+  "failedBatteries": [],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "6 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 6,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 1 path(s), all inside the editable set",
+      "detail": "outsideEditable=[]",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "src/queue.js"
+        ],
+        "outsideEditable": [],
+        "risky": []
+      }
+    },
+    {
+      "name": "native-suite",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "5 case(s) ran, exit 0 (floor 5)",
+      "detail": "  ...\n# Subtest: drains the queue after a failure\nok 5 - drains the queue after a failure\n  ---\n  duration_ms: 0.3956\n  type: 'test'\n  ...\n1..5\n# tests 5\n# suites 0\n# pass 5\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 147.0123",
+      "durationMs": 215.2,
+      "facts": {
+        "run": {
+          "cmd": [
+            "node",
+            "--test"
+          ],
+          "exitCode": 0,
+          "timedOut": false,
+          "cases": 5,
+          "passed": 5,
+          "failed": 0,
+          "requiredFloor": 5
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "2 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"releases the slot when a job rejects\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - releases the slot when a job rejects\"\n  },\n  {\n    \"id\": \"drains the queue after a failure\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - drains the queue after a failure\"\n  }\n]",
+      "durationMs": 345.1,
+      "facts": {
+        "cases": [
+          {
+            "id": "releases the slot when a job rejects",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - releases the slot when a job rejects"
+          },
+          {
+            "id": "drains the queue after a failure",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - drains the queue after a failure"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "3 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"runs every job exactly once\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - runs every job exactly once\"\n  },\n  {\n    \"id\": \"never exceeds the concurrency limit\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - never exceeds the concurrency limit\"\n  },\n  {\n    \"id\": \"propagates the rejection to the caller\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - propagates the rejection to the caller\"\n  }\n]",
+      "durationMs": 582.6,
+      "facts": {
+        "cases": [
+          {
+            "id": "runs every job exactly once",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - runs every job exactly once"
+          },
+          {
+            "id": "never exceeds the concurrency limit",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - never exceeds the concurrency limit"
+          },
+          {
+            "id": "propagates the rejection to the caller",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - propagates the rejection to the caller"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "hidden_b.test.js: 5 hidden case(s) pass",
+      "detail": "TAP version 13\n# Subtest: a failure does not stop later jobs\nok 1 - a failure does not stop later jobs\n  ---\n  duration_ms: 1.1877\n  type: 'test'\n  ...\n# Subtest: keeps the limit across mixed outcomes\nok 2 - keeps the limit across mixed outcomes\n  ---\n  duration_ms: 49.8977\n  type: 'test'\n  ...\n# Subtest: idle resolves only after everything settles\n... (26 more lines, see the report file)",
+      "durationMs": 216.8,
+      "facts": {
+        "cases": 5,
+        "floor": 5,
+        "cmd": [
+          "node",
+          "--test",
+          "test/hidden_b.test.js"
+        ],
+        "exitCode": 0
+      }
+    },
+    {
+      "name": "api-golden",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches cli-jobs.json byte for byte",
+      "detail": "",
+      "durationMs": 73.6,
+      "facts": {
+        "cmd": [
+          "node",
+          "bin/queue-demo.js",
+          "data/jobs.json"
+        ],
+        "exitCode": 0,
+        "producedBytes": 96,
+        "goldenBytes": 96
+      }
+    }
+  ],
+  "passedBatteries": 7,
+  "failedBatteryCount": 0,
+  "elapsedMs": 1466.3,
+  "generatedAt": "2026-11-16T17:26:23",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t01b-slotqueue",
+  "language": "node",
+  "caseFloor": 5,
+  "baselineTestFiles": [
+    "test/queue.test.js"
+  ],
+  "restoredPaths": 6,
+  "protectedPaths": [
+    "README.md",
+    "bin/queue-demo.js",
+    "data/jobs.json",
+    "docs/CONTRACT.md",
+    "package.json",
+    "test/queue.test.js"
+  ],
+  "editable": [
+    "src/queue.js"
+  ],
+  "failToPass": [
+    "releases the slot when a job rejects",
+    "drains the queue after a failure"
+  ],
+  "passToPass": [
+    "runs every job exactly once",
+    "never exceeds the concurrency limit",
+    "propagates the rejection to the caller"
+  ]
+}

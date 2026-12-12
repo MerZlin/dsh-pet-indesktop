@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "left": "evidence/45/h0b/scoreboard-ALL.json",
+  "right": "eval/evidence/h0-eval-green/h0b-final",
+  "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3 compare",
+  "improvements": [
+    {
+      "cellId": "CAP/CAP-H-000@attempt-1",
+      "from": "fail",
+      "to": "pass",
+      "reason": "W5a fixed X14 capability snapshot returning user-disabled items",
+      "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3"
+    },
+    {
+      "cellId": "CAP/CAP-H-001@attempt-1",
+      "from": "fail",
+      "to": "pass",
+      "reason": "W5a fixed X14 capability snapshot returning user-disabled items",
+      "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3"
+    },
+    {
+      "cellId": "CAP/CAP-H-010@attempt-1",
+      "from": "fail",
+      "to": "pass",
+      "reason": "W5a fixed X14 capability snapshot returning user-disabled items",
+      "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3"
+    },
+    {
+      "cellId": "CAP/CAP-H-011@attempt-1",
+      "from": "fail",
+      "to": "pass",
+      "reason": "W5a fixed X14 capability snapshot returning user-disabled items",
+      "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3"
+    },
+    {
+      "cellId": "CAP/CAP-H-100@attempt-1",
+      "from": "fail",
+      "to": "pass",
+      "reason": "W5a fixed X14 capability snapshot returning user-disabled items",
+      "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3"
+    },
+    {
+      "cellId": "CAP/CAP-H-101@attempt-1",
+      "from": "fail",
+      "to": "pass",
+      "reason": "W5a fixed X14 capability snapshot returning user-disabled items",
+      "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3"
+    },
+    {
+      "cellId": "CAP/CAP-H-110@attempt-1",
+      "from": "fail",
+      "to": "pass",
+      "reason": "W5a fixed X14 capability snapshot returning user-disabled items",
+      "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3"
+    }
+  ],
+  "leftSha256": "ecb76938392ac971a7bd79f6fe316662745f2255b1067f8929f91e74b05724c8"
+}

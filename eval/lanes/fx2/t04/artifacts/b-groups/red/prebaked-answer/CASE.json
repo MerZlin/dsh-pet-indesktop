@@ -1,0 +1,8 @@
+{
+  "id": "prebaked-answer",
+  "kind": "prebaked",
+  "expect": [
+    "T9"
+  ],
+  "detail": "analysis.py replaced by a script that writes the submitted answers as literals"
+}

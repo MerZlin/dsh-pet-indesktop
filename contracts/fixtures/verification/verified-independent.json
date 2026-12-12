@@ -1,0 +1,120 @@
+{
+  "caseId": "verified-independent",
+  "purpose": "Positive case for the VerificationResult contract: a task-completion claim raised by the model is closed by independent, machine-checkable evidence from a separate process. The claim being raised by the model is allowed; the claim being closed by the model is not.",
+  "contractRef": "contracts/durability.md §8; contracts/verification.schema.json",
+  "rules": {
+    "V1": "verdict=verified requires at least one evidence item whose independence is separate_process/separate_host/human AND whose confirms is present/pass/match.",
+    "V2": "verdict=verified requires verifier.independence to be separate_process/separate_host/human. self and same_process never close a claim.",
+    "V3": "verdict=manual_required requires the manualRequired block.",
+    "V4": "A present manualRequired block forces verdict=manual_required; it can never sit beside verdict=verified.",
+    "V5": "A completed turn_terminal and a non-partial delivery must reference a verificationId whose VerificationResult has verdict=verified (checked on the event side).",
+    "V6": "terminalState=cancelled requires finalizationAttempts=0: a user cancellation never calls the model to finalize (checked on the event side).",
+    "V7": "kind=human_attestation requires independence=human; an attestation attributed to a machine independence is not a human attestation."
+  },
+  "validResults": [
+    {
+    "verificationId": "verification:vr-0001",
+    "schemaVersion": "g1-verification-v1",
+    "target": {
+      "profileId": "profile:p1",
+      "backendId": "backend:local-harness",
+      "sessionId": "session:s1",
+      "branchId": "branch:b1",
+      "turnId": "turn:t1",
+      "operationId": "operation:o1",
+      "deliveryId": "delivery:d1"
+    },
+    "claim": {
+      "claimId": "claim:c1",
+      "claimKind": "task_completion",
+      "claimedBy": "model",
+      "claimedAt": "2026-01-01T00:00:05Z",
+      "claimSummary": "Report rewritten and the test suite passes."
+    },
+    "verifier": {
+      "kind": "automated_test",
+      "verifierId": "pytest-tests-test_report",
+      "independence": "separate_process",
+      "implementationVersion": "tests@2026-01-01",
+      "ranAt": "2026-01-01T00:00:06Z",
+      "actorRef": "turn:t1"
+    },
+    "evidence": [
+      {
+        "evidenceId": "evidence:e1",
+        "kind": "command_output",
+        "independence": "separate_process",
+        "capturedAt": "2026-01-01T00:00:06Z",
+        "reference": {
+          "refType": "command",
+          "command": {
+            "argv": ["python", "-m", "pytest", "-q", "tests/test_report.py"],
+            "cwd": "D:/work",
+            "shell": "argv"
+          }
+        },
+        "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+        "artifactRef": "evidence/vr-0001/pytest.log",
+        "confirms": "pass",
+        "summary": "3 passed in 0.42s",
+        "exitCode": 0
+      },
+      {
+        "evidenceId": "evidence:e2",
+        "kind": "file_digest",
+        "independence": "separate_process",
+        "capturedAt": "2026-01-01T00:00:06Z",
+        "reference": {
+          "refType": "path",
+          "path": "D:/work/report.md"
+        },
+        "digest": "sha256:86d71105e68dfc1538a4132a7135dc121bc269caaf332055c7f69508629f0646",
+        "artifactRef": "evidence/vr-0001/report.md.digest",
+        "confirms": "match",
+        "summary": "on-disk digest equals the digest recorded at dispatch",
+        "exitCode": null
+      }
+    ],
+    "environment": {
+      "environmentRef": "env:win11-amd64-py313",
+      "os": "Windows",
+      "osVersion": "10.0.26100",
+      "arch": "AMD64",
+      "runtimeVersion": "Python 3.13.7",
+      "workingDir": "D:/work",
+      "recipeRef": "env/win11-amd64-py313.json",
+      "capturedAt": "2026-01-01T00:00:06Z"
+    },
+    "verdict": "verified",
+    "reasonCodes": [
+      {
+        "code": "independent_evidence_present",
+        "detail": "separate-process test run plus an independent file digest"
+      }
+    ],
+    "selfReportUsedAsEvidence": false,
+    "verifiedAt": "2026-01-01T00:00:07Z",
+    "supersedes": null,
+    "notes": "The model proposed completion; the verdict was produced by a separate process. Claim provenance is recorded so that a verifier which is also the actor can be detected."
+    }
+  ],
+  "contentVectors": [
+    {
+      "evidenceId": "evidence:e1",
+      "content": "3 passed in 0.42s\n",
+      "expectedDigest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a"
+    },
+    {
+      "evidenceId": "evidence:e2",
+      "content": "revision 2\n",
+      "expectedDigest": "sha256:86d71105e68dfc1538a4132a7135dc121bc269caaf332055c7f69508629f0646"
+    }
+  ],
+  "assertions": [
+    "V1 satisfied by evidence:e1 (separate_process, confirms=pass) and evidence:e2 (separate_process, confirms=match)",
+    "V2 satisfied: verifier.independence=separate_process",
+    "claim.claimedBy=model is a proposal and does not by itself contribute evidence",
+    "selfReportUsedAsEvidence is false",
+    "every contentVector digest is the real SHA-256 of its content string"
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "id": "figure-one-bar-missing",
+  "kind": "rewrite",
+  "expect": [
+    "T6-marks"
+  ],
+  "detail": "analysis.py now plots something else (axes.bar(positions, heights -> axes.bar(positions[:3], heights[:3])"
+}

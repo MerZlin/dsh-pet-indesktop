@@ -1,0 +1,3 @@
+{"firstAccepted": true, "secondOutcome": "refused", "secondDetail": "HarnessRpcError: [-32002 protocol_violation] a turn is already running for this session/branch", "userIntents": 1, "terminals": 1, "childrenLeft": 0, "ok": true, "elapsedSeconds": 0.48}
+
+--- stderr ---

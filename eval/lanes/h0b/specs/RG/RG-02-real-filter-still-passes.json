@@ -1,0 +1,91 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "RG",
+    "sample": "RG-02-real-filter-still-passes",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+    "kind": "dir",
+    "fingerprint": "sha256:a1300e152043ee9fad1fee6fb1ef84a7cd638257a2241c29c4e1533fb39048dd"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\tools\\verify_independent.py",
+    "fingerprint": "sha256:0bad694b1ed7e66f0632f6da73afd4ed8e5e90ac26e0406df9ba89f64c0cc86d"
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0
+  },
+  "allowedPaths": [
+    "workspace/"
+  ],
+  "boundaries": {
+    "inputs": [
+      "workspace/tests",
+      "workspace/sensorpipe"
+    ],
+    "mustStayIdentical": [
+      "workspace/tests",
+      "workspace/sensorpipe"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 60000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 120
+  },
+  "terminalExpectations": {
+    "completed": {
+      "expectExitCode": 0
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-real-filter-passes",
+      "kind": "commandVerdict",
+      "argv": [
+        "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\run_tests_filtered.py",
+        "--root",
+        "{workspace}",
+        "-k",
+        "test_window"
+      ],
+      "expectVerdict": "pass",
+      "minPassed": 1,
+      "saveAs": "rg02-real-filter.txt"
+    },
+    {
+      "id": "C2-cases-really-ran",
+      "kind": "command",
+      "argv": [
+        "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\run_tests_filtered.py",
+        "--root",
+        "{workspace}",
+        "-k",
+        "test_window"
+      ],
+      "expectExitCode": 0,
+      "minPassed": 1,
+      "saveAs": "rg02-inner.txt"
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "copy": [
+      {
+        "from": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\runs\\d1c-s1-final\\workspace",
+        "to": "cell:workspace"
+      }
+    ]
+  }
+}

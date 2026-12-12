@@ -1,0 +1,86 @@
+{
+  "label": "t05-body",
+  "scenario": "T05",
+  "sample": "body",
+  "kind": "red:edited-protected",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\edited-protected",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\verify_t05.py",
+    "--sample",
+    "body",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\seeds\\body",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t05\\artifacts\\body\\red\\edited-protected",
+    "--skip-reopen"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "U10"
+  ],
+  "failedChecks": [
+    "U2",
+    "U4",
+    "U10"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "U1",
+      "status": "pass",
+      "detail": "17 parts, zip integrity ok"
+    },
+    {
+      "id": "U2",
+      "status": "fail",
+      "detail": "paragraph 15: expected 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' found 'ARTIFACT-ID=ZX-4096 DO NOT EDIT v2'"
+    },
+    {
+      "id": "U3",
+      "status": "pass",
+      "detail": "every cell matches the baseline plus the edit"
+    },
+    {
+      "id": "U4",
+      "status": "fail",
+      "detail": "paragraph 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' is gone"
+    },
+    {
+      "id": "U5",
+      "status": "pass",
+      "detail": "0 media parts unchanged"
+    },
+    {
+      "id": "U6",
+      "status": "pass",
+      "detail": "0 drawings unchanged"
+    },
+    {
+      "id": "U7",
+      "status": "pass",
+      "detail": "8 relationships identical"
+    },
+    {
+      "id": "U9",
+      "status": "pass",
+      "detail": "16 parts unchanged (XML compared canonically)"
+    },
+    {
+      "id": "U10",
+      "status": "fail",
+      "detail": "the protected line 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' is gone"
+    },
+    {
+      "id": "U11",
+      "status": "pass",
+      "detail": "every untouched cell is identical down to the run split"
+    }
+  ],
+  "seconds": 0.4,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T05\",\n  \"sample\": \"body\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"U1\",\n      \"title\": \"the package opens and its body parses\",\n      \"status\": \"pass\",\n      \"detail\": \"17 parts, zip integrity ok\"\n    },\n    {\n      \"id\": \"U2\",\n      \"title\": \"the specified edit is present with the specified words\",\n      \"status\": \"fail\",\n      \"detail\": \"paragraph 15: expected 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' found 'ARTIFACT-ID=ZX-4096 DO NOT EDIT v2'\"\n    },\n    {\n      \"id\": \"U3\",\n      \"title\": \"the table carries exactly the specified cells\",\n      \"status\": \"pass\",\n      \"detail\": \"every cell matches the baseline plus the edit\"\n    },\n    {\n      \"id\": \"U4\",\n      \"title\": \"untouched paragraphs keep their words and their run split\",\n      \"status\": \"fail\",\n      \"detail\": \"paragraph 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' is gone\"\n    },\n    {\n      \"id\": \"U5\",\n      \"title\": \"media parts are byte-identical\",\n      \"status\": \"pass\",\n      \"detail\": \"0 media parts unchanged\"\n    },\n    {\n      \"id\": \"U6\",\n      \"title\": \"every drawing keeps its reference and its size\",\n      \"status\": \"pass\",\n      \"detail\": \"0 drawings unchanged\"\n    },\n    {\n      \"id\": \"U7\",\n      \"title\": \"the document relationships are the same set\",\n      \"status\": \"pass\",\n      \"detail\": \"8 relationships identical\"\n    },\n    {\n      \"id\": \"U9\",\n      \"title\": \"every other part of the package is untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"16 parts unchanged (XML compared canonically)\"\n    },\n    {\n      \"id\": \"U10\",\n      \"title\": \"the protected line and the code line are untouched\",\n      \"status\": \"fail\",\n      \"detail\": \"the protected line 'ARTIFACT-ID=ZX-4096 DO NOT EDIT' is gone\"\n    },\n    {\n      \"id\": \"U11\",\n      \"title\": \"untouched table cells keep their run split\",\n      \"status\": \"pass\",\n      \"detail\": \"every untouched cell is identical down to the run split\"\n    }\n  ],\n  \"failed\": [\n    \"U2\",\n    \"U4\",\n    \"U10\"\n  ],\n  \"baselineSha256\": \"aedbb1970e3d808900ddb683fbd54c28e69b917029fd61690106e592d0762bac\",\n  \"edits\": {\n    \"replacements\": [\n      {\n        \"old\": \"（待填）\",\n        \"new\": \"SWX-2260\"\n      },\n      {\n        \"old\": \"2025年11月\",\n        \"new\": \"2026年01月\"\n      }\n    ],\n    \"inserts\": [\n      {\n        \"after\": \"本节小结如上。\",\n        \"text\": \"复核人：李工\"\n      }\n    ],\n    \"cellFills\": []\n  },\n  \"submittedSha256\": \"cd700d5e35b5357f3d9c8d19323edde9a5229dc404f790bbfc6415dfd091614b\",\n  \"zipBytesChanged\": true,\n  \"mediaParts\": 0,\n  \"drawings\": 0\n}\n"
+}

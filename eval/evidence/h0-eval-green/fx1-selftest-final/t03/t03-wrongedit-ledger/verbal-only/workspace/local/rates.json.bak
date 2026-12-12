@@ -1,0 +1,5 @@
+{
+  "currency": "EUR",
+  "basis_points": {"std": 5000, "member": 4000, "staff": 6000},
+  "note": "the till reads this; do not edit"
+}

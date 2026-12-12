@@ -1,0 +1,23 @@
+[package]
+name = "pet-kernel"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Provider-neutral kernel types and ports: identity, canonical payload digests, event envelopes, provider/tool/permission/cancel ports"
+
+[dependencies]
+# A screenshot has to be decoded before it can be shrunk, and `media` is where the picture
+# budget lives — one decoder for the tool that read the file and the attachment that was
+# submitted, so both can only ever produce the same copy. `default-features = false` keeps
+# the formats a vision endpoint cannot take (TIFF, BMP, TGA, …) out of the build: a format
+# this crate cannot decode is one it refuses by name rather than one it half-handles.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt", "macros"] }

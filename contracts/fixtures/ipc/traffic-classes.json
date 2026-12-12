@@ -1,0 +1,389 @@
+{
+  "caseId": "traffic-classes",
+  "purpose": "Three classes, three disciplines. Durable events are never dropped, so the authoritative text always exists. Display frames are droppable but only by supersede — a later frame must carry the content of the frames it replaced, which is what makes 'dropped frames' unable to remove characters. Diagnostics are droppable and carry no answer text at all. This file drives that arithmetic instead of asserting it in prose.",
+  "contractRef": "contracts/ipc-v1.md §6; contracts/ipc.schema.json",
+  "rules": {
+    "C1": "Exactly three classes: durable, display, diagnostic.",
+    "C2": "Durable frames are never dropped or reordered; sequence is strictly increasing per (session, branch); overflow disconnects rather than dropping.",
+    "C3": "A display frame may be dropped only when a later delivered frame's coversFromRevision is <= the dropped frame's coversFromRevision.",
+    "C4": "The client refuses to apply a frame with a hole: applying requires appliedThrough + 1 >= coversFromRevision, otherwise display_gap_detected and a durable re-fetch.",
+    "C5": "At turn_terminal the display-derived text equals the text carried by the durable model_message events. Display is never the source of truth.",
+    "C6": "Diagnostics are droppable at will, carry droppedSinceLast, never trigger a resync, and cannot carry answer text (the frame has no text field).",
+    "C7": "A durable IPC frame's sequence and identity equal those of the envelope it carries.",
+    "C8": "Streaming text is a draft while complete=false: it may be shown as a draft, must not be persisted as final, and is replaced by durable-derived text after resync.",
+    "C9": "Droppable traffic is limited by bytes per second as well as frames per second. A frames-only limiter is not backpressure.",
+    "C10": "Display revision is its own counter and is never compared with the durable sequence."
+  },
+  "durableEvents": [
+    {
+      "eventId": "event:e2-model-message",
+      "schemaVersion": "g1-events-v1",
+      "category": "model_message",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:r1"
+      },
+      "sequence": 2,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-02-01T10:00:03Z",
+        "publishedAt": "2026-02-01T10:00:03Z",
+        "durableCommit": {
+          "transactionId": "tx-0102",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-02-01T10:00:03Z",
+      "payload": {
+        "requestId": "request:r1",
+        "providerId": "provider-a",
+        "modelId": "model-a-1",
+        "finishReason": "stop",
+        "blocks": [
+          {
+            "kind": "text",
+            "text": "The report is regenerated and the test suite passes.",
+            "truncated": false
+          }
+        ]
+      }
+    },
+    {
+      "eventId": "event:e4-tool-result",
+      "schemaVersion": "g1-events-v1",
+      "category": "tool_result",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 3,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-02-01T10:00:04Z",
+        "publishedAt": "2026-02-01T10:00:04Z",
+        "durableCommit": {
+          "transactionId": "tx-0103",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-02-01T10:00:04Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "summary": "tests passed",
+        "outputDigest": "sha256:5b5bafa774345804ca5ddbeaaacd8d880587625c20c97239ec817ee371cd425e",
+        "outputRef": {
+          "blobId": "blob:sha256:5b5bafa774345804ca5ddbeaaacd8d880587625c20c97239ec817ee371cd425e",
+          "digest": "sha256:5b5bafa774345804ca5ddbeaaacd8d880587625c20c97239ec817ee371cd425e",
+          "totalBytes": 18,
+          "durability": "fsynced",
+          "reachable": true
+        }
+      }
+    }
+  ],
+  "authoritativeText": "The report is regenerated and the test suite passes.",
+  "displayFrames": {
+    "d-rev1": {
+      "class": "display",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "stream": "assistant_text",
+      "mode": "delta",
+      "revision": 1,
+      "coversFromRevision": 1,
+      "text": "The report is ",
+      "textDigest": "sha256:985b21f1c4a70a8ed067ffae26b778ff274a47a99951dff5c8525f1a2e7d75b1",
+      "complete": false,
+      "droppedSinceLast": 0
+    },
+    "d-rev2": {
+      "class": "display",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "stream": "assistant_text",
+      "mode": "delta",
+      "revision": 2,
+      "coversFromRevision": 2,
+      "text": "regenerated and ",
+      "textDigest": "sha256:89346a7fa3af4980ca5cdc13a7fea767d8a3b4ac58283092e73f002dc770771e",
+      "complete": false,
+      "droppedSinceLast": 0
+    },
+    "d-rev3": {
+      "class": "display",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "stream": "assistant_text",
+      "mode": "delta",
+      "revision": 3,
+      "coversFromRevision": 3,
+      "text": "the test suite ",
+      "textDigest": "sha256:2dab6d644281119425df5a6d911229d28cd6ebb61872a4803710dbd1c14f15f3",
+      "complete": false,
+      "droppedSinceLast": 0
+    },
+    "d-rev4-delta": {
+      "class": "display",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "stream": "assistant_text",
+      "mode": "delta",
+      "revision": 4,
+      "coversFromRevision": 4,
+      "text": "passes.",
+      "textDigest": "sha256:4312a37cc3a3cdc4b6b7ad242b9a420519e1765efaef426299c02905cc05f3f8",
+      "complete": true,
+      "droppedSinceLast": 0
+    },
+    "d-rev4-snapshot": {
+      "class": "display",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "stream": "assistant_text",
+      "mode": "snapshot",
+      "revision": 4,
+      "coversFromRevision": 1,
+      "text": "The report is regenerated and the test suite passes.",
+      "textDigest": "sha256:1cd5d0db69cf85d83ebfb775563fda7081941518c3390ed63ad4b08c93b61966",
+      "complete": true,
+      "droppedSinceLast": 3
+    }
+  },
+  "deliveryScenarios": [
+    {
+      "caseId": "all-frames-delivered",
+      "ruleId": "C4",
+      "why": "The baseline: everything arrives, the concatenation equals the authoritative text.",
+      "delivered": [
+        "d-rev1",
+        "d-rev2",
+        "d-rev3",
+        "d-rev4-delta"
+      ],
+      "expect": {
+        "appliedText": "The report is regenerated and the test suite passes.",
+        "holeDetected": false,
+        "isFinal": true,
+        "equalsAuthoritative": true
+      }
+    },
+    {
+      "caseId": "rev3-dropped-but-superseded",
+      "ruleId": "C3",
+      "why": "Revision 3 never arrived, but revision 4 is a full snapshot covering from 1. Nothing is missing, so the client must end with the complete text. This is the only shape in which dropping is legal.",
+      "delivered": [
+        "d-rev1",
+        "d-rev2",
+        "d-rev4-snapshot"
+      ],
+      "dropped": [
+        "d-rev3"
+      ],
+      "expect": {
+        "appliedText": "The report is regenerated and the test suite passes.",
+        "holeDetected": false,
+        "isFinal": true,
+        "equalsAuthoritative": true,
+        "supersedeLegal": true
+      }
+    },
+    {
+      "caseId": "rev3-dropped-without-supersede",
+      "ruleId": "C4",
+      "why": "Revision 3 is missing and revision 4 is only a delta. If the client appended it, the sentence would read 'The report is regenerated and the test suite ' — three characters of context lost with no error. The hole must be detected instead.",
+      "delivered": [
+        "d-rev1",
+        "d-rev2",
+        "d-rev4-delta"
+      ],
+      "dropped": [
+        "d-rev3"
+      ],
+      "expect": {
+        "holeDetected": true,
+        "equalsAuthoritative": false,
+        "supersedeLegal": false,
+        "requiredAction": "display_gap_detected_then_refetch_from_durable"
+      }
+    },
+    {
+      "caseId": "rejoin-with-snapshot-only",
+      "ruleId": "C3",
+      "why": "A reconnecting UI receives only the newest snapshot. Because it covers from revision 1, the projection is complete without any of the earlier frames.",
+      "delivered": [
+        "d-rev4-snapshot"
+      ],
+      "dropped": [
+        "d-rev1",
+        "d-rev2",
+        "d-rev3",
+        "d-rev4-delta"
+      ],
+      "expect": {
+        "appliedText": "The report is regenerated and the test suite passes.",
+        "holeDetected": false,
+        "isFinal": true,
+        "equalsAuthoritative": true,
+        "supersedeLegal": true
+      }
+    },
+    {
+      "caseId": "draft-only-not-final",
+      "ruleId": "C8",
+      "why": "Three deltas with complete=false are a draft. They must be rendered as a draft and must never be persisted as the turn's answer; the durable model_message is what makes it final.",
+      "delivered": [
+        "d-rev1",
+        "d-rev2",
+        "d-rev3"
+      ],
+      "expect": {
+        "holeDetected": false,
+        "isFinal": false,
+        "equalsAuthoritative": false,
+        "requiredAction": "render_as_draft_until_durable"
+      }
+    },
+    {
+      "caseId": "duplicate-frame-ignored",
+      "ruleId": "C4",
+      "why": "At-least-once delivery means duplicates happen. Applying revision 2 twice must not double the text.",
+      "delivered": [
+        "d-rev1",
+        "d-rev2",
+        "d-rev2",
+        "d-rev3",
+        "d-rev4-delta"
+      ],
+      "expect": {
+        "appliedText": "The report is regenerated and the test suite passes.",
+        "holeDetected": false,
+        "isFinal": true,
+        "equalsAuthoritative": true,
+        "duplicatesIgnored": 1
+      }
+    }
+  ],
+  "diagnosticScenarios": [
+    {
+      "caseId": "diagnostics-dropped-text-intact",
+      "ruleId": "C6",
+      "why": "Forty progress frames are dropped while the display deltas all arrive. The final text is untouched, because a diagnostic frame has no field that could hold it.",
+      "deliveredDisplay": [
+        "d-rev1",
+        "d-rev2",
+        "d-rev3",
+        "d-rev4-delta"
+      ],
+      "diagnosticsDropped": 40,
+      "expect": {
+        "equalsAuthoritative": true,
+        "requiredResync": false
+      }
+    },
+    {
+      "caseId": "diagnostic-frames-per-second-cap",
+      "ruleId": "C9",
+      "why": "Twenty frames of 100 KiB in one second fit the frame rate exactly and exceed the 256 KiB/s byte cap, so most must be dropped even though the frame count looks fine.",
+      "input": {
+        "count": 20,
+        "eachBytes": 102400,
+        "windowMs": 1000
+      },
+      "expect": {
+        "keptFramesMax": 20,
+        "keptBytesMax": 262144,
+        "droppedAtLeast": 12
+      }
+    },
+    {
+      "caseId": "fps-only-limiter-is-not-backpressure",
+      "ruleId": "C9",
+      "why": "The anti-pattern made executable: a limiter that only counts frames admits 20 MiB/s here, which is 80x the byte budget. The comparison is printed so the gap cannot be argued away.",
+      "input": {
+        "count": 20,
+        "eachBytes": 1048576,
+        "windowMs": 1000
+      },
+      "expect": {
+        "keptFramesMax": 20,
+        "keptBytesMax": 262144,
+        "fpsOnlyKeptBytes": 20971520,
+        "note": "fps-only admits every frame because the frame count equals the cap; the byte cap must be enforced independently."
+      }
+    }
+  ],
+  "durableOverflowScenario": {
+    "caseId": "durable-backlog-over-quota",
+    "ruleId": "C2",
+    "why": "When the durable backlog exceeds the connection quota the connection is cut. Dropping a durable frame would turn a slow reader into a corrupted history, which is worse than a reconnect.",
+    "backlogFrames": 5000,
+    "reliableQueueFrames": 4096,
+    "expect": {
+      "droppedDurable": 0,
+      "connectionClosed": true,
+      "closeReason": "durable_overflow",
+      "clientResyncRequired": true
+    }
+  },
+  "assertions": [
+    "Every deliveryScenario's appliedText, holeDetected, isFinal and equalsAuthoritative match the reference projection.",
+    "Every dropped display frame is covered by a later delivered frame whenever supersedeLegal is true.",
+    "The authoritative text in this file equals the concatenation of text blocks in durableEvents[0].payload.blocks.",
+    "Every display frame's textDigest equals sha256(text).",
+    "The fps-only limiter and the contract limiter are both computed, and the printed byte totals differ by the documented factor.",
+    "Diagnostic frames carry no text field (checked against ipc.schema.json)."
+  ]
+}

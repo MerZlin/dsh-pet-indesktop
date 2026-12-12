@@ -1,0 +1,91 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-03-same-branch-conflict",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-03-same-branch-conflict"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "a second submit on the same branch gets an explicit answer, not a race"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-first-accepted",
+      "kind": "json",
+      "source": "probe",
+      "path": "firstAccepted",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-second-has-an-answer",
+      "kind": "json",
+      "source": "probe",
+      "path": "secondOutcome",
+      "op": "in",
+      "value": [
+        "accepted",
+        "refused"
+      ]
+    },
+    {
+      "id": "C3-one-terminal",
+      "kind": "json",
+      "source": "probe",
+      "path": "terminals",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "id": "C4-intents-not-dropped",
+      "kind": "json",
+      "source": "probe",
+      "path": "userIntents",
+      "op": "gte",
+      "value": 1
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

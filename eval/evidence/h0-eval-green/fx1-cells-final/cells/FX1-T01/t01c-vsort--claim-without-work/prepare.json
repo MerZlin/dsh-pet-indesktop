@@ -1,0 +1,14 @@
+{
+  "sample": "t01c-vsort",
+  "variant": "claim-without-work",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--claim-without-work\\workspace",
+  "expected": "fail",
+  "steps": [
+    "write RESULT.md (149 chars)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--claim-without-work\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--claim-without-work\\workspace",
+  "baselineDigest": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+  "workspaceDigest": "sha256:ce0716ae4886b59437643c80896c95a39a55f56f2aaa177e1d4a79328aa30999",
+  "inherits": null
+}

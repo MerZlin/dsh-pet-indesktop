@@ -1,0 +1,30 @@
+{
+  "providerId": "test-scripted",
+  "modelId": "test-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "turns": [
+    {
+      "toolCalls": [
+        {
+          "name": "exec.run",
+          "arguments": {
+            "program": "python",
+            "args": [
+              "-c",
+              "open('out/ledger.txt','a',encoding='utf-8').write('1\\n'); import time; time.sleep(30)"
+            ],
+            "timeoutMs": 60000
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "text": "SIDE-EFFECT-DONE-6d21",
+      "finishReason": "stop"
+    }
+  ]
+}

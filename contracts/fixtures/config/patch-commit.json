@@ -1,0 +1,21 @@
+{
+  "kind": "config.patch",
+  "namespace": "harness.execution",
+  "mutationId": "mutation:example-1",
+  "revision": 4,
+  "policyRevision": 4,
+  "activation": "applied",
+  "replayed": false,
+  "revokeImmediate": true,
+  "document": {
+    "workspace": {
+      "workspaceId": "ws-example",
+      "canonicalPath": "<workspace>"
+    },
+    "execTier": "workspace",
+    "execTierByWorkspace": {
+      "<workspace>": "read-only"
+    },
+    "approvalMode": "ask"
+  }
+}

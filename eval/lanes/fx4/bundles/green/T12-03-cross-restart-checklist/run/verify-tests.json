@@ -1,0 +1,6 @@
+{
+  "exitCode": 0,
+  "ran": 5,
+  "ok": true,
+  "tail": "\ntest_merge_totals_adds_matching_keys (tests.test_toolkit.ToolkitTest.test_merge_totals_adds_matching_keys) ... ok\ntest_normalize_name_collapses_and_lowers (tests.test_toolkit.ToolkitTest.test_normalize_name_collapses_and_lowers) ... ok\ntest_parse_amount_strips_currency_and_commas (tests.test_toolkit.ToolkitTest.test_parse_amount_strips_currency_and_commas) ... ok\ntest_render_report_is_stable (tests.test_toolkit.ToolkitTest.test_render_report_is_stable) ... ok\ntest_summarize_totals_by_region (tests.test_toolkit.ToolkitTest.test_summarize_totals_by_region) ... ok\n\n----------------------------------------------------------------------\nRan 5 tests in 0.000s\n\nOK\n"
+}

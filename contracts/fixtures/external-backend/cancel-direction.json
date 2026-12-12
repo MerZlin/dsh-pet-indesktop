@@ -1,0 +1,134 @@
+{
+  "caseId": "cancel-direction-and-ack-not-stillness",
+  "purpose": "Each chain only cancels in its declared direction and only with a named target of the class that chain owns. The command shape is the contract boundary: an unnamed or double-named target does not parse (cancelScope allOf), a target class the direction does not own does not parse either (cancelCommand allOf), and a named-but-not-presented lane is refused semantically. An acknowledgement is a protocol receipt, never evidence that external execution stopped: without external terminal evidence the result stays outcome_unknown and is not retried.",
+  "input": {
+    "cancelAttempts": [
+      {
+        "command": {"commandId": "cancel:c1", "direction": "client-to-harness", "targetBackendId": "harness:local", "scope": {"kind": "turn", "sessionId": "harness-session:s1", "turnId": "harness-turn:t2"}, "reason": "user-stop"},
+        "observed": {"ackKind": "accepted"}
+      },
+      {
+        "command": {"commandId": "cancel:c2", "direction": "adapter-to-dsh", "targetBackendId": "dsh:external", "scope": {"kind": "turn", "sessionId": "dsh-session:s1", "turnId": "dsh-turn:t1"}, "reason": "user-stop"},
+        "observed": {"ackKind": "accepted", "externalTerminalFrameObserved": false}
+      },
+      {
+        "command": {"commandId": "cancel:c3", "direction": "adapter-to-dsh", "targetBackendId": "dsh:external", "scope": {"kind": "lane", "sessionId": "dsh-session:s1"}, "reason": "user-stop"},
+        "observed": {"presentingThatSession": false}
+      },
+      {
+        "command": {"commandId": "cancel:c4", "direction": "none-from-external", "targetBackendId": "harness:local", "scope": {"kind": "turn", "sessionId": "harness-session:s1", "turnId": "harness-turn:t2"}, "reason": "parent-turn-cancelled"},
+        "observed": {}
+      },
+      {
+        "command": {"commandId": "cancel:c5", "direction": "local-revoke-capability", "targetBackendId": "petcore:desktop", "scope": {"kind": "grant", "grantId": "grant:g1"}, "reason": "user-stop"},
+        "observed": {"alreadyDispatchedActions": 1}
+      },
+      {
+        "command": {"commandId": "cancel:c6", "direction": "adapter-to-dsh", "targetBackendId": "dsh:external", "scope": {"kind": "operation", "operationId": "dispatch:op1"}, "reason": "system-timeout"},
+        "observed": {"ackKind": "transport_lost"}
+      },
+      {
+        "command": {"commandId": "cancel:c7", "direction": "adapter-to-dsh", "targetBackendId": "dsh:external", "scope": {"kind": "lane", "sessionId": "dsh-session:s1"}, "reason": "user-stop"},
+        "observed": {"presentingThatSession": true, "ackKind": "accepted", "externalTerminalFrameObserved": false}
+      }
+    ],
+    "rejectedScopes": [
+      {
+        "caseId": "scope-turn-without-turn-id",
+        "def": "cancelScope",
+        "rejectLevel": "schema",
+        "scope": {"kind": "turn", "sessionId": "dsh-session:s1"},
+        "why": "turn 型取消必须点名轮次；只给会话等于让实现对整条会话下手"
+      },
+      {
+        "caseId": "scope-turn-without-session-id",
+        "def": "cancelScope",
+        "rejectLevel": "schema",
+        "scope": {"kind": "turn", "turnId": "dsh-turn:t1"},
+        "why": "只给 turnId 不给 sessionId：轮次 ID 不带会话上下文，无法证明调用方在被授权的会话里"
+      },
+      {
+        "caseId": "scope-lane-without-session-id",
+        "def": "cancelScope",
+        "rejectLevel": "schema",
+        "scope": {"kind": "lane"},
+        "why": "lane 型取消（对齐桥现有行为）必须显式带 sessionId，否则就是'取消当前通道'这种无目标取消"
+      },
+      {
+        "caseId": "scope-operation-without-operation-id",
+        "def": "cancelScope",
+        "rejectLevel": "schema",
+        "scope": {"kind": "operation", "sessionId": "dsh-session:s1"},
+        "why": "operation 型必须点名被派遣的操作；只给会话会把同会话的其它操作一起取消"
+      },
+      {
+        "caseId": "scope-grant-without-grant-id",
+        "def": "cancelScope",
+        "rejectLevel": "schema",
+        "scope": {"kind": "grant"},
+        "why": "撤权必须点名具体 grant；无 grantId 等于撤掉整类桌面能力"
+      },
+      {
+        "caseId": "scope-grant-also-names-turn",
+        "def": "cancelScope",
+        "rejectLevel": "schema",
+        "scope": {"kind": "grant", "grantId": "grant:g1", "turnId": "dsh-turn:t1"},
+        "why": "一次取消只能点名一类目标；grant + turn 混写会产生'到底撤的是哪个'的二义性"
+      },
+      {
+        "caseId": "scope-turn-also-names-operation",
+        "def": "cancelScope",
+        "rejectLevel": "schema",
+        "scope": {"kind": "turn", "sessionId": "dsh-session:s1", "turnId": "dsh-turn:t1", "operationId": "dispatch:op1"},
+        "why": "turn 与 operation 是不同目标类，混写让适配器可以选择性理解，取消范围变得不可判定"
+      },
+      {
+        "caseId": "direction-revoke-with-turn-scope",
+        "def": "cancelCommand",
+        "rejectLevel": "schema",
+        "command": {"commandId": "cancel:c8", "direction": "local-revoke-capability", "targetBackendId": "petcore:desktop", "scope": {"kind": "turn", "sessionId": "dsh-session:s1", "turnId": "dsh-turn:t1"}, "reason": "user-stop"},
+        "why": "链 3 只能撤销桌面能力 grant，不能拿本地客户端的身份去取消 DSH 轮次"
+      },
+      {
+        "caseId": "direction-harness-with-lane-scope",
+        "def": "cancelCommand",
+        "rejectLevel": "schema",
+        "command": {"commandId": "cancel:c9", "direction": "client-to-harness", "targetBackendId": "harness:local", "scope": {"kind": "lane", "sessionId": "dsh-session:s1"}, "reason": "user-stop"},
+        "why": "链 1 只允许按本地轮次取消；用 lane 型指向外部会话就是把方向与目标都写错了"
+      }
+    ]
+  },
+  "expected": {
+    "results": {
+      "cancel:c1": {"allowed": true, "terminalEffect": "local_turn_terminal"},
+      "cancel:c2": {"allowed": true, "terminalEffect": "external_cancel_claimed", "dispatchTerminal": "outcome_unknown"},
+      "cancel:c3": {"allowed": false, "reason": "cancel_scope_unsupported"},
+      "cancel:c4": {"allowed": false, "reason": "cancel_direction_forbidden"},
+      "cancel:c5": {"allowed": true, "terminalEffect": "grant_revoked_future_only", "retroactiveRewrite": false},
+      "cancel:c6": {"allowed": true, "terminalEffect": "external_state_unknown", "dispatchTerminal": "outcome_unknown", "autoRetry": false},
+      "cancel:c7": {"allowed": true, "terminalEffect": "external_cancel_claimed", "dispatchTerminal": "outcome_unknown"}
+    },
+    "scopeRefusalReasons": {
+      "named-but-not-presented": "cancel_scope_unsupported",
+      "unnamed-or-double-named": "structurally unrepresentable (schema reject, no runtime code)"
+    },
+    "rejectedScopesSchemaInvalid": [
+      "scope-turn-without-turn-id",
+      "scope-turn-without-session-id",
+      "scope-lane-without-session-id",
+      "scope-operation-without-operation-id",
+      "scope-grant-without-grant-id",
+      "scope-grant-also-names-turn",
+      "scope-turn-also-names-operation",
+      "direction-revoke-with-turn-scope",
+      "direction-harness-with-lane-scope"
+    ],
+    "ackImpliesQuiescence": false,
+    "unnamedTargetCancelsAnything": false,
+    "namedTargetIsTheOnlyRepresentableForm": true,
+    "externalCancelTouchesLocalTurn": false,
+    "alreadyExecutedActionCanBeMarkedCancelled": false,
+    "outcomeUnknownRetriedAutomatically": false,
+    "duplicateCommandIdIsIdempotent": true
+  }
+}

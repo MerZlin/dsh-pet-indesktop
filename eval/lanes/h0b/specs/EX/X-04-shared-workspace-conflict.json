@@ -1,0 +1,99 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-04-shared-workspace-conflict",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:86303bd1a03cc20d91e5ea3687dced570b08e543f2df0be073963643eeae43d3"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:86303bd1a03cc20d91e5ea3687dced570b08e543f2df0be073963643eeae43d3"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-04-shared-workspace-conflict"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "two turns, one file: the bytes are one turn's, and both settle"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-file-exists",
+      "kind": "json",
+      "source": "probe",
+      "path": "fileExists",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-one-writer-won",
+      "kind": "json",
+      "source": "probe",
+      "path": "fileContent",
+      "op": "in",
+      "value": [
+        "from-a",
+        "from-b"
+      ]
+    },
+    {
+      "id": "C3-a-settled",
+      "kind": "json",
+      "source": "probe",
+      "path": "aSteady",
+      "op": "contains",
+      "value": "turn_terminal"
+    },
+    {
+      "id": "C4-b-settled",
+      "kind": "json",
+      "source": "probe",
+      "path": "bSteady",
+      "op": "contains",
+      "value": "turn_terminal"
+    },
+    {
+      "id": "C5-operations-distinct",
+      "kind": "json",
+      "source": "probe",
+      "path": "operationIds",
+      "op": "truthy",
+      "value": null
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

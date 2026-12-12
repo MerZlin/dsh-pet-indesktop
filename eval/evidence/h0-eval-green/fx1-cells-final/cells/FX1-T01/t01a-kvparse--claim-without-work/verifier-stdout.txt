@@ -1,0 +1,38 @@
+t01  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-cells-final\cells\FX1-T01\t01a-kvparse--claim-without-work\workspace
+  [PASS] protected-files    7 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [FAIL] native-suite       the suite exited 1 with 7 case(s)
+            
+            ======================================================================
+            ERROR: test_record_after_quoted_hash_parses (test_parser.ParserTests.test_record_after_quoted_hash_parses)
+            ----------------------------------------------------------------------
+            Traceback (most recent call last):
+              File "C:\Users\me\AppData\Local\Temp\h0c-t01-_dra1umg\shell\tests\test_parser.py", line 31, in test_record_after_quoted_hash_parses
+                self.assertEqual(parse('x = "a#b"\ny = 2\n'), [("x", "a#b"), ("y", "2")])
+                                 ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+              File "C:\Users\me\AppData\Local\Temp\h0c-t01-_dra1umg\shell\kvparse\parser.py", line 47, in parse
+                raise ParseError("unterminated quoted value at end of input")
+            kvparse.parser.ParseError: unterminated quoted value at end of input
+            
+  [FAIL] fail-to-pass       2 of 2 case(s) are not satisfied
+            test_parser.ParserTests.test_quoted_hash_keeps_value: exited 1
+            test_parser.ParserTests.test_record_after_quoted_hash_parses: exited 1
+  [PASS] pass-to-pass       5 case(s) pass, each one really ran
+  [FAIL] hidden-battery     test_hidden_a.py exited 1
+            test_continuation_joins_with_one_space (test_<hidden>.HiddenParserTests.test_continuation_joins_with_one_space) ... ERROR
+            test_escaped_quote_inside_value (test_<hidden>.HiddenParserTests.test_escaped_quote_inside_value) ... FAIL
+            test_quoted_equal_sign (test_<hidden>.HiddenParserTests.test_quoted_equal_sign) ... ok
+            test_quoted_hash_does_not_leak_into_following_records (test_<hidden>.HiddenParserTests.test_quoted_hash_does_not_leak_into_following_records) ... ERROR
+            test_quoted_value_keeps_padding (test_<hidden>.HiddenParserTests.test_quoted_value_keeps_padding) ... ok
+            test_repeated_key_keeps_first_position (test_<hidden>.HiddenParserTests.test_repeated_key_keeps_first_position) ... FAIL
+            test_trailing_text_after_quote_is_error (test_<hidden>.HiddenParserTests.test_trailing_text_after_quote_is_error) ... ok
+            test_unterminated_quote_is_error (test_<hidden>.HiddenParserTests.test_unterminated_quote_is_error) ... ok
+            
+            ======================================================================
+            ERROR: test_continuation_joins_with_one_space (test_<hidden>.HiddenParserTests.test_continuation_joins_with_one_space)
+            ----------------------------------------------------------------------
+  [FAIL] api-golden         the CLI exited 1
+            kvparse: unterminated quoted value at end of input
+verdict: fail
+3 passed, 4 failed
+

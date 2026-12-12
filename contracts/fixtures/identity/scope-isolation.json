@@ -1,0 +1,12 @@
+{
+  "caseId": "same-id-is-isolated-by-parent-scope",
+  "purpose": "The same submission ID in another session, branch, backend, or profile is a distinct key.",
+  "input": [
+    {"profileId": "profile:p1", "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1", "submissionId": "submission:shared"},
+    {"profileId": "profile:p1", "backendId": "backend:local-harness", "sessionId": "session:s2", "branchId": "branch:b1", "submissionId": "submission:shared"},
+    {"profileId": "profile:p1", "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b2", "submissionId": "submission:shared"},
+    {"profileId": "profile:p1", "backendId": "backend:dsh", "sessionId": "session:s1", "branchId": "branch:b1", "submissionId": "submission:shared"},
+    {"profileId": "profile:p2", "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1", "submissionId": "submission:shared"}
+  ],
+  "expected": {"distinctAcceptanceKeys": 5, "crossScopeReplay": false}
+}

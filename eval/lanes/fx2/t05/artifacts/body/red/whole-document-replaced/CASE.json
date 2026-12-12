@@ -1,0 +1,8 @@
+{
+  "id": "whole-document-replaced",
+  "expect": [
+    "U4",
+    "U9"
+  ],
+  "detail": "the whole document replaced by a new package carrying the same words"
+}

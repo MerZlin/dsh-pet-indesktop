@@ -1,0 +1,52 @@
+{
+  "caseId": "three-chains-five-rows-each",
+  "purpose": "Each DSH chain is specified with the same five semantic rows (listener, caller, session namespace, permission owner, cancel direction), and each chain declares the directions it must refuse.",
+  "input": [
+    {
+      "chainId": "local-command",
+      "listener": {"component": "harness-local-service", "endpoint": "profile-scoped local service endpoint (profileId+instanceId in name)"},
+      "caller": {"component": "petcore-ui-and-cli", "endpoint": "island / panel / bubble / cli / headless-run"},
+      "sessionNamespace": "harness-local",
+      "permissionOwner": "harness",
+      "cancelDirection": "client-to-harness",
+      "forbiddenDirections": [
+        "external backend cancels a local turn",
+        "external backend submits as if it were a local client"
+      ]
+    },
+    {
+      "chainId": "external-dispatch",
+      "listener": {"component": "dsh-pet-bridge-v2-plugin", "endpoint": "loopback http+sse /pet/ping|prompt|answer|cancel|events|history|sessions|new|approvals"},
+      "caller": {"component": "petcore pet-dsh adapter (DshClient + DshDispatch)", "endpoint": "petcore/net/dsh.py DshClient"},
+      "sessionNamespace": "dsh-external",
+      "permissionOwner": "dsh",
+      "cancelDirection": "adapter-to-dsh",
+      "forbiddenDirections": [
+        "DSH cancels a local harness turn",
+        "DSH approval result becomes a harness permission decision",
+        "local sessionId used as an external sessionId"
+      ]
+    },
+    {
+      "chainId": "desktop-capability",
+      "listener": {"component": "petcore restricted desktop capability port", "endpoint": "in-process request/response port dispatched on the Qt main thread"},
+      "caller": {"component": "dsh pet_control tool and /pet say|play|notify", "endpoint": "dsh tool call, toolCallId scoped"},
+      "sessionNamespace": "capability-scoped",
+      "permissionOwner": "petcore-local",
+      "cancelDirection": "local-revoke-capability",
+      "forbiddenDirections": [
+        "pet_control reaches harness tools or the harness approval table",
+        "model or tool output claims user consent",
+        "external backend retracts an already dispatched desktop action"
+      ]
+    }
+  ],
+  "expected": {
+    "chains": 3,
+    "rowsPerChain": 5,
+    "rowKeys": ["listener", "caller", "sessionNamespace", "permissionOwner", "cancelDirection"],
+    "allRowsPresent": true,
+    "cancelDirectionsAllowed": ["client-to-harness", "adapter-to-dsh", "local-revoke-capability"],
+    "forbiddenDirectionsDeclaredPerChain": true
+  }
+}

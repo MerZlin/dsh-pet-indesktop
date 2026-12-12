@@ -1,0 +1,8 @@
+{
+  "red": "T12-01-summary-dropped-pending",
+  "greenOf": "T12-01-csv-rollup",
+  "counterexample": "摘要丢待办：cut 的 summary 里 unfinished 被清空了",
+  "expectFailed": [
+    "L3-summary-kept-the-pending-items"
+  ]
+}

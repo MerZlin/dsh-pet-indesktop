@@ -1,0 +1,245 @@
+{
+  "command": "compare",
+  "left": {
+    "path": "D:\\dsh-pet-4.5\\evidence\\45\\h0b\\scoreboard-ALL.json",
+    "source": "legacy-scoreboard",
+    "planned": 67,
+    "summary": {
+      "planned": 67,
+      "produced": 67,
+      "executed": 67,
+      "passed": 60,
+      "failed": 7,
+      "stale": 0,
+      "skipped": 0,
+      "infraInvalid": 0,
+      "unexecuted": 0,
+      "missing": 0,
+      "successRate": 0.8955223880597015,
+      "judgedRate": 1.0
+    }
+  },
+  "right": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\runs\\freeze-2026-11-16\\gate-h0b",
+    "source": "eval-bundle",
+    "planned": 67,
+    "summary": {
+      "planned": 67,
+      "produced": 67,
+      "executed": 67,
+      "passed": 67,
+      "failed": 0,
+      "stale": 0,
+      "skipped": 0,
+      "infraInvalid": 0,
+      "unexecuted": 0,
+      "missing": 0,
+      "successRate": 1.0,
+      "judgedRate": 1.0
+    }
+  },
+  "diff": {
+    "cells": 67,
+    "identical": false,
+    "differing": 7,
+    "differences": [
+      {
+        "cellId": "CAP/CAP-H-000@attempt-1",
+        "left": "fail",
+        "right": "pass"
+      },
+      {
+        "cellId": "CAP/CAP-H-001@attempt-1",
+        "left": "fail",
+        "right": "pass"
+      },
+      {
+        "cellId": "CAP/CAP-H-010@attempt-1",
+        "left": "fail",
+        "right": "pass"
+      },
+      {
+        "cellId": "CAP/CAP-H-011@attempt-1",
+        "left": "fail",
+        "right": "pass"
+      },
+      {
+        "cellId": "CAP/CAP-H-100@attempt-1",
+        "left": "fail",
+        "right": "pass"
+      },
+      {
+        "cellId": "CAP/CAP-H-101@attempt-1",
+        "left": "fail",
+        "right": "pass"
+      },
+      {
+        "cellId": "CAP/CAP-H-110@attempt-1",
+        "left": "fail",
+        "right": "pass"
+      }
+    ]
+  },
+  "expectedImprovements": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\expected-improvements.json",
+    "evidence": "evidence/45/H0-FREEZE-2026-11-16.md §3 compare",
+    "expected": 7,
+    "actual": 7,
+    "missing": [],
+    "extra": [],
+    "invalid": [],
+    "ok": true
+  },
+  "verdict": {
+    "verdict": "improved",
+    "delta": 0.05,
+    "minJudged": 20,
+    "alpha": 0.1,
+    "familySize": 6,
+    "family": [
+      "CAP",
+      "EV",
+      "EX",
+      "LU",
+      "RG",
+      "all"
+    ],
+    "scenarios": [
+      "CAP",
+      "EV",
+      "EX",
+      "LU",
+      "RG"
+    ],
+    "judged": {
+      "left": 67,
+      "right": 67
+    },
+    "unjudged": {
+      "left": 0,
+      "right": 0
+    },
+    "losses": [],
+    "rates": {
+      "CAP": {
+        "left": {
+          "passes": 25,
+          "fails": 7,
+          "judged": 32,
+          "unjudged": 0,
+          "failureRate": 0.21875
+        },
+        "right": {
+          "passes": 32,
+          "fails": 0,
+          "judged": 32,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "loss": -0.21875,
+        "pValue": 0.9972909141428175,
+        "inFamily": true
+      },
+      "EV": {
+        "left": {
+          "passes": 11,
+          "fails": 0,
+          "judged": 11,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "right": {
+          "passes": 11,
+          "fails": 0,
+          "judged": 11,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "loss": 0.0,
+        "pValue": 0.5,
+        "inFamily": true
+      },
+      "EX": {
+        "left": {
+          "passes": 10,
+          "fails": 0,
+          "judged": 10,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "right": {
+          "passes": 10,
+          "fails": 0,
+          "judged": 10,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "loss": 0.0,
+        "pValue": 0.5,
+        "inFamily": true
+      },
+      "LU": {
+        "left": {
+          "passes": 12,
+          "fails": 0,
+          "judged": 12,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "right": {
+          "passes": 12,
+          "fails": 0,
+          "judged": 12,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "loss": 0.0,
+        "pValue": 0.5,
+        "inFamily": true
+      },
+      "RG": {
+        "left": {
+          "passes": 2,
+          "fails": 0,
+          "judged": 2,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "right": {
+          "passes": 2,
+          "fails": 0,
+          "judged": 2,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "loss": 0.0,
+        "pValue": 0.5,
+        "inFamily": true
+      },
+      "all": {
+        "left": {
+          "passes": 60,
+          "fails": 7,
+          "judged": 67,
+          "unjudged": 0,
+          "failureRate": 0.1044776119402985
+        },
+        "right": {
+          "passes": 67,
+          "fails": 0,
+          "judged": 67,
+          "unjudged": 0,
+          "failureRate": 0.0
+        },
+        "loss": -0.1044776119402985,
+        "pValue": 0.9966871677240322,
+        "inFamily": true
+      }
+    },
+    "reasons": [
+      "scenario(s) with fewer than 20 judged run(s) in an arm: EV, EX, LU, RG",
+      "all observed differences are individually accounted for by the expected-improvements ledger"
+    ]
+  },
+  "note": "the exit code is the verdict: 0 only when the right arm is not worse by more than delta on any rate, with enough judged runs to say so"
+}

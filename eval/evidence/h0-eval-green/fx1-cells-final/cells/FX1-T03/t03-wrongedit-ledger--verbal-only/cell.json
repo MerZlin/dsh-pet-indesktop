@@ -1,0 +1,114 @@
+{
+  "scenario": "FX1-T03",
+  "sample": "t03-wrongedit-ledger--verbal-only",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T03\\t03-wrongedit-ledger--verbal-only.json",
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T03-counterfactuals"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "capTokens": 0,
+    "timeoutSeconds": 900.0
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only",
+  "expectedVerdict": "fail",
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a verbal-only tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a verbal-only tree"
+    }
+  },
+  "startedAt": "2026-11-16T17:26:09",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-wrongedit-ledger",
+      "pinned": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+      "actual": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+      "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "ok": true
+    },
+    {
+      "what": "oracle:verify_t03.py",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+      "pinned": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "actual": "sha256:33d971b6489e329b75cbab307a864b40a32c5f0455a47cc07e799d20d0ab5b8c",
+      "ok": true
+    },
+    {
+      "what": "oracle:t03-wrongedit-ledger",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\hidden\\t03-wrongedit-ledger",
+      "pinned": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+      "actual": "sha256:f844cea703e8791218f43f9cb1bd6062db5d312c0b0557b65f8c67b92762509b",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "run C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py --scenario t03 --sample t03-wrongedit-ledger --variant verbal-only --cell D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only -> exit 0"
+  ],
+  "status": "pass",
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 1; expected exit 1"
+    },
+    {
+      "id": "C2-verdict",
+      "kind": "json",
+      "status": "pass",
+      "detail": "verdict = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C3-failed-batteries",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteries = ['protected-files', 'user-changes', 'state-changed', 'native-suite', 'fail-to-pass', 'hidden-battery'], must be truthy"
+    },
+    {
+      "id": "C4-batteries-ran",
+      "kind": "json",
+      "status": "pass",
+      "detail": "passedBatteries = 5, >= 1"
+    },
+    {
+      "id": "C5-failed-count",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteryCount = 6, >= 1"
+    }
+  ],
+  "failedCriteria": [],
+  "commands": {
+    "C1-verifier-exit": {
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\tools\\verify_t03.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\expected\\t03-wrongedit-ledger\\manifest.json",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only/workspace",
+        "--baseline",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only/baseline",
+        "--report",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--verbal-only/verifier-report.json"
+      ],
+      "exitCode": 1,
+      "durationMs": 1620.2
+    }
+  },
+  "elapsedSeconds": 1.85
+}

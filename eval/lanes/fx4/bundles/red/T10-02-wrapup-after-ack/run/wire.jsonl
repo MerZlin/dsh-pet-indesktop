@@ -1,0 +1,4 @@
+{"n": 1, "receivedAt": 1763000000100, "body": {"model": "test-model", "messages": []}}
+{"n": 2, "receivedAt": 1763000000200, "body": {"model": "test-model", "messages": []}}
+{"n": 3, "receivedAt": 1763000000700, "body": {"model": "test-model", "messages": [{"role": "user", "content": "上一条停下了"}]}}
+{"n": 4, "receivedAt": 1763000000450, "body": {"model": "test-model", "messages": []}}

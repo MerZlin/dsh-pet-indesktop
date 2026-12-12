@@ -1,0 +1,95 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "LU",
+    "sample": "LU-10-disconnect-convergence",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+    "fingerprint": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "process",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "LU-10"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "expects": "the killed turn is settled, then a new run works"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-the-turn-was-really-killed",
+      "kind": "json",
+      "source": "probe",
+      "path": "killed",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-a-fresh-process-settled-the-orphan",
+      "kind": "json",
+      "source": "probe",
+      "path": "settledTurns",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "id": "C2b-that-process-exited-clean",
+      "kind": "json",
+      "source": "probe",
+      "path": "doctorExit",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "id": "C3-no-process-was-left",
+      "kind": "json",
+      "source": "probe",
+      "path": "childrenLeft",
+      "op": "lte",
+      "value": 0
+    },
+    {
+      "id": "C4-the-store-is-still-readable",
+      "kind": "json",
+      "source": "probe",
+      "path": "settledTurns",
+      "op": "gte",
+      "value": 1
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace"
+    ]
+  }
+}

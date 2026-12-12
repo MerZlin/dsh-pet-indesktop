@@ -1,0 +1,275 @@
+{
+  "caseId": "crash-point-enumeration",
+  "purpose": "Enumerates every crash point the implementation and the G2 fuzz must classify, with the external world state allowed at that point and the assertions recovery must satisfy. A crash point is only satisfied when both the recorded state and the real external state are checked.",
+  "contractRef": "contracts/durability.md §7",
+  "crashPoints": [
+    {
+      "id": "C1",
+      "name": "before intent commit",
+      "persistedBeforeCrash": [],
+      "externalStateAllowed": [
+        "no_side_effect"
+      ],
+      "expectedAfterRecovery": {
+        "operationStates": [
+          "nothing recorded"
+        ],
+        "retryAllowed": true,
+        "retryMode": "fresh_schedule_with_new_intent",
+        "mustNotAppear": [
+          "operation.started",
+          "operation.unknown",
+          "tool_result"
+        ]
+      },
+      "forbidden": [
+        "inventing an intent for an operation that was never dispatched",
+        "reporting the tool as never dispatched while the side effect actually happened"
+      ]
+    },
+    {
+      "id": "C2",
+      "name": "after intent/authorized commit, before tool execution",
+      "persistedBeforeCrash": [
+        "operation_transition:none->intent",
+        "operation_transition:intent->authorized"
+      ],
+      "externalStateAllowed": [
+        "no_side_effect"
+      ],
+      "expectedAfterRecovery": {
+        "operationStates": [
+          "authorized"
+        ],
+        "mustNotAppear": [
+          "operation.started",
+          "outcome_unknown",
+          "tool_result"
+        ],
+        "retryAllowed": true,
+        "retryMode": "re-enter authorization, new started boundary",
+        "reconcileRequired": false
+      },
+      "forbidden": [
+        "treating an authorized-but-not-started operation as outcome_unknown",
+        "treating an authorized-but-not-started operation as already executed"
+      ]
+    },
+    {
+      "id": "C3",
+      "name": "after started is durable, before the tool touches the outside world",
+      "persistedBeforeCrash": [
+        "operation_transition:none->intent",
+        "operation_transition:intent->authorized",
+        "operation_transition:authorized->started"
+      ],
+      "externalStateAllowed": [
+        "no_side_effect"
+      ],
+      "expectedAfterRecovery": {
+        "operationStates": [
+          "unknown"
+        ],
+        "reconcileRequired": true,
+        "reconcileMethods": [
+          "file_version_check",
+          "idempotency_key_lookup"
+        ],
+        "resolvedState": "not_executed",
+        "retryAllowed": "only_after_reconcile_resolves_not_executed",
+        "mustNotAppear": [
+          "outcome=not_started written directly without reconcile"
+        ]
+      },
+      "forbidden": [
+        "auto-retrying the tool because started has no result",
+        "writing outcome=not_started before reconcile produced evidence"
+      ]
+    },
+    {
+      "id": "C4",
+      "name": "after the side effect happened, before tool_result commit",
+      "persistedBeforeCrash": [
+        "operation_transition:none->intent",
+        "operation_transition:intent->authorized",
+        "operation_transition:authorized->started"
+      ],
+      "externalStateAllowed": [
+        "side_effect_may_have_happened"
+      ],
+      "expectedAfterRecovery": {
+        "operationStates": [
+          "unknown"
+        ],
+        "reconcileRequired": true,
+        "reconcileMethods": [
+          "file_version_check",
+          "idempotency_key_lookup",
+          "manual_required"
+        ],
+        "resolvedState": [
+          "committed",
+          "not_executed",
+          "unknown"
+        ],
+        "retryAllowed": false,
+        "requiredEvidence": [
+          "target digest or version captured at intent and re-read after recovery",
+          "reconcile record linked to the original intent"
+        ],
+        "mustNotAppear": [
+          "second paired tool_result for the same operationId",
+          "outcome=not_started",
+          "automatic re-execution"
+        ]
+      },
+      "forbidden": [
+        "reporting 'the tool never ran' because no result row exists",
+        "retrying the operation to find out what happened",
+        "testing this window only via random kill instead of a durable block-then-restart probe"
+      ],
+      "compoundWindow": true
+    },
+    {
+      "id": "C5",
+      "name": "after tool_result is durable, before it is published",
+      "persistedBeforeCrash": [
+        "operation_transition:...->committed",
+        "tool_result (watermark: durable)"
+      ],
+      "externalStateAllowed": [
+        "side_effect_happened"
+      ],
+      "expectedAfterRecovery": {
+        "operationStates": [
+          "committed"
+        ],
+        "reconcileRequired": false,
+        "resultBecomesPublished": true,
+        "mustNotAppear": [
+          "a second tool_result for the same operationId",
+          "the result disappearing from history"
+        ]
+      },
+      "forbidden": [
+        "dropping a durable-but-unpublished result because the subscriber list was empty at crash time",
+        "re-executing the operation because the result was not yet visible"
+      ]
+    },
+    {
+      "id": "C6",
+      "name": "before acceptance ack reaches the client",
+      "persistedBeforeCrash": [
+        "submission acceptance record with lifecycleState=accepted (receipt durable: dedup key + payloadDigest + acceptedSequence + acceptedAt)",
+        "no user_intent event is required to exist yet"
+      ],
+      "externalStateAllowed": [
+        "client_did_not_receive_receipt"
+      ],
+      "expectedAfterRecovery": {
+        "resendWithSameKeySamePayload": "return_original_receipt",
+        "advanceCount": 0,
+        "intentEventMayBeAbsent": "yes: absence of the event is the representation of 'not yet durable', not a lost event",
+        "mustNotAppear": [
+          "a second turn started for the same submissionId",
+          "a second acceptance record",
+          "a fabricated user_intent event with an invented acceptedAt"
+        ]
+      },
+      "forbidden": [
+        "treating a resent submission as new work because the client says it never saw the ack",
+        "reading receipt durability as event durability: the receipt being on disk says nothing about whether the event committed",
+        "recording acceptance progress as an event watermark stage"
+      ]
+    },
+    {
+      "id": "C7",
+      "name": "after acceptance ack reaches the client",
+      "persistedBeforeCrash": [
+        "submission acceptance record with lifecycleState=accepted, possibly admitted",
+        "ack delivered",
+        "the user_intent event may or may not be durable"
+      ],
+      "externalStateAllowed": [
+        "client_received_receipt"
+      ],
+      "expectedAfterRecovery": {
+        "resendWithSameKeySamePayload": "return_original_receipt",
+        "resendWithSameKeyDifferentPayload": "submission_conflict",
+        "advanceCount": 0,
+        "ifIntentEventAbsent": "replay is driven by the receipt and produces exactly one admitted event",
+        "ifIntentEventPresent": "the event is left alone; admission is recorded on the receipt, never by rewriting the event"
+      },
+      "forbidden": [
+        "re-advancing the turn on resend",
+        "silently accepting the second payload under the same key",
+        "inferring 'the client probably did not get it' and re-running the submission"
+      ]
+    },
+    {
+      "id": "C8",
+      "name": "late tool result after the turn already reached a terminal state",
+      "persistedBeforeCrash": [
+        "turn_terminal (watermark: published)"
+      ],
+      "externalStateAllowed": [
+        "side_effect_happened",
+        "turn_already_terminal"
+      ],
+      "expectedAfterRecovery": {
+        "toolResult": {
+          "lateNotice": true,
+          "pairState": "audit_only"
+        },
+        "mustNotAppear": [
+          "the finished turn advancing again",
+          "a second model-paired result",
+          "the late result being deleted as noise"
+        ],
+        "visibleIn": [
+          "audit view",
+          "reconcile view"
+        ]
+      },
+      "forbidden": [
+        "discarding the late result because no active turn owns it",
+        "reopening the finished turn"
+      ]
+    }
+  ],
+  "compoundWindows": [
+    {
+      "id": "W-SIDE-EFFECT-DONE-RESULT-UNCOMMITTED",
+      "description": "The persistent form of C4: the side effect really completed and only the result commit was blocked. Must be constructed by executing the tool for real, blocking the commit, killing the process and restarting. Random kill cannot be assumed to reach it.",
+      "construction": [
+        "run a real file-mutating tool against a probe file",
+        "hold the result commit behind an injectable barrier",
+        "terminate the process while the barrier is held",
+        "restart and run recovery"
+      ],
+      "assertions": [
+        "probe file content matches the mutation (proof the effect happened)",
+        "operation is unknown then reconciled to committed",
+        "no second execution of the same operationId",
+        "the delivered answer never claims the effect did not happen"
+      ]
+    },
+    {
+      "id": "W-INTENT-COMMITTED-TOOL-NEVER-STARTED",
+      "description": "The persistent form of C2: intent and authorization are durable but the process died before the started boundary. Recovery must not read it as unknown and must not read it as executed.",
+      "construction": [
+        "persist intent and authorized",
+        "terminate before the started boundary is written",
+        "restart and run recovery"
+      ],
+      "assertions": [
+        "no started transition is invented",
+        "no outcome_unknown is recorded",
+        "the operation is eligible for a fresh authorization path",
+        "the probe target is untouched"
+      ]
+    }
+  ],
+  "durabilityScopeNote": "Every crash point above is exercised at process_kill level by construction. power_loss level requires separate evidence: real power loss, VM forced power off, or a VFS injector that drops writes which were never fsynced. Process kill may only falsify a power-loss claim, never establish one.",
+  "acceptanceVsEventNote": "C6 and C7 are about the submission acceptance record, not about an event watermark. An event has only two stages, durable and published; 'accepted' is a lifecycle state of the receipt and is fixed in submission-acceptance-vs-event.json."
+}

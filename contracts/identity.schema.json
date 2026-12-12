@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/identity.schema.json",
+  "title": "G1-1 Identity and Submission Acceptance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["identity", "submission"],
+  "properties": {
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileId", "instanceId", "instanceEpoch", "backendId", "sessionId", "branchId"],
+      "properties": {
+        "profileId": {"$ref": "#/$defs/profileId"},
+        "instanceId": {"$ref": "#/$defs/instanceId"},
+        "instanceEpoch": {"$ref": "#/$defs/instanceEpoch"},
+        "backendId": {"$ref": "#/$defs/backendId"},
+        "sessionId": {"$ref": "#/$defs/sessionId"},
+        "branchId": {"$ref": "#/$defs/branchId"},
+        "turnId": {"$ref": "#/$defs/turnId"},
+        "requestId": {"$ref": "#/$defs/requestId"},
+        "operationId": {"$ref": "#/$defs/operationId"},
+        "petId": {"type": "integer", "minimum": 0, "maximum": 128},
+        "origin": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "submission": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["submissionId", "payload"],
+      "properties": {
+        "submissionId": {"$ref": "#/$defs/submissionId"},
+        "payload": {"type": "object"},
+        "payloadDigest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "acceptanceReceipt": {"$ref": "#/$defs/acceptanceReceipt"}
+  },
+  "$defs": {
+    "namespacedId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}:[A-Za-z0-9][A-Za-z0-9._~-]{0,219}$",
+      "minLength": 3,
+      "maxLength": 256
+    },
+    "profileId": {"$ref": "#/$defs/namespacedId"},
+    "instanceId": {"$ref": "#/$defs/namespacedId"},
+    "backendId": {"$ref": "#/$defs/namespacedId"},
+    "sessionId": {"$ref": "#/$defs/namespacedId"},
+    "branchId": {"$ref": "#/$defs/namespacedId"},
+    "turnId": {"$ref": "#/$defs/namespacedId"},
+    "requestId": {"$ref": "#/$defs/namespacedId"},
+    "operationId": {"$ref": "#/$defs/namespacedId"},
+    "submissionId": {"$ref": "#/$defs/namespacedId"},
+    "instanceEpoch": {"type": "integer", "minimum": 1},
+    "acceptanceReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["receiptId", "acceptedSequence", "acceptedAt", "payloadDigest", "status"],
+      "properties": {
+        "receiptId": {"$ref": "#/$defs/namespacedId"},
+        "acceptedSequence": {"type": "integer", "minimum": 1},
+        "acceptedAt": {"type": "string", "format": "date-time"},
+        "payloadDigest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "status": {"const": "accepted"},
+        "resultRef": {"type": "string", "minLength": 1, "maxLength": 512}
+      }
+    }
+  }
+}

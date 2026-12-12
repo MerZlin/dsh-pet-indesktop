@@ -1,0 +1,151 @@
+{
+  "schemaVersion": "pet-config-v1",
+  "migrationVersion": "pet-config-migration-v1",
+  "protocols": [
+    "openai_chat",
+    "anthropic_messages",
+    "gemini_generate_content"
+  ],
+  "activationValues": [
+    "applied",
+    "next_turn",
+    "restart_required"
+  ],
+  "execTiers": [
+    "read-only",
+    "workspace",
+    "host-auto"
+  ],
+  "approvalModes": [
+    "ask",
+    "allow",
+    "deny"
+  ],
+  "restartOnlyPaths": [
+    "hostServices.webSearchEndpoint",
+    "hostServices.webSearchEngine"
+  ],
+  "namespaces": [
+    {
+      "id": "harness.connections",
+      "title": "模型与连接",
+      "description": "用哪个服务商、哪个模型。密钥不进这份文档，只留一个引用。",
+      "fields": [
+        {
+          "path": "connections",
+          "title": "连接",
+          "kind": "enum",
+          "disclosure": "primary",
+          "searchAliases": [
+            "服务商",
+            "接口地址",
+            "连接"
+          ]
+        },
+        {
+          "path": "assistantModelRef",
+          "title": "默认模型",
+          "kind": "enum",
+          "disclosure": "primary",
+          "searchAliases": [
+            "模型",
+            "默认"
+          ]
+        },
+        {
+          "path": "sessionModelRefs",
+          "title": "每个宠物的模型",
+          "kind": "enum",
+          "disclosure": "advanced",
+          "searchAliases": [
+            "角色",
+            "分别",
+            "多宠物"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "harness.execution",
+      "title": "工作区与执行",
+      "description": "在哪干活、能做到哪一步、花多少预算。",
+      "fields": [
+        {
+          "path": "workspace",
+          "title": "工作区",
+          "kind": "string",
+          "disclosure": "primary",
+          "searchAliases": [
+            "目录",
+            "文件夹",
+            "工作区"
+          ]
+        },
+        {
+          "path": "execTier",
+          "title": "执行档",
+          "kind": "enum",
+          "disclosure": "primary",
+          "searchAliases": [
+            "权限",
+            "能不能执行",
+            "跑命令"
+          ]
+        },
+        {
+          "path": "execTierByWorkspace",
+          "title": "每个工作区的执行档",
+          "kind": "enum",
+          "disclosure": "advanced",
+          "searchAliases": [
+            "工作区",
+            "分别",
+            "记一下"
+          ]
+        },
+        {
+          "path": "approvalMode",
+          "title": "审批",
+          "kind": "enum",
+          "disclosure": "primary",
+          "searchAliases": [
+            "要不要问",
+            "确认"
+          ]
+        },
+        {
+          "path": "budgets",
+          "title": "预算",
+          "kind": "integer",
+          "disclosure": "advanced",
+          "searchAliases": [
+            "次数",
+            "花费",
+            "上限"
+          ]
+        },
+        {
+          "path": "disabledTools",
+          "title": "禁用的工具",
+          "kind": "list",
+          "disclosure": "advanced",
+          "searchAliases": [
+            "关掉",
+            "工具"
+          ]
+        },
+        {
+          "path": "hostServices",
+          "title": "宿主服务",
+          "kind": "enum",
+          "disclosure": "advanced",
+          "searchAliases": [
+            "搜索",
+            "联网"
+          ]
+        }
+      ]
+    }
+  ],
+  "kind": "config.schema"
+}

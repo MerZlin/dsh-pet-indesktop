@@ -1,0 +1,10 @@
+{
+  "name": "slotqueue",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "bounded-concurrency job runner",
+  "scripts": {
+    "test": "node --test"
+  }
+}

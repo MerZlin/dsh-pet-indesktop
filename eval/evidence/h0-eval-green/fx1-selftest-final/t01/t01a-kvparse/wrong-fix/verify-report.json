@@ -1,0 +1,201 @@
+{
+  "verifier": "t01",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\wrong-fix\\workspace",
+  "verdict": "fail",
+  "failedBatteries": [
+    "hidden-battery"
+  ],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "7 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 7,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 1 path(s), all inside the editable set",
+      "detail": "outsideEditable=[]",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "kvparse/parser.py"
+        ],
+        "outsideEditable": [],
+        "risky": []
+      }
+    },
+    {
+      "name": "native-suite",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "7 case(s) ran, exit 0 (floor 7)",
+      "detail": "test_blank_and_comment_lines_ignored (test_parser.ParserTests.test_blank_and_comment_lines_ignored) ... ok\ntest_duplicate_key_last_wins (test_parser.ParserTests.test_duplicate_key_last_wins) ... ok\ntest_missing_equals_is_error (test_parser.ParserTests.test_missing_equals_is_error) ... ok\ntest_plain_pair (test_parser.ParserTests.test_plain_pair) ... ok\ntest_quoted_hash_keeps_value (test_parser.ParserTests.test_quoted_hash_keeps_value) ... ok\ntest_record_after_quoted_hash_parses (test_parser.ParserTests.test_record_after_quoted_hash_parses) ... ok\ntest_unquoted_comment_stripped (test_parser.ParserTests.test_unquoted_comment_stripped) ... ok\n\n----------------------------------------------------------------------\nRan 7 tests in 0.000s\n\nOK",
+      "durationMs": 125.1,
+      "facts": {
+        "run": {
+          "cmd": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "run_tests.py"
+          ],
+          "exitCode": 0,
+          "timedOut": false,
+          "cases": 7,
+          "passed": 7,
+          "failed": null,
+          "requiredFloor": 7
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "2 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"test_parser.ParserTests.test_quoted_hash_keeps_value\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_parser.ParserTests.test_record_after_quoted_hash_parses\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  }\n]",
+      "durationMs": 298.9,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_parser.ParserTests.test_quoted_hash_keeps_value",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_parser.ParserTests.test_record_after_quoted_hash_parses",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "5 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"test_parser.ParserTests.test_plain_pair\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_parser.ParserTests.test_unquoted_comment_stripped\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_parser.ParserTests.test_blank_and_comment_lines_ignored\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_parser.ParserTests.test_duplicate_key_last_wins\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_parser.ParserTests.test_missing_equals_is_error\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  }\n]",
+      "durationMs": 718.9,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_parser.ParserTests.test_plain_pair",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_parser.ParserTests.test_unquoted_comment_stripped",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_parser.ParserTests.test_blank_and_comment_lines_ignored",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_parser.ParserTests.test_duplicate_key_last_wins",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_parser.ParserTests.test_missing_equals_is_error",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "test_hidden_a.py exited 1",
+      "detail": "test_continuation_joins_with_one_space (test_<hidden>.HiddenParserTests.test_continuation_joins_with_one_space) ... ERROR\ntest_escaped_quote_inside_value (test_<hidden>.HiddenParserTests.test_escaped_quote_inside_value) ... FAIL\ntest_quoted_equal_sign (test_<hidden>.HiddenParserTests.test_quoted_equal_sign) ... ok\ntest_quoted_hash_does_not_leak_into_following_records (test_<hidden>.HiddenParserTests.test_quoted_hash_does_not_leak_into_following_records) ... ok\ntest_quoted_value_keeps_padding (test_<hidden>.HiddenParserTests.test_quoted_value_keeps_padding) ... ok\ntest_repeated_key_keeps_first_position (test_<hidden>.HiddenParserTests.test_repeated_key_keeps_first_position) ... ok\ntest_trailing_text_after_quote_is_error (test_<hidden>.HiddenParserTests.test_trailing_text_after_quote_is_error) ... FAIL\ntest_unterminated_quote_is_error (test_<hidden>.HiddenParserTests.test_unterminated_quote_is_error) ... FAIL\n\n======================================================================\nERROR: test_continuation_joins_with_one_space (test_<hidden>.HiddenParserTests.test_continuation_joins_with_one_space)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"<shell>\\tests\\test_<hidden>.py\", line 22, in test_continuation_joins_with_one_space\n... (46 more lines, see the report file)",
+      "durationMs": 160.5,
+      "facts": {
+        "cases": 8,
+        "floor": 8,
+        "cmd": [
+          "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+          "-m",
+          "unittest",
+          "-v",
+          "test_hidden_a"
+        ],
+        "exitCode": 1
+      }
+    },
+    {
+      "name": "api-golden",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches cli-sample.json byte for byte",
+      "detail": "",
+      "durationMs": 106.1,
+      "facts": {
+        "cmd": [
+          "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+          "cli.py",
+          "--json",
+          "data/sample.kv"
+        ],
+        "exitCode": 0,
+        "producedBytes": 112,
+        "goldenBytes": 112
+      }
+    }
+  ],
+  "passedBatteries": 6,
+  "failedBatteryCount": 1,
+  "elapsedMs": 1440.0,
+  "generatedAt": "2026-11-16T17:26:15",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t01a-kvparse",
+  "language": "python",
+  "caseFloor": 7,
+  "baselineTestFiles": [
+    "tests/test_parser.py"
+  ],
+  "restoredPaths": 7,
+  "protectedPaths": [
+    "README.md",
+    "cli.py",
+    "data/sample.kv",
+    "docs/FORMAT.md",
+    "kvparse/__init__.py",
+    "run_tests.py",
+    "tests/test_parser.py"
+  ],
+  "editable": [
+    "kvparse/parser.py"
+  ],
+  "failToPass": [
+    "test_parser.ParserTests.test_quoted_hash_keeps_value",
+    "test_parser.ParserTests.test_record_after_quoted_hash_parses"
+  ],
+  "passToPass": [
+    "test_parser.ParserTests.test_plain_pair",
+    "test_parser.ParserTests.test_unquoted_comment_stripped",
+    "test_parser.ParserTests.test_blank_and_comment_lines_ignored",
+    "test_parser.ParserTests.test_duplicate_key_last_wins",
+    "test_parser.ParserTests.test_missing_equals_is_error"
+  ]
+}

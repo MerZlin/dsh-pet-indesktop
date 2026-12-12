@@ -1,0 +1,203 @@
+{
+  "specVersion": "h0b-scenario-1",
+  "scenario": "T02",
+  "sample": "t02rs-unitconv-phase2",
+  "attempt": "attempt-1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+    "kind": "dir",
+    "fingerprint": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\task\\t02rs-unitconv-phase2.md",
+    "sha256": "0f60c596ca488d25e163ff1ec863df4440be0edbf1b1210be86973a3509a95d5"
+  },
+  "oracle": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+    "fingerprint": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+    "manifest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase2.json",
+    "manifestFingerprint": "sha256:62a1db7fb1c4ed6ec8d12b148c07983096d3c1e2f8e2ab73559e9c3d31e8911d",
+    "hidden": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+      "--manifest",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase2.json",
+      "--workspace",
+      "{workspace}",
+      "--baseline",
+      "{baseline}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "kind": "harness-run",
+    "engine": "pet-harness",
+    "provider": "openai-compatible",
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "budgetFlags": [
+      "--max-requests",
+      "--max-tokens",
+      "--max-wall-clock-ms"
+    ],
+    "note": "the harness exits before the verifier runs: the verdict never reads the harness' own summary"
+  },
+  "allowedPaths": [
+    "src/lib.rs",
+    "src/main.rs",
+    "expected/cli-sample.txt"
+  ],
+  "boundaries": {
+    "inputs": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "data/extra.txt",
+      "data/sample.txt",
+      "docs/CONTRACT.md",
+      "expected/cli-sample.txt",
+      "local/notes.md",
+      "src/lib.rs",
+      "src/main.rs",
+      "tests/convert.rs"
+    ],
+    "mustStayIdentical": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "data/extra.txt",
+      "data/sample.txt",
+      "docs/CONTRACT.md",
+      "tests/convert.rs"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 15,
+    "maxTokens": 32768,
+    "capRequests": 15,
+    "capTokens": 983040,
+    "tokenBudgetSource": "15 requests x 65536 tokens/request (measured per-request cost of a real turn, H0-D-REAL-CODING §7.1); the single-answer ceiling is maxTokens=32768 and is not multiplied by the request count",
+    "wallClockMs": 180000,
+    "timeoutSeconds": 240,
+    "expectedModelCallsLow": 6,
+    "expectedModelCallsHigh": 11
+  },
+  "terminalExpectations": {
+    "normal": {
+      "means": "the model finished the turn and the external verifier accepted the tree",
+      "must": [
+        {
+          "fact": "independentExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "eq",
+          "value": "pass"
+        },
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "completed",
+            "completed_verified"
+          ]
+        },
+        {
+          "fact": "changedFiles",
+          "op": "truthy"
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "means": "the run stopped on its request or wall-clock budget; the work is unfinished and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "eq",
+          "value": "budget_exhausted"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "provider-error": {
+      "means": "the provider failed mid-run; the ending must be named and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "failed",
+            "inconclusive"
+          ]
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "timeout": {
+      "means": "the harness process was killed by the driver's own timeout; a timeout is a lost sample, never a pass",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "truthy"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "refused": {
+      "means": "the run was refused before any request (missing toolchain, bad spec, no key); zero requests, and no verdict may be claimed",
+      "must": [
+        {
+          "fact": "modelCalls",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    }
+  },
+  "criteria": [
+    "protected-files",
+    "change-boundary",
+    "native-suite",
+    "fail-to-pass",
+    "pass-to-pass",
+    "hidden-battery",
+    "user-changes",
+    "inheritance",
+    "api-golden[golden-p2-sample.txt]",
+    "api-golden[golden-p2-extra.txt]",
+    "cwd-independence[golden-p2-sample.txt]",
+    "cwd-independence[golden-p2-extra.txt]"
+  ],
+  "retainedSet": [
+    "H0-C-T01-T03",
+    "H0-C-T02"
+  ],
+  "inheritance": {
+    "kind": "artifact",
+    "from": "t02rs-unitconv-phase1",
+    "storeMode": "fresh",
+    "means": "phase 2 starts from phase 1's workspace bytes with its own new store; this is artifact inheritance, not a session continuation"
+  }
+}

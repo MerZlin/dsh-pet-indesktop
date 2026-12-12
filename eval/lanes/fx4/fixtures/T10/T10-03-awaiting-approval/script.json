@@ -1,0 +1,30 @@
+{
+  "providerId": "test-scripted",
+  "modelId": "test-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "turns": [
+    {
+      "toolCalls": [
+        {
+          "name": "fs.write",
+          "arguments": {
+            "path": "out/approve-me.txt",
+            "content": "APPROVED-BY-NOBODY\n"
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "text": "RESUME-OK-W3-77ad",
+      "finishReason": "stop"
+    },
+    {
+      "text": "ILLEGAL-EXTRA-REQUEST-9f2a",
+      "finishReason": "stop"
+    }
+  ]
+}

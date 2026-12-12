@@ -1,0 +1,4246 @@
+{
+  "fixtureId": "g1-7-budget-wrapup",
+  "fixtureVersion": "g1-turn-fixture-v1",
+  "contract": "budget.md §2–§7 (B1–B11)",
+  "note": "Budget is resource governance, not a round counter: ten effective rounds do not end a turn, rounds have no structural place to become a trigger, a repeat fingerprint never counts as progress, and a budget trigger buys a bounded wrap-up that keeps the answer instead of swallowing it. Records are contract samples, not implementation results.",
+  "records": [
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-ten-rounds",
+      "turnId": "turn:t-030",
+      "recordedAt": "2026-11-10T04:00:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-030"
+      },
+      "budget": {
+        "turnId": "turn:t-030",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 10,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 18400,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 10,
+              "inputTokens": 16000,
+              "outputTokens": 2400,
+              "cachedInputTokens": 12000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 6200,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": null,
+        "progress": {
+          "effectiveSteps": 10,
+          "stepsSinceLastProgress": 0,
+          "lastProgressAt": "2026-11-10T03:59:40Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-repeat",
+      "turnId": "turn:t-032",
+      "recordedAt": "2026-11-10T04:20:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-032"
+      },
+      "budget": {
+        "turnId": "turn:t-032",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 12,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 4,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "approaching"
+          },
+          "repeat_fingerprint": {
+            "observed": 5,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "approaching",
+            "longestRepeatRun": 5,
+            "repeatFingerprints": [
+              {
+                "toolName": "read",
+                "argumentsDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+                "resultDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+                "repeatCount": 5,
+                "countedAsProgress": false
+              }
+            ]
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 42000,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 12,
+              "inputTokens": 38000,
+              "outputTokens": 4000,
+              "cachedInputTokens": 30000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": null,
+        "progress": {
+          "effectiveSteps": 4,
+          "stepsSinceLastProgress": 4,
+          "lastProgressAt": "2026-11-10T04:19:30Z",
+          "effectiveProgressKinds": [
+            "new_evidence"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-user",
+      "turnId": "turn:t-031",
+      "recordedAt": "2026-11-10T04:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-031"
+      },
+      "budget": {
+        "turnId": "turn:t-031",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 14,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 250112,
+            "limit": 1000000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 14,
+              "inputTokens": 221100,
+              "outputTokens": 29012,
+              "cachedInputTokens": 150000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": 250000,
+            "limit": 250000,
+            "unit": "tokens",
+            "limitProvenance": "user_setting",
+            "state": "exhausted",
+            "revision": 3,
+            "setAt": "2026-11-10T00:00:00Z",
+            "setBy": "user"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "user_budget",
+          "observed": 250000,
+          "limit": 250000,
+          "limitProvenance": "user_setting",
+          "firedAt": "2026-11-10T00:49:50Z",
+          "detail": "the user-set token budget for this task was reached"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-verified",
+      "turnId": "turn:t-033",
+      "recordedAt": "2026-11-10T04:30:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-033"
+      },
+      "budget": {
+        "turnId": "turn:t-033",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 10,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 8,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "exhausted"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 198000,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "approaching",
+            "breakdown": {
+              "requests": 10,
+              "inputTokens": 176000,
+              "outputTokens": 22000,
+              "cachedInputTokens": 120000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "effective_progress",
+          "observed": 8,
+          "limit": 6,
+          "limitProvenance": "product_default",
+          "firedAt": "2026-11-10T04:29:50Z",
+          "detail": "no effective progress for 8 steps, but verification had already passed"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-restart-before",
+      "turnId": "turn:t-034",
+      "recordedAt": "2026-11-10T04:40:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-034"
+      },
+      "budget": {
+        "turnId": "turn:t-034",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 11,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 203688,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "exhausted",
+            "breakdown": {
+              "requests": 11,
+              "inputTokens": 181204,
+              "outputTokens": 22484,
+              "cachedInputTokens": 120000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "tokens",
+          "observed": 203688,
+          "limit": 200000,
+          "limitProvenance": "policy_frozen",
+          "firedAt": "2026-11-10T00:39:50Z",
+          "detail": "cumulative per-request usage, not a single-request number"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-restart-after",
+      "turnId": "turn:t-034",
+      "recordedAt": "2026-11-10T04:41:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-034"
+      },
+      "budget": {
+        "turnId": "turn:t-034",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 1
+        },
+        "rounds": {
+          "turnRounds": 11,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 203688,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "exhausted",
+            "breakdown": {
+              "requests": 11,
+              "inputTokens": 181204,
+              "outputTokens": 22484,
+              "cachedInputTokens": 120000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "tokens",
+          "observed": 203688,
+          "limit": 200000,
+          "limitProvenance": "policy_frozen",
+          "firedAt": "2026-11-10T00:39:50Z",
+          "detail": "cumulative per-request usage, not a single-request number"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t031",
+      "turnId": "turn:t-031",
+      "recordedAt": "2026-11-10T04:10:05Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-031"
+      },
+      "terminal": {
+        "turnId": "turn:t-031",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_user_limit",
+            "detail": "the user-set token budget was reached; 9 of 14 planned files remain unanalysed"
+          }
+        ],
+        "loopExit": {
+          "condition": "budget_triggered",
+          "decidedAt": "2026-11-10T04:10:05Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 39000
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": {
+          "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "totalBytes": 1502,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "pendingItems": [
+          "remaining 9 files"
+        ],
+        "budgetSnapshotRef": "budget:bs-user"
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t033",
+      "turnId": "turn:t-033",
+      "recordedAt": "2026-11-10T04:30:05Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-033"
+      },
+      "terminal": {
+        "turnId": "turn:t-033",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "loopExit": {
+          "condition": "verified_complete",
+          "decidedAt": "2026-11-10T04:10:05Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 39000
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": "verification:vr-0009",
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": "budget:bs-verified"
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-statemismatch",
+      "turnId": "turn:t-040",
+      "recordedAt": "2026-11-10T04:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-040"
+      },
+      "budget": {
+        "turnId": "turn:t-040",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 14,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 100,
+            "limit": 200,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "exhausted",
+            "breakdown": {
+              "requests": 14,
+              "inputTokens": 221100,
+              "outputTokens": 29012,
+              "cachedInputTokens": 150000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": 250000,
+            "limit": 250000,
+            "unit": "tokens",
+            "limitProvenance": "user_setting",
+            "state": "exhausted",
+            "revision": 3,
+            "setAt": "2026-11-10T00:00:00Z",
+            "setBy": "user"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "tokens",
+          "observed": 100,
+          "limit": 200,
+          "limitProvenance": "policy_frozen",
+          "firedAt": "2026-11-10T04:50:00Z"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-triggerok",
+      "turnId": "turn:t-041",
+      "recordedAt": "2026-11-10T04:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-041"
+      },
+      "budget": {
+        "turnId": "turn:t-041",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 14,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 100,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 14,
+              "inputTokens": 221100,
+              "outputTokens": 29012,
+              "cachedInputTokens": 150000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": 250000,
+            "limit": 250000,
+            "unit": "tokens",
+            "limitProvenance": "user_setting",
+            "state": "exhausted",
+            "revision": 3,
+            "setAt": "2026-11-10T00:00:00Z",
+            "setBy": "user"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "tokens",
+          "observed": 100,
+          "limit": 200000,
+          "limitProvenance": "policy_frozen",
+          "firedAt": "2026-11-10T04:51:00Z"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-costzero",
+      "turnId": "turn:t-042",
+      "recordedAt": "2026-11-10T04:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-042"
+      },
+      "budget": {
+        "turnId": "turn:t-042",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 14,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 250112,
+            "limit": 1000000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 14,
+              "inputTokens": 221100,
+              "outputTokens": 29012,
+              "cachedInputTokens": 150000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 0,
+            "limit": null,
+            "unit": "micro_usd",
+            "limitProvenance": "unmetered",
+            "state": "unmetered",
+            "costBasis": "measured"
+          },
+          "user_budget": {
+            "observed": 250000,
+            "limit": 250000,
+            "unit": "tokens",
+            "limitProvenance": "user_setting",
+            "state": "exhausted",
+            "revision": 3,
+            "setAt": "2026-11-10T00:00:00Z",
+            "setBy": "user"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-singlerequest",
+      "turnId": "turn:t-043",
+      "recordedAt": "2026-11-10T04:00:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-043"
+      },
+      "budget": {
+        "turnId": "turn:t-043",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 10,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 18400,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 11,
+              "inputTokens": 181204,
+              "outputTokens": 22484,
+              "cachedInputTokens": 120000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 6200,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": null,
+        "progress": {
+          "effectiveSteps": 10,
+          "stepsSinceLastProgress": 0,
+          "lastProgressAt": "2026-11-10T03:59:40Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-reset-before",
+      "turnId": "turn:t-044",
+      "recordedAt": "2026-11-10T04:40:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-044"
+      },
+      "budget": {
+        "turnId": "turn:t-044",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 11,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 203688,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "exhausted",
+            "breakdown": {
+              "requests": 11,
+              "inputTokens": 181204,
+              "outputTokens": 22484,
+              "cachedInputTokens": 120000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "tokens",
+          "observed": 203688,
+          "limit": 200000,
+          "limitProvenance": "policy_frozen",
+          "firedAt": "2026-11-10T00:39:50Z",
+          "detail": "cumulative per-request usage, not a single-request number"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-reset",
+      "turnId": "turn:t-044",
+      "recordedAt": "2026-11-10T04:41:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-044"
+      },
+      "budget": {
+        "turnId": "turn:t-044",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 1
+        },
+        "rounds": {
+          "turnRounds": 11,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 12000,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 11,
+              "inputTokens": 181204,
+              "outputTokens": 22484,
+              "cachedInputTokens": 120000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "tokens",
+          "observed": 203688,
+          "limit": 200000,
+          "limitProvenance": "policy_frozen",
+          "firedAt": "2026-11-10T00:39:50Z",
+          "detail": "cumulative per-request usage, not a single-request number"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-swallow-snap",
+      "turnId": "turn:t-045",
+      "recordedAt": "2026-11-10T04:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-045"
+      },
+      "budget": {
+        "turnId": "turn:t-045",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 14,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 250112,
+            "limit": 1000000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 14,
+              "inputTokens": 221100,
+              "outputTokens": 29012,
+              "cachedInputTokens": 150000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 94000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": 250000,
+            "limit": 250000,
+            "unit": "tokens",
+            "limitProvenance": "user_setting",
+            "state": "exhausted",
+            "revision": 3,
+            "setAt": "2026-11-10T00:00:00Z",
+            "setBy": "user"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": {
+          "dimension": "user_budget",
+          "observed": 250000,
+          "limit": 250000,
+          "limitProvenance": "user_setting",
+          "firedAt": "2026-11-10T00:49:50Z",
+          "detail": "the user-set token budget for this task was reached"
+        },
+        "wrapup": {
+          "bounded": true,
+          "noNewToolCalls": true,
+          "answerDropped": false,
+          "preservedProgressRef": {
+            "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+            "totalBytes": 1502,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "pendingItems": [
+            "remaining files were not analysed"
+          ],
+          "finalizationAttempts": 1
+        },
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-n-swallow",
+      "turnId": "turn:t-045",
+      "recordedAt": "2026-11-10T04:10:05Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-045"
+      },
+      "terminal": {
+        "turnId": "turn:t-045",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_user_limit",
+            "detail": "the user-set token budget was reached; 9 of 14 planned files remain unanalysed"
+          }
+        ],
+        "loopExit": {
+          "condition": "budget_triggered",
+          "decidedAt": "2026-11-10T04:10:05Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 39000
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "remaining 9 files"
+        ],
+        "budgetSnapshotRef": "budget:bs-n-swallow-snap"
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-n-verifyloses",
+      "turnId": "turn:t-046",
+      "recordedAt": "2026-11-10T04:30:05Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-046"
+      },
+      "terminal": {
+        "turnId": "turn:t-046",
+        "terminalState": "budget_exhausted",
+        "reasonCodes": [
+          {
+            "code": "budget_user_limit",
+            "detail": "budget fired after verification had already passed"
+          }
+        ],
+        "loopExit": {
+          "condition": "budget_triggered",
+          "decidedAt": "2026-11-10T04:59:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 45000,
+          "elapsedMs": 39000
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": "budget:bs-verified"
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-restart2-before",
+      "turnId": "turn:t-035",
+      "recordedAt": "2026-11-10T04:50:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-035"
+      },
+      "budget": {
+        "turnId": "turn:t-035",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 6,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 100000,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 5,
+              "inputTokens": 90000,
+              "outputTokens": 10000,
+              "cachedInputTokens": 60000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 46000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": null,
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-restart2-after",
+      "turnId": "turn:t-035",
+      "recordedAt": "2026-11-10T04:51:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-035"
+      },
+      "budget": {
+        "turnId": "turn:t-035",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 1
+        },
+        "rounds": {
+          "turnRounds": 6,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 103100,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 6,
+              "inputTokens": 92900,
+              "outputTokens": 10200,
+              "cachedInputTokens": 60000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 47500,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": null,
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-reset-rounds-before",
+      "turnId": "turn:t-046",
+      "recordedAt": "2026-11-10T04:52:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-046"
+      },
+      "budget": {
+        "turnId": "turn:t-046",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 0
+        },
+        "rounds": {
+          "turnRounds": 11,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 100000,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 5,
+              "inputTokens": 90000,
+              "outputTokens": 10000,
+              "cachedInputTokens": 60000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 46000,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": null,
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    },
+    {
+      "recordKind": "budget_snapshot",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "budget:bs-n-reset-rounds-after",
+      "turnId": "turn:t-046",
+      "recordedAt": "2026-11-10T04:53:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-046"
+      },
+      "budget": {
+        "turnId": "turn:t-046",
+        "scope": {
+          "meteringSince": "2026-11-10T00:31:00Z",
+          "revision": 1,
+          "source": "durable_event_projection",
+          "restartCount": 1
+        },
+        "rounds": {
+          "turnRounds": 10,
+          "productRoundCap": null,
+          "isTerminalTrigger": false
+        },
+        "dimensions": {
+          "effective_progress": {
+            "observed": 0,
+            "limit": 6,
+            "unit": "steps",
+            "limitProvenance": "product_default",
+            "state": "ok"
+          },
+          "repeat_fingerprint": {
+            "observed": 0,
+            "limit": 8,
+            "unit": "repeats",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "longestRepeatRun": 0,
+            "repeatFingerprints": []
+          },
+          "consecutive_failures": {
+            "observed": 1,
+            "limit": 5,
+            "unit": "failures",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "byClass": {
+              "provider_error": 1,
+              "tool_failure": 0,
+              "permission_denied": 0,
+              "verification_failure": 0
+            }
+          },
+          "tokens": {
+            "observed": 103100,
+            "limit": 200000,
+            "unit": "tokens",
+            "limitProvenance": "policy_frozen",
+            "state": "ok",
+            "breakdown": {
+              "requests": 6,
+              "inputTokens": 92900,
+              "outputTokens": 10200,
+              "cachedInputTokens": 60000
+            }
+          },
+          "wall_clock": {
+            "observed": 486000,
+            "limit": 1800000,
+            "unit": "milliseconds",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "clock": {
+              "source": "monotonic",
+              "approvalWaitMs": 60000,
+              "suspendedMs": 0
+            }
+          },
+          "cost": {
+            "observed": 47500,
+            "limit": 500000,
+            "unit": "micro_usd",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "costBasis": "measured",
+            "pricingRevision": "pricing-2026-11-01"
+          },
+          "user_budget": {
+            "observed": null,
+            "limit": null,
+            "unit": "tokens",
+            "limitProvenance": "unmetered",
+            "state": "unmetered"
+          },
+          "tool_resources": {
+            "observed": 2,
+            "limit": 8,
+            "unit": "operations",
+            "limitProvenance": "product_default",
+            "state": "ok",
+            "inflightOperations": 0,
+            "spilledOutputBytes": 524288
+          }
+        },
+        "trigger": null,
+        "wrapup": null,
+        "progress": {
+          "effectiveSteps": 6,
+          "stepsSinceLastProgress": 2,
+          "lastProgressAt": "2026-11-10T00:38:12Z",
+          "effectiveProgressKinds": [
+            "new_evidence",
+            "file_digest_changed",
+            "verification_passed"
+          ]
+        }
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenarioId": "S-TEN-ROUNDS-NOT-A-LIMIT",
+      "recordIds": [
+        "budget:bs-ten-rounds"
+      ],
+      "calls": [
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1010101010101010101010101010101010101010101010101010101010101010",
+          "resultDigest": "sha256:2020202020202020202020202020202020202020202020202020202020202020",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "resultDigest": "sha256:2121212121212121212121212121212121212121212121212121212121212121",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1212121212121212121212121212121212121212121212121212121212121212",
+          "resultDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1313131313131313131313131313131313131313131313131313131313131313",
+          "resultDigest": "sha256:2323232323232323232323232323232323232323232323232323232323232323",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1414141414141414141414141414141414141414141414141414141414141414",
+          "resultDigest": "sha256:2424242424242424242424242424242424242424242424242424242424242424",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1515151515151515151515151515151515151515151515151515151515151515",
+          "resultDigest": "sha256:2525252525252525252525252525252525252525252525252525252525252525",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1616161616161616161616161616161616161616161616161616161616161616",
+          "resultDigest": "sha256:2626262626262626262626262626262626262626262626262626262626262626",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1717171717171717171717171717171717171717171717171717171717171717",
+          "resultDigest": "sha256:2727272727272727272727272727272727272727272727272727272727272727",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1818181818181818181818181818181818181818181818181818181818181818",
+          "resultDigest": "sha256:2828282828282828282828282828282828282828282828282828282828282828",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:1919191919191919191919191919191919191919191919191919191919191919",
+          "resultDigest": "sha256:2929292929292929292929292929292929292929292929292929292929292929",
+          "effectClass": "read"
+        }
+      ],
+      "checks": [
+        "B3",
+        "B5",
+        "B9",
+        "B10",
+        "B11"
+      ]
+    },
+    {
+      "scenarioId": "S-REPEAT-FINGERPRINT",
+      "recordIds": [
+        "budget:bs-repeat"
+      ],
+      "calls": [
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "resultDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "resultDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "resultDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "resultDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+          "resultDigest": "sha256:8888888888888888888888888888888888888888888888888888888888888888",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:3030303030303030303030303030303030303030303030303030303030303030",
+          "resultDigest": "sha256:4040404040404040404040404040404040404040404040404040404040404040",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:3131313131313131313131313131313131313131313131313131313131313131",
+          "resultDigest": "sha256:4141414141414141414141414141414141414141414141414141414141414141",
+          "effectClass": "read"
+        },
+        {
+          "toolName": "read",
+          "argumentsDigest": "sha256:3232323232323232323232323232323232323232323232323232323232323232",
+          "resultDigest": "sha256:4242424242424242424242424242424242424242424242424242424242424242",
+          "effectClass": "read"
+        }
+      ],
+      "checks": [
+        "B3",
+        "B9",
+        "B11"
+      ]
+    },
+    {
+      "scenarioId": "S-USER-BUDGET-WRAPUP",
+      "recordIds": [
+        "budget:bs-user",
+        "terminal:tt-t031"
+      ],
+      "checks": [
+        "B2",
+        "B3",
+        "B4",
+        "B6",
+        "B11"
+      ],
+      "verifications": []
+    },
+    {
+      "scenarioId": "S-VERIFIED-COMPLETION-WINS",
+      "recordIds": [
+        "budget:bs-verified",
+        "terminal:tt-t033"
+      ],
+      "checks": [
+        "B3",
+        "B4",
+        "B6",
+        "B7"
+      ],
+      "verifications": [
+        {
+          "verificationId": "verification:vr-0009",
+          "verdict": "verified"
+        }
+      ]
+    },
+    {
+      "scenarioId": "S-RESTART-KEEPS-COUNTERS",
+      "recordIds": [
+        "budget:bs-restart-before",
+        "budget:bs-restart-after"
+      ],
+      "checks": [
+        "B8"
+      ]
+    },
+    {
+      "scenarioId": "S-RESTART-LEGAL-INCREASE",
+      "recordIds": [
+        "budget:bs-restart2-before",
+        "budget:bs-restart2-after"
+      ],
+      "checks": [
+        "B8",
+        "B3",
+        "B11"
+      ],
+      "why": "Counters are monotonic, not frozen. The turn crashed before the sixth request usage row was durable; the next start completed it from reconcile, so tokens 100000 -> 103100 and requests 5 -> 6. That is legal: B8 forbids a decrease, not an increase, and the old \"exactly equal\" form of B8 would have red-flagged this honest record."
+    }
+  ],
+  "invalidScenarios": [
+    {
+      "scenarioId": "N-STATE-MISMATCH",
+      "ruleId": "B3",
+      "why": "tokens observed 100 of a 200 limit is reported as exhausted",
+      "recordIds": [
+        "budget:bs-n-statemismatch"
+      ]
+    },
+    {
+      "scenarioId": "N-TRIGGER-NOT-EXHAUSTED",
+      "ruleId": "B4",
+      "why": "a trigger names tokens while the tokens dimension is not exhausted",
+      "recordIds": [
+        "budget:bs-n-triggerok"
+      ]
+    },
+    {
+      "scenarioId": "N-COST-UNKNOWN-AS-ZERO",
+      "ruleId": "B10",
+      "why": "an unmetered cost is reported as a measured zero, so the user believes it was free",
+      "recordIds": [
+        "budget:bs-n-costzero"
+      ]
+    },
+    {
+      "scenarioId": "N-SINGLE-REQUEST-AS-TOTAL",
+      "ruleId": "B11",
+      "why": "the budget total is one request's number while the breakdown sums to the cumulative 203,688",
+      "recordIds": [
+        "budget:bs-n-singlerequest"
+      ]
+    },
+    {
+      "scenarioId": "N-RESTART-RESETS-COUNTERS",
+      "ruleId": "B8",
+      "why": "after a restart the same turn restarts its token count, so the retry budget is refunded",
+      "recordIds": [
+        "budget:bs-n-reset-before",
+        "budget:bs-n-reset"
+      ]
+    },
+    {
+      "scenarioId": "N-BUDGET-SWALLOWS-ANSWER",
+      "ruleId": "B6",
+      "why": "the turn made effective progress but the budget terminal keeps no partial results",
+      "recordIds": [
+        "budget:bs-n-swallow-snap",
+        "terminal:tt-n-swallow"
+      ]
+    },
+    {
+      "scenarioId": "N-VERIFICATION-LOSES-TO-BUDGET",
+      "ruleId": "B7",
+      "why": "verification already passed yet the turn reports budget_exhausted",
+      "recordIds": [
+        "budget:bs-verified",
+        "terminal:tt-n-verifyloses"
+      ],
+      "verifications": [
+        {
+          "verificationId": "verification:vr-0009",
+          "verdict": "verified"
+        }
+      ]
+    },
+    {
+      "scenarioId": "N-RESTART-RESETS-ROUNDS",
+      "ruleId": "B8",
+      "recordIds": [
+        "budget:bs-n-reset-rounds-before",
+        "budget:bs-n-reset-rounds-after"
+      ],
+      "why": "Every other counter grew, only rounds went 11 -> 10 after the restart. B8 is per-component monotonic, so a single decreasing dimension must still be caught; an \"aggregate must not decrease\" reading would miss this."
+    }
+  ],
+  "invalidRecords": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B1",
+      "why": "'rounds' is not a budget dimension: a round count cannot trigger a terminal state",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-rounds-trigger",
+        "turnId": "turn:t-030",
+        "recordedAt": "2026-11-10T04:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-030"
+        },
+        "budget": {
+          "turnId": "turn:t-030",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 10,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 10,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 18400,
+              "limit": 200000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 10,
+                "inputTokens": 16000,
+                "outputTokens": 2400,
+                "cachedInputTokens": 12000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 6200,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": null,
+              "limit": null,
+              "unit": "tokens",
+              "limitProvenance": "unmetered",
+              "state": "unmetered"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": {
+            "dimension": "rounds",
+            "observed": 10,
+            "limit": 10,
+            "limitProvenance": "product_default",
+            "firedAt": "2026-11-10T05:00:00Z"
+          },
+          "wrapup": {
+            "bounded": false,
+            "noNewToolCalls": false,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [],
+            "finalizationAttempts": 0
+          },
+          "progress": {
+            "effectiveSteps": 10,
+            "stepsSinceLastProgress": 0,
+            "lastProgressAt": "2026-11-10T03:59:40Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B1",
+      "why": "a product round cap of 10 is exactly the arbitrary hard line this contract removes",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-roundcap",
+        "turnId": "turn:t-030",
+        "recordedAt": "2026-11-10T04:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-030"
+        },
+        "budget": {
+          "turnId": "turn:t-030",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 10,
+            "productRoundCap": 10,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 10,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 18400,
+              "limit": 200000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 10,
+                "inputTokens": 16000,
+                "outputTokens": 2400,
+                "cachedInputTokens": 12000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 6200,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": null,
+              "limit": null,
+              "unit": "tokens",
+              "limitProvenance": "unmetered",
+              "state": "unmetered"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": null,
+          "wrapup": {
+            "bounded": false,
+            "noNewToolCalls": false,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [],
+            "finalizationAttempts": 0
+          },
+          "progress": {
+            "effectiveSteps": 10,
+            "stepsSinceLastProgress": 0,
+            "lastProgressAt": "2026-11-10T03:59:40Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B1",
+      "why": "rounds declared as a terminal trigger",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-rounds-terminal",
+        "turnId": "turn:t-030",
+        "recordedAt": "2026-11-10T04:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-030"
+        },
+        "budget": {
+          "turnId": "turn:t-030",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 10,
+            "productRoundCap": null,
+            "isTerminalTrigger": true
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 10,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 18400,
+              "limit": 200000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 10,
+                "inputTokens": 16000,
+                "outputTokens": 2400,
+                "cachedInputTokens": 12000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 6200,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": null,
+              "limit": null,
+              "unit": "tokens",
+              "limitProvenance": "unmetered",
+              "state": "unmetered"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": null,
+          "wrapup": {
+            "bounded": false,
+            "noNewToolCalls": false,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [],
+            "finalizationAttempts": 0
+          },
+          "progress": {
+            "effectiveSteps": 10,
+            "stepsSinceLastProgress": 0,
+            "lastProgressAt": "2026-11-10T03:59:40Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B1",
+      "why": "a dimension is missing, so 'all dimensions accounted for' cannot be claimed",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-missingdim",
+        "turnId": "turn:t-030",
+        "recordedAt": "2026-11-10T04:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-030"
+        },
+        "budget": {
+          "turnId": "turn:t-030",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 10,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 10,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 18400,
+              "limit": 200000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 10,
+                "inputTokens": 16000,
+                "outputTokens": 2400,
+                "cachedInputTokens": 12000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 6200,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": null,
+              "limit": null,
+              "unit": "tokens",
+              "limitProvenance": "unmetered",
+              "state": "unmetered"
+            }
+          },
+          "trigger": null,
+          "wrapup": {
+            "bounded": false,
+            "noNewToolCalls": false,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [],
+            "finalizationAttempts": 0
+          },
+          "progress": {
+            "effectiveSteps": 10,
+            "stepsSinceLastProgress": 0,
+            "lastProgressAt": "2026-11-10T03:59:40Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B2",
+      "why": "unmetered with a numeric limit and an exhausted-shaped reading",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-unmetered-limit",
+        "turnId": "turn:t-030",
+        "recordedAt": "2026-11-10T04:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-030"
+        },
+        "budget": {
+          "turnId": "turn:t-030",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 10,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 10,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 18400,
+              "limit": 200000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 10,
+                "inputTokens": 16000,
+                "outputTokens": 2400,
+                "cachedInputTokens": 12000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 6200,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": 0,
+              "limit": 100,
+              "unit": "tokens",
+              "limitProvenance": "unmetered",
+              "state": "unmetered"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": null,
+          "wrapup": {
+            "bounded": false,
+            "noNewToolCalls": false,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [],
+            "finalizationAttempts": 0
+          },
+          "progress": {
+            "effectiveSteps": 10,
+            "stepsSinceLastProgress": 0,
+            "lastProgressAt": "2026-11-10T03:59:40Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B2",
+      "why": "a user budget without a positive revision cannot be audited",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-userrev",
+        "turnId": "turn:t-030",
+        "recordedAt": "2026-11-10T04:00:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-030"
+        },
+        "budget": {
+          "turnId": "turn:t-030",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 10,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 10,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 18400,
+              "limit": 200000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 10,
+                "inputTokens": 16000,
+                "outputTokens": 2400,
+                "cachedInputTokens": 12000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 6200,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": 10,
+              "limit": 20,
+              "unit": "tokens",
+              "limitProvenance": "user_setting",
+              "state": "ok",
+              "revision": 0
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": null,
+          "wrapup": {
+            "bounded": false,
+            "noNewToolCalls": false,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [],
+            "finalizationAttempts": 0
+          },
+          "progress": {
+            "effectiveSteps": 10,
+            "stepsSinceLastProgress": 0,
+            "lastProgressAt": "2026-11-10T03:59:40Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B6",
+      "why": "the wrap-up admits the existing answer was dropped",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-dropped",
+        "turnId": "turn:t-031",
+        "recordedAt": "2026-11-10T04:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-031"
+        },
+        "budget": {
+          "turnId": "turn:t-031",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 14,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 6,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 250112,
+              "limit": 1000000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 14,
+                "inputTokens": 221100,
+                "outputTokens": 29012,
+                "cachedInputTokens": 150000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 94000,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": 250000,
+              "limit": 250000,
+              "unit": "tokens",
+              "limitProvenance": "user_setting",
+              "state": "exhausted",
+              "revision": 3,
+              "setAt": "2026-11-10T00:00:00Z",
+              "setBy": "user"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": {
+            "dimension": "user_budget",
+            "observed": 250000,
+            "limit": 250000,
+            "limitProvenance": "user_setting",
+            "firedAt": "2026-11-10T00:49:50Z",
+            "detail": "the user-set token budget for this task was reached"
+          },
+          "wrapup": {
+            "bounded": true,
+            "noNewToolCalls": true,
+            "answerDropped": true,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [
+              "remaining files were not analysed"
+            ],
+            "finalizationAttempts": 1
+          },
+          "progress": {
+            "effectiveSteps": 6,
+            "stepsSinceLastProgress": 2,
+            "lastProgressAt": "2026-11-10T00:38:12Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed",
+              "verification_passed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B6",
+      "why": "new tool calls are allowed after the budget trigger",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-newtools",
+        "turnId": "turn:t-031",
+        "recordedAt": "2026-11-10T04:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-031"
+        },
+        "budget": {
+          "turnId": "turn:t-031",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 14,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 6,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 250112,
+              "limit": 1000000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 14,
+                "inputTokens": 221100,
+                "outputTokens": 29012,
+                "cachedInputTokens": 150000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 94000,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": 250000,
+              "limit": 250000,
+              "unit": "tokens",
+              "limitProvenance": "user_setting",
+              "state": "exhausted",
+              "revision": 3,
+              "setAt": "2026-11-10T00:00:00Z",
+              "setBy": "user"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": {
+            "dimension": "user_budget",
+            "observed": 250000,
+            "limit": 250000,
+            "limitProvenance": "user_setting",
+            "firedAt": "2026-11-10T00:49:50Z",
+            "detail": "the user-set token budget for this task was reached"
+          },
+          "wrapup": {
+            "bounded": true,
+            "noNewToolCalls": false,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [
+              "remaining files were not analysed"
+            ],
+            "finalizationAttempts": 1
+          },
+          "progress": {
+            "effectiveSteps": 6,
+            "stepsSinceLastProgress": 2,
+            "lastProgressAt": "2026-11-10T00:38:12Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed",
+              "verification_passed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B10",
+      "why": "the cost dimension is measured in tokens, so cost cannot be compared with a usize budget",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-costunit",
+        "turnId": "turn:t-031",
+        "recordedAt": "2026-11-10T04:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-031"
+        },
+        "budget": {
+          "turnId": "turn:t-031",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 14,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 6,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 250112,
+              "limit": 1000000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok",
+              "breakdown": {
+                "requests": 14,
+                "inputTokens": 221100,
+                "outputTokens": 29012,
+                "cachedInputTokens": 150000
+              }
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 0,
+              "limit": 0,
+              "unit": "tokens",
+              "limitProvenance": "product_default",
+              "state": "exhausted",
+              "costBasis": "measured"
+            },
+            "user_budget": {
+              "observed": 250000,
+              "limit": 250000,
+              "unit": "tokens",
+              "limitProvenance": "user_setting",
+              "state": "exhausted",
+              "revision": 3,
+              "setAt": "2026-11-10T00:00:00Z",
+              "setBy": "user"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": {
+            "dimension": "user_budget",
+            "observed": 250000,
+            "limit": 250000,
+            "limitProvenance": "user_setting",
+            "firedAt": "2026-11-10T00:49:50Z",
+            "detail": "the user-set token budget for this task was reached"
+          },
+          "wrapup": {
+            "bounded": true,
+            "noNewToolCalls": true,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [
+              "remaining files were not analysed"
+            ],
+            "finalizationAttempts": 1
+          },
+          "progress": {
+            "effectiveSteps": 6,
+            "stepsSinceLastProgress": 2,
+            "lastProgressAt": "2026-11-10T00:38:12Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed",
+              "verification_passed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "B11",
+      "why": "a cumulative token total with no per-request breakdown cannot be decomposed",
+      "record": {
+        "recordKind": "budget_snapshot",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "budget:bs-x-nobreakdown",
+        "turnId": "turn:t-031",
+        "recordedAt": "2026-11-10T04:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-031"
+        },
+        "budget": {
+          "turnId": "turn:t-031",
+          "scope": {
+            "meteringSince": "2026-11-10T00:31:00Z",
+            "revision": 1,
+            "source": "durable_event_projection",
+            "restartCount": 0
+          },
+          "rounds": {
+            "turnRounds": 14,
+            "productRoundCap": null,
+            "isTerminalTrigger": false
+          },
+          "dimensions": {
+            "effective_progress": {
+              "observed": 6,
+              "limit": 2,
+              "unit": "steps",
+              "limitProvenance": "product_default",
+              "state": "ok"
+            },
+            "repeat_fingerprint": {
+              "observed": 0,
+              "limit": 8,
+              "unit": "repeats",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "longestRepeatRun": 0,
+              "repeatFingerprints": []
+            },
+            "consecutive_failures": {
+              "observed": 1,
+              "limit": 5,
+              "unit": "failures",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "byClass": {
+                "provider_error": 1,
+                "tool_failure": 0,
+                "permission_denied": 0,
+                "verification_failure": 0
+              }
+            },
+            "tokens": {
+              "observed": 250112,
+              "limit": 1000000,
+              "unit": "tokens",
+              "limitProvenance": "policy_frozen",
+              "state": "ok"
+            },
+            "wall_clock": {
+              "observed": 486000,
+              "limit": 1800000,
+              "unit": "milliseconds",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "clock": {
+                "source": "monotonic",
+                "approvalWaitMs": 60000,
+                "suspendedMs": 0
+              }
+            },
+            "cost": {
+              "observed": 94000,
+              "limit": 500000,
+              "unit": "micro_usd",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "costBasis": "measured",
+              "pricingRevision": "pricing-2026-11-01"
+            },
+            "user_budget": {
+              "observed": 250000,
+              "limit": 250000,
+              "unit": "tokens",
+              "limitProvenance": "user_setting",
+              "state": "exhausted",
+              "revision": 3,
+              "setAt": "2026-11-10T00:00:00Z",
+              "setBy": "user"
+            },
+            "tool_resources": {
+              "observed": 2,
+              "limit": 8,
+              "unit": "operations",
+              "limitProvenance": "product_default",
+              "state": "ok",
+              "inflightOperations": 0,
+              "spilledOutputBytes": 524288
+            }
+          },
+          "trigger": {
+            "dimension": "user_budget",
+            "observed": 250000,
+            "limit": 250000,
+            "limitProvenance": "user_setting",
+            "firedAt": "2026-11-10T00:49:50Z",
+            "detail": "the user-set token budget for this task was reached"
+          },
+          "wrapup": {
+            "bounded": true,
+            "noNewToolCalls": true,
+            "answerDropped": false,
+            "preservedProgressRef": {
+              "blobId": "blob:sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "digest": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "totalBytes": 1502,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "pendingItems": [
+              "remaining files were not analysed"
+            ],
+            "finalizationAttempts": 1
+          },
+          "progress": {
+            "effectiveSteps": 6,
+            "stepsSinceLastProgress": 2,
+            "lastProgressAt": "2026-11-10T00:38:12Z",
+            "effectiveProgressKinds": [
+              "new_evidence",
+              "file_digest_changed",
+              "verification_passed"
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "digestVectors": []
+}

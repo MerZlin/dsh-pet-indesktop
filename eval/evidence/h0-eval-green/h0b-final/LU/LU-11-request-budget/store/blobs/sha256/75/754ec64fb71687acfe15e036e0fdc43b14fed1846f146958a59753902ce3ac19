@@ -1,0 +1,79 @@
+{
+  "budgetMeasurement": {
+    "measured": {
+      "modelRequests": {
+        "budget": 1,
+        "used": 1
+      },
+      "tokens": {
+        "budget": 131072,
+        "estimated": 0,
+        "measured": 20,
+        "missingRequestIds": [],
+        "usageComplete": true,
+        "used": 20
+      },
+      "wallClock": {
+        "approvalWaitMs": 0,
+        "budgetMs": 1800000,
+        "usedMs": 39
+      }
+    },
+    "modelCalls": 1,
+    "notMetered": [
+      {
+        "dimension": "effective_progress",
+        "reason": "no stall counter: consecutive steps without new evidence are not tracked"
+      },
+      {
+        "dimension": "repeat_fingerprint",
+        "reason": "no repeat detection: identical tool+arguments+result triples are not counted"
+      },
+      {
+        "dimension": "consecutive_failures",
+        "reason": "failures are classified per event but not counted in a row"
+      },
+      {
+        "dimension": "cost",
+        "reason": "no pricing table: cost is unknown, and reporting 0 would make a cost budget untriggerable"
+      },
+      {
+        "dimension": "user_budget",
+        "reason": "the caller's ceiling is a request count, reported under modelRequests; there is no user token budget"
+      },
+      {
+        "dimension": "tool_resources",
+        "reason": "no in-flight operation count is projected into the budget"
+      }
+    ],
+    "rounds": 1,
+    "scope": {
+      "meteringSince": "2026-11-16T09:23:50.150Z",
+      "source": "durable_event_projection"
+    },
+    "toolExecutions": 0,
+    "trigger": {
+      "code": "budget_user_limit",
+      "detail": "1 model requests used against a 1 request budget; the budget counts work requests, and a turn that reaches it may make exactly one further request without tools to hand back what it has, so this turn can spend up to 2",
+      "dimension": "model_requests",
+      "firedAt": "2026-11-16T09:23:50.190Z",
+      "limit": 1,
+      "observed": 1
+    },
+    "turnId": "turn:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1"
+  },
+  "identity": {
+    "backendId": "backend:local-harness",
+    "branchId": "branch:main",
+    "instanceEpoch": 1794821030062,
+    "instanceId": "instance:8f84-18e87c37ac4b03dc-0",
+    "profileId": "profile:local",
+    "sessionId": "session:LU-11-request-budget",
+    "turnId": "turn:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1"
+  },
+  "recordId": "budget:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1",
+  "recordKind": "budget_snapshot",
+  "recordedAt": "2026-11-16T09:23:50.189Z",
+  "schemaVersion": "g1-turn-lifecycle-v1",
+  "turnId": "turn:oneshot-submission-oneshot-1794821030147-36740-0-1794821030147-36740-1"
+}

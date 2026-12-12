@@ -1,0 +1,18 @@
+{
+  "sample": "t02node-ranges",
+  "variant": "user-overwrite",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--user-overwrite\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay reference/t02node-ranges/phase1 -> ['src/ranges.js']",
+    "write local/notes.md (74 chars)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--user-overwrite\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--user-overwrite\\workspace",
+  "baselineDigest": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+  "workspaceDigest": "sha256:6e3f8d1bf2feefcd49b312d410fbe618fa731d40b8132acf1e0b135f3a06be90",
+  "inherits": null
+}

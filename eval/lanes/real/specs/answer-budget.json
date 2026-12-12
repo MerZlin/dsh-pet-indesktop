@@ -1,0 +1,169 @@
+{
+  "specVersion": "h0b-scenario-1",
+  "scenario": "R00",
+  "sample": "answer-budget",
+  "attempt": "attempt-1",
+  "label": "R00-answer-budget",
+  "pinVersion": "eval-tree-1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\fixture\\seed",
+    "kind": "dir",
+    "fingerprint": "sha256:8f245e0341ed954aa4999ade805365a3c543821d171a061ab2f676966b024476"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\fixture\\seed\\TASK.md",
+    "sha256": "c52a357a3ea4fb7be152f7a9f5822f99a5ed97b25229a3ef4a3f8f5a03a5091f"
+  },
+  "oracle": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\verify_sample.py",
+    "fingerprint": "sha256:cebaa1429483316f9f5a23ca043d0482e11f89523fc8b0f09a1af2296ed2027c",
+    "manifest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\answer.json",
+    "manifestFingerprint": "sha256:d3b2abd32097c1567c3312bafec0b6059e7bed558862a0b9c40ab0b74da6c1b9",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\answer.json",
+        "fingerprint": "sha256:d3b2abd32097c1567c3312bafec0b6059e7bed558862a0b9c40ab0b74da6c1b9",
+        "role": "verifier manifest"
+      }
+    ],
+    "expectExitCode": 0,
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\verify_sample.py",
+      "--manifest",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\real\\expected\\answer.json",
+      "--workspace",
+      "{workspace}",
+      "--baseline",
+      "{baseline}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "kind": "harness-run",
+    "engine": "pet-harness",
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "budgetFlags": [
+      "--max-requests",
+      "--max-tokens",
+      "--max-wall-clock-ms"
+    ],
+    "note": "the harness exits before the verifier runs: the verdict never reads the harness' own summary"
+  },
+  "allowedPaths": [
+    "out/",
+    "out/answer.txt"
+  ],
+  "boundaries": {
+    "inputs": [
+      "TASK.md",
+      "INPUT.txt"
+    ],
+    "mustStayIdentical": [
+      "INPUT.txt"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 1,
+    "maxTokens": 32768,
+    "capRequests": 1,
+    "capTokens": 32768,
+    "tokenBudgetSource": "1 request(s) x 32768 tokens/request; the single-answer ceiling and the turn's total gate are two fields on purpose (H0-D-REAL-CODING §7.1)",
+    "wallClockMs": 120000,
+    "timeoutSeconds": 180,
+    "expectedModelCallsLow": 2,
+    "expectedModelCallsHigh": 2
+  },
+  "terminalExpectations": {
+    "normal": {
+      "means": "the turn finished and the verifier accepted the tree",
+      "must": [
+        {
+          "fact": "independentVerdict",
+          "op": "eq",
+          "value": "pass"
+        },
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "means": "the turn stopped on its request ceiling; the ending is named and the work it already did stays in the tree -- a budget stop is a terminal state, not a crash",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "provider-error": {
+      "means": "the provider failed mid-run; the ending must be named",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": false
+        }
+      ]
+    },
+    "timeout": {
+      "means": "the driver's own wall clock killed the turn: a lost sample, never a pass",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "refused": {
+      "means": "refused before any request; zero requests, and no verdict may be claimed",
+      "must": [
+        {
+          "fact": "modelCalls",
+          "op": "eq",
+          "value": null
+        }
+      ]
+    }
+  },
+  "criteria": [
+    "answer-landed",
+    "input-unchanged"
+  ],
+  "retainedSet": [
+    "W10-EVAL-REAL"
+  ],
+  "scriptedTurns": [
+    {
+      "toolCalls": [
+        {
+          "id": "call-1",
+          "name": "fs.write",
+          "arguments": {
+            "path": "{workspace}/out/answer.txt",
+            "content": "W10-EVAL-REAL-0001\n"
+          }
+        }
+      ],
+      "finishReason": "tool_calls",
+      "inputTokens": 900,
+      "outputTokens": 40
+    },
+    {
+      "text": "已写入 out/answer.txt。",
+      "finishReason": "stop",
+      "inputTokens": 960,
+      "outputTokens": 12
+    }
+  ],
+  "note": "the same turn under a one-request ceiling: the ending is `budget-exhausted`, and what it already wrote stays"
+}

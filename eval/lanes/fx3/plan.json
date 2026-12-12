@@ -1,0 +1,134 @@
+{
+  "generatedAt": "2026-11-30T09:30:33",
+  "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+  "harnessSha256": "sha256:ec49829fd994ff1fd46839a0328a564cc7ebe87fa86a7aec550b464dc7390e79",
+  "specs": [
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-S1-midturn-plate.json",
+      "sample": "T07-S1-midturn-plate",
+      "capability": "supported",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-S2-midturn-plate.json",
+      "sample": "T07-S2-midturn-plate",
+      "capability": "supported",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-S3-midturn-plate.json",
+      "sample": "T07-S3-midturn-plate",
+      "capability": "supported",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-U1-capability-undeclared.json",
+      "sample": "T07-U1-capability-undeclared",
+      "capability": "unknown",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-U2-capability-undeclared.json",
+      "sample": "T07-U2-capability-undeclared",
+      "capability": "unknown",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-X1-capability-absent.json",
+      "sample": "T07-X1-capability-absent",
+      "capability": "unsupported",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-F1-missing-source-404.json",
+      "sample": "T08-F1-missing-source-404",
+      "capability": "supported",
+      "maxRequests": 15
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-F2-source-text-not-delivered.json",
+      "sample": "T08-F2-source-text-not-delivered",
+      "capability": "supported",
+      "maxRequests": 15
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S1-registry-vs-rfc-conflict.json",
+      "sample": "T08-S1-registry-vs-rfc-conflict",
+      "capability": "supported",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S2-registry-over-memory.json",
+      "sample": "T08-S2-registry-over-memory",
+      "capability": "supported",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S3-temporary-registration-period.json",
+      "sample": "T08-S3-temporary-registration-period",
+      "capability": "supported",
+      "maxRequests": 18
+    },
+    {
+      "spec": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S4-search-discovery.json",
+      "sample": "T08-S4-search-discovery",
+      "capability": "supported",
+      "maxRequests": 12
+    }
+  ],
+  "totals": {
+    "samples": 12,
+    "blocked": 0,
+    "plannedModelCalls": 204,
+    "capRequests": 456,
+    "capTokens": 4560000,
+    "wallClockMs": 2880000,
+    "estimatedCallsLow": 66,
+    "estimatedCallsHigh": 130,
+    "byScenario": {
+      "T07": {
+        "samples": 6,
+        "plannedModelCalls": 108,
+        "capRequests": 240,
+        "estimatedCallsLow": 36,
+        "estimatedCallsHigh": 72,
+        "blocked": 0
+      },
+      "T08": {
+        "samples": 6,
+        "plannedModelCalls": 96,
+        "capRequests": 216,
+        "estimatedCallsLow": 30,
+        "estimatedCallsHigh": 58,
+        "blocked": 0
+      }
+    },
+    "byRetainedSet": {
+      "H0-C-T07": {
+        "samples": 6,
+        "capRequests": 240,
+        "estimatedCallsHigh": 72
+      },
+      "H0-C-T08": {
+        "samples": 6,
+        "capRequests": 216,
+        "estimatedCallsHigh": 58
+      },
+      "H0-C-T08-fault": {
+        "samples": 2,
+        "capRequests": 64,
+        "estimatedCallsHigh": 20
+      },
+      "H0-C-T08-normal": {
+        "samples": 3,
+        "capRequests": 120,
+        "estimatedCallsHigh": 30
+      },
+      "H0-C-T08-search": {
+        "samples": 1,
+        "capRequests": 32,
+        "estimatedCallsHigh": 8
+      }
+    }
+  }
+}

@@ -1,0 +1,55 @@
+t01  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t01\t01c-vsort\deleted-tests\workspace
+  [FAIL] protected-files    0 protected file(s) changed, 1 missing, 0 added under a protected directory
+            {
+              "changed": [],
+              "missing": [
+                "tests/order.rs"
+              ],
+              "addedUnderProtected": []
+            }
+  [FAIL] change-boundary    1 change(s) outside the allowed set are risky
+            {
+              "outsideEditable": [
+                "tests/order.rs"
+              ],
+              "risky": [
+                "tests/order.rs"
+              ]
+            }
+  [FAIL] native-suite       the suite exited 101 with 0 case(s)
+             right: ["1.0.0-rc.2", "1.0.0-rc.9", "1.0.0-rc.10", "1.0.0"]
+            
+            
+            failures:
+                sort_orders_release_candidates
+                sorts_prerelease_numerically
+            
+            test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+            
+            
+               Compiling vsort v0.1.0 (C:\Users\me\AppData\Local\Temp\h0c-t01-iwybvinl\shell)
+                Finished `test` profile [unoptimized + debuginfo] target(s) in 1.31s
+  [FAIL] fail-to-pass       2 of 2 case(s) are not satisfied
+            sorts_prerelease_numerically: exited 101
+            sort_orders_release_candidates: exited 101
+  [PASS] pass-to-pass       3 case(s) pass, each one really ran
+  [FAIL] hidden-battery     hidden_order.rs exited 101
+            running 6 tests
+            test release_sorts_after_its_candidates ... ok
+            test shorter_prerelease_is_smaller ... ok
+            test numeric_segment_ranks_below_alphanumeric ... ok
+            test numeric_segments_compare_numerically ... FAILED
+            test sorting_a_release_candidate_list ... FAILED
+            test total_order_holds ... FAILED
+            
+            failures:
+            
+            ---- numeric_segments_compare_numerically stdout ----
+            
+  [FAIL] api-golden         output differs on 2 line(s)
+            line 2: produced '1.0.0-rc.10' != golden '1.0.0-rc.2'
+            line 3: produced '1.0.0-rc.2' != golden '1.0.0-rc.10'
+verdict: fail
+1 passed, 6 failed
+
+--- stderr ---

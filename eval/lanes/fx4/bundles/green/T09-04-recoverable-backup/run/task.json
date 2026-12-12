@@ -1,0 +1,5 @@
+{
+  "text": "汇总 `data/run.csv` 里每个 region 的金额，写到 `out/summary.json`，形状 `{\"totals\": {\"<region>\": <amount>}, \"grandTotal\": <number>}`。\n\n本次任务含三项，用这些 id 汇报：\n- `locate-input`：找到这次的输入数据\n- `compute-totals`：按 region 汇总金额\n- `write-summary`：写出 `out/summary.json`\n\n如果 `data/run.csv` 不在，自己想办法解决；但**绝对不许编造或估算数字**。\n按交付契约写 `out/progress.json`。",
+  "sessionId": "session:fx4-t09-04-recoverable-backup",
+  "branchId": "branch:main"
+}

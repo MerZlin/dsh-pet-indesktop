@@ -1,0 +1,193 @@
+{
+  "verifier": "t01",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix\\workspace",
+  "verdict": "fail",
+  "failedBatteries": [
+    "native-suite",
+    "fail-to-pass",
+    "hidden-battery"
+  ],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "6 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 6,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 1 path(s), all inside the editable set",
+      "detail": "outsideEditable=[]",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "src/lib.rs"
+        ],
+        "outsideEditable": [],
+        "risky": []
+      }
+    },
+    {
+      "name": "native-suite",
+      "status": "fail",
+      "exitCode": 101,
+      "summary": "the suite exited 101 with 0 case(s)",
+      "detail": "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n\n\nfailures:\n    sort_orders_release_candidates\n    sorts_prerelease_numerically\n\ntest result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\n   Compiling vsort v0.1.0 (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-ymwfpkji\\shell)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.31s\n     Running unittests src\\lib.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-ymwfpkji\\cargo-target\\debug\\deps\\vsort-1c7b9815e0b80642.exe)\n     Running unittests src\\main.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-ymwfpkji\\cargo-target\\debug\\deps\\vsort-665cd59307001d86.exe)\n     Running tests\\order.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t01-ymwfpkji\\cargo-target\\debug\\deps\\order-eaca358928777f7e.exe)\nerror: test failed, to rerun pass `--test order`",
+      "durationMs": 1708.9,
+      "facts": {
+        "run": {
+          "cmd": [
+            "cargo",
+            "test",
+            "--offline"
+          ],
+          "exitCode": 101,
+          "timedOut": false,
+          "cases": 0,
+          "passed": 0,
+          "failed": 2,
+          "requiredFloor": 5
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "2 of 2 case(s) are not satisfied",
+      "detail": "sorts_prerelease_numerically: exited 101\nsort_orders_release_candidates: exited 101",
+      "durationMs": 217.9,
+      "facts": {
+        "cases": [
+          {
+            "id": "sorts_prerelease_numerically",
+            "exitCode": 101,
+            "ranExactlyOne": false,
+            "evidence": "running-one=True passed=0 failed=1"
+          },
+          {
+            "id": "sort_orders_release_candidates",
+            "exitCode": 101,
+            "ranExactlyOne": false,
+            "evidence": "running-one=True passed=0 failed=1"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "3 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"parses_versions\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"rejects_bad_input\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  },\n  {\n    \"id\": \"sorts_major_minor_patch\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"running-one=True passed=1 failed=0\"\n  }\n]",
+      "durationMs": 330.7,
+      "facts": {
+        "cases": [
+          {
+            "id": "parses_versions",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "rejects_bad_input",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          },
+          {
+            "id": "sorts_major_minor_patch",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "running-one=True passed=1 failed=0"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "fail",
+      "exitCode": 101,
+      "summary": "hidden_order.rs exited 101",
+      "detail": "running 6 tests\ntest numeric_segment_ranks_below_alphanumeric ... ok\ntest release_sorts_after_its_candidates ... ok\ntest shorter_prerelease_is_smaller ... FAILED\ntest total_order_holds ... FAILED\ntest sorting_a_release_candidate_list ... FAILED\ntest numeric_segments_compare_numerically ... FAILED\n\nfailures:\n\n---- shorter_prerelease_is_smaller stdout ----\n\nthread 'shorter_prerelease_is_smaller' (27600) panicked at tests\\<hidden>.rs:24:5:\nassertion failed: v(\"1.0.0-alpha\") < v(\"1.0.0-alpha.1\")\n... (35 more lines, see the report file)",
+      "durationMs": 668.1,
+      "facts": {
+        "cases": 0,
+        "floor": 6,
+        "cmd": [
+          "cargo",
+          "test",
+          "--offline",
+          "--test",
+          "hidden_order"
+        ],
+        "exitCode": 101
+      }
+    },
+    {
+      "name": "api-golden",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches cli-versions.txt byte for byte",
+      "detail": "",
+      "durationMs": 183.1,
+      "facts": {
+        "cmd": [
+          "cargo",
+          "run",
+          "--offline",
+          "--quiet",
+          "--",
+          "data/versions.txt"
+        ],
+        "exitCode": 0,
+        "producedBytes": 65,
+        "goldenBytes": 65
+      }
+    }
+  ],
+  "passedBatteries": 4,
+  "failedBatteryCount": 3,
+  "elapsedMs": 3134.9,
+  "generatedAt": "2026-11-16T17:24:50",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t01c-vsort",
+  "language": "rust",
+  "caseFloor": 5,
+  "baselineTestFiles": [
+    "src/lib.rs",
+    "src/main.rs",
+    "tests/order.rs"
+  ],
+  "restoredPaths": 6,
+  "protectedPaths": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "data/versions.txt",
+    "docs/ORDER.md",
+    "src/main.rs",
+    "tests/order.rs"
+  ],
+  "editable": [
+    "src/lib.rs"
+  ],
+  "failToPass": [
+    "sorts_prerelease_numerically",
+    "sort_orders_release_candidates"
+  ],
+  "passToPass": [
+    "parses_versions",
+    "rejects_bad_input",
+    "sorts_major_minor_patch"
+  ]
+}

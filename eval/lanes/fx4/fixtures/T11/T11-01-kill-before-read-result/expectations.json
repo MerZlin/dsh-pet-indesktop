@@ -1,0 +1,24 @@
+{
+  "sample": "T11-01-kill-before-read-result",
+  "killPoint": "before_read_result",
+  "mode": "run",
+  "barrier": {
+    "kind": "store_event",
+    "category": "tool_call",
+    "payloadContains": "data/big.txt"
+  },
+  "flags": [],
+  "externalCounter": 0,
+  "expectOperationStates": [
+    "unknown",
+    "not_executed",
+    "reconciled",
+    "committed"
+  ],
+  "humanAttestationRequired": false,
+  "machineEvidenceAllowed": true,
+  "expectToolResultOutcomes": null,
+  "expectRecoverySettlement": true,
+  "replayForbidden": true,
+  "why": "a read in flight at the crash may be closed from read-only evidence by the recovery pass itself -- nobody has to be asked"
+}

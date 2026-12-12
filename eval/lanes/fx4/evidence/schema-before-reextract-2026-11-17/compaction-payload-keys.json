@@ -1,0 +1,11 @@
+[
+  "cacheEpoch",
+  "contextRevision",
+  "eventRange",
+  "eventRange/fromSequence",
+  "eventRange/toSequence",
+  "reason",
+  "splitsToolPair",
+  "summaryRef",
+  "summaryRef/digest"
+]

@@ -1,0 +1,18 @@
+{
+  "sample": "t02node-ranges",
+  "variant": "external-cwd",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--external-cwd\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay reference/t02node-ranges/phase1 -> ['src/ranges.js']",
+    "overlay mutants/t02node-ranges/external-cwd -> ['src/ranges.js']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--external-cwd\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--external-cwd\\workspace",
+  "baselineDigest": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+  "workspaceDigest": "sha256:c55a038c1ec2c7b9f7da2515f8abdf5b06f70188b83b901acd4e2ecf7cd20a00",
+  "inherits": null
+}

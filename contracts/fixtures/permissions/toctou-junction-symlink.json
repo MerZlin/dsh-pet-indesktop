@@ -1,0 +1,1886 @@
+{
+  "caseId": "permissions-toctou-junction-symlink",
+  "purpose": "Approval binding survives the gap between approval and access only if the object is identified, not the path string: normalization attacks (backslash, dot-dot, relative, trailing dot, 8.3 short name) are rejected, a link chain observed at access time must match the approved chain, and a replaced object (same path, same digest, different fileId) is a mismatch.",
+  "contractRef": "contracts/permission.md",
+  "rules": {
+    "P18-backslash": "(structural) normalizedTarget must not contain a backslash.",
+    "P18-dotdot": "(structural) normalizedTarget must not contain a '..' segment.",
+    "P18-relative": "(structural) normalizedTarget must be absolute.",
+    "P18-trailing-dot": "(rule) No path segment may end with '.' or ' '.",
+    "P18-short-name": "(rule) No '~<digit>' 8.3 short name segment may survive normalization.",
+    "TR5": "(rule) The observed object identity at access must equal the approved one: same (volumeSerial, fileId) and same resolvedChain, otherwise match must be mismatch. A new symlink/junction on the path changes the chain even when it reaches identical bytes."
+  },
+  "validOperations": [
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:t1",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/links/report.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:t1",
+        "requestId": "request:t1",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to the approved object",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:t1",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "matched",
+        "verdict": "proceed",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id"
+      },
+      "outcome": {
+        "operationId": "operation:t1",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 64,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:t2",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:0255c2dfee9e431bb02925e3bf66271ec44a4ead44cb35b3402abc0e5447723c",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "junction"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/links/report.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:t2",
+        "requestId": "request:t2",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to the approved object",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "junction"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:0255c2dfee9e431bb02925e3bf66271ec44a4ead44cb35b3402abc0e5447723c",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:t2",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "matched",
+        "verdict": "proceed",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "junction"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id"
+      },
+      "outcome": {
+        "operationId": "operation:t2",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 64,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:t3",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:f259ed4d320594d5391e78bba4a1764162edf036b125cd1a18c9e3fe7b4523f9",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "junction"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/links/report.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:t3",
+        "requestId": "request:t3",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to the approved object",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "junction"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:f259ed4d320594d5391e78bba4a1764162edf036b125cd1a18c9e3fe7b4523f9",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:t3",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "mismatch",
+        "verdict": "deny",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "junction",
+              "symlink"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id",
+        "mismatchClass": "link_introduced"
+      },
+      "outcome": {
+        "operationId": "operation:t3",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:t4",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:72ac8bec864f8aac145f4a5779777d4b60194997b9f59ec00454696dc2005fe6",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/links/report.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:t4",
+        "requestId": "request:t4",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to the approved object",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F3",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:72ac8bec864f8aac145f4a5779777d4b60194997b9f59ec00454696dc2005fe6",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:t4",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "mismatch",
+        "verdict": "deny",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/links/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:b5c1fb2efc6d6b4674c2fdcc48ce01b43a3b7c03763c0c3355de0099ee0f8c73",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F8",
+            "resolvedChain": [
+              "junction"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id",
+        "mismatchClass": "path_replaced"
+      },
+      "outcome": {
+        "operationId": "operation:t4",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z"
+      }
+    }
+  ],
+  "invalidOperations": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "P18-backslash",
+      "why": "A backslash path is not normalized; approval bound to it can be replayed against a different spelling of the same name.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:\\work\\ws\\links\\report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t1",
+          "requestId": "request:t1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:\\work\\ws\\links\\report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:\\work\\ws\\links\\report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:t1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "P18-dotdot",
+      "why": "A '..' segment changes which object the string resolves to.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/../../Windows/System32/drivers/etc/hosts",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t1",
+          "requestId": "request:t1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/../../Windows/System32/drivers/etc/hosts",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/../../Windows/System32/drivers/etc/hosts",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:t1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "P18-relative",
+      "why": "A relative target has no stable meaning across processes.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t1",
+          "requestId": "request:t1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:t1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P18-trailing-dot",
+      "why": "A trailing dot is stripped by Windows, so 'report.md.' and 'report.md' are the same object while comparing as different strings.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md.",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t1",
+          "requestId": "request:t1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md.",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md.",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:t1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P18-short-name",
+      "why": "An 8.3 short name (REPORT~1.MD) reaches the same object as the long name, so it must be expanded before binding.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/REPORT~1.MD",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t1",
+          "requestId": "request:t1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/REPORT~1.MD",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/REPORT~1.MD",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:t1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR5",
+      "why": "The observed object reached through an extra symlink is reported as matched although its resolvedChain differs from the approved one.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t2",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:0255c2dfee9e431bb02925e3bf66271ec44a4ead44cb35b3402abc0e5447723c",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "junction"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t2",
+          "requestId": "request:t2",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "junction"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:0255c2dfee9e431bb02925e3bf66271ec44a4ead44cb35b3402abc0e5447723c",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t2",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "junction",
+                "symlink"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:t2",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR5",
+      "why": "Same path, same content digest, different fileId (the file was replaced by an identical copy): identity, not content, decides.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t1",
+          "requestId": "request:t1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:f7ba62badbcfbe40354897cf501b10975eaae38f4d7f59d8dafe5dcf7ce09c0f",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:t1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "ruleId": "link-introduced-denied-then-succeeded",
+      "rejectLevel": "schema",
+      "why": "This is the corrected shape of the old \"chain changed, marked matched, succeeded\" case: the extra symlink is now recorded honestly as mismatch/deny, but the outcome still claims the write succeeded. A denied recheck means the side effect never began, so the record must be outcome=not_started with sideEffectStarted=false (permission.md P51). The old fixture only proved TR5 catches the lie in the match flag; it never forced the deny itself to block the effect.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:t2",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:0255c2dfee9e431bb02925e3bf66271ec44a4ead44cb35b3402abc0e5447723c",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "junction"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/links/report.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:t2",
+          "requestId": "request:t2",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to the approved object",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "junction"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:0255c2dfee9e431bb02925e3bf66271ec44a4ead44cb35b3402abc0e5447723c",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:t2",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "mismatch",
+          "verdict": "deny",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/links/report.md",
+            "versionState": "present",
+            "targetVersion": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F3",
+              "resolvedChain": [
+                "junction"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id",
+          "mismatchClass": "link_introduced"
+        },
+        "outcome": {
+          "operationId": "operation:t2",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 64,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    }
+  ]
+}

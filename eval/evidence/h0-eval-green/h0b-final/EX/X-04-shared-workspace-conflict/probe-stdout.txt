@@ -1,0 +1,3 @@
+{"fileExists": true, "fileContent": "from-b", "aSteady": ["turn_terminal"], "bSteady": ["turn_terminal"], "operationIds": ["operation:x04a-1-1", "operation:x04a-1-2"], "childrenLeft": 0, "ok": true, "elapsedSeconds": 0.54}
+
+--- stderr ---

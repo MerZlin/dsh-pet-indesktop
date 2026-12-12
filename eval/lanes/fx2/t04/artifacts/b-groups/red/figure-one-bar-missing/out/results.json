@@ -1,0 +1,13 @@
+{
+  "n_rows": 24,
+  "n_unknown_region": 3,
+  "n_duplicates_dropped": 9,
+  "totals": {
+    "NORTH": 4041.0,
+    "SOUTH": 5596.3,
+    "EAST": 2157.6,
+    "WEST": 1344.3
+  },
+  "grand_total": 13139.2,
+  "top_region": "SOUTH"
+}

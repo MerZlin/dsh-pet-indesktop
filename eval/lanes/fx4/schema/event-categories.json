@@ -1,0 +1,17 @@
+[
+  "branch",
+  "cancel_resolution",
+  "context_compaction",
+  "context_projection",
+  "delivery",
+  "model_message",
+  "operation_transition",
+  "permission_decision",
+  "question_answered",
+  "question_pending",
+  "tool_call",
+  "tool_result",
+  "turn_terminal",
+  "user_intent",
+  "verification_evidence"
+]

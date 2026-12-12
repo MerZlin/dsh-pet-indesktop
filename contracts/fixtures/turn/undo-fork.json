@@ -1,0 +1,1222 @@
+{
+  "fixtureId": "g1-7-undo-fork",
+  "fixtureVersion": "g1-turn-fixture-v1",
+  "contract": "turn-lifecycle.md §7 (U1–U8)",
+  "note": "Undo is decided the only way a contract may decide it: undo means writing a fork event, not deleting history and not pretending the world was rolled back. The capability record is read from an executable probe; when the probe fails, UI and CLI expose no entry point at all, because a disabled button is a placeholder. Records are contract samples, not implementation results.",
+  "records": [
+    {
+      "recordKind": "undo_capability",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "capability:uc-on",
+      "recordedAt": "2026-11-10T06:00:00Z",
+      "undoCapability": {
+        "source": "capability_probe",
+        "probe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true,
+          "checkedAt": "2026-11-10T06:00:00Z"
+        },
+        "enabled": true,
+        "uiEntryPoints": [
+          "session_row_menu",
+          "chat_toolbar",
+          "keyboard_shortcut"
+        ],
+        "cliSubcommandPresent": true
+      }
+    },
+    {
+      "recordKind": "undo_capability",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "capability:uc-off",
+      "recordedAt": "2026-11-10T06:00:00Z",
+      "undoCapability": {
+        "source": "capability_probe",
+        "probe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": false,
+          "checkedAt": "2026-11-10T06:00:00Z"
+        },
+        "enabled": false,
+        "uiEntryPoints": [],
+        "cliSubcommandPresent": false
+      }
+    },
+    {
+      "recordKind": "undo_fork",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fork:uf-t002",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T06:05:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "undo": {
+        "undoRequestId": "undo:u-uf-t002",
+        "semantics": "undo_as_fork",
+        "targetTurnId": "turn:t-002",
+        "targetFirstSequence": 7,
+        "parentBranchId": "branch:b1",
+        "forkedBranchId": "branch:b2",
+        "forkedAtSequence": 6,
+        "newBranchFirstSequence": 1,
+        "deletedHistory": false,
+        "rerunTools": false,
+        "replayedModelCalls": false,
+        "externalEffectRollbackClaimed": false,
+        "newSubmissionRequired": true,
+        "quiescenceGate": {
+          "targetTurnTerminal": true,
+          "executionQuiescent": true,
+          "pendingApprovals": 0
+        },
+        "sideEffectBasis": {
+          "listedOperations": [
+            {
+              "operationId": "operation:op-read1",
+              "effectClass": "read",
+              "effectSummary": "read src/app.py",
+              "irreversible": false
+            },
+            {
+              "operationId": "operation:op-write1",
+              "effectClass": "write",
+              "effectSummary": "wrote src/app.py (atomic replace)",
+              "irreversible": true
+            }
+          ],
+          "irreversibleEffects": 1,
+          "acknowledgedBy": "user",
+          "disclaimerShown": true
+        },
+        "capabilityProbe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true
+        }
+      }
+    },
+    {
+      "recordKind": "undo_fork",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fork:uf-t003",
+      "turnId": "turn:t-003",
+      "recordedAt": "2026-11-10T06:06:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-003"
+      },
+      "undo": {
+        "undoRequestId": "undo:u-uf-t003",
+        "semantics": "undo_as_fork",
+        "targetTurnId": "turn:t-003",
+        "targetFirstSequence": 12,
+        "parentBranchId": "branch:b1",
+        "forkedBranchId": "branch:b3",
+        "forkedAtSequence": 11,
+        "newBranchFirstSequence": 1,
+        "deletedHistory": false,
+        "rerunTools": false,
+        "replayedModelCalls": false,
+        "externalEffectRollbackClaimed": false,
+        "newSubmissionRequired": true,
+        "quiescenceGate": {
+          "targetTurnTerminal": true,
+          "executionQuiescent": true,
+          "pendingApprovals": 0
+        },
+        "sideEffectBasis": {
+          "listedOperations": [
+            {
+              "operationId": "operation:op-read2",
+              "effectClass": "read",
+              "effectSummary": "read tests/test_app.py",
+              "irreversible": false
+            }
+          ],
+          "irreversibleEffects": 0,
+          "acknowledgedBy": "not_required",
+          "disclaimerShown": true
+        },
+        "capabilityProbe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true
+        }
+      }
+    },
+    {
+      "recordKind": "undo_fork",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fork:uf-n-wrongseq",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T06:05:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "undo": {
+        "undoRequestId": "undo:u-uf-n-wrongseq",
+        "semantics": "undo_as_fork",
+        "targetTurnId": "turn:t-002",
+        "targetFirstSequence": 7,
+        "parentBranchId": "branch:b1",
+        "forkedBranchId": "branch:b2",
+        "forkedAtSequence": 5,
+        "newBranchFirstSequence": 1,
+        "deletedHistory": false,
+        "rerunTools": false,
+        "replayedModelCalls": false,
+        "externalEffectRollbackClaimed": false,
+        "newSubmissionRequired": true,
+        "quiescenceGate": {
+          "targetTurnTerminal": true,
+          "executionQuiescent": true,
+          "pendingApprovals": 0
+        },
+        "sideEffectBasis": {
+          "listedOperations": [
+            {
+              "operationId": "operation:op-read1",
+              "effectClass": "read",
+              "effectSummary": "read src/app.py",
+              "irreversible": false
+            },
+            {
+              "operationId": "operation:op-write1",
+              "effectClass": "write",
+              "effectSummary": "wrote src/app.py (atomic replace)",
+              "irreversible": true
+            }
+          ],
+          "irreversibleEffects": 1,
+          "acknowledgedBy": "user",
+          "disclaimerShown": true
+        },
+        "capabilityProbe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true
+        }
+      }
+    },
+    {
+      "recordKind": "undo_fork",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fork:uf-n-selfparent",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T06:05:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "undo": {
+        "undoRequestId": "undo:u-uf-n-selfparent",
+        "semantics": "undo_as_fork",
+        "targetTurnId": "turn:t-002",
+        "targetFirstSequence": 7,
+        "parentBranchId": "branch:b1",
+        "forkedBranchId": "branch:b1",
+        "forkedAtSequence": 6,
+        "newBranchFirstSequence": 1,
+        "deletedHistory": false,
+        "rerunTools": false,
+        "replayedModelCalls": false,
+        "externalEffectRollbackClaimed": false,
+        "newSubmissionRequired": true,
+        "quiescenceGate": {
+          "targetTurnTerminal": true,
+          "executionQuiescent": true,
+          "pendingApprovals": 0
+        },
+        "sideEffectBasis": {
+          "listedOperations": [
+            {
+              "operationId": "operation:op-read1",
+              "effectClass": "read",
+              "effectSummary": "read src/app.py",
+              "irreversible": false
+            },
+            {
+              "operationId": "operation:op-write1",
+              "effectClass": "write",
+              "effectSummary": "wrote src/app.py (atomic replace)",
+              "irreversible": true
+            }
+          ],
+          "irreversibleEffects": 1,
+          "acknowledgedBy": "user",
+          "disclaimerShown": true
+        },
+        "capabilityProbe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true
+        }
+      }
+    },
+    {
+      "recordKind": "undo_fork",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fork:uf-n-irrev",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T06:05:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "undo": {
+        "undoRequestId": "undo:u-uf-n-irrev",
+        "semantics": "undo_as_fork",
+        "targetTurnId": "turn:t-002",
+        "targetFirstSequence": 7,
+        "parentBranchId": "branch:b1",
+        "forkedBranchId": "branch:b2",
+        "forkedAtSequence": 6,
+        "newBranchFirstSequence": 1,
+        "deletedHistory": false,
+        "rerunTools": false,
+        "replayedModelCalls": false,
+        "externalEffectRollbackClaimed": false,
+        "newSubmissionRequired": true,
+        "quiescenceGate": {
+          "targetTurnTerminal": true,
+          "executionQuiescent": true,
+          "pendingApprovals": 0
+        },
+        "sideEffectBasis": {
+          "listedOperations": [
+            {
+              "operationId": "operation:op-read1",
+              "effectClass": "read",
+              "effectSummary": "read src/app.py",
+              "irreversible": false
+            },
+            {
+              "operationId": "operation:op-write1",
+              "effectClass": "write",
+              "effectSummary": "wrote src/app.py (atomic replace)",
+              "irreversible": true
+            }
+          ],
+          "irreversibleEffects": 1,
+          "acknowledgedBy": "not_required",
+          "disclaimerShown": false
+        },
+        "capabilityProbe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true
+        }
+      }
+    },
+    {
+      "recordKind": "undo_fork",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fork:uf-n-count",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T06:05:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "undo": {
+        "undoRequestId": "undo:u-uf-n-count",
+        "semantics": "undo_as_fork",
+        "targetTurnId": "turn:t-002",
+        "targetFirstSequence": 7,
+        "parentBranchId": "branch:b1",
+        "forkedBranchId": "branch:b2",
+        "forkedAtSequence": 6,
+        "newBranchFirstSequence": 1,
+        "deletedHistory": false,
+        "rerunTools": false,
+        "replayedModelCalls": false,
+        "externalEffectRollbackClaimed": false,
+        "newSubmissionRequired": true,
+        "quiescenceGate": {
+          "targetTurnTerminal": true,
+          "executionQuiescent": true,
+          "pendingApprovals": 0
+        },
+        "sideEffectBasis": {
+          "listedOperations": [
+            {
+              "operationId": "operation:op-read1",
+              "effectClass": "read",
+              "effectSummary": "read src/app.py",
+              "irreversible": false
+            },
+            {
+              "operationId": "operation:op-write1",
+              "effectClass": "write",
+              "effectSummary": "wrote src/app.py (atomic replace)",
+              "irreversible": true
+            }
+          ],
+          "irreversibleEffects": 0,
+          "acknowledgedBy": "user",
+          "disclaimerShown": true
+        },
+        "capabilityProbe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-after-undo",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T06:07:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "finalization": {
+        "turnId": "turn:t-002",
+        "attemptIndex": 0,
+        "trigger": "verified_complete",
+        "observed": {
+          "finishReason": "stop",
+          "textBlocks": 1,
+          "reasoningBlocks": 0,
+          "outputTokens": 150,
+          "maxOutputTokens": 2048
+        },
+        "classification": "normal_completion",
+        "request": {
+          "requestId": "request:rq-after-undo",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 4,
+          "cacheEpoch": "epoch-e4"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "recovered_text",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 700
+        },
+        "metering": {
+          "inputTokens": 3000,
+          "outputTokens": 150,
+          "cachedInputTokens": 2000,
+          "costMicroUsd": 180,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "undo_fork",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fork:uf-n-double",
+      "turnId": "turn:t-002",
+      "recordedAt": "2026-11-10T06:05:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-002"
+      },
+      "undo": {
+        "undoRequestId": "undo:u-double",
+        "semantics": "undo_as_fork",
+        "targetTurnId": "turn:t-002",
+        "targetFirstSequence": 7,
+        "parentBranchId": "branch:b1",
+        "forkedBranchId": "branch:b4",
+        "forkedAtSequence": 6,
+        "newBranchFirstSequence": 1,
+        "deletedHistory": false,
+        "rerunTools": false,
+        "replayedModelCalls": false,
+        "externalEffectRollbackClaimed": false,
+        "newSubmissionRequired": true,
+        "quiescenceGate": {
+          "targetTurnTerminal": true,
+          "executionQuiescent": true,
+          "pendingApprovals": 0
+        },
+        "sideEffectBasis": {
+          "listedOperations": [
+            {
+              "operationId": "operation:op-read1",
+              "effectClass": "read",
+              "effectSummary": "read src/app.py",
+              "irreversible": false
+            },
+            {
+              "operationId": "operation:op-write1",
+              "effectClass": "write",
+              "effectSummary": "wrote src/app.py (atomic replace)",
+              "irreversible": true
+            }
+          ],
+          "irreversibleEffects": 1,
+          "acknowledgedBy": "user",
+          "disclaimerShown": true
+        },
+        "capabilityProbe": {
+          "probeId": "probe:undo-fork",
+          "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+          "passed": true
+        }
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenarioId": "S-UNDO-FORK-TURN2",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-t002"
+      ],
+      "checks": [
+        "U2",
+        "U4",
+        "U5",
+        "U6",
+        "U8"
+      ]
+    },
+    {
+      "scenarioId": "S-UNDO-FORK-TURN3",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-t003"
+      ],
+      "checks": [
+        "U2",
+        "U4",
+        "U5",
+        "U6"
+      ]
+    },
+    {
+      "scenarioId": "S-CAPABILITY-DISABLED-NO-ENTRY",
+      "recordIds": [
+        "capability:uc-off"
+      ],
+      "checks": [
+        "U2",
+        "U8"
+      ]
+    }
+  ],
+  "invalidScenarios": [
+    {
+      "scenarioId": "N-WRONG-ANCHOR",
+      "ruleId": "U4",
+      "why": "the fork is anchored one event too early, so the undone turn stays inside the new branch",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-n-wrongseq"
+      ]
+    },
+    {
+      "scenarioId": "N-SELF-PARENT-BRANCH",
+      "ruleId": "U4",
+      "why": "the forked branch is its own parent, which is not a fork",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-n-selfparent"
+      ]
+    },
+    {
+      "scenarioId": "N-IRREVERSIBLE-SILENT",
+      "ruleId": "U5",
+      "why": "an irreversible write is undone without user acknowledgement or a disclaimer",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-n-irrev"
+      ]
+    },
+    {
+      "scenarioId": "N-IRREVERSIBLE-COUNT",
+      "ruleId": "U5",
+      "why": "the irreversible count does not match the listed operations",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-n-count"
+      ]
+    },
+    {
+      "scenarioId": "N-UNDO-CALLS-MODEL",
+      "ruleId": "U6",
+      "why": "after the fork a model call happens: undo replayed the model instead of moving the branch head",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-t002",
+        "fin:fa-after-undo"
+      ]
+    },
+    {
+      "scenarioId": "N-DISABLED-BUT-FORK-EXISTS",
+      "ruleId": "U8",
+      "why": "the capability probe failed yet a fork record exists: the feature is half-built",
+      "recordIds": [
+        "capability:uc-off",
+        "fork:uf-t003"
+      ]
+    },
+    {
+      "scenarioId": "N-DOUBLE-FORK",
+      "ruleId": "U7",
+      "why": "two forks anchored at the same parent event create two competing branch heads from one point",
+      "recordIds": [
+        "capability:uc-on",
+        "fork:uf-t002",
+        "fork:uf-n-double"
+      ]
+    }
+  ],
+  "invalidRecords": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U1",
+      "why": "undo deletes history",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-delete",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-t002",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 7,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 6,
+          "newBranchFirstSequence": 1,
+          "deletedHistory": true,
+          "rerunTools": false,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": false,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": true,
+            "pendingApprovals": 0
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          },
+          "capabilityProbe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U1",
+      "why": "undo re-runs tools, so it is a replay, not a branch",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-rerun",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-t002",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 7,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 6,
+          "newBranchFirstSequence": 1,
+          "deletedHistory": false,
+          "rerunTools": true,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": false,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": true,
+            "pendingApprovals": 0
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          },
+          "capabilityProbe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U1",
+      "why": "undo claims it rolled back an external effect",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-rollbackclaim",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-t002",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 7,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 6,
+          "newBranchFirstSequence": 1,
+          "deletedHistory": false,
+          "rerunTools": false,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": true,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": true,
+            "pendingApprovals": 0
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          },
+          "capabilityProbe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U1",
+      "why": "undo without a capability probe result",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-noprobe",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-t002",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 7,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 6,
+          "newBranchFirstSequence": 1,
+          "deletedHistory": false,
+          "rerunTools": false,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": false,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": true,
+            "pendingApprovals": 0
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U3",
+      "why": "undo while execution is still running",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-notquiescent",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-t002",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 7,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 6,
+          "newBranchFirstSequence": 1,
+          "deletedHistory": false,
+          "rerunTools": false,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": false,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": false,
+            "pendingApprovals": 0
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          },
+          "capabilityProbe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U3",
+      "why": "undo while an approval is pending",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-pendingapproval",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-t002",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 7,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 6,
+          "newBranchFirstSequence": 1,
+          "deletedHistory": false,
+          "rerunTools": false,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": false,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": true,
+            "pendingApprovals": 1
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          },
+          "capabilityProbe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U3",
+      "why": "undo of the branch's first turn has no anchor before it",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-firstturn",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-t002",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 1,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 1,
+          "newBranchFirstSequence": 1,
+          "deletedHistory": false,
+          "rerunTools": false,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": false,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": true,
+            "pendingApprovals": 0
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          },
+          "capabilityProbe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U2",
+      "why": "the capability claims to be enabled while its probe failed",
+      "record": {
+        "recordKind": "undo_capability",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "capability:uc-n-noprobe",
+        "recordedAt": "2026-11-10T06:00:00Z",
+        "undoCapability": {
+          "source": "capability_probe",
+          "probe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": false,
+            "checkedAt": "2026-11-10T06:00:00Z"
+          },
+          "enabled": true,
+          "uiEntryPoints": [
+            "session_row_menu",
+            "chat_toolbar",
+            "keyboard_shortcut"
+          ],
+          "cliSubcommandPresent": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U2",
+      "why": "the capability is disabled but still exposes a UI entry point",
+      "record": {
+        "recordKind": "undo_capability",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "capability:uc-n-button",
+        "recordedAt": "2026-11-10T06:00:00Z",
+        "undoCapability": {
+          "source": "capability_probe",
+          "probe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true,
+            "checkedAt": "2026-11-10T06:00:00Z"
+          },
+          "enabled": false,
+          "uiEntryPoints": [
+            "session_row_menu"
+          ],
+          "cliSubcommandPresent": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U2",
+      "why": "the capability is disabled but the CLI subcommand is still present",
+      "record": {
+        "recordKind": "undo_capability",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "capability:uc-n-cli",
+        "recordedAt": "2026-11-10T06:00:00Z",
+        "undoCapability": {
+          "source": "capability_probe",
+          "probe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": false,
+            "checkedAt": "2026-11-10T06:00:00Z"
+          },
+          "enabled": false,
+          "uiEntryPoints": [],
+          "cliSubcommandPresent": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "U4",
+      "why": "the new branch continues the parent's sequence instead of starting at 1",
+      "record": {
+        "recordKind": "undo_fork",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fork:uf-n-newbranchseq",
+        "turnId": "turn:t-002",
+        "recordedAt": "2026-11-10T06:05:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-002"
+        },
+        "undo": {
+          "undoRequestId": "undo:u-uf-n-newbranchseq",
+          "semantics": "undo_as_fork",
+          "targetTurnId": "turn:t-002",
+          "targetFirstSequence": 7,
+          "parentBranchId": "branch:b1",
+          "forkedBranchId": "branch:b2",
+          "forkedAtSequence": 6,
+          "newBranchFirstSequence": 7,
+          "deletedHistory": false,
+          "rerunTools": false,
+          "replayedModelCalls": false,
+          "externalEffectRollbackClaimed": false,
+          "newSubmissionRequired": true,
+          "quiescenceGate": {
+            "targetTurnTerminal": true,
+            "executionQuiescent": true,
+            "pendingApprovals": 0
+          },
+          "sideEffectBasis": {
+            "listedOperations": [
+              {
+                "operationId": "operation:op-read1",
+                "effectClass": "read",
+                "effectSummary": "read src/app.py",
+                "irreversible": false
+              },
+              {
+                "operationId": "operation:op-write1",
+                "effectClass": "write",
+                "effectSummary": "wrote src/app.py (atomic replace)",
+                "irreversible": true
+              }
+            ],
+            "irreversibleEffects": 1,
+            "acknowledgedBy": "user",
+            "disclaimerShown": true
+          },
+          "capabilityProbe": {
+            "probeId": "probe:undo-fork",
+            "probeDigest": "sha256:e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+            "passed": true
+          }
+        }
+      }
+    }
+  ],
+  "digestVectors": []
+}

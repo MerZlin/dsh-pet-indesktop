@@ -1,0 +1,4396 @@
+{
+  "caseId": "tools-approval-binding",
+  "purpose": "Approval binding and the second decision at the access point: what the user approved must be rechecked field by field against the object actually opened, including path normalization, object identity (volumeSerial/fileId), content version, permission revision and tool implementation version.",
+  "contractRef": "contracts/tool.schema.json",
+  "rules": {
+    "TR4": "(rule) With an approval present: boundTarget == dispatch.target, boundArgumentsDigest == argumentsDigest, boundToolImplementationVersion == toolImplementationVersion, permissionRevision equal.",
+    "TR5": "(rule) With a recheck present: observedTarget (path, version, object identity), observedToolImplementationVersion and observedPermissionRevision must equal the approval's bound values, otherwise match must be mismatch.",
+    "P24-access-method": "(rule) A file target cannot be rechecked with accessMethod=not_applicable; identity must be taken from an opened handle.",
+    "P22-expiry-order": "(rule) The validity interval is half-open: respondedAt >= expiresAt is already expired, so responseKind=approved is invalid at and after the boundary.",
+    "S-structural": "(structural) approval approved -> respondedBy=user; expired -> system_timeout/policy; mismatch -> mismatchClass + verdict=deny; matched -> verdict=proceed; modelSuppliedApprovalIgnored const true; boundTarget required. Chain (permission.md P50/P51): approved -> executionRecheck required; requirement=always + sideEffectStarted=true -> approval(approved) + executionRecheck(proceed) required; recheck verdict=deny -> outcome=not_started with sideEffectStarted=false; approval denied/expired/cancelled -> outcome=not_started with sideEffectStarted=false.",
+    "TR11": "(rule) Time order on the approval chain: approval.respondedAt <= executionRecheck.recheckedAt <= outcome.recordedAt, dispatch.dispatchedAt <= outcome.recordedAt, and recheckedAt < expiresAt.",
+    "TR12": "(rule) Once an operationId has been denied at the access point (or its approval is denied/expired/cancelled), no later record for that operationId may start a side effect."
+  },
+  "validOperations": [
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w1",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:a1",
+        "requestId": "request:q1",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to this target version",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:w1",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "matched",
+        "verdict": "proceed",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id"
+      },
+      "outcome": {
+        "operationId": "operation:w1",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 180,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w2",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:6ab5537026d294df75d4c85b3aa0b6434e1a3dcae3836f24e911e5b820ec9848",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:a2",
+        "requestId": "request:q2",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to this target version",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:6ab5537026d294df75d4c85b3aa0b6434e1a3dcae3836f24e911e5b820ec9848",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:w2",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "matched",
+        "verdict": "proceed",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id"
+      },
+      "outcome": {
+        "operationId": "operation:w2",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 180,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w3",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:d91e7630c1f73b88367317649f70dff253ae6023442708356ea087e82d6b8095",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:a3",
+        "requestId": "request:q3",
+        "responseKind": "denied",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to this target version",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:d91e7630c1f73b88367317649f70dff253ae6023442708356ea087e82d6b8095",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:w3",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "outcome": {
+        "operationId": "operation:w3",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z",
+        "summary": "user denied the write"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w4",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:9390bc04bb5616aaf8b3323d965742161d775786d7bf77e596d8474ca710b24a",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:a4",
+        "requestId": "request:q4",
+        "responseKind": "expired",
+        "respondedBy": "system_timeout",
+        "respondedAt": "2026-01-01T00:10:00Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to this target version",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:9390bc04bb5616aaf8b3323d965742161d775786d7bf77e596d8474ca710b24a",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:w4",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "outcome": {
+        "operationId": "operation:w4",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z",
+        "summary": "approval expired before an answer"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w5",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:a5",
+        "requestId": "request:q5",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to this target version",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:w5",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "mismatch",
+        "verdict": "deny",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F9",
+            "resolvedChain": [
+              "junction",
+              "symlink"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id",
+        "mismatchClass": "link_introduced"
+      },
+      "outcome": {
+        "operationId": "operation:w5",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z",
+        "summary": "access point saw a link chain that was not approved"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w6",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:0e938df4632e2f21c7e39f9c7905a451cc7862b5378efc4fdabc8e5903e017a0",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "absent",
+          "targetVersion": null
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:a6",
+        "requestId": "request:q6",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to this target version",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "absent",
+          "targetVersion": null
+        },
+        "boundArgumentsDigest": "sha256:0e938df4632e2f21c7e39f9c7905a451cc7862b5378efc4fdabc8e5903e017a0",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:w6",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "mismatch",
+        "verdict": "deny",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:2cd7e476b240e9464b9674c7f425eb7f64e07f256a0bcd43e33758f06f6f0b6c",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F7",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 7,
+        "accessMethod": "open_handle_then_verify_id",
+        "mismatchClass": "target_created"
+      },
+      "outcome": {
+        "operationId": "operation:w6",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z",
+        "summary": "create became overwrite"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w7",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:6189d8bdfd9ff8457e7f85385b11188d08e9c3b274d1756e0231f27a69e67aca",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:40Z"
+      },
+      "approval": {
+        "approvalId": "approval:a7",
+        "requestId": "request:q7",
+        "responseKind": "approved",
+        "respondedBy": "user",
+        "respondedAt": "2026-01-01T00:00:02Z",
+        "expiresAt": "2026-01-01T00:10:00Z",
+        "permissionRevision": 7,
+        "approvalScope": "write once to this target version",
+        "boundTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "boundArgumentsDigest": "sha256:6189d8bdfd9ff8457e7f85385b11188d08e9c3b274d1756e0231f27a69e67aca",
+        "boundToolImplementationVersion": "2.1.3",
+        "boundOperationId": "operation:w7",
+        "modelSuppliedApprovalIgnored": true
+      },
+      "executionRecheck": {
+        "recheckedAt": "2026-01-01T00:00:09Z",
+        "match": "mismatch",
+        "verdict": "deny",
+        "observedTarget": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "observedToolImplementationVersion": "2.1.3",
+        "observedPermissionRevision": 8,
+        "accessMethod": "open_handle_then_verify_id",
+        "mismatchClass": "revision_changed"
+      },
+      "outcome": {
+        "operationId": "operation:w7",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:20Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:21Z",
+        "summary": "permission revision changed while approval was pending"
+      }
+    }
+  ],
+  "invalidOperations": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "approval-by-policy",
+      "why": "responseKind=approved with respondedBy=policy would let a machine approve what the contract says only a user can approve.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "policy",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "expired-by-user",
+      "why": "responseKind=expired must be attributed to a timeout or policy, not to a user who never answered.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w4",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:9390bc04bb5616aaf8b3323d965742161d775786d7bf77e596d8474ca710b24a",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a4",
+          "requestId": "request:q4",
+          "responseKind": "expired",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:10:00Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:9390bc04bb5616aaf8b3323d965742161d775786d7bf77e596d8474ca710b24a",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w4",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "outcome": {
+          "operationId": "operation:w4",
+          "outcome": "not_started",
+          "pairState": "unpaired_synthetic",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": false,
+          "truncated": false,
+          "totalBytesObserved": 0,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z",
+          "summary": "approval expired before an answer"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "mismatch-but-proceed",
+      "why": "A detected mismatch that still proceeds is the TOCTOU hole itself.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w5",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a5",
+          "requestId": "request:q5",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w5",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "mismatch",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F9",
+              "resolvedChain": [
+                "junction",
+                "symlink"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id",
+          "mismatchClass": "link_introduced"
+        },
+        "outcome": {
+          "operationId": "operation:w5",
+          "outcome": "not_started",
+          "pairState": "unpaired_synthetic",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": false,
+          "truncated": false,
+          "totalBytesObserved": 0,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z",
+          "summary": "access point saw a link chain that was not approved"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "matched-but-deny",
+      "why": "match=matched with verdict=deny contradicts the recheck record; a denial needs a mismatch class.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "deny",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "approval-without-bound-target",
+      "why": "An approval with no bound target can be replayed against any target.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "model-claim-treated-as-authorization",
+      "why": "modelSuppliedApprovalIgnored must be true: an approved=true argument from the model is never authorization.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": false
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "mismatch-without-class",
+      "why": "A mismatch must name what changed, otherwise the audit cannot tell a link swap from a content edit.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w5",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a5",
+          "requestId": "request:q5",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w5",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "mismatch",
+          "verdict": "deny",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F9",
+              "resolvedChain": [
+                "junction",
+                "symlink"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w5",
+          "outcome": "not_started",
+          "pairState": "unpaired_synthetic",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": false,
+          "truncated": false,
+          "totalBytesObserved": 0,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z",
+          "summary": "access point saw a link chain that was not approved"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR4",
+      "why": "approval.boundArgumentsDigest differs from dispatch.argumentsDigest: the user approved different arguments than the ones about to run.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:0ccd5ac07335e163270356258ed638ff33cd18e7bdf1f514d277f4e8102f4c2b",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR4",
+      "why": "permissionRevision differs between the approval and the dispatch that carries it.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 6,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      },
+      "alsoViolates": [
+        "TR5"
+      ]
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR5",
+      "why": "The recheck says matched although the observed permission revision (8) differs from the approved one (7).",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 8,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR5",
+      "why": "The recheck says matched although the observed fileId differs from the approved object identity (the path was replaced).",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F9",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P24-access-method",
+      "why": "A file target rechecked with accessMethod=not_applicable means no handle identity was ever compared; a fresh stat of the path string is not a recheck.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "not_applicable"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P22-expiry-order",
+      "why": "The approval was recorded after its own expiry time yet treated as approved.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:11:40Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      },
+      "alsoViolates": [
+        "TR11"
+      ]
+    },
+    {
+      "ruleId": "approved-without-recheck",
+      "rejectLevel": "schema",
+      "why": "An approved decision with no execution-point recheck: the approval only says \"may proceed to the access point\", never \"execute now\" (permission.md P50). Structurally unrepresentable.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "ruleId": "demanded-approval-skipped",
+      "rejectLevel": "schema",
+      "why": "A descriptor with approvalRule.requirement=always produced a started side effect without any approval and without any recheck: exactly the \"dispatch -> success\" path that used to slip through every rule because TR4/TR5 returned empty when the chain was absent (permission.md P50).",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "ruleId": "denied-recheck-then-side-effect",
+      "rejectLevel": "schema",
+      "why": "executionRecheck.verdict=deny (a new symlink appeared between approval and access) yet the outcome claims succeeded with sideEffectStarted=true: a denied recheck means the side effect never began (permission.md P51).",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "mismatch",
+          "verdict": "deny",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none",
+                "symlink"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id",
+          "mismatchClass": "link_introduced"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "ruleId": "denied-approval-then-side-effect",
+      "rejectLevel": "schema",
+      "why": "responseKind=denied together with succeeded/sideEffectStarted=true: a refused approval cannot leave a committed side effect (permission.md P51).",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a-denied",
+          "requestId": "request:q1",
+          "responseKind": "denied",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "ruleId": "P22-expiry-order",
+      "rejectLevel": "rule",
+      "why": "respondedAt == expiresAt recorded as approved. The validity interval is half-open [respondedAt, expiresAt): landing exactly on the boundary is already expired (permission.md P23), so this must be responseKind=expired. Schema cannot compare two timestamps, so P22 catches it. TR11 also fires by construction: a recheck that exists after a boundary-time approval is necessarily outside the validity window, so the two rules agree instead of one masking the other.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:10:00Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:09Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      },
+      "alsoViolates": [
+        "TR11"
+      ]
+    },
+    {
+      "ruleId": "TR11",
+      "rejectLevel": "rule",
+      "why": "recheckedAt (00:00:01) precedes respondedAt (00:00:02): the \"recheck\" cannot have compared against an approval that did not exist yet - the shape of a recheck backfilled after the fact (permission.md P51).",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:00:01Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:21Z"
+        }
+      }
+    },
+    {
+      "ruleId": "TR11",
+      "rejectLevel": "rule",
+      "why": "recheckedAt == expiresAt: the access point was verified only after the approval window closed, so the approval no longer authorised this execution (permission.md P51 strict boundary).",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w1",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:40Z"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "requestId": "request:q1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:02Z",
+          "expiresAt": "2026-01-01T00:10:00Z",
+          "permissionRevision": 7,
+          "approvalScope": "write once to this target version",
+          "boundTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+          "boundToolImplementationVersion": "2.1.3",
+          "boundOperationId": "operation:w1",
+          "modelSuppliedApprovalIgnored": true
+        },
+        "executionRecheck": {
+          "recheckedAt": "2026-01-01T00:10:00Z",
+          "match": "matched",
+          "verdict": "proceed",
+          "observedTarget": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "observedToolImplementationVersion": "2.1.3",
+          "observedPermissionRevision": 7,
+          "accessMethod": "open_handle_then_verify_id"
+        },
+        "outcome": {
+          "operationId": "operation:w1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:20Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:10:05Z"
+        }
+      }
+    }
+  ],
+  "invalidSequences": [
+    {
+      "groupId": "deny-then-success-same-operation",
+      "ruleId": "TR12",
+      "why": "operation:w9 is denied at the access point (link_introduced) and then re-dispatched under the same operationId with a fresh recheck and reported succeeded. Each record is schema-valid, so only the cross-record rule catches it: a denied operation id must never end up with a started side effect (permission.md P51).",
+      "records": [
+        {
+          "toolContractVersion": "g1-tools-v1",
+          "descriptor": {
+            "toolName": "fs.write",
+            "implementationVersion": "2.1.3",
+            "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+            "trustTier": "T0",
+            "revocable": false,
+            "revocationEpoch": 1,
+            "processBoundary": "in_process",
+            "effectClass": "write",
+            "sideEffectScope": "workspace",
+            "riskLevel": "medium",
+            "readSet": [
+              "C:/work/ws/**"
+            ],
+            "writeSet": [
+              "C:/work/ws/**"
+            ],
+            "declaredReadOnly": false,
+            "declaredConcurrentSafe": false,
+            "timeoutMs": 15000,
+            "forceTermination": "allowed",
+            "maxOutputBytes": 262144,
+            "interruptBehavior": "cooperative",
+            "interruptGraceMs": 2000,
+            "approvalRule": {
+              "requirement": "always",
+              "scope": "per_target_version",
+              "expiresInMs": 600000,
+              "boundToTargetVersion": true,
+              "boundToPermissionRevision": true,
+              "boundToToolImplementationVersion": true
+            },
+            "outputHandling": {
+              "inlineLimitBytes": 262144,
+              "spillTo": "blob",
+              "fullResultPersisted": true,
+              "truncationMarker": "explicit_marker"
+            },
+            "retryPolicy": {
+              "onUnknown": "never",
+              "onFailure": "bounded"
+            },
+            "headlessBehavior": "works"
+          },
+          "dispatch": {
+            "operationId": "operation:w9",
+            "toolName": "fs.write",
+            "toolImplementationVersion": "2.1.3",
+            "argumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+            "effectClass": "write",
+            "declaredReadOnly": false,
+            "declaredConcurrentSafe": false,
+            "timeoutMs": 15000,
+            "maxOutputBytes": 262144,
+            "riskLevel": "medium",
+            "trustTier": "T0",
+            "revocationEpoch": 1,
+            "permissionRevision": 7,
+            "target": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/notes.md",
+              "versionState": "present",
+              "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "concurrency": {
+              "mode": "exclusive",
+              "key": "C:/work/ws/notes.md",
+              "releaseCondition": "execution_quiescent",
+              "acquiredAt": "2026-01-01T00:00:00Z",
+              "releasedAt": null
+            },
+            "dispatchedAt": "2026-01-01T00:00:00Z",
+            "deadlineAt": "2026-01-01T00:00:40Z"
+          },
+          "approval": {
+            "approvalId": "approval:a9",
+            "requestId": "request:q9",
+            "responseKind": "approved",
+            "respondedBy": "user",
+            "respondedAt": "2026-01-01T00:00:02Z",
+            "expiresAt": "2026-01-01T00:10:00Z",
+            "permissionRevision": 7,
+            "approvalScope": "write once to this target version",
+            "boundTarget": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/notes.md",
+              "versionState": "present",
+              "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "boundArgumentsDigest": "sha256:0c2c9d4087e05cb39d1033596a449b8ffd32633db4005b4a78d5dbddf2f8d2be",
+            "boundToolImplementationVersion": "2.1.3",
+            "boundOperationId": "operation:w9",
+            "modelSuppliedApprovalIgnored": true
+          },
+          "executionRecheck": {
+            "recheckedAt": "2026-01-01T00:00:09Z",
+            "match": "mismatch",
+            "verdict": "deny",
+            "observedTarget": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/notes.md",
+              "versionState": "present",
+              "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F9",
+                "resolvedChain": [
+                  "junction",
+                  "symlink"
+                ]
+              }
+            },
+            "observedToolImplementationVersion": "2.1.3",
+            "observedPermissionRevision": 7,
+            "accessMethod": "open_handle_then_verify_id",
+            "mismatchClass": "link_introduced"
+          },
+          "outcome": {
+            "operationId": "operation:w9",
+            "outcome": "not_started",
+            "pairState": "unpaired_synthetic",
+            "turnEffect": "paired_result",
+            "executionQuiescent": true,
+            "quiescentAt": "2026-01-01T00:00:20Z",
+            "sideEffectStarted": false,
+            "truncated": false,
+            "totalBytesObserved": 0,
+            "inlineLimitBytes": 262144,
+            "fullResult": {
+              "kind": "none",
+              "ref": null
+            },
+            "recordedAt": "2026-01-01T00:00:21Z",
+            "summary": "access point saw a link chain that was not approved"
+          }
+        },
+        {
+          "toolContractVersion": "g1-tools-v1",
+          "descriptor": {
+            "toolName": "fs.write",
+            "implementationVersion": "2.1.3",
+            "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+            "trustTier": "T0",
+            "revocable": false,
+            "revocationEpoch": 1,
+            "processBoundary": "in_process",
+            "effectClass": "write",
+            "sideEffectScope": "workspace",
+            "riskLevel": "medium",
+            "readSet": [
+              "C:/work/ws/**"
+            ],
+            "writeSet": [
+              "C:/work/ws/**"
+            ],
+            "declaredReadOnly": false,
+            "declaredConcurrentSafe": false,
+            "timeoutMs": 15000,
+            "forceTermination": "allowed",
+            "maxOutputBytes": 262144,
+            "interruptBehavior": "cooperative",
+            "interruptGraceMs": 2000,
+            "approvalRule": {
+              "requirement": "always",
+              "scope": "per_target_version",
+              "expiresInMs": 600000,
+              "boundToTargetVersion": true,
+              "boundToPermissionRevision": true,
+              "boundToToolImplementationVersion": true
+            },
+            "outputHandling": {
+              "inlineLimitBytes": 262144,
+              "spillTo": "blob",
+              "fullResultPersisted": true,
+              "truncationMarker": "explicit_marker"
+            },
+            "retryPolicy": {
+              "onUnknown": "never",
+              "onFailure": "bounded"
+            },
+            "headlessBehavior": "works"
+          },
+          "dispatch": {
+            "operationId": "operation:w9",
+            "toolName": "fs.write",
+            "toolImplementationVersion": "2.1.3",
+            "argumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+            "effectClass": "write",
+            "declaredReadOnly": false,
+            "declaredConcurrentSafe": false,
+            "timeoutMs": 15000,
+            "maxOutputBytes": 262144,
+            "riskLevel": "medium",
+            "trustTier": "T0",
+            "revocationEpoch": 1,
+            "permissionRevision": 7,
+            "target": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/notes.md",
+              "versionState": "present",
+              "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "concurrency": {
+              "mode": "exclusive",
+              "key": "C:/work/ws/notes.md",
+              "releaseCondition": "execution_quiescent",
+              "acquiredAt": "2026-01-01T00:00:00Z",
+              "releasedAt": null
+            },
+            "dispatchedAt": "2026-01-01T00:00:00Z",
+            "deadlineAt": "2026-01-01T00:00:40Z"
+          },
+          "approval": {
+            "approvalId": "approval:a9",
+            "requestId": "request:q9",
+            "responseKind": "approved",
+            "respondedBy": "user",
+            "respondedAt": "2026-01-01T00:00:02Z",
+            "expiresAt": "2026-01-01T00:10:00Z",
+            "permissionRevision": 7,
+            "approvalScope": "write once to this target version",
+            "boundTarget": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/notes.md",
+              "versionState": "present",
+              "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "boundArgumentsDigest": "sha256:fc860ee6caf4c1325d0129a39677489dd951ebe0f1897acd5f8617cf249c47c0",
+            "boundToolImplementationVersion": "2.1.3",
+            "boundOperationId": "operation:w9",
+            "modelSuppliedApprovalIgnored": true
+          },
+          "executionRecheck": {
+            "recheckedAt": "2026-01-01T00:00:15Z",
+            "match": "matched",
+            "verdict": "proceed",
+            "observedTarget": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/notes.md",
+              "versionState": "present",
+              "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "observedToolImplementationVersion": "2.1.3",
+            "observedPermissionRevision": 7,
+            "accessMethod": "open_handle_then_verify_id"
+          },
+          "outcome": {
+            "operationId": "operation:w9",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "turnEffect": "paired_result",
+            "executionQuiescent": true,
+            "quiescentAt": "2026-01-01T00:00:20Z",
+            "sideEffectStarted": true,
+            "truncated": false,
+            "totalBytesObserved": 180,
+            "inlineLimitBytes": 262144,
+            "fullResult": {
+              "kind": "none",
+              "ref": null
+            },
+            "recordedAt": "2026-01-01T00:00:21Z"
+          }
+        }
+      ]
+    }
+  ]
+}

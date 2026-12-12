@@ -1,0 +1,3 @@
+{"killed": true, "doctorExit": 0, "doctorStderr": "", "settledTurns": 1, "recoveredTurns": 1, "secondRunExit": 1, "secondRunStderr": "pet-harness: scripted model test-model: contextWindow 131072 maxOutputTokens 8192 (declared by provider model metadata)\npet-harness: scripted model test-model: capabilities imageInput unknown toolCalling unknown thinking unknown (undeclared: image_input, tool_calling, thinking)\n", "secondRunTerminal": "failed", "childrenLeft": 0, "recoveryStderr": [], "ok": true}
+
+--- stderr ---

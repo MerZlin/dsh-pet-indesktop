@@ -1,0 +1,3 @@
+{"firstTerminal": "failed", "secondOutcome": "accepted", "secondTerminal": "none: TimeoutError", "store": {"userIntents": 2, "terminals": 2}, "clientTerminals": 1, "intents": 1, "childrenLeft": 0, "ok": true, "elapsedSeconds": 91.52}
+
+--- stderr ---

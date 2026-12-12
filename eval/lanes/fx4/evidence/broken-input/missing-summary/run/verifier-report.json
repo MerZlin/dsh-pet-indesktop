@@ -1,0 +1,16 @@
+{
+  "scenario": "T09",
+  "sample": "missing-summary",
+  "verdict": "unreadable",
+  "checks": {
+    "S0-bundle-readable": {
+      "id": "S0-bundle-readable",
+      "status": "fail",
+      "detail": "unreadable: D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\evidence\\broken-input\\missing-summary\\run\\summary.json: [Errno 2] No such file or directory: 'D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx4\\\\evidence\\\\broken-input\\\\missing-summary\\\\run\\\\summary.json'"
+    }
+  },
+  "failed": [
+    "S0-bundle-readable"
+  ],
+  "facts": {}
+}

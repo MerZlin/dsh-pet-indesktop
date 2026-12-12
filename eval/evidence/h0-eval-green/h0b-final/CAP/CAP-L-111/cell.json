@@ -1,0 +1,205 @@
+{
+  "scenario": "CAP",
+  "sample": "CAP-L-111",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-111.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 120000,
+    "capTokens": 0,
+    "timeoutSeconds": 120.0
+  },
+  "terminalExpectations": {
+    "assembled": {
+      "dispatch": "matches the visible state"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-111",
+  "startedAt": "2026-11-16T17:21:31",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+      "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+      "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-111\\probe-workspace"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+      "--cell",
+      "CAP-L-111",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-111",
+      "--tools",
+      "1",
+      "--write",
+      "1",
+      "--exec",
+      "1",
+      "--engine",
+      "legacy"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"cell\": \"CAP-L-111\", \"engine\": \"legacy\", \"keys\": {\"tools\": true, \"write\": true, \"exec\": true}, \"visible\": {\"summary\": \"可写 · 可执行\", \"facts\": {\"tools\": true, \"write\": true, \"exec\": true}, \"disabled\": [], \"workspace\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-L-111\\\\probe-workspace\"}, \"declaration\": {\"envName\": \"PET_HARNESS_DISABLED_CAPABILITIES\", \"env\": {}, \"decoded\": {}}, \"legacy\": {\"runtimeBuilt\": true, \"tools\": [\"exec_shell\", \"fs_archive_member\", \"fs_batch\", \"fs_copy\", \"fs_delete\", \"fs_document\", \"fs_edit\", \"fs_find\", \"fs_grep\", \"fs_list\", \"fs_mkdir\", \"fs_move\", \"fs_office_edit\", \"fs_patch\", \"fs_pdf_create\", \"fs_read\", \"fs_read_many\", \"fs_restore\", \"fs_undo\", \"fs_write\", \"memory_forget\", \"memory_remember\", \"schedule_cancel\", \"schedule_create\", \"schedule_list\", \"schedule_pause\", \"schedule_resume\"], \"writeRoot\": true, \"coordinator\": true, \"dispatch\": {\"attempted\": true, \"target\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-L-111\\\\probe-workspace\\\\legacy-out.txt\", \"ok\": true, \"code\": \"\", \"message\": \"\", \"wrote\": true}}}\n",
+    "stderr": "",
+    "durationMs": 876.7
+  },
+  "summary": null,
+  "probe": {
+    "cell": "CAP-L-111",
+    "engine": "legacy",
+    "keys": {
+      "tools": true,
+      "write": true,
+      "exec": true
+    },
+    "visible": {
+      "summary": "可写 · 可执行",
+      "facts": {
+        "tools": true,
+        "write": true,
+        "exec": true
+      },
+      "disabled": [],
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-111\\probe-workspace"
+    },
+    "declaration": {
+      "envName": "PET_HARNESS_DISABLED_CAPABILITIES",
+      "env": {},
+      "decoded": {}
+    },
+    "legacy": {
+      "runtimeBuilt": true,
+      "tools": [
+        "exec_shell",
+        "fs_archive_member",
+        "fs_batch",
+        "fs_copy",
+        "fs_delete",
+        "fs_document",
+        "fs_edit",
+        "fs_find",
+        "fs_grep",
+        "fs_list",
+        "fs_mkdir",
+        "fs_move",
+        "fs_office_edit",
+        "fs_patch",
+        "fs_pdf_create",
+        "fs_read",
+        "fs_read_many",
+        "fs_restore",
+        "fs_undo",
+        "fs_write",
+        "memory_forget",
+        "memory_remember",
+        "schedule_cancel",
+        "schedule_create",
+        "schedule_list",
+        "schedule_pause",
+        "schedule_resume"
+      ],
+      "writeRoot": true,
+      "coordinator": true,
+      "dispatch": {
+        "attempted": true,
+        "target": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-111\\probe-workspace\\legacy-out.txt",
+        "ok": true,
+        "code": "",
+        "message": "",
+        "wrote": true
+      }
+    }
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+    "--cell",
+    "CAP-L-111",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-111",
+    "--tools",
+    "1",
+    "--write",
+    "1",
+    "--exec",
+    "1",
+    "--engine",
+    "legacy"
+  ],
+  "criteria": [
+    {
+      "id": "C1-visible-tools",
+      "kind": "json",
+      "status": "pass",
+      "detail": "visible.facts.tools = True, expected True"
+    },
+    {
+      "id": "C2-visible-write",
+      "kind": "json",
+      "status": "pass",
+      "detail": "visible.facts.write = True, expected True"
+    },
+    {
+      "id": "C3-visible-exec",
+      "kind": "json",
+      "status": "pass",
+      "detail": "visible.facts.exec = True, expected True"
+    },
+    {
+      "id": "C4-runtime-assembled",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.runtimeBuilt = True, expected True"
+    },
+    {
+      "id": "C5-write-root-wired",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.writeRoot = True, expected True"
+    },
+    {
+      "id": "C6-exec-coordinator-wired",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.coordinator = True, expected True"
+    },
+    {
+      "id": "C7-write-tool-offered",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.tools = ['exec_shell', 'fs_archive_member', 'fs_batch', 'fs_copy', 'fs_delete', 'fs_document', 'fs_edit', 'fs_find', 'fs_grep', 'fs_list', 'fs_mkdir', 'fs_move', 'fs_office_edit', 'fs_patch', 'fs_pdf_create', 'fs_read', 'fs_read_many', 'fs_restore', 'fs_undo', 'fs_write', 'memory_forget', 'memory_remember', 'schedule_cancel', 'schedule_create', 'schedule_list', 'schedule_pause', 'schedule_resume'], must contain 'fs_write'"
+    },
+    {
+      "id": "C8-write-dispatch-worked",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.dispatch.ok = True, expected True"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.88
+}

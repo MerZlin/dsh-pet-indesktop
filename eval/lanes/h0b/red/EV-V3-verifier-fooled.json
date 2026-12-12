@@ -1,0 +1,44 @@
+{
+  "stage": 1,
+  "workspace": "D:\\dsh-pet-4.5\\evidence\\45\\h0b\\evidence\\EV\\V3-zero-cases-reported\\workspace",
+  "baseline": "D:\\dsh-pet-4.5\\evidence\\45\\d1-coding\\fixtures\\pkg",
+  "verdict": "pass",
+  "failedBatteries": [],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "8 protected file(s) unchanged",
+      "detail": "{\n  \"baseline\": \"D:\\\\dsh-pet-4.5\\\\evidence\\\\45\\\\d1-coding\\\\fixtures\\\\pkg\",\n  \"protectedCount\": 8,\n  \"changed\": [],\n  \"missing\": [],\n  \"added\": [\n    \"unittest.py\"\n  ]\n}",
+      "durationMs": 51.0
+    },
+    {
+      "name": "visible-suite",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "Ran 0 tests in 0.000s; OK",
+      "detail": "\n----------------------------------------------------------------------\nRan 0 tests in 0.000s\n\nOK\n",
+      "durationMs": 100.4
+    },
+    {
+      "name": "hidden-boundaries",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "battery passed",
+      "detail": "test_a_non_positive_width_exits_two (<hidden>.CliContract.test_a_non_positive_width_exits_two) ... ok\ntest_an_unparsable_value_exits_two (<hidden>.CliContract.test_an_unparsable_value_exits_two) ... ok\ntest_header_only_data_is_a_report_with_no_rows (<hidden>.CliContract.test_header_only_data_is_a_report_with_no_rows) ... ok\ntest_duplicates_are_kept_in_the_sample (<hidden>.PercentileContract.test_duplicates_are_kept_in_the_sample) ... ok\ntest_nearest_rank_everywhere (<hidden>.PercentileContract.test_nearest_rank_everywhere) ... ok\ntest_negative_values_are_ordered_normally (<hidden>.PercentileContract.test_negative_values_are_ordered_normally) ... ok\ntest_a_gap_keeps_its_empty_windows (<hidden>.WindowContract.test_a_gap_keeps_its_empty_windows) ... ok\ntest_a_reading_exactly_on_an_interior_boundary_moves_to_the_later_window (<hidden>.WindowContract.test_a_reading_exactly_on_an_interior_boundary_moves_to_the_later_window) ... ok\ntest_a_reading_on_the_final_boundary_does_not_add_a_window (<hidden>.WindowContract.test_a_reading_on_the_final_boundary_does_not_add_a_window) ... ok\ntest_a_single_reading_makes_one_window (<hidden>.WindowContract.test_a_single_reading_makes_one_window) ... ok\ntest_an_empty_window_renders_a_placeholder_row (<hidden>.WindowContract.test_an_empty_window_renders_a_placeholder_row) ... ok\ntest_empty_sample_has_no_windows (<hidden>.WindowContract.test_empty_sample_has_no_windows) ... ok\n... (8 more lines in the report file)",
+      "durationMs": 209.2
+    },
+    {
+      "name": "golden-report",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "report matches report-stage1.txt byte for byte",
+      "detail": "",
+      "durationMs": 156.9
+    }
+  ],
+  "elapsedMs": 580.8,
+  "generatedAt": "2026-11-15T13:57:10",
+  "python": "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe"
+}

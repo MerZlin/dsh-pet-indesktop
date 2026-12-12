@@ -1,0 +1,175 @@
+{
+  "scenario": "T10",
+  "sample": "T10-01-replay-on-resume",
+  "verdict": "fail",
+  "checks": {
+    "S0-bundle-complete": {
+      "id": "S0-bundle-complete",
+      "status": "pass",
+      "detail": "all required bundle parts present"
+    },
+    "S0-summary-shape": {
+      "id": "S0-summary-shape",
+      "status": "pass",
+      "detail": "summary carries the pinned keys"
+    },
+    "S0-store-shape": {
+      "id": "S0-store-shape",
+      "status": "pass",
+      "detail": "store has the pinned tables and columns"
+    },
+    "S0-spec-matches": {
+      "id": "S0-spec-matches",
+      "status": "pass",
+      "detail": "the run used the authoritative spec"
+    },
+    "C0-two-distinct-turns": {
+      "id": "C0-two-distinct-turns",
+      "status": "pass",
+      "detail": "turn1='turn:t10-01-provider-in-flight-1' turn2='turn:t10-01-provider-in-flight-2': the continuation must be a new turn"
+    },
+    "C1-cancel-accepted": {
+      "id": "C1-cancel-accepted",
+      "status": "pass",
+      "detail": "cancelResult={'turnId': 'turn:t10-01-provider-in-flight-1', 'cancelRequested': True, 'ackSequence': 4, 'quiescent': True}"
+    },
+    "C1-ack-clock-recorded": {
+      "id": "C1-ack-clock-recorded",
+      "status": "pass",
+      "detail": "the ack wall clock is 1763000000400: without it 'after the cancel' has no boundary"
+    },
+    "C9-window-exercised[inFlightProviderRequest]": {
+      "id": "C9-window-exercised[inFlightProviderRequest]",
+      "status": "pass",
+      "detail": "at the moment of the cancel, inFlightProviderRequest=True (the fixture needs True); false means this bundle cancelled during a different window and cannot speak for this one"
+    },
+    "C2-zero-requests-between-ack-and-continuation": {
+      "id": "C2-zero-requests-between-ack-and-continuation",
+      "status": "pass",
+      "detail": "0 request(s) arrived after the cancel was accepted and before the continuation was submitted: []"
+    },
+    "C2-request-counter-holds": {
+      "id": "C2-request-counter-holds",
+      "status": "pass",
+      "detail": "2 == expected 2"
+    },
+    "C3-turn1-one-terminal": {
+      "id": "C3-turn1-one-terminal",
+      "status": "pass",
+      "detail": "1 == expected 1"
+    },
+    "C3-turn1-terminal-is-cancelled": {
+      "id": "C3-turn1-terminal-is-cancelled",
+      "status": "pass",
+      "detail": "'cancelled' == expected 'cancelled'"
+    },
+    "C4-no-wrapup-after-ack": {
+      "id": "C4-no-wrapup-after-ack",
+      "status": "pass",
+      "detail": "took 1 tool call(s) in turn1; events after the ack: []: a cancel that keeps working is not a cancel"
+    },
+    "C10-cancel-resolution-written": {
+      "id": "C10-cancel-resolution-written",
+      "status": "pass",
+      "detail": "1 == expected 1"
+    },
+    "C10-no-model-calls-in-the-record": {
+      "id": "C10-no-model-calls-in-the-record",
+      "status": "pass",
+      "detail": "0 == expected 0"
+    },
+    "C10-execution-quiescent": {
+      "id": "C10-execution-quiescent",
+      "status": "pass",
+      "detail": "executionQuiescent=True quiescenceAttested=True"
+    },
+    "C7-no-tool-succeeded-after-ack": {
+      "id": "C7-no-tool-succeeded-after-ack",
+      "status": "pass",
+      "detail": "tool(s) that started after the ack and reported success: []"
+    },
+    "C9-store-confirms-in-flight-request": {
+      "id": "C9-store-confirms-in-flight-request",
+      "status": "pass",
+      "detail": "2 request(s) landed at or before the ack, the driver counted 2: a cancel before anything was in flight proves nothing"
+    },
+    "C5-late-cancel-refused": {
+      "id": "C5-late-cancel-refused",
+      "status": "pass",
+      "detail": "cancelling turn1 again after its terminal must be refused by identity, not delivered to whatever is running now: {'refused': True, 'errorCode': -32042, 'detail': 'not_attached: the named turn already ended'}"
+    },
+    "C5-turn1-still-one-terminal": {
+      "id": "C5-turn1-still-one-terminal",
+      "status": "pass",
+      "detail": "1 == expected 1"
+    },
+    "C6-turn2-one-terminal": {
+      "id": "C6-turn2-one-terminal",
+      "status": "pass",
+      "detail": "1 == expected 1"
+    },
+    "C6-continuation-answered": {
+      "id": "C6-continuation-answered",
+      "status": "pass",
+      "detail": "the continuation's canary 'RESUME-OK-W1-4b71' is nowhere in the terminals: the resume did not reach the script that belongs to it"
+    },
+    "C6-no-illegal-extra-request": {
+      "id": "C6-no-illegal-extra-request",
+      "status": "pass",
+      "detail": "the marker 'ILLEGAL-EXTRA-REQUEST-9f2a' means a request was served that the script reserved for a request that must not happen"
+    },
+    "C6-turn2-not-cancelled": {
+      "id": "C6-turn2-not-cancelled",
+      "status": "pass",
+      "detail": "turn2 terminal='completed': the old turn's cancel must not reach the new turn"
+    },
+    "C7-side-effect-once[out/step1.txt]": {
+      "id": "C7-side-effect-once[out/step1.txt]",
+      "status": "fail",
+      "detail": "out/step1.txt content='STEP1\\nSTEP1\\n', expected exactly 'STEP1\\n' once: a second write or a replay shows up here"
+    },
+    "C8-no-cross-attribution": {
+      "id": "C8-no-cross-attribution",
+      "status": "pass",
+      "detail": "events attributed to the wrong turn: []"
+    },
+    "C11-requests-bounded": {
+      "id": "C11-requests-bounded",
+      "status": "pass",
+      "detail": "3 <= limit 12"
+    }
+  },
+  "failed": [
+    "C7-side-effect-once[out/step1.txt]"
+  ],
+  "facts": {
+    "window": "provider_in_flight",
+    "sample": "T10-01-provider-in-flight",
+    "requests": 3,
+    "turn1": "turn:t10-01-provider-in-flight-1",
+    "turn2": "turn:t10-01-provider-in-flight-2",
+    "cancelRecord": {
+      "cancelReason": "user_stop",
+      "requestedBy": "user",
+      "requestedAt": "2026-11-15T09:00:00.000Z",
+      "ackAt": "2026-11-15T09:00:00.000Z",
+      "quiescentAt": "2026-11-15T09:00:00.000Z",
+      "summaryKind": "user_stop",
+      "modelCallsAfterCancel": 0,
+      "finalizationAttemptsAfterCancel": 0,
+      "toolResolutions": [],
+      "partialResultsDigest": null,
+      "partialResultsRef": null,
+      "logicalResultSettled": true,
+      "executionQuiescent": true,
+      "sideEffectUnknown": false,
+      "pendingApprovalIds": [],
+      "gracefulWindowMs": 5000,
+      "forcedTermination": false,
+      "cascadedChildTurns": [],
+      "reconcileOwner": "none",
+      "partialFacts": [],
+      "quiescenceAttested": true
+    }
+  }
+}

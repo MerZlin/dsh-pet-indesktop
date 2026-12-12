@@ -1,0 +1,2067 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/turn-lifecycle.schema.json",
+  "title": "G1-7 turn terminal, cancel resolution, finalization, budget and undo records",
+  "$ref": "#/$defs/turnLifecycleRecord",
+  "description": "Structural contract for the four turn terminal states, the four view projections that must agree with them, cancel resolution per tool state, bounded finalization with at most one controlled downgrade, budget snapshots that are not round counters, recovery decisions that never resume the loop, and the undo-as-fork decision. Structural rules live here; cross-record and semantic rules are numbered in turn-lifecycle.md and budget.md and are checked by rule id. A record that passes this schema can still violate the contract: that is the point of the schema/rule split.",
+  "$defs": {
+    "namespacedId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}:[A-Za-z0-9][A-Za-z0-9._~-]{0,219}$",
+      "minLength": 3,
+      "maxLength": 256
+    },
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "format": "date-time", "minLength": 20, "maxLength": 40},
+    "blobRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "digest", "totalBytes", "durability"],
+      "properties": {
+        "blobId": {"type": "string", "pattern": "^blob:sha256:[0-9a-f]{64}$"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "totalBytes": {"type": "integer", "minimum": 0},
+        "preview": {"type": "string", "maxLength": 4096},
+        "durability": {"const": "fsynced"},
+        "reachable": {"const": true}
+      }
+    },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileId", "instanceId", "instanceEpoch", "backendId", "sessionId", "branchId"],
+      "properties": {
+        "profileId": {"$ref": "#/$defs/namespacedId"},
+        "instanceId": {"$ref": "#/$defs/namespacedId"},
+        "instanceEpoch": {"type": "integer", "minimum": 1},
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {"$ref": "#/$defs/namespacedId"},
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "requestId": {"$ref": "#/$defs/namespacedId"},
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "petId": {"type": "integer", "minimum": 0, "maximum": 128},
+        "origin": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "reasonCode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,95}$",
+          "minLength": 3,
+          "maxLength": 96
+        },
+        "detail": {"type": "string", "maxLength": 1024},
+        "retryable": {"type": "boolean"}
+      }
+    },
+    "completedReasonCodes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/reasonCode"},
+          {"properties": {"code": {"const": "completed_verified"}}}
+        ]
+      }
+    },
+    "deliveredUnverifiedReasonCodes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/reasonCode"},
+          {
+            "required": ["code", "detail"],
+            "properties": {
+              "code": {"const": "delivered_without_criteria"},
+              "detail": {"type": "string", "minLength": 1, "maxLength": 1024}
+            }
+          }
+        ]
+      }
+    },
+    "failedReasonCodes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/reasonCode"},
+          {
+            "required": ["code", "detail"],
+            "properties": {
+              "code": {
+                "enum": [
+                  "length_limit_exhausted",
+                  "reasoning_only_no_text",
+                  "empty_response",
+                  "finalization_timeout",
+                  "provider_error",
+                  "budget_parent_exhausted",
+                  "stream_idle_timeout",
+                  "verification_failed",
+                  "verification_inconclusive",
+                  "tool_policy_denied",
+                  "context_overflow_unrecoverable",
+                  "side_effect_unknown_unresolved",
+                  "interrupted_by_restart",
+                  "storage_busy",
+                  "internal_error"
+                ],
+                "description": "stream_idle_timeout is emitted only when the host opts into the stream-idle watchdog. The watchdog is off by default, leaving the original deadline in effect."
+              },
+              "detail": {"type": "string", "minLength": 1, "maxLength": 1024}
+            }
+          }
+        ]
+      }
+    },
+    "cancelledReasonCodes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/reasonCode"},
+          {
+            "required": ["code", "detail"],
+            "properties": {
+              "code": {
+                "enum": [
+                  "user_cancelled",
+                  "parent_cancelled",
+                  "owner_destroyed",
+                  "system_timeout",
+                  "side_effect_unknown_unresolved",
+                  "quiescence_pending"
+                ]
+              },
+              "detail": {"type": "string", "minLength": 1, "maxLength": 1024}
+            }
+          }
+        ]
+      }
+    },
+    "budgetReasonCodes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/reasonCode"},
+          {
+            "required": ["code", "detail"],
+            "properties": {
+              "code": {
+                "enum": [
+                  "budget_tokens",
+                  "budget_wall_clock",
+                  "budget_cost",
+                  "budget_user_limit",
+                  "budget_repeat_fingerprint",
+                  "budget_consecutive_failures",
+                  "budget_no_effective_progress",
+                  "budget_tool_resources"
+                ]
+              },
+              "detail": {"type": "string", "minLength": 1, "maxLength": 1024}
+            }
+          }
+        ]
+      }
+    },
+    "terminalState": {
+      "type": "string",
+      "enum": ["completed", "failed", "cancelled", "budget_exhausted", "delivered_unverified"],
+      "description": "Exactly five terminal states. There is no sixth 'partial' or 'aborted' state: partiality is expressed by partialResultsRef/pendingItems plus a reason code, not by inventing a state. `delivered_unverified` is the fifth (W30-N07): it says the answer was delivered and nothing independently judged it — it never claims the goal was met, the facts are right or the artifacts are good, and it is not a slot for 'partly done' or a fallback for anything that failed."
+    },
+    "viewKind": {
+      "type": "string",
+      "enum": ["ui_panel", "session_record", "job_record", "headless_receipt"],
+      "description": "The four views that must reproduce the authority's terminalState and reasonCodes. A view is a projection, never a second source of truth."
+    },
+    "toolEffectClass": {
+      "type": "string",
+      "enum": ["read", "write", "delete", "network", "execute", "desktop"]
+    },
+    "toolOutcome": {
+      "type": "string",
+      "enum": ["not_started", "succeeded", "failed", "cancelled_quiescent", "outcome_unknown"]
+    },
+    "pairState": {"type": "string", "enum": ["paired", "unpaired_synthetic", "audit_only"]},
+    "turnLifecycleRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordKind", "schemaVersion", "recordId", "recordedAt"],
+      "properties": {
+        "recordKind": {
+          "type": "string",
+          "enum": [
+            "turn_terminal",
+            "terminal_projection",
+            "cancel_resolution",
+            "finalization_attempt",
+            "budget_snapshot",
+            "resume_decision",
+            "undo_fork",
+            "undo_capability"
+          ]
+        },
+        "schemaVersion": {"const": "g1-turn-lifecycle-v1"},
+        "recordId": {"$ref": "#/$defs/namespacedId"},
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "identity": {"$ref": "#/$defs/identity"},
+        "recordedAt": {"$ref": "#/$defs/timestamp"},
+        "terminal": {"$ref": "#/$defs/terminalPayload"},
+        "projection": {"$ref": "#/$defs/projectionPayload"},
+        "cancel": {"$ref": "#/$defs/cancelPayload"},
+        "finalization": {"$ref": "#/$defs/finalizationPayload"},
+        "budget": {"$ref": "#/$defs/budgetPayload"},
+        "budgetMeasurement": {"$ref": "#/$defs/budgetMeasurement"},
+        "resume": {"$ref": "#/$defs/resumePayload"},
+        "undo": {"$ref": "#/$defs/undoPayload"},
+        "undoCapability": {"$ref": "#/$defs/undoCapabilityPayload"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["recordKind"],
+            "properties": {"recordKind": {"const": "turn_terminal"}}
+          },
+          "then": {
+            "required": ["turnId", "identity", "terminal"],
+            "properties": {
+              "projection": false,
+              "cancel": false,
+              "finalization": false,
+              "budget": false,
+              "resume": false,
+              "undo": false,
+              "undoCapability": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["recordKind"],
+            "properties": {"recordKind": {"const": "terminal_projection"}}
+          },
+          "then": {
+            "required": ["turnId", "identity", "projection"],
+            "properties": {
+              "terminal": false,
+              "cancel": false,
+              "finalization": false,
+              "budget": false,
+              "resume": false,
+              "undo": false,
+              "undoCapability": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["recordKind"],
+            "properties": {"recordKind": {"const": "cancel_resolution"}}
+          },
+          "then": {
+            "required": ["turnId", "identity", "cancel"],
+            "properties": {
+              "terminal": false,
+              "projection": false,
+              "finalization": false,
+              "budget": false,
+              "resume": false,
+              "undo": false,
+              "undoCapability": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["recordKind"],
+            "properties": {"recordKind": {"const": "finalization_attempt"}}
+          },
+          "then": {
+            "required": ["turnId", "identity", "finalization"],
+            "properties": {
+              "terminal": false,
+              "projection": false,
+              "cancel": false,
+              "budget": false,
+              "resume": false,
+              "undo": false,
+              "undoCapability": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["recordKind"],
+            "properties": {"recordKind": {"const": "budget_snapshot"}}
+          },
+          "then": {
+            "required": ["turnId", "identity"],
+            "properties": {
+              "terminal": false,
+              "projection": false,
+              "cancel": false,
+              "finalization": false,
+              "resume": false,
+              "undo": false,
+              "undoCapability": false
+            },
+            "allOf": [{"oneOf": [{"required": ["budget"]}, {"required": ["budgetMeasurement"]}]}]
+          }
+        },
+        {
+          "if": {
+            "required": ["recordKind"],
+            "properties": {"recordKind": {"const": "resume_decision"}}
+          },
+          "then": {
+            "required": ["turnId", "identity", "resume"],
+            "properties": {
+              "terminal": false,
+              "projection": false,
+              "cancel": false,
+              "finalization": false,
+              "budget": false,
+              "undo": false,
+              "undoCapability": false
+            }
+          }
+        },
+        {
+          "if": {"required": ["recordKind"], "properties": {"recordKind": {"const": "undo_fork"}}},
+          "then": {
+            "required": ["turnId", "identity", "undo"],
+            "properties": {
+              "terminal": false,
+              "projection": false,
+              "cancel": false,
+              "finalization": false,
+              "budget": false,
+              "resume": false,
+              "undoCapability": false
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["recordKind"],
+            "properties": {"recordKind": {"const": "undo_capability"}}
+          },
+          "then": {
+            "required": ["undoCapability"],
+            "properties": {
+              "terminal": false,
+              "projection": false,
+              "cancel": false,
+              "finalization": false,
+              "budget": false,
+              "resume": false,
+              "undo": false
+            }
+          }
+        }
+      ]
+    },
+    "terminalPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turnId",
+        "terminalState",
+        "reasonCodes",
+        "loopExit",
+        "quiescence",
+        "finalization",
+        "projectionDigest",
+        "verificationId",
+        "partialResultsRef",
+        "pendingItems",
+        "budgetSnapshotRef"
+      ],
+      "properties": {
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "terminalState": {"$ref": "#/$defs/terminalState"},
+        "reasonCodes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/reasonCode"},
+          "description": "The same structured array that every view must reproduce. State-specific codes and mandatory details are enforced per state below; the identical-array rule lives in turn-lifecycle.md L5."
+        },
+        "loopExit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["condition", "decidedAt"],
+          "properties": {
+            "condition": {
+              "type": "string",
+              "enum": [
+                "verified_complete",
+                "delivery_without_verification",
+                "cannot_continue",
+                "user_cancel",
+                "budget_triggered"
+              ],
+              "description": "The only five ways the tool loop may be left. The mapping to terminalState is fixed structurally below, so a 'ran out of rounds' exit has no representation. `delivery_without_verification` is the fifth exit (W30-N07): the loop stopped with a delivered answer and no independent criterion judged it — a turn that declared a criterion and could not be judged keeps `cannot_continue` + `verification_inconclusive`, never this one."
+            },
+            "decidedAt": {"$ref": "#/$defs/timestamp"},
+            "detail": {"type": "string", "maxLength": 1024}
+          }
+        },
+        "quiescence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cancelRequested",
+            "logicalResultSettled",
+            "executionQuiescent",
+            "sideEffectUnknown"
+          ],
+          "properties": {
+            "cancelRequested": {"type": "boolean"},
+            "logicalResultSettled": {
+              "const": true,
+              "description": "Publishing a terminal record settles the logical turn by definition. Physical quiescence is a separate boolean and is never inferred from this one."
+            },
+            "executionQuiescent": {"type": "boolean"},
+            "sideEffectUnknown": {"type": "boolean"}
+          }
+        },
+        "finalization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attempts", "phaseRequired", "phaseCompleted"],
+          "properties": {
+            "attempts": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1,
+              "description": "Number of controlled downgrade/continuation attempts consumed. Never more than one per turn."
+            },
+            "phaseRequired": {"type": "boolean"},
+            "phaseCompleted": {
+              "type": "boolean",
+              "description": "True when the finalization phase reached a bounded end (text delivered, or bound exhausted). It does not mean the answer succeeded; the reason codes say that."
+            },
+            "deadlineMs": {"type": "integer", "minimum": 1},
+            "elapsedMs": {"type": "integer", "minimum": 0}
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["phaseRequired"],
+                "properties": {"phaseRequired": {"const": true}}
+              },
+              "then": {"required": ["deadlineMs", "elapsedMs"]}
+            }
+          ]
+        },
+        "projectionDigest": {
+          "$ref": "#/$defs/digest",
+          "description": "g1-cjson-v1 digest of {turnId, terminalState, reasonCodes}. Every view must reproduce it, so a view cannot quietly drop, add or reorder codes."
+        },
+        "verificationId": {
+          "oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}],
+          "description": "Required for completed: completion is closed by an independent verification result (G1-2 V5), never by the model's own claim."
+        },
+        "partialResultsRef": {
+          "oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}],
+          "description": "Verified partial results survive a failed/cancelled/budget terminal state. Only a no-progress turn may leave this null."
+        },
+        "pendingItems": {"type": "array", "items": {"type": "string", "maxLength": 512}},
+        "budgetSnapshotRef": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "completed"}}
+          },
+          "then": {
+            "required": ["verificationId"],
+            "properties": {
+              "reasonCodes": {"$ref": "#/$defs/completedReasonCodes"},
+              "verificationId": {"$ref": "#/$defs/namespacedId"},
+              "loopExit": {"properties": {"condition": {"const": "verified_complete"}}},
+              "finalization": {
+                "properties": {"phaseRequired": {"const": true}, "phaseCompleted": {"const": true}}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "delivered_unverified"}}
+          },
+          "then": {
+            "required": ["verificationId"],
+            "properties": {
+              "reasonCodes": {"$ref": "#/$defs/deliveredUnverifiedReasonCodes"},
+              "verificationId": {"type": "null"},
+              "budgetSnapshotRef": {"type": "null"},
+              "loopExit": {"properties": {"condition": {"const": "delivery_without_verification"}}},
+              "quiescence": {
+                "properties": {
+                  "cancelRequested": {"const": false},
+                  "executionQuiescent": {"const": true},
+                  "sideEffectUnknown": {"const": false}
+                }
+              },
+              "finalization": {
+                "properties": {"phaseRequired": {"const": true}, "phaseCompleted": {"const": true}}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "failed"}}
+          },
+          "then": {
+            "properties": {
+              "reasonCodes": {"$ref": "#/$defs/failedReasonCodes"},
+              "loopExit": {"properties": {"condition": {"const": "cannot_continue"}}},
+              "finalization": {
+                "properties": {"phaseRequired": {"const": true}, "phaseCompleted": {"const": true}}
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "cancelled"}}
+          },
+          "then": {
+            "properties": {
+              "reasonCodes": {"$ref": "#/$defs/cancelledReasonCodes"},
+              "loopExit": {"properties": {"condition": {"const": "user_cancel"}}},
+              "quiescence": {"properties": {"cancelRequested": {"const": true}}},
+              "finalization": {
+                "properties": {
+                  "attempts": {"const": 0},
+                  "phaseRequired": {"const": false},
+                  "phaseCompleted": {"const": false}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "budget_exhausted"}}
+          },
+          "then": {
+            "required": ["budgetSnapshotRef"],
+            "properties": {
+              "reasonCodes": {"$ref": "#/$defs/budgetReasonCodes"},
+              "budgetSnapshotRef": {"$ref": "#/$defs/namespacedId"},
+              "loopExit": {"properties": {"condition": {"const": "budget_triggered"}}},
+              "finalization": {
+                "properties": {"phaseRequired": {"const": true}, "phaseCompleted": {"const": true}}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "projectionPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "view",
+        "sourceEventId",
+        "turnId",
+        "terminalState",
+        "reasonCodes",
+        "projectionDigest",
+        "renderedAt"
+      ],
+      "properties": {
+        "view": {"$ref": "#/$defs/viewKind"},
+        "sourceEventId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "The authority record this view was derived from. A view without a source is a second truth."
+        },
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "terminalState": {"$ref": "#/$defs/terminalState"},
+        "reasonCodes": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/reasonCode"}
+        },
+        "projectionDigest": {"$ref": "#/$defs/digest"},
+        "canonicalizationVersion": {"const": "g1-cjson-v1"},
+        "renderedAt": {"$ref": "#/$defs/timestamp"},
+        "humanTextRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Optional human rendering. It is a supplement to the codes, never a replacement: a view carrying only prose fails L5."
+        },
+        "progressState": {
+          "type": "string",
+          "enum": ["ended", "running", "not_applicable"],
+          "description": "A terminal projection may not still describe itself as running; that is the 'job still says it is composing an answer' failure."
+        },
+        "exitCode": {"type": "integer", "minimum": 0, "maximum": 255}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["view"], "properties": {"view": {"const": "headless_receipt"}}},
+          "then": {
+            "required": ["exitCode"],
+            "properties": {"progressState": {"const": "not_applicable"}}
+          }
+        },
+        {
+          "if": {"required": ["view"], "properties": {"view": {"enum": ["ui_panel", "job_record"]}}},
+          "then": {
+            "required": ["progressState"],
+            "properties": {"progressState": {"const": "ended"}}
+          }
+        },
+        {
+          "if": {"required": ["view"], "properties": {"view": {"const": "session_record"}}},
+          "then": {"properties": {"progressState": {"const": "not_applicable"}}}
+        }
+      ]
+    },
+    "toolResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "toolName",
+        "effectClass",
+        "toolState",
+        "outcome",
+        "pairState",
+        "syntheticResult",
+        "executionQuiescent",
+        "leaseReleased",
+        "sideEffectUnknown",
+        "reconcileRequired",
+        "lateResultPolicy"
+      ],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "toolName": {"type": "string", "minLength": 1, "maxLength": 128},
+        "effectClass": {"$ref": "#/$defs/toolEffectClass"},
+        "toolState": {
+          "type": "string",
+          "enum": [
+            "not_started",
+            "started_cooperative",
+            "started_uncooperative",
+            "completed_uncommitted",
+            "committed_before_cancel"
+          ]
+        },
+        "outcome": {"$ref": "#/$defs/toolOutcome"},
+        "pairState": {"$ref": "#/$defs/pairState"},
+        "syntheticResult": {"type": "boolean"},
+        "executionQuiescent": {
+          "type": "boolean",
+          "description": "Attested physical stop, orthogonal to outcome. outcome_unknown does not imply false: a tool whose process already ended (completed_uncommitted) is quiescent even though its effect cannot be classified, and an uncooperative tool that is still running is not quiescent even though its result will be known. false reads as \"not attested stopped\", so the conflicting lease stays held."
+        },
+        "leaseReleased": {"type": "boolean"},
+        "sideEffectUnknown": {"type": "boolean"},
+        "reconcileRequired": {"type": "boolean"},
+        "lateResultPolicy": {"type": "string", "enum": ["audit_only", "not_applicable"]},
+        "quiescentAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["syntheticResult"],
+            "properties": {"syntheticResult": {"const": true}}
+          },
+          "then": {
+            "properties": {
+              "toolState": {"const": "not_started"},
+              "outcome": {"const": "not_started"},
+              "pairState": {"const": "unpaired_synthetic"},
+              "sideEffectUnknown": {"const": false},
+              "reconcileRequired": {"const": false},
+              "leaseReleased": {"const": false},
+              "lateResultPolicy": {"const": "not_applicable"}
+            }
+          }
+        },
+        {
+          "if": {"required": ["toolState"], "properties": {"toolState": {"const": "not_started"}}},
+          "then": {"properties": {"outcome": {"const": "not_started"}}}
+        },
+        {
+          "if": {"required": ["leaseReleased"], "properties": {"leaseReleased": {"const": true}}},
+          "then": {"properties": {"executionQuiescent": {"const": true}}}
+        },
+        {
+          "if": {
+            "required": ["toolState"],
+            "properties": {"toolState": {"const": "completed_uncommitted"}}
+          },
+          "then": {
+            "properties": {
+              "outcome": {"const": "outcome_unknown"},
+              "pairState": {"const": "audit_only"},
+              "syntheticResult": {"const": false},
+              "sideEffectUnknown": {"const": true},
+              "reconcileRequired": {"const": true},
+              "lateResultPolicy": {"const": "audit_only"}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["toolState"],
+            "properties": {"toolState": {"const": "committed_before_cancel"}}
+          },
+          "then": {
+            "properties": {
+              "outcome": {"enum": ["succeeded", "failed"]},
+              "pairState": {"const": "paired"},
+              "syntheticResult": {"const": false},
+              "reconcileRequired": {"const": false}
+            }
+          }
+        },
+        {
+          "if": {"required": ["outcome"], "properties": {"outcome": {"const": "outcome_unknown"}}},
+          "then": {
+            "properties": {
+              "pairState": {"const": "audit_only"},
+              "sideEffectUnknown": {"const": true},
+              "reconcileRequired": {"const": true},
+              "lateResultPolicy": {"const": "audit_only"}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["outcome"],
+            "properties": {
+              "outcome": {"enum": ["not_started", "succeeded", "failed", "cancelled_quiescent"]}
+            }
+          },
+          "then": {
+            "properties": {"executionQuiescent": {"const": true}},
+            "description": "A settled result can only be claimed after execution stopped. tool.schema.json pins the same four values to executionQuiescent=true; outcome_unknown is deliberately absent from both lists (permission.md P52)."
+          }
+        },
+        {
+          "if": {
+            "required": ["toolState", "outcome"],
+            "properties": {
+              "toolState": {"const": "started_uncooperative"},
+              "outcome": {"const": "outcome_unknown"}
+            }
+          },
+          "then": {
+            "properties": {"executionQuiescent": {"const": false}},
+            "description": "A tool that cannot be interrupted and whose result is unknown cannot be attested stopped: the process that would have reported the stop is the one that is still running. So this combination pins quiescent=false. Compare completed_uncommitted below, where the tool itself reported completion and the process is gone."
+          }
+        },
+        {
+          "if": {
+            "required": ["toolState", "outcome"],
+            "properties": {
+              "toolState": {"const": "completed_uncommitted"},
+              "outcome": {"const": "outcome_unknown"}
+            }
+          },
+          "then": {
+            "properties": {"executionQuiescent": {"const": true}},
+            "description": "The tool reported that it finished, so execution is attested stopped even though the result was not committed. outcome_unknown therefore means \"effect unclassifiable\", not \"still running\"."
+          }
+        }
+      ]
+    },
+    "cancelPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cancelReason",
+        "requestedBy",
+        "requestedAt",
+        "ackAt",
+        "summaryKind",
+        "modelCallsAfterCancel",
+        "finalizationAttemptsAfterCancel",
+        "toolResolutions",
+        "partialResultsDigest",
+        "partialResultsRef",
+        "logicalResultSettled",
+        "executionQuiescent",
+        "sideEffectUnknown",
+        "gracefulWindowMs",
+        "forcedTermination",
+        "cascadedChildTurns",
+        "reconcileOwner",
+        "partialFacts",
+        "quiescenceAttested"
+      ],
+      "properties": {
+        "cancelReason": {
+          "type": "string",
+          "enum": ["user_stop", "parent_cancel", "owner_destroy", "system_timeout"]
+        },
+        "requestedBy": {
+          "type": "string",
+          "enum": ["user", "parent_turn", "owner_process", "watchdog"]
+        },
+        "requestedAt": {"$ref": "#/$defs/timestamp"},
+        "ackAt": {"$ref": "#/$defs/timestamp"},
+        "quiescentAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+        "summaryKind": {
+          "const": "deterministic_no_model",
+          "description": "The cancelled branch closes with a deterministic summary of already-committed facts. It never calls the model to finalize."
+        },
+        "modelCallsAfterCancel": {
+          "const": 0,
+          "description": "Structural: a cancel branch cannot record a model call after cancelRequested."
+        },
+        "finalizationAttemptsAfterCancel": {"const": 0},
+        "toolResolutions": {
+          "type": "array",
+          "minItems": 0,
+          "items": {"$ref": "#/$defs/toolResolution"}
+        },
+        "partialResultsDigest": {"$ref": "#/$defs/digest"},
+        "partialResultsRef": {"oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}]},
+        "logicalResultSettled": {"const": true},
+        "executionQuiescent": {
+          "type": "boolean",
+          "description": "Attested stop for the whole turn: all(resolutions) when quiescenceAttested=true, false otherwise. Kept separate from sideEffectUnknown because an unknown result is not evidence of a running process."
+        },
+        "sideEffectUnknown": {"type": "boolean"},
+        "pendingApprovalIds": {"type": "array", "items": {"$ref": "#/$defs/namespacedId"}},
+        "gracefulWindowMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How long cooperative cancellation was actually given before any escalation, in milliseconds. `0` is the honest value for a harness that only ever asks the tool to stop and never escalates; a non-zero value asserts that the wait really happened."
+        },
+        "forcedTermination": {
+          "type": "boolean",
+          "description": "True only when the owner or watchdog actually killed the process tree because cooperative cancellation did not land. A cooperative-only harness reports `false` and keeps the unproven stop in `executionQuiescent`/`reconcileRequired` instead of borrowing a kill it never performed."
+        },
+        "cascadedChildTurns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Child turns this cancel cascaded to. `0` when the harness has no child turns; a non-zero value asserts a cascade that really happened."
+        },
+        "reconcileOwner": {
+          "type": "string",
+          "enum": ["current_process", "next_start"],
+          "description": "Who performs reconcile for the operations left unknown. A destroyed owner leaves it to the next start; nothing may pretend it was reconciled."
+        },
+        "partialFacts": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 512},
+          "description": "The deterministic fact list the partial-results summary is built from. Same facts must produce the same digest, and a cancel branch may not summarize anything that is not in this list."
+        },
+        "quiescenceAttested": {
+          "type": "boolean",
+          "description": "Whether the cancelling owner was alive and able to attest quiescence at all. owner_destroy cannot: the process that would have reported is the one that died, so the turn says \"unattested\" instead of pretending either \"stopped\" or \"still running\". false forces executionQuiescent=false (conservative), and a true executionQuiescent requires true here."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "user_stop"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "user"}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "parent_cancel"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "parent_turn"}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "owner_destroy"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "owner_process"}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "system_timeout"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "watchdog"}}}
+        },
+        {
+          "if": {
+            "required": ["quiescenceAttested"],
+            "properties": {"quiescenceAttested": {"const": false}}
+          },
+          "then": {"properties": {"executionQuiescent": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "owner_destroy"}}
+          },
+          "then": {"properties": {"quiescenceAttested": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["executionQuiescent"],
+            "properties": {"executionQuiescent": {"const": true}}
+          },
+          "then": {
+            "required": ["quiescenceAttested"],
+            "properties": {"quiescenceAttested": {"const": true}}
+          }
+        }
+      ]
+    },
+    "finalizationPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turnId",
+        "attemptIndex",
+        "trigger",
+        "observed",
+        "classification",
+        "request",
+        "downgrade",
+        "effects",
+        "outcome",
+        "bounded",
+        "metering"
+      ],
+      "properties": {
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "attemptIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "0 = the ordinary finalization request. 1 = the single allowed controlled downgrade/continuation. There is no index 2."
+        },
+        "trigger": {
+          "type": "string",
+          "enum": [
+            "verified_complete",
+            "length",
+            "truncated_tool_call",
+            "cannot_continue",
+            "budget_wrapup"
+          ],
+          "description": "Why finalization started. verified_complete / cannot_continue / budget_wrapup are the three non-cancel loop exits (user_cancel never reaches finalization); length and truncated_tool_call are the output-limit classifications. **Produced by this build: `length` and `budget_wrapup` only** — this implementation enters finalization for output-limit and budget wrap-up, and writes no record for the other three. They stay admitted because the loop-exit vocabulary is shared with `loopExit.condition`; a producer for them is not a missing feature, so do not wire one without a record that actually exists (D4.5-A8)."
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "finishReason",
+            "textBlocks",
+            "reasoningBlocks",
+            "outputTokens",
+            "maxOutputTokens"
+          ],
+          "properties": {
+            "finishReason": {
+              "type": "string",
+              "enum": ["stop", "length", "tool_use", "content_filter", "error", "cancelled"]
+            },
+            "textBlocks": {"type": "integer", "minimum": 0},
+            "reasoningBlocks": {"type": "integer", "minimum": 0},
+            "outputTokens": {"type": "integer", "minimum": 0},
+            "maxOutputTokens": {"type": "integer", "minimum": 1}
+          }
+        },
+        "classification": {
+          "type": "string",
+          "enum": [
+            "reasoning_only_length",
+            "length_with_text",
+            "normal_completion",
+            "provider_error"
+          ],
+          "description": "This attempt's own answer, not the one that triggered it. `verification_incomplete` was withdrawn in D4.5-A8: no code path produced it, and the rule it served (a non-length problem must not be downgraded) is expressed by `provider_error`, which is produced."
+        },
+        "request": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "requestId",
+            "reasoningEnabled",
+            "maxOutputTokens",
+            "contextRevision",
+            "cacheEpoch"
+          ],
+          "properties": {
+            "requestId": {"$ref": "#/$defs/namespacedId"},
+            "reasoningEnabled": {"type": "boolean"},
+            "maxOutputTokens": {"type": "integer", "minimum": 1},
+            "contextRevision": {"type": "integer", "minimum": 0},
+            "cacheEpoch": {"type": "string", "minLength": 1, "maxLength": 128}
+          }
+        },
+        "downgrade": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "applied",
+            "kind",
+            "maxTokensUnchanged",
+            "replayedSteering",
+            "replayedToolCalls",
+            "performedWrites"
+          ],
+          "properties": {
+            "applied": {"type": "boolean"},
+            "kind": {"type": "string", "enum": ["none", "disable_reasoning", "continuation"]},
+            "maxTokensUnchanged": {
+              "const": true,
+              "description": "A downgrade never silently raises max_tokens. Raising the output budget is a user-visible budget amendment, not a downgrade."
+            },
+            "replayedSteering": {"const": false},
+            "replayedToolCalls": {"const": false},
+            "performedWrites": {"const": false},
+            "notice": {"type": "string", "maxLength": 512}
+          }
+        },
+        "effects": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["toolCallsStarted", "writes", "steeringReplays"],
+          "properties": {
+            "toolCallsStarted": {"const": 0},
+            "writes": {"const": 0},
+            "steeringReplays": {"const": 0}
+          }
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["recovered_text", "still_length", "failed_other", "bounded_timeout"]
+        },
+        "bounded": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["deadlineMs", "elapsedMs"],
+          "properties": {
+            "deadlineMs": {"type": "integer", "minimum": 1},
+            "elapsedMs": {"type": "integer", "minimum": 0}
+          }
+        },
+        "metering": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "inputTokens",
+            "outputTokens",
+            "cachedInputTokens",
+            "costMicroUsd",
+            "usageRecorded"
+          ],
+          "properties": {
+            "inputTokens": {"type": "integer", "minimum": 0},
+            "outputTokens": {"type": "integer", "minimum": 0},
+            "cachedInputTokens": {
+              "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+              "description": "The part of inputTokens the provider reported as a cache hit; null when the provider did not report cache detail. Writing 0 for an unobserved cache is what made a fabricated 0 % hit rate look like data."
+            },
+            "reasoningTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "costMicroUsd": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+            "usageRecorded": {
+              "type": "boolean",
+              "description": "True iff the provider reported usage for this attempt. An attempt that received no usage object states false with the reason below instead of claiming a measured zero."
+            },
+            "usageSource": {
+              "type": "string",
+              "enum": ["provider_reported", "provider_stream_final", "provider_missing"]
+            },
+            "missing": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["reason"],
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "provider_did_not_report",
+                        "http_error_no_body",
+                        "cancelled_before_first_usage"
+                      ]
+                    }
+                  }
+                },
+                {"type": "null"}
+              ]
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["usageRecorded"],
+                "properties": {"usageRecorded": {"const": false}}
+              },
+              "then": {
+                "required": ["usageSource", "missing"],
+                "properties": {
+                  "usageSource": {"const": "provider_missing"},
+                  "inputTokens": {"const": 0},
+                  "outputTokens": {"const": 0},
+                  "missing": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["reason"],
+                    "properties": {
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "provider_did_not_report",
+                          "http_error_no_body",
+                          "cancelled_before_first_usage"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "required": ["usageRecorded"],
+                "properties": {"usageRecorded": {"const": true}}
+              },
+              "then": {"properties": {"missing": {"type": "null"}}}
+            }
+          ],
+          "description": "An attempt that recorded no usage says so: usageRecorded=false, usageSource=provider_missing, zero token fields and the reason. A labelled estimate taken for the budget is never written here as a measurement (F9)."
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["attemptIndex"], "properties": {"attemptIndex": {"const": 0}}},
+          "then": {
+            "properties": {
+              "downgrade": {"properties": {"applied": {"const": false}, "kind": {"const": "none"}}}
+            }
+          }
+        },
+        {
+          "if": {"required": ["attemptIndex"], "properties": {"attemptIndex": {"const": 1}}},
+          "then": {
+            "properties": {
+              "downgrade": {
+                "properties": {
+                  "applied": {"const": true},
+                  "kind": {"enum": ["disable_reasoning", "continuation"]}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["classification"],
+            "properties": {"classification": {"const": "reasoning_only_length"}}
+          },
+          "then": {
+            "properties": {
+              "observed": {
+                "properties": {
+                  "finishReason": {"const": "length"},
+                  "textBlocks": {"const": 0},
+                  "reasoningBlocks": {"type": "integer", "minimum": 1}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["downgrade"],
+            "properties": {
+              "downgrade": {"required": ["applied"], "properties": {"applied": {"const": true}}}
+            }
+          },
+          "then": {
+            "properties": {"request": {"properties": {"reasoningEnabled": {"const": false}}}}
+          }
+        },
+        {
+          "if": {"required": ["outcome"], "properties": {"outcome": {"const": "recovered_text"}}},
+          "then": {
+            "properties": {
+              "observed": {"properties": {"textBlocks": {"type": "integer", "minimum": 1}}}
+            }
+          }
+        }
+      ]
+    },
+    "dimEffectiveProgress": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "steps"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1}
+      },
+      "allOf": [{"$ref": "#/$defs/dimensionProvenanceRules"}],
+      "description": "Stall counter, not a success counter: observed is the number of consecutive steps that produced no new evidence/state/verification, limit is the allowed maximum. Effective progress itself is recorded positively in progress.effectiveSteps, so 'made ten useful rounds' can never look like budget exhaustion."
+    },
+    "dimRepeatFingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "repeats"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1},
+        "longestRepeatRun": {"type": "integer", "minimum": 0},
+        "repeatFingerprints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "toolName",
+              "argumentsDigest",
+              "resultDigest",
+              "repeatCount",
+              "countedAsProgress"
+            ],
+            "properties": {
+              "toolName": {"type": "string", "minLength": 1, "maxLength": 128},
+              "argumentsDigest": {"$ref": "#/$defs/digest"},
+              "resultDigest": {"$ref": "#/$defs/digest"},
+              "repeatCount": {"type": "integer", "minimum": 2},
+              "countedAsProgress": {
+                "const": false,
+                "description": "An identical tool+arguments+result triple is never effective progress. Collapsing its display does not make it progress."
+              }
+            }
+          }
+        }
+      },
+      "allOf": [{"$ref": "#/$defs/dimensionProvenanceRules"}]
+    },
+    "dimConsecutiveFailures": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "failures"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1},
+        "byClass": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "provider_error",
+            "tool_failure",
+            "permission_denied",
+            "verification_failure"
+          ],
+          "properties": {
+            "provider_error": {"type": "integer", "minimum": 0},
+            "tool_failure": {"type": "integer", "minimum": 0},
+            "permission_denied": {"type": "integer", "minimum": 0},
+            "verification_failure": {"type": "integer", "minimum": 0}
+          }
+        }
+      },
+      "allOf": [{"$ref": "#/$defs/dimensionProvenanceRules"}]
+    },
+    "dimTokens": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "tokens"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1},
+        "breakdown": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "inputTokens", "outputTokens", "cachedInputTokens"],
+          "properties": {
+            "requests": {"type": "integer", "minimum": 0},
+            "inputTokens": {"type": "integer", "minimum": 0},
+            "outputTokens": {"type": "integer", "minimum": 0},
+            "cachedInputTokens": {
+              "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+              "description": "Null when any contributing request lacked a provider-reported cache detail: a sum of partly unknown figures is unknown, not smaller."
+            },
+            "estimatedTokens": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Tokens charged as a labelled estimate for requests the provider did not report on. It keeps a token gate enforceable without being counted as measured."
+            },
+            "missingUsageRequests": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Requests whose latest attempt carried no provider report; a metered breakdown with a non-zero value here is not a measurement of the whole turn."
+            }
+          }
+        }
+      },
+      "allOf": [
+        {"$ref": "#/$defs/dimensionProvenanceRules"},
+        {
+          "if": {
+            "required": ["limitProvenance"],
+            "properties": {
+              "limitProvenance": {"enum": ["product_default", "user_setting", "policy_frozen"]}
+            }
+          },
+          "then": {"required": ["breakdown"]},
+          "description": "A metered token budget must be decomposable per request; a cumulative number with no breakdown is what made 203,688 unexplainable."
+        }
+      ]
+    },
+    "dimWallClock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "milliseconds"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1},
+        "clock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["source", "approvalWaitMs", "suspendedMs"],
+          "properties": {
+            "source": {"const": "monotonic"},
+            "approvalWaitMs": {"type": "integer", "minimum": 0},
+            "suspendedMs": {"type": "integer", "minimum": 0}
+          }
+        }
+      },
+      "allOf": [{"$ref": "#/$defs/dimensionProvenanceRules"}]
+    },
+    "dimCost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "micro_usd"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1},
+        "costBasis": {"type": "string", "enum": ["measured", "estimated", "unknown"]},
+        "pricingRevision": {"type": "string", "minLength": 1, "maxLength": 128}
+      },
+      "allOf": [{"$ref": "#/$defs/dimensionProvenanceRules"}]
+    },
+    "dimUserBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "tokens"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1},
+        "setAt": {"$ref": "#/$defs/timestamp"},
+        "setBy": {"type": "string", "enum": ["user", "policy"]}
+      },
+      "allOf": [{"$ref": "#/$defs/dimensionProvenanceRules"}]
+    },
+    "dimToolResources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed", "limit", "unit", "limitProvenance", "state"],
+      "properties": {
+        "observed": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "limit": {"oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "unit": {"const": "operations"},
+        "limitProvenance": {
+          "type": "string",
+          "enum": ["product_default", "user_setting", "policy_frozen", "unmetered"]
+        },
+        "state": {"type": "string", "enum": ["ok", "approaching", "exhausted", "unmetered"]},
+        "revision": {"type": "integer", "minimum": 1},
+        "inflightOperations": {"type": "integer", "minimum": 0},
+        "spilledOutputBytes": {"type": "integer", "minimum": 0}
+      },
+      "allOf": [{"$ref": "#/$defs/dimensionProvenanceRules"}]
+    },
+    "budgetMeasurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turnId",
+        "scope",
+        "trigger",
+        "measured",
+        "notMetered",
+        "rounds",
+        "modelCalls",
+        "toolExecutions"
+      ],
+      "properties": {
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["meteringSince", "source"],
+          "properties": {
+            "meteringSince": {"$ref": "#/$defs/timestamp"},
+            "source": {
+              "const": "durable_event_projection",
+              "description": "The counters are derived from durable events, so a restart recomputes them instead of resetting them."
+            }
+          }
+        },
+        "trigger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "dimension", "observed", "limit", "firedAt"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{2,95}$",
+              "minLength": 3,
+              "maxLength": 96
+            },
+            "dimension": {
+              "type": "string",
+              "enum": [
+                "tokens",
+                "wall_clock",
+                "model_requests",
+                "effective_progress",
+                "repeat_fingerprint",
+                "consecutive_failures"
+              ],
+              "description": "The six dimensions this build meters (the spend ceilings plus the three shape ceilings of `contracts/budget.md` §2). `rounds` is absent on purpose: it is a diagnostic, never a trigger."
+            },
+            "observed": {"type": "number", "minimum": 0},
+            "limit": {"type": "number", "minimum": 0},
+            "firedAt": {"$ref": "#/$defs/timestamp"},
+            "detail": {"type": "string", "maxLength": 1024}
+          }
+        },
+        "measured": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tokens",
+            "wallClock",
+            "modelRequests",
+            "effectiveProgress",
+            "repeatFingerprint",
+            "consecutiveFailures"
+          ],
+          "properties": {
+            "tokens": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "used",
+                "measured",
+                "estimated",
+                "budget",
+                "usageComplete",
+                "missingRequestIds"
+              ],
+              "properties": {
+                "used": {"type": "number", "minimum": 0},
+                "measured": {"type": "number", "minimum": 0},
+                "estimated": {
+                  "type": "number",
+                  "minimum": 0,
+                  "description": "Charged as a labelled estimate for requests the provider did not report on. A gate can stay enforceable on it; it is never reported as measured."
+                },
+                "budget": {"type": "number", "minimum": 0},
+                "usageComplete": {"type": "boolean"},
+                "missingRequestIds": {
+                  "type": "array",
+                  "items": {"$ref": "#/$defs/namespacedId"},
+                  "description": "Requests whose latest attempt carried no provider report. A metered total with a non-empty list here is not a measurement of the whole turn."
+                }
+              }
+            },
+            "wallClock": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["usedMs", "budgetMs", "approvalWaitMs"],
+              "properties": {
+                "usedMs": {"type": "integer", "minimum": 0},
+                "budgetMs": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+                "approvalWaitMs": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Excluded from `usedMs`: waiting for a human is not the turn spending its budget."
+                }
+              }
+            },
+            "modelRequests": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["used", "budget"],
+              "properties": {
+                "used": {"type": "integer", "minimum": 0},
+                "budget": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+              }
+            },
+            "effectiveProgress": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["stallSteps", "budget", "lastProgressAt"],
+              "properties": {
+                "stallSteps": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Consecutive steps that produced no new evidence, state change or verification. A stall counter, not a success counter: ten useful reads of ten different files is 0 here (`contracts/budget.md` §3, fixture `S-TEN-ROUNDS-NOT-A-LIMIT`)."
+                },
+                "budget": {"type": "integer", "minimum": 0},
+                "lastProgressAt": {
+                  "oneOf": [
+                    {"$ref": "#/$defs/timestamp"},
+                    {
+                      "type": "null",
+                      "description": "Null means this turn has not produced effective progress at all yet."
+                    }
+                  ]
+                }
+              }
+            },
+            "repeatFingerprint": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["maxRepeats", "budget"],
+              "properties": {
+                "maxRepeats": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The highest repeat count among read-only tool+arguments+result triples. Writes are never folded here (`contracts/budget.md` §4, rule B9): a repeated write is evidence of going in circles, and the stall counter is what records it."
+                },
+                "budget": {"type": "integer", "minimum": 0}
+              }
+            },
+            "consecutiveFailures": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["max", "budget", "byClass"],
+              "properties": {
+                "max": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "The longest streak across the classes below. Per class, never one global counter: a permission denial and a rate limit in the same number would fire the budget on unrelated root causes."
+                },
+                "budget": {"type": "integer", "minimum": 0},
+                "byClass": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["class", "streak"],
+                    "properties": {
+                      "class": {
+                        "type": "string",
+                        "enum": [
+                          "provider_error",
+                          "tool_failure",
+                          "permission_denied",
+                          "verification_failure"
+                        ]
+                      },
+                      "streak": {"type": "integer", "minimum": 1}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "notMetered": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["dimension", "reason"],
+            "properties": {
+              "dimension": {"type": "string", "enum": ["cost", "user_budget", "tool_resources"]},
+              "reason": {"type": "string", "minLength": 1, "maxLength": 256}
+            }
+          },
+          "description": "The dimensions this build does not meter, each with its reason. A missing dimension is the same lie as a zero one."
+        },
+        "rounds": {"type": "integer", "minimum": 1},
+        "modelCalls": {"type": "integer", "minimum": 0},
+        "toolExecutions": {"type": "integer", "minimum": 0}
+      }
+    },
+    "budgetPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turnId", "scope", "rounds", "dimensions", "trigger", "wrapup", "progress"],
+      "properties": {
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["meteringSince", "revision", "source"],
+          "properties": {
+            "meteringSince": {"$ref": "#/$defs/timestamp"},
+            "revision": {"type": "integer", "minimum": 1},
+            "source": {
+              "const": "durable_event_projection",
+              "description": "Budget counters are derived from durable events, so a restart recomputes them instead of resetting them."
+            },
+            "restartCount": {"type": "integer", "minimum": 0}
+          }
+        },
+        "rounds": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["turnRounds", "productRoundCap", "isTerminalTrigger"],
+          "properties": {
+            "turnRounds": {"type": "integer", "minimum": 1},
+            "productRoundCap": {
+              "type": "null",
+              "description": "Structural: the product has no round cap. There is no place to put 10 or 16 here, so 'ran out of rounds' cannot be expressed as a budget trigger."
+            },
+            "isTerminalTrigger": {"const": false}
+          }
+        },
+        "dimensions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "effective_progress",
+            "repeat_fingerprint",
+            "consecutive_failures",
+            "tokens",
+            "wall_clock",
+            "cost",
+            "user_budget",
+            "tool_resources"
+          ],
+          "properties": {
+            "effective_progress": {"$ref": "#/$defs/dimEffectiveProgress"},
+            "repeat_fingerprint": {"$ref": "#/$defs/dimRepeatFingerprint"},
+            "consecutive_failures": {"$ref": "#/$defs/dimConsecutiveFailures"},
+            "tokens": {"$ref": "#/$defs/dimTokens"},
+            "wall_clock": {"$ref": "#/$defs/dimWallClock"},
+            "cost": {"$ref": "#/$defs/dimCost"},
+            "user_budget": {"$ref": "#/$defs/dimUserBudget"},
+            "tool_resources": {"$ref": "#/$defs/dimToolResources"}
+          }
+        },
+        "trigger": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["dimension", "observed", "limit", "limitProvenance", "firedAt"],
+              "properties": {
+                "dimension": {
+                  "type": "string",
+                  "enum": [
+                    "effective_progress",
+                    "repeat_fingerprint",
+                    "consecutive_failures",
+                    "tokens",
+                    "wall_clock",
+                    "cost",
+                    "user_budget",
+                    "tool_resources"
+                  ],
+                  "description": "Only budget dimensions can trigger. 'rounds' is deliberately absent."
+                },
+                "observed": {"type": "number", "minimum": 0},
+                "limit": {"type": "number", "minimum": 0},
+                "limitProvenance": {
+                  "type": "string",
+                  "enum": ["product_default", "user_setting", "policy_frozen"]
+                },
+                "firedAt": {"$ref": "#/$defs/timestamp"},
+                "detail": {"type": "string", "maxLength": 1024}
+              }
+            }
+          ]
+        },
+        "wrapup": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bounded",
+                "noNewToolCalls",
+                "answerDropped",
+                "preservedProgressRef",
+                "pendingItems",
+                "finalizationAttempts"
+              ],
+              "properties": {
+                "bounded": {"const": true},
+                "noNewToolCalls": {
+                  "const": true,
+                  "description": "Wrap-up is finalization only: no new tool calls are started after the trigger."
+                },
+                "answerDropped": {
+                  "const": false,
+                  "description": "Budget exhaustion never swallows the answer that already exists."
+                },
+                "preservedProgressRef": {"$ref": "#/$defs/blobRef"},
+                "pendingItems": {"type": "array", "items": {"type": "string", "maxLength": 512}},
+                "finalizationAttempts": {"type": "integer", "minimum": 0, "maximum": 1}
+              }
+            }
+          ]
+        },
+        "progress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "effectiveSteps",
+            "stepsSinceLastProgress",
+            "lastProgressAt",
+            "effectiveProgressKinds"
+          ],
+          "properties": {
+            "effectiveSteps": {"type": "integer", "minimum": 0},
+            "stepsSinceLastProgress": {"type": "integer", "minimum": 0},
+            "lastProgressAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+            "effectiveProgressKinds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "new_evidence",
+                  "state_change",
+                  "verification_passed",
+                  "file_digest_changed",
+                  "test_result_changed"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["trigger"], "properties": {"trigger": {"type": "object"}}},
+          "then": {"properties": {"wrapup": {"type": "object"}}},
+          "description": "A snapshot without a trigger leaves wrapup null: there was nothing to wrap up."
+        }
+      ]
+    },
+    "resumePayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turnId",
+        "cause",
+        "decision",
+        "modelCallsOnRecovery",
+        "toolRerunsOnRecovery",
+        "budgetCountersPreserved",
+        "counters",
+        "newSubmissionRequired",
+        "settlement",
+        "resumeAllowedModelCall"
+      ],
+      "properties": {
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "cause": {
+          "type": "string",
+          "enum": ["restart_after_crash", "restart_clean", "manual_retry"]
+        },
+        "decision": {
+          "type": "string",
+          "enum": ["settle_terminal_only", "await_new_submission"],
+          "description": "Recovery settles the interrupted turn honestly or waits for a new submission. It never resumes the loop by itself."
+        },
+        "modelCallsOnRecovery": {"const": 0},
+        "toolRerunsOnRecovery": {"const": 0},
+        "budgetCountersPreserved": {"const": true},
+        "counters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tokensBeforeRestart",
+            "tokensAfterRestart",
+            "attemptsBeforeRestart",
+            "attemptsAfterRestart"
+          ],
+          "properties": {
+            "tokensBeforeRestart": {"type": "integer", "minimum": 0},
+            "tokensAfterRestart": {"type": "integer", "minimum": 0},
+            "attemptsBeforeRestart": {"type": "integer", "minimum": 0, "maximum": 1},
+            "attemptsAfterRestart": {"type": "integer", "minimum": 0, "maximum": 1}
+          }
+        },
+        "newSubmissionRequired": {"const": true},
+        "settlement": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["terminalState", "reasonCodes"],
+              "properties": {
+                "terminalState": {"$ref": "#/$defs/terminalState"},
+                "reasonCodes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {"$ref": "#/$defs/reasonCode"}
+                }
+              }
+            }
+          ]
+        },
+        "resumeAllowedModelCall": {"const": false}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["decision"],
+            "properties": {"decision": {"const": "settle_terminal_only"}}
+          },
+          "then": {"required": ["settlement"], "properties": {"settlement": {"type": "object"}}}
+        }
+      ]
+    },
+    "undoPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "undoRequestId",
+        "semantics",
+        "targetTurnId",
+        "targetFirstSequence",
+        "parentBranchId",
+        "forkedBranchId",
+        "forkedAtSequence",
+        "newBranchFirstSequence",
+        "quiescenceGate",
+        "sideEffectBasis",
+        "capabilityProbe",
+        "deletedHistory",
+        "rerunTools",
+        "replayedModelCalls",
+        "externalEffectRollbackClaimed",
+        "newSubmissionRequired"
+      ],
+      "properties": {
+        "undoRequestId": {"$ref": "#/$defs/namespacedId"},
+        "semantics": {"const": "undo_as_fork"},
+        "targetTurnId": {"$ref": "#/$defs/namespacedId"},
+        "targetFirstSequence": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "Cannot be 1: forking before the branch's first event has no anchor. Undoing the branch's first turn is rejected with undo_anchor_absent instead of being faked."
+        },
+        "parentBranchId": {"$ref": "#/$defs/namespacedId"},
+        "forkedBranchId": {"$ref": "#/$defs/namespacedId"},
+        "forkedAtSequence": {"type": "integer", "minimum": 1},
+        "newBranchFirstSequence": {"const": 1},
+        "deletedHistory": {"const": false},
+        "rerunTools": {"const": false},
+        "replayedModelCalls": {"const": false},
+        "externalEffectRollbackClaimed": {
+          "const": false,
+          "description": "Undo rewrites conversation, not the world. A file written or an API called before the fork is not rolled back, and the record may not claim it was."
+        },
+        "newSubmissionRequired": {"const": true},
+        "quiescenceGate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["targetTurnTerminal", "executionQuiescent", "pendingApprovals"],
+          "properties": {
+            "targetTurnTerminal": {"const": true},
+            "executionQuiescent": {"const": true},
+            "pendingApprovals": {"const": 0}
+          }
+        },
+        "sideEffectBasis": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "listedOperations",
+            "irreversibleEffects",
+            "acknowledgedBy",
+            "disclaimerShown"
+          ],
+          "properties": {
+            "listedOperations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["operationId", "effectClass", "effectSummary", "irreversible"],
+                "properties": {
+                  "operationId": {"$ref": "#/$defs/namespacedId"},
+                  "effectClass": {"$ref": "#/$defs/toolEffectClass"},
+                  "effectSummary": {"type": "string", "minLength": 1, "maxLength": 512},
+                  "irreversible": {"type": "boolean"}
+                }
+              }
+            },
+            "irreversibleEffects": {"type": "integer", "minimum": 0},
+            "acknowledgedBy": {"type": "string", "enum": ["user", "not_required"]},
+            "disclaimerShown": {"type": "boolean"}
+          }
+        },
+        "capabilityProbe": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["probeId", "probeDigest", "passed"],
+          "properties": {
+            "probeId": {"$ref": "#/$defs/namespacedId"},
+            "probeDigest": {"$ref": "#/$defs/digest"},
+            "passed": {"const": true}
+          }
+        }
+      }
+    },
+    "undoCapabilityPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "probe", "enabled", "uiEntryPoints", "cliSubcommandPresent"],
+      "properties": {
+        "source": {
+          "const": "capability_probe",
+          "description": "The flag is read from an executable probe whose result is recorded, not hardcoded per build or per marketing decision."
+        },
+        "probe": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["probeId", "probeDigest", "passed", "checkedAt"],
+          "properties": {
+            "probeId": {"$ref": "#/$defs/namespacedId"},
+            "probeDigest": {"$ref": "#/$defs/digest"},
+            "passed": {"type": "boolean"},
+            "checkedAt": {"$ref": "#/$defs/timestamp"}
+          }
+        },
+        "enabled": {"type": "boolean"},
+        "uiEntryPoints": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["session_row_menu", "chat_toolbar", "keyboard_shortcut"]
+          }
+        },
+        "cliSubcommandPresent": {"type": "boolean"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["enabled"], "properties": {"enabled": {"const": false}}},
+          "then": {
+            "properties": {
+              "uiEntryPoints": {"maxItems": 0},
+              "cliSubcommandPresent": {"const": false},
+              "probe": {"properties": {"passed": {"const": false}}}
+            }
+          }
+        },
+        {
+          "if": {"required": ["enabled"], "properties": {"enabled": {"const": true}}},
+          "then": {
+            "properties": {
+              "uiEntryPoints": {"minItems": 1},
+              "cliSubcommandPresent": {"const": true},
+              "probe": {"properties": {"passed": {"const": true}}}
+            }
+          }
+        }
+      ]
+    },
+    "dimensionProvenanceRules": {
+      "allOf": [
+        {
+          "if": {
+            "required": ["limitProvenance"],
+            "properties": {"limitProvenance": {"const": "unmetered"}}
+          },
+          "then": {"properties": {"limit": {"type": "null"}, "state": {"const": "unmetered"}}}
+        },
+        {
+          "if": {
+            "required": ["limitProvenance"],
+            "properties": {
+              "limitProvenance": {"enum": ["product_default", "user_setting", "policy_frozen"]}
+            }
+          },
+          "then": {"required": ["limit"], "properties": {"limit": {"type": "number", "minimum": 0}}}
+        },
+        {
+          "if": {
+            "required": ["limitProvenance"],
+            "properties": {"limitProvenance": {"const": "user_setting"}}
+          },
+          "then": {"required": ["revision"]}
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "operationId": "operation:fx4-write",
+  "barrierFacts": {
+    "fired": true,
+    "window": "after_terminal_before_exit",
+    "unsettledAtKill": true,
+    "observed": {
+      "kind": "store_event",
+      "category": "turn_terminal"
+    }
+  },
+  "processAliveAtKill": true,
+  "cleanExitBeforeKill": false,
+  "resumeRecord": {
+    "modelCallsOnRecovery": 0,
+    "toolRerunsOnRecovery": 0,
+    "newSubmissionRequired": false,
+    "budgetCountersPreserved": true
+  },
+  "externalCounterTimeline": [
+    {
+      "at": "before-kill",
+      "count": 0
+    },
+    {
+      "at": "after-restart",
+      "count": 0
+    },
+    {
+      "at": "after-continue",
+      "count": 0
+    }
+  ],
+  "totalModelRequests": 2
+}

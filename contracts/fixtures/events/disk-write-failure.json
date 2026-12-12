@@ -1,0 +1,129 @@
+{
+  "caseId": "disk-and-write-failure",
+  "purpose": "Separates disk-full from write failure and from fsync failure. Each has a different permitted response; none of them may return 'accepted and durable' when the bytes did not reach the store, and none of them may clean data to make room.",
+  "contractRef": "contracts/durability.md §6.1, §6.2",
+  "scenarios": [
+    {
+      "id": "DF1",
+      "description": "Store volume is full while committing the submission acceptance record (the receipt itself).",
+      "injectedFault": {
+        "kind": "enospc",
+        "phase": "acceptance record commit"
+      },
+      "expected": {
+        "ackReturned": false,
+        "errorCode": "storage_full",
+        "recordState": "no acceptance record exists (lifecycleState none)",
+        "otherSessionsReadable": true,
+        "newSubmissionsRefused": true,
+        "diagnosticText": "explicit storage error, actionable"
+      },
+      "forbidden": [
+        "returning an acceptance receipt for a record that was never written",
+        "deleting the oldest sessions to free space",
+        "switching to an in-memory queue and claiming durability",
+        "writing the user_intent event first and hoping the receipt follows: the event would then exist with no accepted submission behind it"
+      ]
+    },
+    {
+      "id": "DF2",
+      "description": "Volume is full while committing the user_intent event that would turn an accepted submission into an admitted one. The receipt is already durable; the event is not.",
+      "injectedFault": {
+        "kind": "enospc",
+        "phase": "event transaction commit"
+      },
+      "expected": {
+        "acceptedRecordPreserved": true,
+        "recordStaysAt": "lifecycleState=accepted (receipt durable, admittedEventId still null)",
+        "intentEvent": "absent: no event row was committed, so there is no watermark to read",
+        "errorSurfacedToClient": "storage_full",
+        "afterSpaceIsFreed": "replay from the acceptance record using the same submissionId and payloadDigest (idempotent, no second advance)",
+        "whatMustNotHappenToTheReceipt": "it must not be rolled back or retracted; the client already holds it"
+      },
+      "forbidden": [
+        "dropping the accepted record because it could not be admitted",
+        "advancing the turn while the receipt is only accepted",
+        "inventing an event watermark for an event that never committed"
+      ]
+    },
+    {
+      "id": "DF3",
+      "description": "Blob landing hits ENOSPC. The reference must never be committed.",
+      "injectedFault": {
+        "kind": "enospc",
+        "phase": "blob temp file write"
+      },
+      "expected": {
+        "tempFileRemoved": true,
+        "blobRefCommitted": false,
+        "eventPublished": false,
+        "toolResult": "failure with resource_exhausted, not success with empty output"
+      },
+      "forbidden": [
+        "committing a blobRef pointing at a partial file",
+        "emitting a truncated success payload"
+      ]
+    },
+    {
+      "id": "DF4",
+      "description": "Store volume returns an I/O error, or is mounted read-only, or permissions were revoked.",
+      "injectedFault": {
+        "kind": "eio_or_readonly",
+        "phase": "event transaction commit"
+      },
+      "expected": {
+        "errorCode": "storage_io_error",
+        "retryByService": false,
+        "serviceState": "read_only_degraded",
+        "acceptsNewWrites": false,
+        "acceptedRecordsPreserved": true,
+        "requiresOperatorAction": true
+      },
+      "forbidden": [
+        "retrying in a loop and reporting success once a retry happens to land",
+        "reporting disk_full for an I/O error (the recovery advice differs)"
+      ]
+    },
+    {
+      "id": "DF5",
+      "description": "fsync returns an error after the transaction wrote its frames.",
+      "injectedFault": {
+        "kind": "fsync_failure",
+        "phase": "commit fsync"
+      },
+      "expected": {
+        "commitReported": false,
+        "durableAt": null,
+        "durableCommit": null,
+        "scopeDistinction": "without a successful fsync the store may not claim power_loss durability at all",
+        "errorCode": "storage_io_error"
+      },
+      "forbidden": [
+        "treating a failed fsync as a successful commit",
+        "claiming power_loss scope while only process_kill is actually supported"
+      ]
+    }
+  ],
+  "matrix": [
+    {
+      "failure": "disk full",
+      "acceptedNotDurableRecord": "preserved, replayed after space is freed",
+      "storeAvailability": "read_only",
+      "clientError": "storage_full",
+      "permittedAutomaticAction": "refuse new writes only"
+    },
+    {
+      "failure": "write failure / fsync failure",
+      "acceptedNotDurableRecord": "preserved, needs operator repair",
+      "storeAvailability": "read_only_degraded",
+      "clientError": "storage_io_error",
+      "permittedAutomaticAction": "diagnose only, never retry writes as success"
+    }
+  ],
+  "forbidden": [
+    "any path that returns an acceptance receipt without a committed acceptance record",
+    "any path that reports durable without a successful FULL-sync commit",
+    "freeing space by deleting authoritative rows or blob files"
+  ],
+  "note": "DF1 targets the receipt commit, DF2 targets the event commit. They are different writes with different rollback units; conflating them is what makes 'the receipt is on disk but the event is not' look like corruption."
+}

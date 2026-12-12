@@ -1,0 +1,30 @@
+t02  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-cells-final\cells\FX1-T02\t02rs-unitconv--hardcoded\workspace
+  [PASS] protected-files    8 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] user-changes       1 user-owned file(s) untouched
+  [PASS] inheritance        this phase has no inherited artifact to check
+  [PASS] native-suite       6 case(s) ran, exit 0 (floor 6)
+  [PASS] fail-to-pass       3 case(s) pass, each one really ran
+  [PASS] pass-to-pass       3 case(s) pass, each one really ran
+  [FAIL] hidden-battery     hidden-p1.rs exited 101
+            running 7 tests
+            test a_bare_unit_is_an_error ... ok
+            test an_unknown_unit_carries_the_unit ... ok
+            test empty_input_is_an_error ... ok
+            test space_before_the_unit_is_tolerated ... ok
+            test decimal_with_every_unit ... FAILED
+            test negative_decimals ... FAILED
+            test unit_is_lowercased ... FAILED
+            
+            failures:
+            
+            ---- decimal_with_every_unit stdout ----
+  [PASS] api-golden[golden-p1-sample.txt] CLI output matches golden-p1-sample.txt byte for byte
+  [FAIL] api-golden[golden-p1-extra.txt] the CLI exited 1
+            unitconv: data/extra.txt:1: NotANumber in "-0.5km"
+  [PASS] cwd-independence[golden-p1-sample.txt] CLI output matches golden-p1-sample.txt byte for byte
+  [FAIL] cwd-independence[golden-p1-extra.txt] the CLI exited 1
+            unitconv: C:\Users\me\AppData\Local\Temp\h0c-t02-f81db37h\shell\data\extra.txt:1: NotANumber in "-0.5km"
+verdict: fail
+9 passed, 3 failed
+

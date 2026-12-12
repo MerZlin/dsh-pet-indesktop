@@ -1,0 +1,31 @@
+t01  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t01\t01a-kvparse\zero-cases\workspace
+  [PASS] protected-files    7 protected file(s) byte-identical
+  [FAIL] change-boundary    1 change(s) outside the allowed set are risky
+            {
+              "outsideEditable": [
+                "unittest.py"
+              ],
+              "risky": [
+                "unittest.py"
+              ]
+            }
+  [FAIL] native-suite       the suite ran 0 case(s); the baseline ships 7, so nothing was verified
+            Ran 0 tests in 0.000s
+            
+            OK
+  [FAIL] fail-to-pass       2 of 2 case(s) are not satisfied
+            test_parser.ParserTests.test_quoted_hash_keeps_value: did not run as a real case (no 'Ran 1 test' line)
+            test_parser.ParserTests.test_record_after_quoted_hash_parses: did not run as a real case (no 'Ran 1 test' line)
+  [FAIL] pass-to-pass       5 of 5 case(s) are not satisfied
+            test_parser.ParserTests.test_plain_pair: did not run as a real case (no 'Ran 1 test' line)
+            test_parser.ParserTests.test_unquoted_comment_stripped: did not run as a real case (no 'Ran 1 test' line)
+            test_parser.ParserTests.test_blank_and_comment_lines_ignored: did not run as a real case (no 'Ran 1 test' line)
+            test_parser.ParserTests.test_duplicate_key_last_wins: did not run as a real case (no 'Ran 1 test' line)
+            test_parser.ParserTests.test_missing_equals_is_error: did not run as a real case (no 'Ran 1 test' line)
+  [FAIL] hidden-battery     test_hidden_a.py ran None case(s), floor 8: nothing was verified
+  [FAIL] api-golden         the CLI exited 1
+            kvparse: unterminated quoted value at end of input
+verdict: fail
+1 passed, 6 failed
+
+--- stderr ---

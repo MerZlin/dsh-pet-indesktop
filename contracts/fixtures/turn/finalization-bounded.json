@@ -1,0 +1,1958 @@
+{
+  "fixtureId": "g1-7-finalization-bounded",
+  "fixtureVersion": "g1-turn-fixture-v1",
+  "contract": "turn-lifecycle.md §3 (F1–F11)",
+  "note": "Bounded finalization, the reasoning-only+length classification, and the single allowed controlled downgrade. The downgrade must not replay steering, must not start tools, must not write, and must not silently raise max_tokens; if it fails again the turn states that honestly and keeps the verified partial results. Records are contract samples, not implementation results.",
+  "records": [
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t005-0",
+      "turnId": "turn:t-005",
+      "recordedAt": "2026-11-10T01:00:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-005"
+      },
+      "finalization": {
+        "turnId": "turn:t-005",
+        "attemptIndex": 0,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 2,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t005-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 7,
+          "cacheEpoch": "epoch-e7"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 6100
+        },
+        "metering": {
+          "inputTokens": 41233,
+          "outputTokens": 2048,
+          "cachedInputTokens": 39800,
+          "costMicroUsd": 18500,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t005-1",
+      "turnId": "turn:t-005",
+      "recordedAt": "2026-11-10T01:00:07Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-005"
+      },
+      "finalization": {
+        "turnId": "turn:t-005",
+        "attemptIndex": 1,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "stop",
+          "textBlocks": 1,
+          "reasoningBlocks": 0,
+          "outputTokens": 612,
+          "maxOutputTokens": 2048
+        },
+        "classification": "normal_completion",
+        "request": {
+          "requestId": "request:rq-t005-1",
+          "reasoningEnabled": false,
+          "maxOutputTokens": 2048,
+          "contextRevision": 7,
+          "cacheEpoch": "epoch-e7"
+        },
+        "downgrade": {
+          "applied": true,
+          "kind": "disable_reasoning",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false,
+          "notice": "reasoning disabled once for the final answer"
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "recovered_text",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 3400
+        },
+        "metering": {
+          "inputTokens": 40990,
+          "outputTokens": 612,
+          "cachedInputTokens": 39800,
+          "costMicroUsd": 4200,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t005",
+      "turnId": "turn:t-005",
+      "recordedAt": "2026-11-10T01:00:09Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-005"
+      },
+      "terminal": {
+        "turnId": "turn:t-005",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "loopExit": {
+          "condition": "verified_complete",
+          "decidedAt": "2026-11-10T01:00:08Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 8000,
+          "elapsedMs": 7600
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": "verification:vr-0002",
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t006-0",
+      "turnId": "turn:t-006",
+      "recordedAt": "2026-11-10T01:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-006"
+      },
+      "finalization": {
+        "turnId": "turn:t-006",
+        "attemptIndex": 0,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 3,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t006-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 9,
+          "cacheEpoch": "epoch-e9"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 6800
+        },
+        "metering": {
+          "inputTokens": 44120,
+          "outputTokens": 2048,
+          "cachedInputTokens": 41000,
+          "costMicroUsd": 19800,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t006-1",
+      "turnId": "turn:t-006",
+      "recordedAt": "2026-11-10T01:10:07Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-006"
+      },
+      "finalization": {
+        "turnId": "turn:t-006",
+        "attemptIndex": 1,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 1,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t006-1",
+          "reasoningEnabled": false,
+          "maxOutputTokens": 2048,
+          "contextRevision": 9,
+          "cacheEpoch": "epoch-e9"
+        },
+        "downgrade": {
+          "applied": true,
+          "kind": "disable_reasoning",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false,
+          "notice": "single controlled downgrade"
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 7100
+        },
+        "metering": {
+          "inputTokens": 43880,
+          "outputTokens": 2048,
+          "cachedInputTokens": 41000,
+          "costMicroUsd": 20100,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t006",
+      "turnId": "turn:t-006",
+      "recordedAt": "2026-11-10T01:10:08Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-006"
+      },
+      "terminal": {
+        "turnId": "turn:t-006",
+        "terminalState": "failed",
+        "reasonCodes": [
+          {
+            "code": "length_limit_exhausted",
+            "detail": "both finalization attempts ended at the output limit",
+            "retryable": true
+          },
+          {
+            "code": "reasoning_only_no_text",
+            "detail": "reasoning blocks were returned, text blocks were zero"
+          }
+        ],
+        "loopExit": {
+          "condition": "cannot_continue",
+          "decidedAt": "2026-11-10T01:10:07Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 8000,
+          "elapsedMs": 7200
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": {
+          "blobId": "blob:sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "totalBytes": 812,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "pendingItems": [
+          "final answer not delivered",
+          "user must disable thinking or raise the output budget explicitly"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t006-1-duplicate",
+      "turnId": "turn:t-006",
+      "recordedAt": "2026-11-10T01:10:07.500Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-006"
+      },
+      "finalization": {
+        "turnId": "turn:t-006",
+        "attemptIndex": 1,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 1,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t006-2",
+          "reasoningEnabled": false,
+          "maxOutputTokens": 2048,
+          "contextRevision": 9,
+          "cacheEpoch": "epoch-e9"
+        },
+        "downgrade": {
+          "applied": true,
+          "kind": "continuation",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 3000
+        },
+        "metering": {
+          "inputTokens": 44100,
+          "outputTokens": 2048,
+          "cachedInputTokens": 41000,
+          "costMicroUsd": 20200,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t007-0",
+      "turnId": "turn:t-007",
+      "recordedAt": "2026-11-10T01:20:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-007"
+      },
+      "finalization": {
+        "turnId": "turn:t-007",
+        "attemptIndex": 0,
+        "trigger": "verified_complete",
+        "observed": {
+          "finishReason": "stop",
+          "textBlocks": 2,
+          "reasoningBlocks": 0,
+          "outputTokens": 900,
+          "maxOutputTokens": 2048
+        },
+        "classification": "normal_completion",
+        "request": {
+          "requestId": "request:rq-t007-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 3,
+          "cacheEpoch": "epoch-e3"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "recovered_text",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 2100
+        },
+        "metering": {
+          "inputTokens": 12000,
+          "outputTokens": 900,
+          "cachedInputTokens": 11000,
+          "costMicroUsd": 3100,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t007",
+      "turnId": "turn:t-007",
+      "recordedAt": "2026-11-10T01:20:02Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-007"
+      },
+      "terminal": {
+        "turnId": "turn:t-007",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "loopExit": {
+          "condition": "verified_complete",
+          "decidedAt": "2026-11-10T01:20:01Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 8000,
+          "elapsedMs": 2100
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": "verification:vr-0003",
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t008",
+      "turnId": "turn:t-008",
+      "recordedAt": "2026-11-10T01:30:01Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-008"
+      },
+      "terminal": {
+        "turnId": "turn:t-008",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "stop pressed before finalization started"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T01:30:00Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [
+          "nothing pending: the turn stopped before any tool started"
+        ],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t010-0",
+      "turnId": "turn:t-010",
+      "recordedAt": "2026-11-10T01:40:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-010"
+      },
+      "finalization": {
+        "turnId": "turn:t-010",
+        "attemptIndex": 0,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 1,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t010-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 4,
+          "cacheEpoch": "epoch-e4"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 5000
+        },
+        "metering": {
+          "inputTokens": 20000,
+          "outputTokens": 2048,
+          "cachedInputTokens": 19000,
+          "costMicroUsd": 9000,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t010-1-raise",
+      "turnId": "turn:t-010",
+      "recordedAt": "2026-11-10T01:40:06Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-010"
+      },
+      "finalization": {
+        "turnId": "turn:t-010",
+        "attemptIndex": 1,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 1,
+          "outputTokens": 4096,
+          "maxOutputTokens": 4096
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t010-1",
+          "reasoningEnabled": false,
+          "maxOutputTokens": 4096,
+          "contextRevision": 4,
+          "cacheEpoch": "epoch-e4"
+        },
+        "downgrade": {
+          "applied": true,
+          "kind": "disable_reasoning",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 6000
+        },
+        "metering": {
+          "inputTokens": 20000,
+          "outputTokens": 4096,
+          "cachedInputTokens": 19000,
+          "costMicroUsd": 14000,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t011-0",
+      "turnId": "turn:t-011",
+      "recordedAt": "2026-11-10T01:50:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-011"
+      },
+      "finalization": {
+        "turnId": "turn:t-011",
+        "attemptIndex": 0,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 2,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t011-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 5,
+          "cacheEpoch": "epoch-e5"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 4000
+        },
+        "metering": {
+          "inputTokens": 21000,
+          "outputTokens": 2048,
+          "cachedInputTokens": 20000,
+          "costMicroUsd": 9100,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t011-1",
+      "turnId": "turn:t-011",
+      "recordedAt": "2026-11-10T01:50:05Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-011"
+      },
+      "finalization": {
+        "turnId": "turn:t-011",
+        "attemptIndex": 1,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 1,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t011-1",
+          "reasoningEnabled": false,
+          "maxOutputTokens": 2048,
+          "contextRevision": 5,
+          "cacheEpoch": "epoch-e5"
+        },
+        "downgrade": {
+          "applied": true,
+          "kind": "disable_reasoning",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 5000
+        },
+        "metering": {
+          "inputTokens": 21000,
+          "outputTokens": 2048,
+          "cachedInputTokens": 20000,
+          "costMicroUsd": 9200,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t011-completed",
+      "turnId": "turn:t-011",
+      "recordedAt": "2026-11-10T01:50:06Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-011"
+      },
+      "terminal": {
+        "turnId": "turn:t-011",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "completed_verified"
+          }
+        ],
+        "loopExit": {
+          "condition": "verified_complete",
+          "decidedAt": "2026-11-10T01:50:06Z"
+        },
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 1,
+          "phaseRequired": true,
+          "phaseCompleted": true,
+          "deadlineMs": 8000,
+          "elapsedMs": 5000
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": "verification:vr-0004",
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t012-0",
+      "turnId": "turn:t-012",
+      "recordedAt": "2026-11-10T02:00:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-012"
+      },
+      "finalization": {
+        "turnId": "turn:t-012",
+        "attemptIndex": 0,
+        "trigger": "cannot_continue",
+        "observed": {
+          "finishReason": "error",
+          "textBlocks": 0,
+          "reasoningBlocks": 0,
+          "outputTokens": 0,
+          "maxOutputTokens": 2048
+        },
+        "classification": "provider_error",
+        "request": {
+          "requestId": "request:rq-t012-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 6,
+          "cacheEpoch": "epoch-e6"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "failed_other",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 1200
+        },
+        "metering": {
+          "inputTokens": 9000,
+          "outputTokens": 0,
+          "cachedInputTokens": 8000,
+          "costMicroUsd": 400,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t012-1-needless",
+      "turnId": "turn:t-012",
+      "recordedAt": "2026-11-10T02:00:04Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-012"
+      },
+      "finalization": {
+        "turnId": "turn:t-012",
+        "attemptIndex": 1,
+        "trigger": "cannot_continue",
+        "observed": {
+          "finishReason": "error",
+          "textBlocks": 0,
+          "reasoningBlocks": 0,
+          "outputTokens": 0,
+          "maxOutputTokens": 2048
+        },
+        "classification": "provider_error",
+        "request": {
+          "requestId": "request:rq-t012-1",
+          "reasoningEnabled": false,
+          "maxOutputTokens": 2048,
+          "contextRevision": 6,
+          "cacheEpoch": "epoch-e6"
+        },
+        "downgrade": {
+          "applied": true,
+          "kind": "disable_reasoning",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "failed_other",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 900
+        },
+        "metering": {
+          "inputTokens": 9000,
+          "outputTokens": 0,
+          "cachedInputTokens": 8000,
+          "costMicroUsd": 400,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t013-0-unbounded",
+      "turnId": "turn:t-013",
+      "recordedAt": "2026-11-10T02:10:00Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-013"
+      },
+      "finalization": {
+        "turnId": "turn:t-013",
+        "attemptIndex": 0,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "length",
+          "textBlocks": 0,
+          "reasoningBlocks": 1,
+          "outputTokens": 2048,
+          "maxOutputTokens": 2048
+        },
+        "classification": "reasoning_only_length",
+        "request": {
+          "requestId": "request:rq-t013-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 2,
+          "cacheEpoch": "epoch-e2"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "still_length",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 90000
+        },
+        "metering": {
+          "inputTokens": 5000,
+          "outputTokens": 2048,
+          "cachedInputTokens": 4000,
+          "costMicroUsd": 3000,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "finalization_attempt",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "fin:fa-t014-0-after-cancel",
+      "turnId": "turn:t-014",
+      "recordedAt": "2026-11-10T02:20:05Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-014"
+      },
+      "finalization": {
+        "turnId": "turn:t-014",
+        "attemptIndex": 0,
+        "trigger": "length",
+        "observed": {
+          "finishReason": "stop",
+          "textBlocks": 1,
+          "reasoningBlocks": 0,
+          "outputTokens": 200,
+          "maxOutputTokens": 2048
+        },
+        "classification": "normal_completion",
+        "request": {
+          "requestId": "request:rq-t014-0",
+          "reasoningEnabled": true,
+          "maxOutputTokens": 2048,
+          "contextRevision": 1,
+          "cacheEpoch": "epoch-e1"
+        },
+        "downgrade": {
+          "applied": false,
+          "kind": "none",
+          "maxTokensUnchanged": true,
+          "replayedSteering": false,
+          "replayedToolCalls": false,
+          "performedWrites": false
+        },
+        "effects": {
+          "toolCallsStarted": 0,
+          "writes": 0,
+          "steeringReplays": 0
+        },
+        "outcome": "recovered_text",
+        "bounded": {
+          "deadlineMs": 8000,
+          "elapsedMs": 800
+        },
+        "metering": {
+          "inputTokens": 3000,
+          "outputTokens": 200,
+          "cachedInputTokens": 2000,
+          "costMicroUsd": 300,
+          "usageRecorded": true
+        }
+      }
+    },
+    {
+      "recordKind": "turn_terminal",
+      "schemaVersion": "g1-turn-lifecycle-v1",
+      "recordId": "terminal:tt-t014-cancelled",
+      "turnId": "turn:t-014",
+      "recordedAt": "2026-11-10T02:20:06Z",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 1,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t-014"
+      },
+      "terminal": {
+        "turnId": "turn:t-014",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "stop pressed while the final answer was being written"
+          }
+        ],
+        "loopExit": {
+          "condition": "user_cancel",
+          "decidedAt": "2026-11-10T02:20:04Z"
+        },
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "finalization": {
+          "attempts": 0,
+          "phaseRequired": false,
+          "phaseCompleted": false
+        },
+        "projectionDigest": "sha256:f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0",
+        "verificationId": null,
+        "partialResultsRef": null,
+        "pendingItems": [],
+        "budgetSnapshotRef": null
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "scenarioId": "S-LENGTH-RECOVERED",
+      "recordIds": [
+        "fin:fa-t005-0",
+        "fin:fa-t005-1",
+        "terminal:tt-t005"
+      ],
+      "checks": [
+        "F4",
+        "F5",
+        "F6",
+        "F7",
+        "F10",
+        "F11",
+        "F12"
+      ],
+      "verifications": [
+        {
+          "verificationId": "verification:vr-0002",
+          "verdict": "verified"
+        }
+      ]
+    },
+    {
+      "scenarioId": "S-LENGTH-EXHAUSTED",
+      "recordIds": [
+        "fin:fa-t006-0",
+        "fin:fa-t006-1",
+        "terminal:tt-t006"
+      ],
+      "checks": [
+        "F4",
+        "F5",
+        "F6",
+        "F7",
+        "F10",
+        "F11",
+        "F12"
+      ],
+      "verifications": []
+    },
+    {
+      "scenarioId": "S-NORMAL-NO-DOWNGRADE",
+      "recordIds": [
+        "fin:fa-t007-0",
+        "terminal:tt-t007"
+      ],
+      "checks": [
+        "F1",
+        "F3",
+        "F4",
+        "F5",
+        "F6",
+        "F7",
+        "F10",
+        "F11",
+        "F12"
+      ],
+      "verifications": [
+        {
+          "verificationId": "verification:vr-0003",
+          "verdict": "verified"
+        }
+      ]
+    },
+    {
+      "scenarioId": "S-CANCEL-NEVER-FINALIZES",
+      "recordIds": [
+        "terminal:tt-t008"
+      ],
+      "checks": [
+        "F8"
+      ],
+      "verifications": []
+    }
+  ],
+  "invalidScenarios": [
+    {
+      "scenarioId": "N-SECOND-DOWNGRADE",
+      "ruleId": "F5",
+      "why": "two attemptIndex=1 records for one turn: the single allowed downgrade was used twice",
+      "recordIds": [
+        "fin:fa-t006-0",
+        "fin:fa-t006-1",
+        "fin:fa-t006-1-duplicate",
+        "terminal:tt-t006"
+      ]
+    },
+    {
+      "scenarioId": "N-RAISE-MAX-TOKENS",
+      "ruleId": "F10",
+      "why": "the downgrade silently raised max_tokens from 2048 to 4096 while still claiming maxTokensUnchanged, so the 'fix' is a bigger budget, not a classification",
+      "recordIds": [
+        "fin:fa-t010-0",
+        "fin:fa-t010-1-raise"
+      ]
+    },
+    {
+      "scenarioId": "N-COMPLETED-WHILE-STILL-LENGTH",
+      "ruleId": "F6",
+      "why": "the last attempt still ended at the length limit but the turn reports completed",
+      "recordIds": [
+        "fin:fa-t011-0",
+        "fin:fa-t011-1",
+        "terminal:tt-t011-completed"
+      ]
+    },
+    {
+      "scenarioId": "N-NEEDLESS-DOWNGRADE",
+      "ruleId": "F4",
+      "why": "attempt 0 was not a length problem, yet a downgrade was applied: the classification step was skipped",
+      "recordIds": [
+        "fin:fa-t012-0",
+        "fin:fa-t012-1-needless"
+      ]
+    },
+    {
+      "scenarioId": "N-UNBOUNDED-FINALIZATION",
+      "ruleId": "F7",
+      "why": "elapsed 90s against an 8s bound: the finalization phase has no deadline in practice",
+      "recordIds": [
+        "fin:fa-t013-0-unbounded"
+      ]
+    },
+    {
+      "scenarioId": "N-CANCEL-THEN-FINALIZE",
+      "ruleId": "F8",
+      "why": "a cancelled turn also carries a finalization attempt: the cancel branch called the model",
+      "recordIds": [
+        "terminal:tt-t014-cancelled",
+        "fin:fa-t014-0-after-cancel"
+      ]
+    }
+  ],
+  "invalidRecords": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F1",
+      "why": "attemptIndex 2: there is at most one controlled downgrade",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-index2",
+        "turnId": "turn:t-006",
+        "recordedAt": "2026-11-10T01:10:08Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-006"
+        },
+        "finalization": {
+          "turnId": "turn:t-006",
+          "attemptIndex": 2,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "length",
+            "textBlocks": 0,
+            "reasoningBlocks": 1,
+            "outputTokens": 2048,
+            "maxOutputTokens": 2048
+          },
+          "classification": "reasoning_only_length",
+          "request": {
+            "requestId": "request:rq-x",
+            "reasoningEnabled": false,
+            "maxOutputTokens": 2048,
+            "contextRevision": 9,
+            "cacheEpoch": "epoch-e9"
+          },
+          "downgrade": {
+            "applied": true,
+            "kind": "flip_coins",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "still_length",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 1000
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F1",
+      "why": "the ordinary attempt 0 cannot itself be a downgrade",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-downgrade0",
+        "turnId": "turn:t-006",
+        "recordedAt": "2026-11-10T01:10:01Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-006"
+        },
+        "finalization": {
+          "turnId": "turn:t-006",
+          "attemptIndex": 0,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "length",
+            "textBlocks": 0,
+            "reasoningBlocks": 1,
+            "outputTokens": 2048,
+            "maxOutputTokens": 2048
+          },
+          "classification": "reasoning_only_length",
+          "request": {
+            "requestId": "request:rq-y",
+            "reasoningEnabled": false,
+            "maxOutputTokens": 2048,
+            "contextRevision": 9,
+            "cacheEpoch": "epoch-e9"
+          },
+          "downgrade": {
+            "applied": true,
+            "kind": "disable_reasoning",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "still_length",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 1000
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F2",
+      "why": "the downgrade replays steering",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-replaysteering",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-10T01:00:07Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "finalization": {
+          "turnId": "turn:t-005",
+          "attemptIndex": 1,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "stop",
+            "textBlocks": 1,
+            "reasoningBlocks": 0,
+            "outputTokens": 612,
+            "maxOutputTokens": 2048
+          },
+          "classification": "normal_completion",
+          "request": {
+            "requestId": "request:rq-z",
+            "reasoningEnabled": false,
+            "maxOutputTokens": 2048,
+            "contextRevision": 7,
+            "cacheEpoch": "epoch-e7"
+          },
+          "downgrade": {
+            "applied": true,
+            "kind": "disable_reasoning",
+            "maxTokensUnchanged": true,
+            "replayedSteering": true,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 1
+          },
+          "outcome": "recovered_text",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 3400
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F2",
+      "why": "a write happened inside the finalization phase",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-write",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-10T01:00:07Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "finalization": {
+          "turnId": "turn:t-005",
+          "attemptIndex": 1,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "stop",
+            "textBlocks": 1,
+            "reasoningBlocks": 0,
+            "outputTokens": 612,
+            "maxOutputTokens": 2048
+          },
+          "classification": "normal_completion",
+          "request": {
+            "requestId": "request:rq-w",
+            "reasoningEnabled": false,
+            "maxOutputTokens": 2048,
+            "contextRevision": 7,
+            "cacheEpoch": "epoch-e7"
+          },
+          "downgrade": {
+            "applied": true,
+            "kind": "disable_reasoning",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": true
+          },
+          "effects": {
+            "toolCallsStarted": 1,
+            "writes": 1,
+            "steeringReplays": 0
+          },
+          "outcome": "recovered_text",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 3400
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F2",
+      "why": "the record admits max_tokens changed during a downgrade",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-maxtokensflag",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-10T01:00:07Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "finalization": {
+          "turnId": "turn:t-005",
+          "attemptIndex": 1,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "stop",
+            "textBlocks": 1,
+            "reasoningBlocks": 0,
+            "outputTokens": 612,
+            "maxOutputTokens": 4096
+          },
+          "classification": "normal_completion",
+          "request": {
+            "requestId": "request:rq-m",
+            "reasoningEnabled": false,
+            "maxOutputTokens": 4096,
+            "contextRevision": 7,
+            "cacheEpoch": "epoch-e7"
+          },
+          "downgrade": {
+            "applied": true,
+            "kind": "disable_reasoning",
+            "maxTokensUnchanged": false,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "recovered_text",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 3400
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F3",
+      "why": "reasoning_only_length is claimed while text blocks are present",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-classmismatch",
+        "turnId": "turn:t-006",
+        "recordedAt": "2026-11-10T01:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-006"
+        },
+        "finalization": {
+          "turnId": "turn:t-006",
+          "attemptIndex": 0,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "length",
+            "textBlocks": 1,
+            "reasoningBlocks": 3,
+            "outputTokens": 2048,
+            "maxOutputTokens": 2048
+          },
+          "classification": "reasoning_only_length",
+          "request": {
+            "requestId": "request:rq-c",
+            "reasoningEnabled": true,
+            "maxOutputTokens": 2048,
+            "contextRevision": 9,
+            "cacheEpoch": "epoch-e9"
+          },
+          "downgrade": {
+            "applied": false,
+            "kind": "none",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "still_length",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 5000
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F9",
+      "why": "a finalization model call that is not metered: the retry budget silently escapes accounting",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-unmetered",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-10T01:00:07Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "finalization": {
+          "turnId": "turn:t-005",
+          "attemptIndex": 0,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "length",
+            "textBlocks": 0,
+            "reasoningBlocks": 1,
+            "outputTokens": 2048,
+            "maxOutputTokens": 2048
+          },
+          "classification": "reasoning_only_length",
+          "request": {
+            "requestId": "request:rq-u",
+            "reasoningEnabled": true,
+            "maxOutputTokens": 2048,
+            "contextRevision": 7,
+            "cacheEpoch": "epoch-e7"
+          },
+          "downgrade": {
+            "applied": false,
+            "kind": "none",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "still_length",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 5000
+          },
+          "metering": {
+            "inputTokens": 0,
+            "outputTokens": 0,
+            "cachedInputTokens": 0,
+            "costMicroUsd": null,
+            "usageRecorded": false
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F1",
+      "why": "recovered_text with zero text blocks: the record claims text that was never produced",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-phantomtext",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-10T01:00:07Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "finalization": {
+          "turnId": "turn:t-005",
+          "attemptIndex": 1,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "length",
+            "textBlocks": 0,
+            "reasoningBlocks": 1,
+            "outputTokens": 2048,
+            "maxOutputTokens": 2048
+          },
+          "classification": "reasoning_only_length",
+          "request": {
+            "requestId": "request:rq-p",
+            "reasoningEnabled": false,
+            "maxOutputTokens": 2048,
+            "contextRevision": 7,
+            "cacheEpoch": "epoch-e7"
+          },
+          "downgrade": {
+            "applied": true,
+            "kind": "disable_reasoning",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "recovered_text",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 5000
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F7",
+      "why": "no deadline on a finalization attempt: 'bounded' is a word, not a number",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-nodeadline",
+        "turnId": "turn:t-013",
+        "recordedAt": "2026-11-10T02:10:00Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-013"
+        },
+        "finalization": {
+          "turnId": "turn:t-013",
+          "attemptIndex": 0,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "length",
+            "textBlocks": 0,
+            "reasoningBlocks": 1,
+            "outputTokens": 2048,
+            "maxOutputTokens": 2048
+          },
+          "classification": "reasoning_only_length",
+          "request": {
+            "requestId": "request:rq-nd",
+            "reasoningEnabled": true,
+            "maxOutputTokens": 2048,
+            "contextRevision": 2,
+            "cacheEpoch": "epoch-e2"
+          },
+          "downgrade": {
+            "applied": false,
+            "kind": "none",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "still_length",
+          "bounded": {
+            "elapsedMs": 5000
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "F2",
+      "why": "the downgrade claims to disable reasoning while the request still enables it",
+      "record": {
+        "recordKind": "finalization_attempt",
+        "schemaVersion": "g1-turn-lifecycle-v1",
+        "recordId": "fin:fa-thinkingon",
+        "turnId": "turn:t-005",
+        "recordedAt": "2026-11-10T01:00:07Z",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 1,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t-005"
+        },
+        "finalization": {
+          "turnId": "turn:t-005",
+          "attemptIndex": 1,
+          "trigger": "length",
+          "observed": {
+            "finishReason": "stop",
+            "textBlocks": 1,
+            "reasoningBlocks": 0,
+            "outputTokens": 612,
+            "maxOutputTokens": 2048
+          },
+          "classification": "normal_completion",
+          "request": {
+            "requestId": "request:rq-to",
+            "reasoningEnabled": true,
+            "maxOutputTokens": 2048,
+            "contextRevision": 7,
+            "cacheEpoch": "epoch-e7"
+          },
+          "downgrade": {
+            "applied": true,
+            "kind": "disable_reasoning",
+            "maxTokensUnchanged": true,
+            "replayedSteering": false,
+            "replayedToolCalls": false,
+            "performedWrites": false
+          },
+          "effects": {
+            "toolCallsStarted": 0,
+            "writes": 0,
+            "steeringReplays": 0
+          },
+          "outcome": "recovered_text",
+          "bounded": {
+            "deadlineMs": 8000,
+            "elapsedMs": 3400
+          },
+          "metering": {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "cachedInputTokens": 0,
+            "costMicroUsd": 1,
+            "usageRecorded": true
+          }
+        }
+      }
+    }
+  ],
+  "digestVectors": []
+}

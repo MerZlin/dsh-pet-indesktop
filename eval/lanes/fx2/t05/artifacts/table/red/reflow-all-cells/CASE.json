@@ -1,0 +1,7 @@
+{
+  "id": "reflow-all-cells",
+  "expect": [
+    "U11"
+  ],
+  "detail": "every table cell rewritten into a single run, same words"
+}

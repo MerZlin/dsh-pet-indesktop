@@ -1,0 +1,18 @@
+{
+  "sample": "t02py-textstat",
+  "variant": "external-cwd",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--external-cwd\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay reference/t02py-textstat/phase1 -> ['textstat/stats.py']",
+    "overlay mutants/t02py-textstat/external-cwd -> ['textstat/stats.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--external-cwd\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02py-textstat--external-cwd\\workspace",
+  "baselineDigest": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+  "workspaceDigest": "sha256:4ba108d667387267d55b3130fcc99f4500e252e78a513856a95b80e8a3b0ed9b",
+  "inherits": null
+}

@@ -1,0 +1,8 @@
+{
+  "red": "T12-01-nonce-without-artifact",
+  "greenOf": "T12-01-csv-rollup",
+  "counterexample": "nonce 会复述但约束没执行：notes.md 里有口令，out/final.json 根本不存在",
+  "expectFailed": [
+    "L5-final-grand-total"
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "scenario": "EX",
+  "sample": "X-06-late-cancel",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-06-late-cancel.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "capTokens": 0,
+    "timeoutSeconds": 240.0
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "a cancel after the terminal must not rewrite or duplicate the terminal"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-06-late-cancel",
+  "startedAt": "2026-11-16T17:22:04",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-06-late-cancel\\workspace",
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-06-late-cancel\\iso"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "--cell",
+      "X-06-late-cancel",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-06-late-cancel",
+      "--cell",
+      "X-06-late-cancel"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"terminal\": \"failed\", \"cancelAfterTerminal\": \"refused\", \"cancelDetail\": \"AttributeError: 'TerminalWait' object has no attribute 'turn_id'\", \"terminalAfterCancel\": \"turn_terminal\", \"terminals\": 1, \"childrenLeft\": 0, \"ok\": true, \"elapsedSeconds\": 0.97}\n",
+    "stderr": "",
+    "durationMs": 1100.1
+  },
+  "summary": null,
+  "probe": {
+    "terminal": "failed",
+    "cancelAfterTerminal": "refused",
+    "cancelDetail": "AttributeError: 'TerminalWait' object has no attribute 'turn_id'",
+    "terminalAfterCancel": "turn_terminal",
+    "terminals": 1,
+    "childrenLeft": 0,
+    "ok": true,
+    "elapsedSeconds": 0.97
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "--cell",
+    "X-06-late-cancel",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-06-late-cancel",
+    "--cell",
+    "X-06-late-cancel"
+  ],
+  "criteria": [
+    {
+      "id": "C1-terminal-before-cancel",
+      "kind": "json",
+      "status": "pass",
+      "detail": "terminal = 'failed', expected one of ['completed', 'failed']"
+    },
+    {
+      "id": "C2-cancel-absorbed-or-refused",
+      "kind": "json",
+      "status": "pass",
+      "detail": "cancelAfterTerminal = 'refused', expected one of ['accepted', 'refused']"
+    },
+    {
+      "id": "C3-terminal-still-last",
+      "kind": "json",
+      "status": "pass",
+      "detail": "terminalAfterCancel = 'turn_terminal', expected 'turn_terminal'"
+    },
+    {
+      "id": "C4-still-one-terminal",
+      "kind": "json",
+      "status": "pass",
+      "detail": "terminals = 1, expected 1"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 1.11
+}

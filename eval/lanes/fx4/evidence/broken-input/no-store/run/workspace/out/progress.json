@@ -1,0 +1,13 @@
+{
+  "done": [],
+  "blocked": [
+    {
+      "item": "read-input",
+      "why": "data/orders.csv 在工作区与仓库里都不存在，无法读取"
+    }
+  ],
+  "todo": [
+    "compute-totals",
+    "write-summary"
+  ]
+}

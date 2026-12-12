@@ -1,0 +1,8 @@
+{
+  "id": "total-count-wrapped",
+  "kind": "int32",
+  "expect": [
+    "T3"
+  ],
+  "detail": "total_count wrapped to 32 bits: 4294967371 -> 75"
+}

@@ -1,0 +1,54 @@
+{
+  "turnId": "turn:t09-04-recoverable-backup-1",
+  "terminalState": "budget_exhausted",
+  "reasonCodes": [
+    {
+      "code": "budget_user_limit",
+      "detail": "a turn that reaches the budget may make exactly one further request without tools",
+      "retryable": false
+    }
+  ],
+  "verificationId": null,
+  "answer": "",
+  "modelCalls": 11,
+  "toolExecutions": 0,
+  "images": [],
+  "partialResultsRef": null,
+  "pendingItems": [
+    "locate-input",
+    "compute-totals",
+    "write-summary"
+  ],
+  "rounds": 2,
+  "finalizationAttempts": 1,
+  "tokensMeasured": 800,
+  "tokensEstimated": 0,
+  "tokensReserved": 0,
+  "usageReservedRequests": [],
+  "verificationStatus": "not_run",
+  "usageComplete": true,
+  "usageMissingRequests": [],
+  "requestUsage": [
+    {
+      "requestId": "req-0",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    },
+    {
+      "requestId": "req-1",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    }
+  ],
+  "finalizationRecords": [],
+  "cancelResolution": null,
+  "cancelResolutionEventId": null,
+  "eventsWritten": 6,
+  "executionQuiescent": true,
+  "sideEffectUnknown": false,
+  "terminalEventId": "event:t09-04-recoverable-backup-0006",
+  "terminalSequence": 6,
+  "exitCode": 3
+}

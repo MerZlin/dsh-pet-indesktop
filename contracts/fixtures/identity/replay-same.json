@@ -1,0 +1,10 @@
+{
+  "caseId": "replay-same-payload",
+  "purpose": "Same scoped key and canonical payload returns the original receipt without another advancement.",
+  "input": {
+    "identity": {"profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 4, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1"},
+    "submission": {"submissionId": "submission:u1", "payload": {"text": "hello"}},
+    "existing": {"payloadDigest": "sha256:cbbbdcd27692344de5dbab3abcaba413fb0f45307267de7081401576df1cb176", "receipt": {"receiptId": "receipt:r1", "acceptedSequence": 12, "acceptedAt": "2026-01-01T00:00:00Z", "payloadDigest": "sha256:cbbbdcd27692344de5dbab3abcaba413fb0f45307267de7081401576df1cb176", "status": "accepted"}}
+  },
+  "expected": {"outcome": "replay", "receipt": {"receiptId": "receipt:r1", "acceptedSequence": 12, "acceptedAt": "2026-01-01T00:00:00Z", "payloadDigest": "sha256:cbbbdcd27692344de5dbab3abcaba413fb0f45307267de7081401576df1cb176", "status": "accepted"}, "newReceipt": false, "advanceCount": 0}
+}

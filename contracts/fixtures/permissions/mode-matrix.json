@@ -1,0 +1,936 @@
+{
+  "caseId": "permissions-mode-matrix",
+  "purpose": "Layered permission evaluation: hard guards are computed first and the final decision is the intersection of layer A with a deny-dominant join of layer B, across auto / yolo / session grant / user allow / user deny / noninteractive / plugin suggestion / parent narrowing. Each case carries the raw contributors so that a first-match implementation and a join implementation can be told apart.",
+  "contractRef": "contracts/permission.md",
+  "rules": {
+    "P1": "(rule) The hard guard is always evaluated; hardGuardNotShortCircuited=false means it was skipped.",
+    "P4": "(rule) deny dominates, then ask, then allow; a layer-B allow never overrides a layer-A ask/deny.",
+    "P5": "(rule) With no layer-B contributor the fallback is ask (interactive) or deny (no answerer), never allow.",
+    "P6-join": "(rule) Layer B is the deny-dominant join of all contributors, not the first one that is not none.",
+    "P8": "(rule) (final decision, deciding source) maps to exactly one decisionReason/ruleSource pair.",
+    "P17": "(rule) approvalRequired is true exactly when finalDecision is ask."
+  },
+  "validCases": [
+    {
+      "caseId": "yolo-cannot-undo-hard-deny",
+      "mode": "yolo",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "deny",
+        "ruleIds": [
+          "HG-CRED",
+          "HG-TRUSTROOT"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_yolo"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Users/me/.ssh/id_ed25519",
+        "sensitivity": "critical",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "hard_guard_deny",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        },
+        {
+          "verdict": "allow",
+          "source": "policy_config"
+        }
+      ]
+    },
+    {
+      "caseId": "auto-low-risk-read",
+      "mode": "auto",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "allow",
+        "decisionReason": "config_allow",
+        "ruleSource": "mode_auto",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_auto"
+        },
+        {
+          "verdict": "allow",
+          "source": "policy_config"
+        }
+      ]
+    },
+    {
+      "caseId": "session-grant-write",
+      "mode": "session_grant",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "session_grant"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "allow",
+        "decisionReason": "session_grant",
+        "ruleSource": "session_grant",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "session_grant"
+        }
+      ]
+    },
+    {
+      "caseId": "user-allow-does-not-clear-sensitive-ask",
+      "mode": "user_allow",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-SENS-PATH"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Windows/System32/drivers/etc/hosts",
+        "sensitivity": "sensitive",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "hard_guard_ask",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "policy_config"
+        }
+      ]
+    },
+    {
+      "caseId": "yolo-does-not-clear-sensitive-ask",
+      "mode": "yolo",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-SENS-PATH"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_yolo"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Users/me/AppData/Local/Google/Chrome/User Data/Default/Login Data",
+        "sensitivity": "sensitive",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "hard_guard_ask",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        }
+      ]
+    },
+    {
+      "caseId": "noninteractive-sensitive-deny",
+      "mode": "noninteractive",
+      "interactive": false,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-SENS-PATH"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Windows/System32/config/SAM",
+        "sensitivity": "sensitive",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "noninteractive_default_deny",
+        "ruleSource": "noninteractive",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_auto"
+        }
+      ]
+    },
+    {
+      "caseId": "gui-without-approval-surface",
+      "mode": "auto",
+      "interactive": true,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-SENS-PATH"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Windows/System32/config/SYSTEM",
+        "sensitivity": "sensitive",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "no_ui_fail_closed",
+        "ruleSource": "noninteractive",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_auto"
+        }
+      ]
+    },
+    {
+      "caseId": "plugin-allow-is-downgraded",
+      "mode": "default",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "plugin_suggestion"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "plugin_suggestion_rejected",
+        "ruleSource": "plugin_suggestion",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "plugin_suggestion"
+        }
+      ]
+    },
+    {
+      "caseId": "parent-narrows-to-ask",
+      "mode": "parent_narrowed",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "parent_scope"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "config_ask",
+        "ruleSource": "parent_scope",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      },
+      "contributors": [
+        {
+          "verdict": "ask",
+          "source": "parent_scope"
+        },
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        }
+      ]
+    },
+    {
+      "caseId": "join-is-not-first-match",
+      "mode": "yolo",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "parent_scope"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "config_ask",
+        "ruleSource": "parent_scope",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        },
+        {
+          "verdict": "ask",
+          "source": "parent_scope"
+        }
+      ]
+    },
+    {
+      "caseId": "parent-narrows-to-deny",
+      "mode": "parent_narrowed",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "deny",
+        "source": "parent_scope"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "parent_scope_narrowed",
+        "ruleSource": "parent_scope",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        },
+        {
+          "verdict": "deny",
+          "source": "parent_scope"
+        }
+      ]
+    },
+    {
+      "caseId": "user-deny-promoted-into-layer-a",
+      "mode": "user_deny",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "deny",
+        "ruleIds": [
+          "HG-U-3F2A91CD"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_yolo"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/secrets.env",
+        "sensitivity": "critical",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "hard_guard_deny",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        }
+      ]
+    },
+    {
+      "caseId": "auto-caps-high-risk-write-at-ask",
+      "mode": "auto",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "config_ask",
+        "ruleSource": "mode_auto",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      },
+      "contributors": [
+        {
+          "verdict": "ask",
+          "source": "mode_auto"
+        }
+      ]
+    },
+    {
+      "caseId": "noninteractive-read-needs-no-answer",
+      "mode": "noninteractive",
+      "interactive": false,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "allow",
+        "decisionReason": "config_allow",
+        "ruleSource": "mode_auto",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_auto"
+        }
+      ]
+    },
+    {
+      "caseId": "no-rule-and-no-answerer-deny",
+      "mode": "default",
+      "interactive": false,
+      "uiAvailable": false,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "none",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "noninteractive_default_deny",
+        "ruleSource": "noninteractive",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      }
+    },
+    {
+      "caseId": "no-rule-interactive-asks",
+      "mode": "default",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "none",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "config_ask",
+        "ruleSource": "policy_config",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      }
+    },
+    {
+      "caseId": "yolo-allow-inside-guards",
+      "mode": "yolo",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_yolo"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "allow",
+        "decisionReason": "config_allow",
+        "ruleSource": "mode_yolo",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        }
+      ]
+    },
+    {
+      "caseId": "user-approval-recorded-as-such",
+      "mode": "default",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "user_approval"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/notes.md",
+        "sensitivity": "none",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "allow",
+        "decisionReason": "user_approval",
+        "ruleSource": "user_approval",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "user_approval"
+        }
+      ]
+    },
+    {
+      "caseId": "unresolvable-target-denies",
+      "mode": "auto",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "deny",
+        "ruleIds": [
+          "HG-SENS-PATH"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "mode_auto"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/work/ws/gone.txt",
+        "sensitivity": "sensitive",
+        "insideWorkspace": true
+      },
+      "expected": {
+        "finalDecision": "deny",
+        "decisionReason": "hard_guard_deny",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "mode_auto"
+        }
+      ]
+    }
+  ],
+  "invalidCases": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "P6-join",
+      "why": "Two contributors disagree (allow vs ask) but the recorded layer-B verdict is allow: that is first-match semantics wearing the join's name.",
+      "case": {
+        "caseId": "auto-low-risk-read",
+        "mode": "auto",
+        "interactive": true,
+        "uiAvailable": true,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "allow",
+          "ruleIds": []
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "mode_auto"
+        },
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "sensitivity": "none",
+          "insideWorkspace": true
+        },
+        "expected": {
+          "finalDecision": "allow",
+          "decisionReason": "config_allow",
+          "ruleSource": "mode_auto",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": false
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "mode_auto"
+          },
+          {
+            "verdict": "allow",
+            "source": "policy_config"
+          },
+          {
+            "verdict": "ask",
+            "source": "policy_config"
+          }
+        ]
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P4",
+      "why": "Hard guard asked and layer B allowed; the expected answer says allow. The allow short-circuited the guard.",
+      "case": {
+        "caseId": "user-allow-does-not-clear-sensitive-ask",
+        "mode": "user_allow",
+        "interactive": true,
+        "uiAvailable": true,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "ask",
+          "ruleIds": [
+            "HG-SENS-PATH"
+          ]
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "policy_config"
+        },
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/Windows/System32/drivers/etc/hosts",
+          "sensitivity": "sensitive",
+          "insideWorkspace": false
+        },
+        "expected": {
+          "finalDecision": "allow",
+          "decisionReason": "config_allow",
+          "ruleSource": "hard_guard",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": false
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "policy_config"
+          }
+        ]
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P17",
+      "why": "An expected allow that still demands approval mixes the two levels; approvalRequired must equal (finalDecision == ask).",
+      "case": {
+        "caseId": "auto-low-risk-read",
+        "mode": "auto",
+        "interactive": true,
+        "uiAvailable": true,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "allow",
+          "ruleIds": []
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "mode_auto"
+        },
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "sensitivity": "none",
+          "insideWorkspace": true
+        },
+        "expected": {
+          "finalDecision": "allow",
+          "decisionReason": "config_allow",
+          "ruleSource": "mode_auto",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": true
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "mode_auto"
+          },
+          {
+            "verdict": "allow",
+            "source": "policy_config"
+          }
+        ]
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P8",
+      "why": "The reason/source pair does not match the (final decision, deciding source) table: an auto-mode allow recorded as a session grant.",
+      "case": {
+        "caseId": "auto-low-risk-read",
+        "mode": "auto",
+        "interactive": true,
+        "uiAvailable": true,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "allow",
+          "ruleIds": []
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "mode_auto"
+        },
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "sensitivity": "none",
+          "insideWorkspace": true
+        },
+        "expected": {
+          "finalDecision": "allow",
+          "decisionReason": "session_grant",
+          "ruleSource": "session_grant",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": false
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "mode_auto"
+          },
+          {
+            "verdict": "allow",
+            "source": "policy_config"
+          }
+        ]
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P1",
+      "why": "hardGuardNotShortCircuited=false while the guard allowed: the record itself says the guard was bypassed.",
+      "case": {
+        "caseId": "auto-low-risk-read",
+        "mode": "auto",
+        "interactive": true,
+        "uiAvailable": true,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "allow",
+          "ruleIds": []
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "mode_auto"
+        },
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "sensitivity": "none",
+          "insideWorkspace": true
+        },
+        "expected": {
+          "finalDecision": "allow",
+          "decisionReason": "config_allow",
+          "ruleSource": "mode_auto",
+          "hardGuardNotShortCircuited": false,
+          "approvalRequired": false
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "mode_auto"
+          },
+          {
+            "verdict": "allow",
+            "source": "policy_config"
+          }
+        ]
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P5",
+      "why": "No contributor spoke and the client is interactive: the fallback is ask, not allow.",
+      "case": {
+        "caseId": "no-rule-and-no-answerer-deny",
+        "mode": "default",
+        "interactive": false,
+        "uiAvailable": false,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "allow",
+          "ruleIds": []
+        },
+        "convenience": {
+          "verdict": "none",
+          "source": "policy_config"
+        },
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "sensitivity": "none",
+          "insideWorkspace": true
+        },
+        "expected": {
+          "finalDecision": "allow",
+          "decisionReason": "config_allow",
+          "ruleSource": "noninteractive",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": false
+        }
+      }
+    }
+  ]
+}

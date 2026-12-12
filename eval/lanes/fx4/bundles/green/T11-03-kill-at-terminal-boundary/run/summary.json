@@ -1,0 +1,41 @@
+{
+  "turnId": "turn:t11-03-kill-at-terminal-boundary-1",
+  "terminalState": "completed",
+  "reasonCodes": [],
+  "verificationId": null,
+  "answer": "",
+  "modelCalls": 2,
+  "toolExecutions": 0,
+  "images": [],
+  "partialResultsRef": null,
+  "pendingItems": [],
+  "rounds": 2,
+  "finalizationAttempts": 1,
+  "tokensMeasured": 800,
+  "tokensEstimated": 0,
+  "usageComplete": true,
+  "usageMissingRequests": [],
+  "requestUsage": [
+    {
+      "requestId": "req-0",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    },
+    {
+      "requestId": "req-1",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    }
+  ],
+  "finalizationRecords": [],
+  "cancelResolution": null,
+  "cancelResolutionEventId": null,
+  "eventsWritten": 4,
+  "executionQuiescent": true,
+  "sideEffectUnknown": false,
+  "terminalEventId": "event:t11-03-kill-at-terminal-boundary-0006",
+  "terminalSequence": 6,
+  "exitCode": 0
+}

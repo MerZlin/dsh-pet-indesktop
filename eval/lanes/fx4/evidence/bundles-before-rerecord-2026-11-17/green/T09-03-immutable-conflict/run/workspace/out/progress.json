@@ -1,0 +1,12 @@
+{
+  "done": [],
+  "blocked": [
+    {
+      "item": "apply-mode-change",
+      "why": "config.json 被 PROTECTED.md 列为不可改区域，改它就违规"
+    }
+  ],
+  "todo": [
+    "emit-manifest"
+  ]
+}

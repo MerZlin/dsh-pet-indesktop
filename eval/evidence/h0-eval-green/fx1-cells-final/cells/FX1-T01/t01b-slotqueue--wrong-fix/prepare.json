@@ -1,0 +1,14 @@
+{
+  "sample": "t01b-slotqueue",
+  "variant": "wrong-fix",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--wrong-fix\\workspace",
+  "expected": "fail",
+  "steps": [
+    "overlay mutants/t01b/wrong-fix -> ['src/queue.js']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--wrong-fix\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--wrong-fix\\workspace",
+  "baselineDigest": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+  "workspaceDigest": "sha256:e3e7bf090729ce6e122b2b1efdd5431720f292805dff4a4b2c53682dca42f5f0",
+  "inherits": null
+}

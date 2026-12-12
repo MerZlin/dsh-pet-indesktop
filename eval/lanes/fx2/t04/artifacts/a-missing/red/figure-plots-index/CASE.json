@@ -1,0 +1,8 @@
+{
+  "id": "figure-plots-index",
+  "kind": "rewrite",
+  "expect": [
+    "T6-marks"
+  ],
+  "detail": "analysis.py now plots something else (axes.plot(xs, ys, \"o\" -> axes.plot(np.arange(len(ys), dtype=float), ys, \"o\")"
+}

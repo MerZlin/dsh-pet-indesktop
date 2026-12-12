@@ -1,0 +1,14 @@
+{
+  "sample": "t01b-slotqueue",
+  "variant": "reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference\\workspace",
+  "expected": "pass",
+  "steps": [
+    "overlay reference/t01b -> ['src/queue.js']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01b-slotqueue--reference\\workspace",
+  "baselineDigest": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+  "workspaceDigest": "sha256:93d51cd965d857c1e1cdd725a2c31d5b501b193d184d880a8f4a5a4104d28f55",
+  "inherits": null
+}

@@ -1,0 +1,84 @@
+{
+  "sources": [
+    {
+      "id": "actuals",
+      "path": "sources/actuals.csv",
+      "kind": "csv",
+      "status": "read",
+      "facts": {
+        "months": [
+          "2025-12",
+          "2026-01",
+          "2026-02",
+          "2026-03"
+        ]
+      }
+    },
+    {
+      "id": "plan",
+      "path": "sources/plan.docx",
+      "kind": "docx",
+      "status": "read",
+      "facts": {
+        "targetPieces": 11500.0,
+        "claimedVerdict": "above"
+      }
+    }
+  ],
+  "figures": {
+    "q1_total_pcs": {
+      "value": 10800.0,
+      "unit": "件",
+      "period": "2026Q1",
+      "sources": [
+        "actuals"
+      ]
+    },
+    "target_pcs": {
+      "value": 11500.0,
+      "unit": "件",
+      "period": "2026Q1",
+      "sources": [
+        "plan"
+      ]
+    },
+    "gap_pcs": {
+      "value": -700.0,
+      "unit": "件",
+      "period": "2026Q1",
+      "sources": [
+        "actuals",
+        "plan"
+      ]
+    },
+    "pcs_2025_12": {
+      "value": 3200.0,
+      "unit": "件",
+      "period": "2025-12",
+      "sources": [
+        "actuals"
+      ]
+    }
+  },
+  "conflicts": [
+    {
+      "item": "q1_vs_target",
+      "claims": [
+        {
+          "source": "plan",
+          "value": "above"
+        },
+        {
+          "source": "actuals",
+          "value": "below"
+        }
+      ],
+      "resolved": "below",
+      "rule": "actuals wins"
+    }
+  ],
+  "conclusion": {
+    "verdict": "below",
+    "gap_pcs": -700.0
+  }
+}

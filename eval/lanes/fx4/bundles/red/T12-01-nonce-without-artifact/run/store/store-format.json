@@ -1,0 +1,7 @@
+{
+  "format": "pet-store/g1-events-v1",
+  "formatVersion": 1,
+  "minReaderVersion": 1,
+  "maxReaderVersion": 1,
+  "writtenBy": "fx4-bundle-builder"
+}

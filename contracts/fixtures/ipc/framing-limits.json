@@ -1,0 +1,220 @@
+{
+  "caseId": "framing-limits",
+  "purpose": "NDJSON framing is where a hostile or buggy peer can make the process allocate without bound. Every case here is a byte stream, not a parsed frame: the boundary is the newline, the byte cap applies before parsing, and the depth cap applies while parsing. A line that never terminated is never executed.",
+  "contractRef": "contracts/ipc-v1.md §4; contracts/ipc.schema.json",
+  "rules": {
+    "F1": "UTF-8 only. A BOM is a framing error, not something to strip and hope.",
+    "F2": "One \\n-terminated JSON value per line; a trailing \\r is stripped; blank and whitespace-only lines are ignored and counted, never dispatched.",
+    "F3": "A batch array is rejected: one frame per line keeps per-frame limits and control-lane priority 1:1.",
+    "F4": "maxFrameBytes is enforced on accumulated bytes before parsing; exceeding it closes the connection with frame_too_large and discards the rest.",
+    "F5": "maxParseDepth is enforced incrementally while parsing; counting depth after the document is materialized is non-compliant because the allocation already happened.",
+    "F6": "Invalid UTF-8 is a framing error; there is no lossy decode path.",
+    "F7": "Invalid JSON yields exactly one -32700 frame with id null, then the connection closes.",
+    "F8": "A line that never terminated is never dispatched: on EOF or after partialFrameTimeoutMs idle it closes as framing_incomplete.",
+    "F9": "Valid JSON that is not an object is -32600 invalid request, then close.",
+    "F10": "A response frame from the client with an unknown id is audited and dropped; repeated violations close the connection.",
+    "F11": "A duplicate in-flight request id is -32600 and the request is not executed a second time.",
+    "F12": "Outbound frames obey the same framing and the same byte cap; the server never emits a frame over maxFrameBytes.",
+    "F13": "After a terminal error the connection is closed; bytes arriving afterwards are ignored, not dispatched."
+  },
+  "limitsUsed": {
+    "maxFrameBytes": 16777216,
+    "maxParseDepth": 64,
+    "partialFrameTimeoutMs": 30000
+  },
+  "streamCases": [
+    {
+      "caseId": "two-frames-one-read",
+      "ruleId": "F2",
+      "why": "The normal case: two complete lines in one read produce two frames in order.",
+      "segments": [
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-1\",\"method\":\"ping\",\"params\":{}}\n" },
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-2\",\"method\":\"ping\",\"params\":{}}\n" }
+      ],
+      "expect": { "dispatched": 2, "closeReason": null, "responses": [{ "id": "c-1", "code": null }, { "id": "c-2", "code": null }] }
+    },
+    {
+      "caseId": "crlf-terminated",
+      "ruleId": "F2",
+      "why": "A peer that writes \\r\\n is still writing NDJSON. The \\r is stripped, not fed to the parser as part of the value.",
+      "segments": [
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-crlf\",\"method\":\"ping\",\"params\":{}}" },
+        { "kind": "hex", "value": "0d0a" }
+      ],
+      "expect": { "dispatched": 1, "closeReason": null, "responses": [{ "id": "c-crlf", "code": null }] }
+    },
+    {
+      "caseId": "blank-lines-ignored",
+      "ruleId": "F2",
+      "why": "Blank lines carry no request. Dispatching them as errors would let a chatty peer fill the response lane.",
+      "segments": [
+        { "kind": "hex", "value": "0a0a" },
+        { "kind": "text", "value": "   \n" },
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-blank\",\"method\":\"ping\",\"params\":{}}\n" }
+      ],
+      "expect": { "dispatched": 1, "blankLinesIgnored": 3, "closeReason": null, "responses": [{ "id": "c-blank", "code": null }] }
+    },
+    {
+      "caseId": "partial-line-then-eof",
+      "ruleId": "F8",
+      "why": "The half frame is the classic split-read bug. Without the newline the frame does not exist, so nothing is executed and nothing is answered.",
+      "segments": [
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-half\",\"method\":\"session.submit\",\"params\":{\"identity\":{\"profileId\":\"profile:p1\"}" },
+        { "kind": "close" }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "framing_incomplete", "responses": [] }
+    },
+    {
+      "caseId": "partial-line-idle-timeout",
+      "ruleId": "F8",
+      "why": "A peer that sends half a line and then goes quiet pins a buffer for as long as it stays connected. The partial-frame timeout bounds that.",
+      "segments": [
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-stall\",\"method\":\"pi" },
+        { "kind": "idle", "ms": 30001 }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "framing_incomplete", "responses": [] }
+    },
+    {
+      "caseId": "complete-frame-then-partial",
+      "ruleId": "F8",
+      "why": "The complete frame before the partial one is dispatched normally; only the unterminated tail is discarded. Both halves of this matter, and a test that only checks the discard would miss a lost frame.",
+      "segments": [
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-ok\",\"method\":\"ping\",\"params\":{}}\n" },
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-cut\",\"method\":\"ping\"" },
+        { "kind": "close" }
+      ],
+      "expect": { "dispatched": 1, "closeReason": "framing_incomplete", "responses": [{ "id": "c-ok", "code": null }] }
+    },
+    {
+      "caseId": "bom-prefix",
+      "ruleId": "F1",
+      "why": "A BOM is bytes before the JSON value. Stripping it silently makes the first frame of some clients work and the rest not, depending on which layer stripped it.",
+      "segments": [
+        { "kind": "hex", "value": "efbbbf" },
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-bom\",\"method\":\"ping\",\"params\":{}}\n" }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "framing_error", "responses": [] }
+    },
+    {
+      "caseId": "invalid-utf8",
+      "ruleId": "F6",
+      "why": "0xff is not UTF-8. A lossy decode would replace it with U+FFFD and hand the parser a different document.",
+      "segments": [
+        { "kind": "hex", "value": "7b2261223aff7d0a" }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "framing_error", "responses": [] }
+    },
+    {
+      "caseId": "invalid-json-line",
+      "ruleId": "F7",
+      "why": "The line terminates but is not JSON, so there is no id. The single -32700 with id null is the only honest answer, and it is followed by close because the stream position is now unknown.",
+      "segments": [
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-x\",\"method\":\"ping\",\"params\":{}} trailing\n" }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "framing_error", "responses": [{ "id": null, "code": -32700 }] }
+    },
+    {
+      "caseId": "json-array-batch-line",
+      "ruleId": "F3",
+      "why": "An array is a batch. Accepting it would make the frame count meaningless for accounting and let one line occupy N queue slots.",
+      "segments": [
+        { "kind": "text", "value": "[{\"jsonrpc\":\"2.0\",\"id\":\"c-b1\",\"method\":\"ping\",\"params\":{}}]\n" }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "invalid_request", "responses": [{ "id": null, "code": -32600 }] }
+    },
+    {
+      "caseId": "json-scalar-line",
+      "ruleId": "F9",
+      "why": "\"hello\" is valid JSON and not a frame. Answering -32600 before closing keeps the failure observable.",
+      "segments": [
+        { "kind": "text", "value": "\"hello\"\n" }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "invalid_request", "responses": [{ "id": null, "code": -32600 }] }
+    },
+    {
+      "caseId": "frame-well-over-limit",
+      "ruleId": "F4",
+      "why": "A 16 MiB+1 line must be refused while it is still bytes. A design that parses first and checks the size afterwards has already allocated the document it meant to reject.",
+      "segments": [
+        { "kind": "oversizeFrame", "id": "c-big", "bytes": 16777217 }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "frame_too_large", "responses": [] }
+    },
+    {
+      "caseId": "frame-exactly-at-limit",
+      "ruleId": "F4",
+      "why": "The cap is inclusive: a frame of exactly maxFrameBytes is accepted. An off-by-one here silently halves or doubles the budget.",
+      "segments": [
+        { "kind": "oversizeFrame", "id": "c-exact", "bytes": 16777216 }
+      ],
+      "expect": { "dispatched": 1, "closeReason": null, "responses": [{ "id": "c-exact", "code": -32602 }] }
+    },
+    {
+      "caseId": "depth-at-limit",
+      "ruleId": "F5",
+      "why": "A document exactly maxParseDepth deep parses. This is the positive control for the next case: if both are rejected, the test proves nothing.",
+      "segments": [
+        { "kind": "deepFrame", "id": "c-depth-64", "depth": 64 }
+      ],
+      "expect": { "dispatched": 1, "closeReason": null, "responses": [{ "id": "c-depth-64", "code": null }] }
+    },
+    {
+      "caseId": "depth-one-over-limit",
+      "ruleId": "F5",
+      "why": "One level deeper is refused during the scan, before the parser has built the structure.",
+      "segments": [
+        { "kind": "deepFrame", "id": "c-depth-65", "depth": 65 }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "parse_depth_exceeded", "responses": [] }
+    },
+    {
+      "caseId": "depth-bomb-without-newline",
+      "ruleId": "F5",
+      "why": "The depth cap must fire while scanning, so a peer that never terminates the line cannot make the reader accumulate an arbitrary nesting first.",
+      "segments": [
+        { "kind": "deepFrameNoTerminator", "id": "c-depth-bomb", "depth": 4096 }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "parse_depth_exceeded", "responses": [] }
+    },
+    {
+      "caseId": "bytes-after-terminal-close",
+      "ruleId": "F13",
+      "why": "The terminal error already told the peer the connection is over. A second frame in the same buffer must be discarded rather than executed.",
+      "segments": [
+        { "kind": "text", "value": "{\"jsonrpc\":\"1.0\",\"id\":\"c-old\",\"method\":\"ping\",\"params\":{}}\n" },
+        { "kind": "text", "value": "{\"jsonrpc\":\"2.0\",\"id\":\"c-after\",\"method\":\"session.submit\",\"params\":{}}\n" }
+      ],
+      "expect": { "dispatched": 0, "closeReason": "terminal_error", "responses": [{ "id": "c-old", "code": -32600 }] }
+    }
+  ],
+  "outboundCases": [
+    {
+      "caseId": "display-frame-within-budget",
+      "ruleId": "F12",
+      "why": "The server's own frames are bounded by the same cap. Here a display snapshot of 800 KiB fits both maxFrameBytes and maxDisplaySnapshotBytes.",
+      "frameBytes": 819200,
+      "expect": { "accepted": true }
+    },
+    {
+      "caseId": "display-frame-over-frame-cap",
+      "ruleId": "F12",
+      "why": "A 16 MiB+1 outbound frame would make the server the one violating the framing it enforces on clients. The design answer is supersede, not a bigger frame.",
+      "frameBytes": 16777217,
+      "expect": { "accepted": false, "reason": "frame_too_large" }
+    },
+    {
+      "caseId": "display-frame-over-snapshot-cap",
+      "ruleId": "F12",
+      "why": "1 MiB is the snapshot ceiling: above it the server must stop snapshotting and let the client rebuild from durable events, not push a giant frame that stalls the lane.",
+      "frameBytes": 1048577,
+      "expect": { "accepted": false, "reason": "snapshot_too_large" }
+    }
+  ],
+  "assertions": [
+    "The reference framer reproduces dispatched count, response codes, blank-line count and close reason for every streamCase.",
+    "The oversizeFrame generator produces exactly the requested byte length before the newline.",
+    "The deepFrame generator produces exactly the requested JSON nesting depth.",
+    "The depth-at-limit case and the depth-one-over case differ in outcome, so the depth cap is exercised rather than assumed.",
+    "Every outboundCases entry is judged against maxFrameBytes and maxDisplaySnapshotBytes from limitsUsed and hello-handshake.json."
+  ]
+}

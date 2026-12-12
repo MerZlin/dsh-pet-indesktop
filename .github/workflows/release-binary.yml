@@ -1,0 +1,72 @@
+name: release-binary
+
+# The packaging contract (`docs/PACKAGING.md`): the binary that ships inside the
+# product bundle is a static-CRT release build that can report its own version. This
+# job builds exactly that artifact on a clean runner, so "the binary exists and
+# self-reports" never depends on a developer machine's target directory.
+#
+# It deliberately does NOT police the import table or write the license bundle: that
+# is `build_harness_bundle.py` in the product repository, which runs at packaging time
+# and is the single implementation of the whole stage.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-release:
+    name: windows x64 static-CRT release binary
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (rust-toolchain.toml pins channel and components)
+        run: |
+          rustup show active-toolchain
+          rustc --version
+          cargo --version
+
+      - name: Build the packaged shape (+crt-static, release, locked)
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+          CARGO_TARGET_DIR: target/package
+        run: cargo build --release --locked -p pet-harness --bin pet-harness
+
+      - name: Self-report (version / target) and store diagnostics
+        shell: pwsh
+        run: |
+          $binary = "target/package/release/pet-harness.exe"
+          if (-not (Test-Path $binary)) { throw "release binary missing: $binary" }
+          $version = & $binary version | ConvertFrom-Json
+          Write-Host "self-report: name=$($version.name) version=$($version.version) target=$($version.target)"
+          if ($version.name -ne 'pet-harness') { throw "unexpected name: $($version.name)" }
+          $root = Join-Path $env:TEMP ("pet-harness-ci-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path (Join-Path $root 'workspace') -Force | Out-Null
+          $doctor = & $binary doctor --root (Join-Path $root 'store') --workspace (Join-Path $root 'workspace') | ConvertFrom-Json
+          if (-not $doctor.ok) { throw "doctor failed: $($doctor | ConvertTo-Json -Compress)" }
+          if ($doctor.harnessVersion -ne $version.version) { throw "doctor version disagrees with version" }
+          Write-Host "doctor: journalMode=$($doctor.journalMode) quickCheck=$($doctor.quickCheck)"
+
+      - name: Fingerprint the artifact
+        shell: pwsh
+        run: |
+          $binary = "target/package/release/pet-harness.exe"
+          $hash = (Get-FileHash $binary -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item $binary).Length
+          "sha256=$hash size=$size" | Tee-Object -FilePath artifact-fingerprint.txt
+
+      - name: Upload the binary and its fingerprint
+        uses: actions/upload-artifact@v4
+        with:
+          name: pet-harness-windows-x64-release
+          path: |
+            target/package/release/pet-harness.exe
+            artifact-fingerprint.txt
+          if-no-files-found: error

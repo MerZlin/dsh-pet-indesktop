@@ -1,0 +1,135 @@
+{
+  "scenario": "LU",
+  "sample": "LU-02-window-overflow-refused",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-02-window-overflow-refused.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 1,
+    "maxRequests": 8,
+    "maxWallClockMs": 180000,
+    "capTokens": 0,
+    "timeoutSeconds": 200.0
+  },
+  "terminalExpectations": {
+    "per-cell": {
+      "expects": "a task that cannot fit the declared window is refused with the reason, before any request goes out"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused",
+  "startedAt": "2026-11-16T17:23:39",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "ok": true
+    },
+    {
+      "what": "binary",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "pinned": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "actual": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "write D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\task.json",
+    "write D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\task.json",
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\workspace"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "run",
+      "--root",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\store",
+      "--workspace",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\workspace",
+      "--provider",
+      "openai",
+      "--model",
+      "h0b-fake-model",
+      "--base-url",
+      "http://127.0.0.1:8305/v1",
+      "--api-key-env",
+      "H0B_FAKE_KEY",
+      "--context-window",
+      "1200",
+      "--max-output-tokens",
+      "200",
+      "--task",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\task.json",
+      "--approval",
+      "allow"
+    ],
+    "exitCode": 2,
+    "timedOut": false,
+    "stdout": "",
+    "stderr": "pet-harness: model h0b-fake-model: contextWindow 1200 maxOutputTokens 200 (declared by --context-window/--max-output-tokens)\npet-harness: model h0b-fake-model: capabilities imageInput unknown toolCalling unknown thinking unknown (undeclared: image_input, tool_calling, thinking)\npet-harness: loop: context overflow: the prompt is about 10643 tokens against a context window of 1200 tokens, so no room is left for an answer. The context was compacted as far as its own rules allow. This build needs a window of at least 16384 tokens for the baseline prompt (base prompt, capability snapshot and tool declarations) plus a default answer; shorten the task, or point the run at a model with a larger declared window\n",
+    "durationMs": 137.4
+  },
+  "summary": null,
+  "probe": null,
+  "wire": [],
+  "wireRequestCount": 0,
+  "workspaceBefore": {},
+  "workspaceAfter": {},
+  "argv": [
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "run",
+    "--root",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\store",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\workspace",
+    "--provider",
+    "openai",
+    "--model",
+    "h0b-fake-model",
+    "--base-url",
+    "http://127.0.0.1:8305/v1",
+    "--api-key-env",
+    "H0B_FAKE_KEY",
+    "--context-window",
+    "1200",
+    "--max-output-tokens",
+    "200",
+    "--task",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-02-window-overflow-refused\\task.json",
+    "--approval",
+    "allow"
+  ],
+  "criteria": [
+    {
+      "id": "C1-refused-before-the-model",
+      "kind": "exitCode",
+      "status": "pass",
+      "detail": "exitCode 2, expected 2"
+    },
+    {
+      "id": "C2-no-verdict-was-invented",
+      "kind": "json",
+      "status": "pass",
+      "detail": "wireRequestCount = 0, expected 0"
+    },
+    {
+      "id": "C3-the-reason-is-named",
+      "kind": "run",
+      "status": "pass",
+      "detail": "stderr carries the reason"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.61
+}

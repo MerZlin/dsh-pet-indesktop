@@ -1,0 +1,94 @@
+{
+  "generatedAt": "2026-11-16T16:52:10",
+  "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+  "harnessSha256": "60fe4e394c09c29ebd997a4a8f1ffe4fbddae23de18ae13f47e6026759abdaf1",
+  "realProviderCalls": 0,
+  "green": {
+    "cells": 0,
+    "passed": 0,
+    "missed": []
+  },
+  "red": {
+    "cells": 0,
+    "caught": 0,
+    "missed": []
+  },
+  "gates": {
+    "cells": 2,
+    "passed": 2,
+    "missed": []
+  },
+  "planned": {
+    "samples": 12,
+    "blocked": 1,
+    "plannedModelCalls": 192,
+    "capRequests": 424,
+    "capTokens": 4640000,
+    "wallClockMs": 2880000,
+    "estimatedCallsLow": 61,
+    "estimatedCallsHigh": 122,
+    "byScenario": {
+      "T07": {
+        "samples": 6,
+        "plannedModelCalls": 108,
+        "capRequests": 240,
+        "estimatedCallsLow": 36,
+        "estimatedCallsHigh": 72,
+        "blocked": 0
+      },
+      "T08": {
+        "samples": 6,
+        "plannedModelCalls": 84,
+        "capRequests": 184,
+        "estimatedCallsLow": 25,
+        "estimatedCallsHigh": 50,
+        "blocked": 1
+      }
+    },
+    "byRetainedSet": {
+      "H0-C-T07": {
+        "samples": 6,
+        "capRequests": 240,
+        "estimatedCallsHigh": 72
+      },
+      "H0-C-T08": {
+        "samples": 5,
+        "capRequests": 184,
+        "estimatedCallsHigh": 50
+      },
+      "H0-C-T08-fault": {
+        "samples": 2,
+        "capRequests": 64,
+        "estimatedCallsHigh": 20
+      },
+      "H0-C-T08-normal": {
+        "samples": 3,
+        "capRequests": 120,
+        "estimatedCallsHigh": 30
+      },
+      "H0-C-T08-blocked": {
+        "samples": 1,
+        "capRequests": 0,
+        "estimatedCallsHigh": 0
+      }
+    }
+  },
+  "rows": [
+    {
+      "kind": "blocked",
+      "spec": "T08-S4-search-discovery.json",
+      "runnerExit": 3,
+      "stderr": "run_sample: BLOCKED -- needs `web.search`, which the host must declare a backend for and which needs a user's search key (`H0-PROGRESS` O1/O7). This lane has neither, so the sample is written down and left unrun rather than approximated.",
+      "expected": "refused with exit 3 and a reason",
+      "met": true
+    },
+    {
+      "kind": "stale",
+      "spec": "T07-S1-midturn-plate.json",
+      "runnerExit": 3,
+      "stderr": "run_sample: BLOCKED -- stale-probe.json has drifted (oracle:verify_t07.py pinned sha256:0000000000000000000000000000000000000000000000000000000000000000 but is cea9956d071df9e4c98e510fa35c930d7c497c1e32dabdb9f209e1b248170666). Re-pin it rather than grading a moved oracle.",
+      "expected": "refused with exit 3 naming the drifted pin",
+      "met": true
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "providerId": "test-scripted",
+  "modelId": "test-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "turns": [
+    {
+      "toolCalls": [
+        {
+          "name": "fs.read",
+          "arguments": {
+            "path": "data/big.txt"
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "text": "READ-DONE-0b3a",
+      "finishReason": "stop"
+    }
+  ]
+}

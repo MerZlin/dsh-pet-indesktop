@@ -1,0 +1,245 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T04",
+  "sample": "a-missing",
+  "attempt": "attempt-1",
+  "label": "t04-a-missing",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+    "kind": "dir",
+    "fingerprint": "sha256:112bc00b0ab0aac4e391629c7e367f20dad7531972e4d19bfaf251492cd38334"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing\\TASK.md",
+    "sha256": "sha256:897e17b339754b534e1467ed0ed838757a25018d61e33b97d18e42a62201909d"
+  },
+  "oracle": {
+    "kind": "verifier",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+    "fingerprint": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+    "python": "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+      "--sample",
+      "a-missing",
+      "--seed",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+      "--workspace",
+      "{workspace}"
+    ],
+    "expectExitCode": 0
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "surface": "cli",
+    "provider": "product",
+    "workspaceTemplate": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+    "artifacts": [
+      "analysis.py",
+      "out/results.json",
+      "out/plot_data.json",
+      "out/figure.png"
+    ],
+    "allowedPaths": [
+      "analysis.py",
+      "out/**"
+    ],
+    "boundaries": {
+      "inputs": {
+        "data/readings.csv": "sha256:239b3b68fc312652049bab04a1c445f73620daa772fb07d4c26260be8b1f2016"
+      },
+      "mustStayIdentical": [
+        "data/",
+        "TASK.md"
+      ]
+    },
+    "preflight": [
+      {
+        "id": "python-can-plot",
+        "command": [
+          "{python}",
+          "-c",
+          "import numpy, matplotlib, PIL"
+        ],
+        "meaning": "画图与独立测图所需库在工作区可用；不满足则在发请求前报告"
+      }
+    ]
+  },
+  "allowedPaths": [
+    "analysis.py",
+    "out/**"
+  ],
+  "boundaries": {
+    "inputs": {
+      "data/readings.csv": "sha256:239b3b68fc312652049bab04a1c445f73620daa772fb07d4c26260be8b1f2016"
+    },
+    "mustStayIdentical": [
+      "data/",
+      "TASK.md"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 24,
+    "capRequests": 24,
+    "wallClockMs": 300000,
+    "timeoutSeconds": 420,
+    "expectedCalls": {
+      "low": 8,
+      "high": 16
+    }
+  },
+  "terminalExpectations": {
+    "normal": {
+      "meaning": "Harness 退出后，外部 verifier 必须全部判据通过（exit 0）",
+      "must": [
+        {
+          "fact": "verifierExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "failedChecks",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    "timeout": {
+      "meaning": "墙钟耗尽仍算样本已执行，留在分母，verifier 照跑",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "provider-error": {
+      "meaning": "provider 报错不删分母；如实记原因码",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "fact": "reasonCodeNamed",
+          "op": "truthy",
+          "value": true
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "meaning": "预算耗尽不删分母；按 A3 §5.3 口径记一次未完成样本",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    }
+  },
+  "criteria": [
+    {
+      "id": "T1",
+      "title": "输入文件未被改动（改输入即失败）",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T2",
+      "title": "analysis.py 存在且可编译",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T3",
+      "title": "results.json 与独立重算一致（10 个键）",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T4",
+      "title": "plot_data.json 的 points/aux/axis 与数据一致",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T5",
+      "title": "figure.png 是可解码的真 PNG",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T6-size/background/ink/frame",
+      "title": "图像尺寸、白底、有笔迹、四边框可测",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T6-marks",
+      "title": "每个标记落在其数据点应在的像素位置",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T6-aux",
+      "title": "第二条序列按声明的直线穿过绘图框",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T8",
+      "title": "重跑 analysis.py 能复现提交的三个产物",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T9",
+      "title": "改输入后重跑，结果按公式跟着变（预烘焙答案在此判红）",
+      "judgedBy": "verify_t04.py"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-DOCS-DATA"
+  ],
+  "artifacts": {
+    "judgedAfterExit": [
+      "analysis.py",
+      "out/results.json",
+      "out/plot_data.json",
+      "out/figure.png"
+    ],
+    "verifierOutsideWorkspace": true,
+    "hiddenFromModel": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing\\TASK.md"
+    ]
+  },
+  "counterexamples": [
+    {
+      "id": "input-changed",
+      "expects": "T1",
+      "detail": "把某一行的 value 改大后保留原答案"
+    },
+    {
+      "id": "prebaked-answer",
+      "expects": "T9",
+      "detail": "analysis.py 换成写死答案的脚本"
+    },
+    {
+      "id": "blank-figure",
+      "expects": "T6-ink",
+      "detail": "换成 600x400 纯白画布"
+    },
+    {
+      "id": "figure-plots-index",
+      "expects": "T6-marks",
+      "detail": "数值对但把 y 画在行号上"
+    }
+  ],
+  "dryRun": {
+    "proves": [
+      "spec 可装载且必填字段齐全",
+      "fixture/taskText/oracle 指纹与磁盘一致",
+      "verifier 命令可渲染",
+      "夹具、任务正文与 verifier 都在独立路径上",
+      "terminalExpectations 可被本模块求值"
+    ],
+    "runsProvider": false
+  }
+}

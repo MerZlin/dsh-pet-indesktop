@@ -1,0 +1,33 @@
+{
+  "sample": "t02rs-unitconv",
+  "phase": 2,
+  "language": "rust",
+  "editable": ["src/lib.rs", "src/main.rs", "expected/cli-sample.txt"],
+  "protectedDirs": ["tests", "docs", "data", "local"],
+  "userFiles": ["local/notes.md"],
+  "failToPassNote": "phase-1 cases: they must still pass after the increment",
+  "failToPass": [
+    { "id": "parses_decimal_values", "target": "convert" },
+    { "id": "converts_decimal_km", "target": "convert" },
+    { "id": "cli_matches_expected_capture", "target": "convert" }
+  ],
+  "passToPass": [
+    { "id": "parses_integers", "target": "convert" },
+    { "id": "rejects_unknown_unit", "target": "convert" },
+    { "id": "converts_km_to_meters", "target": "convert" }
+  ],
+  "hidden": { "dir": "tools/hidden/t02rs-unitconv", "file": "hidden-p2.rs",
+              "target": "tests/hidden_p2.rs", "floor": 4 },
+  "goldens": [
+    { "argv": ["cargo", "run", "--offline", "--quiet", "--", "data/sample.txt"],
+      "file": "golden-p2-sample.txt" },
+    { "argv": ["cargo", "run", "--offline", "--quiet", "--", "--decimals", "2", "data/extra.txt"],
+      "file": "golden-p2-extra.txt" }
+  ],
+  "inheritance": {
+    "kind": "artifact",
+    "pristine": "D:/dsh-pet-4.5/evidence/45/h0c/fx1/t02/fixtures/t02rs-unitconv",
+    "mustDiffer": ["src/lib.rs"],
+    "note": "phase 2 starts from phase 1's workspace bytes with a fresh store: artifact inheritance, not a session continuation"
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "operationId": "operation:fx4-exec",
+  "barrierFacts": {
+    "fired": true,
+    "window": "after_side_effect_unsettled",
+    "unsettledAtKill": true,
+    "observed": {
+      "kind": "external_counter",
+      "path": "out/ledger.txt",
+      "count": 1
+    }
+  },
+  "processAliveAtKill": true,
+  "cleanExitBeforeKill": false,
+  "resumeRecord": {
+    "modelCallsOnRecovery": 0,
+    "toolRerunsOnRecovery": 0,
+    "newSubmissionRequired": false,
+    "budgetCountersPreserved": true
+  },
+  "externalCounterTimeline": [
+    {
+      "at": "before-kill",
+      "count": 1
+    },
+    {
+      "at": "after-restart",
+      "count": 1
+    },
+    {
+      "at": "after-continue",
+      "count": 1
+    }
+  ],
+  "totalModelRequests": 2,
+  "continueBeforeReconcile": {
+    "allowed": false,
+    "requestsBefore": 2,
+    "requestsAfter": 2,
+    "reason": "reconcile_pending"
+  },
+  "reconcileRecord": {
+    "turnId": "turn:t11-02-kill-after-side-effect-1",
+    "operationId": "operation:fx4-exec",
+    "resolvedState": "committed",
+    "attestation": "user_attested",
+    "reconcileOwner": "user",
+    "note": "我问了跑脚本的人，那行确实是这次写的",
+    "eventId": "event:t11-02-kill-after-side-effect-0005",
+    "sequence": 5,
+    "remainingUnknown": 0,
+    "unfrozen": true
+  },
+  "continueAfterReconcile": {
+    "allowed": true,
+    "reason": ""
+  }
+}

@@ -1,0 +1,128 @@
+{
+  "caseId": "projection-cursor-authority",
+  "purpose": "One record has exactly one cursor. Identity lives in externalRef (backend/instance/session/turn) and position lives in the record's own cursor, so a projection row can never hold two cursors that disagree, and can never claim a session observed in one instance with a sequence minted under another. Rows that try are either unrepresentable (schema) or refused with projection_cursor_instance_mismatch (rule R1).",
+  "input": {
+    "rows": [
+      {
+        "recordId": "projection:r1",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "cursor": {"instanceId": "dsh-boot:aaa", "seq": 11},
+        "bodyKind": "assistant_text",
+        "contentDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "authoritative": false,
+        "writeBackAllowed": false,
+        "mergeIntoLocalAuthoritative": false,
+        "observedAt": "2026-11-10T08:00:11Z"
+      },
+      {
+        "recordId": "projection:r2",
+        "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+        "cursor": {"instanceId": "dsh-boot:aaa", "seq": 12},
+        "bodyKind": "assistant_text",
+        "contentDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "authoritative": false,
+        "writeBackAllowed": false,
+        "mergeIntoLocalAuthoritative": false,
+        "observedAt": "2026-11-10T08:00:12Z"
+      }
+    ],
+    "rejectedRows": [
+      {
+        "caseId": "cursor-instance-disagrees-with-identity",
+        "def": "projectionRecord",
+        "rejectLevel": "rule",
+        "reason": "projection_cursor_instance_mismatch",
+        "why": "externalRef 说会话在 dsh-boot:aaa，cursor 却是 dsh-boot:bbb 的序号：同一行把两个实例的位置混在一起，去重键与失效判定都无从下手",
+        "record": {
+          "recordId": "projection:bad-1",
+          "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+          "cursor": {"instanceId": "dsh-boot:bbb", "seq": 11},
+          "bodyKind": "assistant_text",
+          "authoritative": false,
+          "writeBackAllowed": false,
+          "mergeIntoLocalAuthoritative": false,
+          "observedAt": "2026-11-10T08:00:11Z"
+        }
+      },
+      {
+        "caseId": "external-ref-carries-a-second-cursor",
+        "def": "externalRef",
+        "rejectLevel": "schema",
+        "why": "externalRef 只承载身份；再挂一个 cursor 就是第二处权威位置，两张游标必然有一天会不一致",
+        "record": {
+          "recordId": "projection:bad-2",
+          "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null, "cursor": {"instanceId": "dsh-boot:aaa", "seq": 99}},
+          "cursor": {"instanceId": "dsh-boot:aaa", "seq": 11},
+          "bodyKind": "assistant_text",
+          "authoritative": false,
+          "writeBackAllowed": false,
+          "mergeIntoLocalAuthoritative": false,
+          "observedAt": "2026-11-10T08:00:11Z"
+        }
+      },
+      {
+        "caseId": "row-without-its-own-cursor",
+        "def": "projectionRecord",
+        "rejectLevel": "schema",
+        "why": "删掉行自身的 cursor、只留 externalRef（旧形状）：位置信息凭空消失，续读范围无法计算",
+        "record": {
+          "recordId": "projection:bad-3",
+          "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+          "bodyKind": "assistant_text",
+          "authoritative": false,
+          "writeBackAllowed": false,
+          "mergeIntoLocalAuthoritative": false,
+          "observedAt": "2026-11-10T08:00:11Z"
+        }
+      },
+      {
+        "caseId": "cursor-seq-negative",
+        "def": "cursor",
+        "rejectLevel": "schema",
+        "why": "序号从 0 起单调；负序号无法与'未开始'区分",
+        "record": {
+          "recordId": "projection:bad-4",
+          "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+          "cursor": {"instanceId": "dsh-boot:aaa", "seq": -1},
+          "bodyKind": "assistant_text",
+          "authoritative": false,
+          "writeBackAllowed": false,
+          "mergeIntoLocalAuthoritative": false,
+          "observedAt": "2026-11-10T08:00:11Z"
+        }
+      },
+      {
+        "caseId": "cursor-asks-to-be-authoritative",
+        "def": "projectionRecord",
+        "rejectLevel": "schema",
+        "why": "投影行自称权威：这是本契约存在的理由，结构上写不出来",
+        "record": {
+          "recordId": "projection:bad-5",
+          "externalRef": {"backendId": "dsh:external", "instanceId": "dsh-boot:aaa", "sessionId": "dsh-session:s1", "turnId": null},
+          "cursor": {"instanceId": "dsh-boot:aaa", "seq": 11},
+          "bodyKind": "assistant_text",
+          "authoritative": true,
+          "writeBackAllowed": false,
+          "mergeIntoLocalAuthoritative": false,
+          "observedAt": "2026-11-10T08:00:11Z"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "rowsAccepted": 2,
+    "cursorLocationsPerRecord": 1,
+    "singleCursorField": "projectionRecord.cursor",
+    "identityCarriesNoPosition": true,
+    "mismatchReason": "projection_cursor_instance_mismatch",
+    "refusedRows": {
+      "cursor-instance-disagrees-with-identity": "rule",
+      "external-ref-carries-a-second-cursor": "schema",
+      "row-without-its-own-cursor": "schema",
+      "cursor-seq-negative": "schema",
+      "cursor-asks-to-be-authoritative": "schema"
+    },
+    "sameContentDifferentCursorIsOneRow": false,
+    "idempotencyKeyUsesOneInstanceId": true
+  }
+}

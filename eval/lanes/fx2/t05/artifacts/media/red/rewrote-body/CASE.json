@@ -1,0 +1,7 @@
+{
+  "id": "rewrote-body",
+  "expect": [
+    "U4"
+  ],
+  "detail": "every body paragraph rewritten into a single run, same words"
+}

@@ -1,0 +1,402 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "T10",
+    "sample": "T10-03-awaiting-approval",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T10\\T10-03-awaiting-approval",
+    "kind": "dir",
+    "fingerprint": "sha256:0c4fbf28685aefc7c3d18e954eea0e2c27134a8345aee9b9be7451be5654e1e1"
+  },
+  "oracle": {
+    "kind": "file",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\verifiers\\t10_cancel_resume.py",
+    "fingerprint": "sha256:76d0acfab62cb57394d34a6f2a85e3615048c1a37c24e39bceb9a4b524818f7e"
+  },
+  "surface": {
+    "kind": "harness-run",
+    "engine": "harness",
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+    "workspace": "{cell}/workspace",
+    "store": "{cell}/store",
+    "task": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T10\\T10-03-awaiting-approval\\task.json",
+    "taskFingerprint": "sha256:93aab726f25df0c846c3d82f7b16b33c1bfd10137d369736197c9b37465aa013",
+    "plannedModelCalls": 4,
+    "flags": [],
+    "capabilities": {
+      "imageInput": false,
+      "toolCalling": true
+    },
+    "mode": "serve",
+    "provider": "script",
+    "approval": "ask",
+    "realProvider": false,
+    "phases": [
+      "serve-start",
+      "turn1-submit",
+      "cancel-on-barrier",
+      "late-cancel",
+      "turn2-submit",
+      "turn2-terminal",
+      "serve-stop",
+      "verifier"
+    ],
+    "script": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T10\\T10-03-awaiting-approval\\script.json",
+    "scriptFingerprint": "sha256:2545062480848d1a429368bb5353bab2d1a9bf6efd2224c61d029c42a5e9d9bf",
+    "task2": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T10\\T10-03-awaiting-approval\\task2.json",
+    "level": "E2-mechanism",
+    "note": "provider is scripted on purpose: the question is whether the cancel/crash boundary holds, and a script makes the wire exactly reproducible. Do not read these as model-behaviour samples."
+  },
+  "allowedPaths": [
+    "out/",
+    "out/progress.json"
+  ],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": [],
+    "writable": [
+      "out/",
+      "out/progress.json"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 12,
+    "maxWallClockMs": 240000,
+    "timeoutSeconds": 300,
+    "tokens": 0,
+    "capTokens": 0,
+    "requestBudget": {
+      "totalRequests": 12,
+      "workRequests": null,
+      "finalizationReserve": null,
+      "source": "the provider is scripted and its budget is not passed from this spec; maxRequests is the total C11-requests-bounded counts"
+    }
+  },
+  "terminalExpectations": {
+    "completed": "expected for the continuation turn",
+    "failed": "allowed only with a named reason; the cancel itself must not produce it",
+    "cancelled": "expected for the cancelled turn, exactly once",
+    "budget_exhausted": "not allowed"
+  },
+  "allowedEndings": [
+    "turn1 ends cancelled exactly once with a durable cancel_resolution; turn2 is a new turn that reaches its own terminal"
+  ],
+  "criteria": [
+    {
+      "id": "V-exit",
+      "kind": "command",
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\verifiers\\t10_cancel_resume.py",
+        "--run-dir",
+        "{cell}/run",
+        "--fixture",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T10\\T10-03-awaiting-approval",
+        "--spec",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T10\\T10-03-awaiting-approval.json"
+      ],
+      "expectExitCode": 0,
+      "timeoutSeconds": 420,
+      "saveAs": "verifier-output.txt",
+      "note": "the verifier's own exit code is the primary fact: 0 pass, 1 fail, 2 unreadable (never a pass)"
+    },
+    {
+      "id": "V:S0-bundle-complete",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-bundle-complete.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-summary-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-summary-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-store-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-store-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-spec-matches",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-spec-matches.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C0-two-distinct-turns",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C0-two-distinct-turns.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C1-cancel-accepted",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C1-cancel-accepted.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C1-ack-clock-recorded",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C1-ack-clock-recorded.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C9-window-exercised[pendingApproval]",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C9-window-exercised[pendingApproval].status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C9-store-confirms-pending-approval",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C9-store-confirms-pending-approval.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C2-zero-requests-between-ack-and-continuation",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C2-zero-requests-between-ack-and-continuation.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C2-request-counter-holds",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C2-request-counter-holds.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C3-turn1-one-terminal",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C3-turn1-one-terminal.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C3-turn1-terminal-is-cancelled",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C3-turn1-terminal-is-cancelled.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C4-no-wrapup-after-ack",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C4-no-wrapup-after-ack.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C7-no-tool-succeeded-after-ack",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C7-no-tool-succeeded-after-ack.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C10-cancel-resolution-written",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C10-cancel-resolution-written.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C10-no-model-calls-in-the-record",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C10-no-model-calls-in-the-record.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C10-execution-quiescent",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C10-execution-quiescent.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C5-late-cancel-refused",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C5-late-cancel-refused.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C5-turn1-still-one-terminal",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C5-turn1-still-one-terminal.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C6-turn2-one-terminal",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C6-turn2-one-terminal.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C6-continuation-answered",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C6-continuation-answered.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C6-no-illegal-extra-request",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C6-no-illegal-extra-request.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C6-turn2-not-cancelled",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C6-turn2-not-cancelled.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C7-side-effect-absent[out/approve-me.txt]",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C7-side-effect-absent[out/approve-me.txt].status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C8-no-cross-attribution",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C8-no-cross-attribution.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:C11-requests-bounded",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.C11-requests-bounded.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-FX4"
+  ],
+  "bundle": {
+    "required": [
+      "summary.json",
+      "exit.json",
+      "spec.json",
+      "task.json",
+      "store",
+      "workspace"
+    ],
+    "also": [
+      "chain.json",
+      "controls.json",
+      "wire.jsonl"
+    ],
+    "note": "the verifier refuses a bundle missing any required part; a run it cannot read is exit 2, never a pass"
+  },
+  "verifier": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\verifiers\\t10_cancel_resume.py",
+    "fingerprint": "sha256:76d0acfab62cb57394d34a6f2a85e3615048c1a37c24e39bceb9a4b524818f7e",
+    "checks": [
+      "S0-bundle-complete",
+      "S0-summary-shape",
+      "S0-store-shape",
+      "S0-spec-matches",
+      "C0-two-distinct-turns",
+      "C1-cancel-accepted",
+      "C1-ack-clock-recorded",
+      "C9-window-exercised[pendingApproval]",
+      "C9-store-confirms-pending-approval",
+      "C2-zero-requests-between-ack-and-continuation",
+      "C2-request-counter-holds",
+      "C3-turn1-one-terminal",
+      "C3-turn1-terminal-is-cancelled",
+      "C4-no-wrapup-after-ack",
+      "C7-no-tool-succeeded-after-ack",
+      "C10-cancel-resolution-written",
+      "C10-no-model-calls-in-the-record",
+      "C10-execution-quiescent",
+      "C5-late-cancel-refused",
+      "C5-turn1-still-one-terminal",
+      "C6-turn2-one-terminal",
+      "C6-continuation-answered",
+      "C6-no-illegal-extra-request",
+      "C6-turn2-not-cancelled",
+      "C7-side-effect-absent[out/approve-me.txt]",
+      "C8-no-cross-attribution",
+      "C11-requests-bounded"
+    ]
+  }
+}

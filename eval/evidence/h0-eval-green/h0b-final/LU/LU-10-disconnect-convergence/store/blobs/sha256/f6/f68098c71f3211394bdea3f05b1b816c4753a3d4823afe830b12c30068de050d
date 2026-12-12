@@ -1,0 +1,13 @@
+{
+  "budgetCountersPreserved": true,
+  "machineReconciled": [],
+  "modelCallsOnRecovery": 0,
+  "newSubmissionRequired": true,
+  "observedAt": "2026-11-16T09:23:49.609Z",
+  "reconcileOwner": "none",
+  "reconcileState": "none",
+  "settlement": "settle_terminal_only",
+  "startedOperations": [],
+  "toolRerunsOnRecovery": 0,
+  "turnId": "turn:oneshot-submission-oneshot-1794821027924-15304-0-1794821027924-15304-1"
+}

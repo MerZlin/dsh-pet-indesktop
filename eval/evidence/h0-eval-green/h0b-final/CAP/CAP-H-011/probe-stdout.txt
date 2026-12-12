@@ -1,0 +1,3 @@
+{"cell": "CAP-H-011", "engine": "harness", "keys": {"tools": false, "write": true, "exec": true}, "visible": {"summary": "工具已关闭", "facts": {"tools": false, "write": true, "exec": true}, "disabled": ["tools"], "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-H-011\\probe-workspace"}, "declaration": {"envName": "PET_HARNESS_DISABLED_CAPABILITIES", "env": {"PET_HARNESS_DISABLED_CAPABILITIES": "{\"exec\": false, \"tools\": true, \"write\": false}"}, "decoded": {"PET_HARNESS_DISABLED_CAPABILITIES": {"exec": false, "tools": true, "write": false}}}, "legacy": {}}
+
+--- stderr ---

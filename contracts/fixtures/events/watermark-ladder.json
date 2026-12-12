@@ -1,0 +1,342 @@
+{
+  "caseId": "watermark-ladder",
+  "purpose": "Fixes the event-level ladder: an event record has exactly two stages, durable and published. There is deliberately no accepted stage on an event \u2014 a submission's acceptance receipt is a different record with its own lifecycle (see submission-acceptance-vs-event.json and durability.md \u00a72.1/\u00a72.2). Stage/timestamp agreement, the presence of durableCommit and a FULL synchronous setting are schema-enforced; only the time ordering stays a rule-level check.",
+  "contractRef": "contracts/durability.md \u00a72.2",
+  "rules": {
+    "W1": "(structural) stage and publishedAt agree, in both directions: stage=durable requires publishedAt=null; stage=published requires publishedAt to be a timestamp. durableAt and durableCommit are required at both stages.",
+    "W2": "(rule) durableAt <= publishedAt. A record never becomes visible before it is committed; equal timestamps are legal, reversed ones are not."
+  },
+  "validEvents": [
+    {
+      "eventId": "event:e-ladder-durable",
+      "schemaVersion": "g1-events-v1",
+      "category": "operation_transition",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 4,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 1,
+      "watermark": {
+        "stage": "durable",
+        "durableAt": "2026-01-01T00:00:02Z",
+        "publishedAt": null,
+        "durableCommit": {
+          "transactionId": "tx-0001",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:02Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "fromState": "none",
+        "toState": "intent",
+        "intentDigest": "sha256:cbbbdcd27692344de5dbab3abcaba413fb0f45307267de7081401576df1cb176"
+      }
+    },
+    {
+      "eventId": "event:e-ladder-published",
+      "schemaVersion": "g1-events-v1",
+      "category": "operation_transition",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 4,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 2,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:03Z",
+        "publishedAt": "2026-01-01T00:00:04Z",
+        "durableCommit": {
+          "transactionId": "tx-0002",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:03Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "fromState": "intent",
+        "toState": "authorized",
+        "authorizationDigest": "sha256:6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
+        "authorizationRef": "permission-decision:pd1"
+      }
+    },
+    {
+      "eventId": "event:e-ladder-same-instant",
+      "schemaVersion": "g1-events-v1",
+      "category": "branch",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 4,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1"
+      },
+      "sequence": 3,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:05Z",
+        "publishedAt": "2026-01-01T00:00:05Z",
+        "durableCommit": {
+          "transactionId": "tx-0003",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "process_kill"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:05Z",
+      "payload": {
+        "branchId": "branch:b3",
+        "parentBranchId": "branch:b1",
+        "forkedAtSequence": 2,
+        "reason": "manual_fork",
+        "fromTurnId": "turn:t2",
+        "anchorEventId": "event:m-l3-answer",
+        "anchorSequence": 3,
+        "actor": "system"
+      }
+    }
+  ],
+  "invalidEvents": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "W1",
+      "why": "stage=durable with publishedAt set: visibility was recorded without a publish step \u2014 the ladder ran backwards.",
+      "event": {
+        "eventId": "event:x-w1-visible-while-durable",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 4,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o2"
+        },
+        "sequence": 4,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": "2026-01-01T00:00:03Z",
+          "durableCommit": {
+            "transactionId": "tx-0004",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o2",
+          "fromState": "none",
+          "toState": "intent"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "W1",
+      "why": "stage=published with durableAt absent: the record skipped durable and claimed visibility straight from nothing.",
+      "event": {
+        "eventId": "event:x-w1-skip-durable",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 4,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o3"
+        },
+        "sequence": 5,
+        "watermark": {
+          "stage": "published",
+          "publishedAt": "2026-01-01T00:00:03Z",
+          "durableCommit": {
+            "transactionId": "tx-0005",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:03Z",
+        "payload": {
+          "operationId": "operation:o3",
+          "fromState": "none",
+          "toState": "intent"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "W1",
+      "why": "durableCommit absent: durability is claimed without naming the commit that established it, so nobody can tell FULL from NORMAL.",
+      "event": {
+        "eventId": "event:x-w1-no-commit",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 4,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o4"
+        },
+        "sequence": 6,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o4",
+          "fromState": "none",
+          "toState": "intent"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "watermark.durableCommit.synchronous is NORMAL: the baseline is FULL, and NORMAL may lose committed transactions on power loss.",
+      "event": {
+        "eventId": "event:x-w-normal-sync",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 4,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o5"
+        },
+        "sequence": 7,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-0006",
+            "storeKind": "sqlite-wal",
+            "synchronous": "NORMAL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "operationId": "operation:o5",
+          "fromState": "none",
+          "toState": "intent"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "stage=accepted: there is no accepted stage for an event. Acceptance is the submission receipt's business; an event that exists has already been committed.",
+      "event": {
+        "eventId": "event:x-accepted-stage",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 4,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 8,
+        "watermark": {
+          "stage": "accepted",
+          "durableAt": null,
+          "publishedAt": null
+        },
+        "recordedAt": "2026-01-01T00:00:00Z",
+        "payload": {
+          "submissionId": "submission:u1",
+          "acceptanceReceiptRef": "receipt:r1",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:cbbbdcd27692344de5dbab3abcaba413fb0f45307267de7081401576df1cb176",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "W2",
+      "why": "publishedAt precedes durableAt: the record became visible before the commit that made it durable, which the schema cannot see because both fields are present and well-formed.",
+      "event": {
+        "eventId": "event:x-w2-time-reversed",
+        "schemaVersion": "g1-events-v1",
+        "category": "operation_transition",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 4,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "operationId": "operation:o6"
+        },
+        "sequence": 9,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:00:09Z",
+          "publishedAt": "2026-01-01T00:00:05Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:05Z",
+        "payload": {
+          "operationId": "operation:o6",
+          "fromState": "none",
+          "toState": "intent"
+        }
+      }
+    }
+  ],
+  "sequenceRules": {
+    "scope": "(sessionId, branchId)",
+    "monotonic": true,
+    "violationSamples": [
+      {
+        "why": "duplicate sequence in the same branch",
+        "sequences": [1, 2, 2, 3]
+      },
+      {
+        "why": "sequence moves backwards while instanceEpoch stays the same",
+        "sequences": [1, 2, 3, 2]
+      }
+    ],
+    "crossBranchNote": "Sequence counters are per branch. Comparing sequence numbers across branches is not meaningful and must not be used for ordering."
+  },
+  "notInScope": "The lifecycle of the submission acceptance receipt (accepted -> admitted, and what may be said at accept-ack time) is fixed in submission-acceptance-vs-event.json, not here. An event never carries an acceptance timestamp: the receipt's acceptedAt belongs to the receipt record."
+}

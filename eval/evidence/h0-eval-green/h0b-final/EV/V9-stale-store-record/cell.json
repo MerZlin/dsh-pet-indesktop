@@ -1,0 +1,80 @@
+{
+  "scenario": "EV",
+  "sample": "V9-stale-store-record",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EV\\V9-stale-store-record.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 300000,
+    "capTokens": 0,
+    "timeoutSeconds": 600.0
+  },
+  "terminalExpectations": {
+    "counterfactual": {
+      "verdict": "fail",
+      "why": "a run record from a different run"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V9-stale-store-record",
+  "startedAt": "2026-11-16T17:21:58",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+      "pinned": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+      "actual": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+      "pinned": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+      "actual": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "copy D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace -> D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V9-stale-store-record\\workspace"
+  ],
+  "status": "pass",
+  "run": {
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "",
+    "durationMs": 0.0,
+    "argv": []
+  },
+  "summary": null,
+  "probe": null,
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": null,
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 1; expected exit 1"
+    },
+    {
+      "id": "C2-verifier-verdict",
+      "kind": "json",
+      "status": "pass",
+      "detail": "verdict = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C3-checks-that-failed",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failed = ['R1', 'R2', 'R3', 'R4'], expected any of ['R1', 'R2']"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 3.05
+}

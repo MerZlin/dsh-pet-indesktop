@@ -1,0 +1,3531 @@
+{
+  "caseId": "tools-outcome-matrix",
+  "purpose": "Tool outcome taxonomy: not_started / succeeded / failed / cancelled_quiescent / outcome_unknown, output truncation with a durable full-result address, late results that stay audit-only, and the interrupt record that must never claim quiescence it cannot prove.",
+  "contractRef": "contracts/tool.schema.json",
+  "rules": {
+    "TR3": "(rule) At most one pairState=paired outcome per operationId; audit_only results never count as a pair.",
+    "TR6": "(rule) truncated=true requires totalBytesObserved > inlineLimitBytes and a resolvable fullResult address; truncated=false requires totalBytesObserved <= inlineLimitBytes.",
+    "TR7": "(rule) With an interrupt record: outcome must not be succeeded; interrupt.executionQuiescent must equal outcome.executionQuiescent; a force-kill that is not confirmed dead cannot be reported as quiescent.",
+    "S-structural": "(structural) The schema pins: not_started -> sideEffectStarted=false and quiescent; cancelled_quiescent/succeeded/failed -> quiescent; outcome_unknown -> reconcilePending + audit_only + audit_only_no_turn_advance, with executionQuiescent free (unknown result and attested stop are orthogonal facts, permission.md P52); executionQuiescent=false -> quiescentAt=null and dispatch.concurrency.releasedAt=null; audit_only -> auditRef + no turn advance; paired/unpaired_synthetic -> paired_result; lateNotice -> audit_only; quiescent -> quiescentAt; truncated -> outputRef + persisted fullResult; finalizationModelCalls const 0."
+  },
+  "validOperations": [
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.read",
+        "implementationVersion": "1.4.0",
+        "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "read",
+        "sideEffectScope": "none",
+        "riskLevel": "low",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [],
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "forceTermination": "forbidden",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "none",
+          "scope": "once",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": false,
+          "boundToPermissionRevision": false,
+          "boundToToolImplementationVersion": false
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:r1",
+        "toolName": "fs.read",
+        "toolImplementationVersion": "1.4.0",
+        "argumentsDigest": "sha256:ffcb36401e26a80814eef476b7bf7f47dde0439bce65bd89019568b87a42bf10",
+        "effectClass": "read",
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "low",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/a.txt",
+          "versionState": "present",
+          "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "shared_read",
+          "key": "C:/work/ws/a.txt",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z"
+      },
+      "outcome": {
+        "operationId": "operation:r1",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:10Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 180,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:11Z"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.read",
+        "implementationVersion": "1.4.0",
+        "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "read",
+        "sideEffectScope": "none",
+        "riskLevel": "low",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [],
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "forceTermination": "forbidden",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "none",
+          "scope": "once",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": false,
+          "boundToPermissionRevision": false,
+          "boundToToolImplementationVersion": false
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:r2",
+        "toolName": "fs.read",
+        "toolImplementationVersion": "1.4.0",
+        "argumentsDigest": "sha256:28b98a2d8f3aa23f56d9dab4f12d7da0dd0333b5c137284eba208dc2618b76fa",
+        "effectClass": "read",
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "low",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/big.log",
+          "versionState": "present",
+          "targetVersion": "sha256:2a21fe6d592a19b7de898b50eb53c429608de1a66f3e9f62da19714a770553d1",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "shared_read",
+          "key": "C:/work/ws/big.log",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z"
+      },
+      "outcome": {
+        "operationId": "operation:r2",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:10Z",
+        "sideEffectStarted": true,
+        "truncated": true,
+        "totalBytesObserved": 1048576,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "blob",
+          "ref": "blob:sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228"
+        },
+        "recordedAt": "2026-01-01T00:00:11Z",
+        "outputRef": {
+          "blobId": "blob:sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+          "digest": "sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+          "totalBytes": 1048576,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "outputDigest": "sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+        "summary": "first 262144 bytes inline; full result in blob"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.write",
+        "implementationVersion": "2.1.3",
+        "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "write",
+        "sideEffectScope": "workspace",
+        "riskLevel": "medium",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [
+          "C:/work/ws/**"
+        ],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "always",
+          "scope": "per_target_version",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:w2",
+        "toolName": "fs.write",
+        "toolImplementationVersion": "2.1.3",
+        "argumentsDigest": "sha256:6ab5537026d294df75d4c85b3aa0b6434e1a3dcae3836f24e911e5b820ec9848",
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 15000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "medium",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/notes.md",
+          "versionState": "present",
+          "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "C:/work/ws/notes.md",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z"
+      },
+      "outcome": {
+        "operationId": "operation:w2",
+        "outcome": "not_started",
+        "pairState": "unpaired_synthetic",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:10Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:11Z"
+      },
+      "interrupt": {
+        "interruptKind": "user_cancel",
+        "requestedAt": "2026-01-01T00:00:04Z",
+        "ackAt": "2026-01-01T00:00:05Z",
+        "behaviorApplied": "cooperative",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:06Z",
+        "finalizationModelCalls": 0,
+        "partialResultsListed": []
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "shell.run",
+        "implementationVersion": "1.0.0",
+        "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "supervised_child",
+        "effectClass": "execute",
+        "sideEffectScope": "system",
+        "riskLevel": "high",
+        "readSet": [],
+        "writeSet": [],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 120000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "force_kill_process_tree",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "on_hard_guard",
+          "scope": "once",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:s3",
+        "toolName": "shell.run",
+        "toolImplementationVersion": "1.0.0",
+        "argumentsDigest": "sha256:02ed89b70b34b16563185db291f331cf2b10095fe17168adf874b639bfdc81c4",
+        "effectClass": "execute",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 120000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "high",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "process",
+          "normalizedTarget": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+          "versionState": "present",
+          "targetVersion": "sha256:278a1a850e5ceadd6a08990441d0d41e18b438c8b4355683c562ab410c945052"
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "cwd:C:/work/ws",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z",
+        "shellDialect": {
+          "dialect": "powershell",
+          "parseStatus": "parsed",
+          "segmentCount": 1,
+          "resolvedExecutable": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+        }
+      },
+      "outcome": {
+        "operationId": "operation:s3",
+        "outcome": "cancelled_quiescent",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:10Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 180,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:11Z",
+        "errorClass": "cancelled",
+        "summary": "stopped at a safe point"
+      },
+      "interrupt": {
+        "interruptKind": "user_cancel",
+        "requestedAt": "2026-01-01T00:00:04Z",
+        "ackAt": "2026-01-01T00:00:05Z",
+        "behaviorApplied": "cooperative",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:06Z",
+        "finalizationModelCalls": 0,
+        "partialResultsListed": []
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.read",
+        "implementationVersion": "1.4.0",
+        "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "read",
+        "sideEffectScope": "none",
+        "riskLevel": "low",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [],
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "forceTermination": "forbidden",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "none",
+          "scope": "once",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": false,
+          "boundToPermissionRevision": false,
+          "boundToToolImplementationVersion": false
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:r4",
+        "toolName": "fs.read",
+        "toolImplementationVersion": "1.4.0",
+        "argumentsDigest": "sha256:a221b3ef9c7c127170b0a4ecfc31a9df95291539d80d66ebfec6862f652ae078",
+        "effectClass": "read",
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "low",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/missing.txt",
+          "versionState": "unknown",
+          "targetVersion": null
+        },
+        "concurrency": {
+          "mode": "shared_read",
+          "key": "C:/work/ws/missing.txt",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z"
+      },
+      "outcome": {
+        "operationId": "operation:r4",
+        "outcome": "failed",
+        "pairState": "paired",
+        "turnEffect": "paired_result",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:10Z",
+        "sideEffectStarted": false,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:11Z",
+        "errorClass": "not_found",
+        "exitCode": 2,
+        "summary": "target disappeared between approval and open"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "shell.run",
+        "implementationVersion": "1.0.0",
+        "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "supervised_child",
+        "effectClass": "execute",
+        "sideEffectScope": "system",
+        "riskLevel": "high",
+        "readSet": [],
+        "writeSet": [],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 120000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "force_kill_process_tree",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "on_hard_guard",
+          "scope": "once",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:s5",
+        "toolName": "shell.run",
+        "toolImplementationVersion": "1.0.0",
+        "argumentsDigest": "sha256:d73aa67eb287d816cff38a641cf45318f20e9fa9a350dce2dcad04ac0b46f5fb",
+        "effectClass": "execute",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 120000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "high",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "process",
+          "normalizedTarget": "C:/Windows/System32/curl.exe",
+          "versionState": "present",
+          "targetVersion": "sha256:427e4b79b1f0fc90306cbe064b1297b21dc6835bfa656d3bf46bc156e3f24bb0"
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "cwd:C:/work/ws",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z",
+        "shellDialect": {
+          "dialect": "cmd",
+          "parseStatus": "parsed",
+          "segmentCount": 1,
+          "resolvedExecutable": "C:/Windows/System32/curl.exe"
+        }
+      },
+      "outcome": {
+        "operationId": "operation:s5",
+        "outcome": "outcome_unknown",
+        "pairState": "audit_only",
+        "turnEffect": "audit_only_no_turn_advance",
+        "executionQuiescent": false,
+        "quiescentAt": null,
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 180,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:11Z",
+        "reconcilePending": true,
+        "errorClass": "timeout",
+        "auditRef": "audit:late-0005",
+        "summary": "remote request accepted; state unknown"
+      },
+      "interrupt": {
+        "interruptKind": "timeout",
+        "requestedAt": "2026-01-01T00:00:04Z",
+        "ackAt": "2026-01-01T00:00:05Z",
+        "behaviorApplied": "force_kill_process_tree",
+        "executionQuiescent": false,
+        "quiescentAt": null,
+        "finalizationModelCalls": 0,
+        "partialResultsListed": [
+          "request body persisted"
+        ],
+        "processTreeKilled": true,
+        "outcomeUncertain": true
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "shell.run",
+        "implementationVersion": "1.0.0",
+        "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "supervised_child",
+        "effectClass": "execute",
+        "sideEffectScope": "system",
+        "riskLevel": "high",
+        "readSet": [],
+        "writeSet": [],
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 120000,
+        "forceTermination": "allowed",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "force_kill_process_tree",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "on_hard_guard",
+          "scope": "once",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": true,
+          "boundToPermissionRevision": true,
+          "boundToToolImplementationVersion": true
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:s6",
+        "toolName": "shell.run",
+        "toolImplementationVersion": "1.0.0",
+        "argumentsDigest": "sha256:c87cdb24ccfbaa7e1104a9923dd3fbc0c29e41d7f533fe1bc6daea6b256f7316",
+        "effectClass": "execute",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 120000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "high",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "process",
+          "normalizedTarget": "C:/Windows/System32/tar.exe",
+          "versionState": "present",
+          "targetVersion": "sha256:c14fb88f072ad97a0e9fe48c32d894fadc5823ad1e441b37848d1a75baf77048"
+        },
+        "concurrency": {
+          "mode": "exclusive",
+          "key": "cwd:C:/work/ws/export",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z",
+        "shellDialect": {
+          "dialect": "cmd",
+          "parseStatus": "parsed",
+          "segmentCount": 1,
+          "resolvedExecutable": "C:/Windows/System32/tar.exe"
+        }
+      },
+      "outcome": {
+        "operationId": "operation:s6",
+        "outcome": "outcome_unknown",
+        "pairState": "audit_only",
+        "turnEffect": "audit_only_no_turn_advance",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:09Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 0,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:10Z",
+        "reconcilePending": true,
+        "errorClass": "external_error",
+        "auditRef": "audit:reconcile-0006",
+        "summary": "process exited (quiescent) before committing its result; effect unknown"
+      }
+    },
+    {
+      "toolContractVersion": "g1-tools-v1",
+      "descriptor": {
+        "toolName": "fs.read",
+        "implementationVersion": "1.4.0",
+        "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+        "trustTier": "T0",
+        "revocable": false,
+        "revocationEpoch": 1,
+        "processBoundary": "in_process",
+        "effectClass": "read",
+        "sideEffectScope": "none",
+        "riskLevel": "low",
+        "readSet": [
+          "C:/work/ws/**"
+        ],
+        "writeSet": [],
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "forceTermination": "forbidden",
+        "maxOutputBytes": 262144,
+        "interruptBehavior": "cooperative",
+        "interruptGraceMs": 2000,
+        "approvalRule": {
+          "requirement": "none",
+          "scope": "once",
+          "expiresInMs": 600000,
+          "boundToTargetVersion": false,
+          "boundToPermissionRevision": false,
+          "boundToToolImplementationVersion": false
+        },
+        "outputHandling": {
+          "inlineLimitBytes": 262144,
+          "spillTo": "blob",
+          "fullResultPersisted": true,
+          "truncationMarker": "explicit_marker"
+        },
+        "retryPolicy": {
+          "onUnknown": "never",
+          "onFailure": "bounded"
+        },
+        "headlessBehavior": "works"
+      },
+      "dispatch": {
+        "operationId": "operation:r6",
+        "toolName": "fs.read",
+        "toolImplementationVersion": "1.4.0",
+        "argumentsDigest": "sha256:eb34694bed200518b3f2cdbe86112f66681bb45322ba0a67cee911944b4b0c35",
+        "effectClass": "read",
+        "declaredReadOnly": true,
+        "declaredConcurrentSafe": true,
+        "timeoutMs": 5000,
+        "maxOutputBytes": 262144,
+        "riskLevel": "low",
+        "trustTier": "T0",
+        "revocationEpoch": 1,
+        "permissionRevision": 7,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "C:/work/ws/c.txt",
+          "versionState": "present",
+          "targetVersion": "sha256:2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6",
+          "targetIdentity": {
+            "identityKind": "file_id",
+            "volumeSerial": "0x1A2B3C4D",
+            "fileId": "F1",
+            "resolvedChain": [
+              "none"
+            ]
+          }
+        },
+        "concurrency": {
+          "mode": "shared_read",
+          "key": "C:/work/ws/c.txt",
+          "releaseCondition": "execution_quiescent",
+          "acquiredAt": "2026-01-01T00:00:00Z",
+          "releasedAt": null
+        },
+        "dispatchedAt": "2026-01-01T00:00:00Z",
+        "deadlineAt": "2026-01-01T00:00:30Z"
+      },
+      "outcome": {
+        "operationId": "operation:r6",
+        "outcome": "succeeded",
+        "pairState": "audit_only",
+        "turnEffect": "audit_only_no_turn_advance",
+        "executionQuiescent": true,
+        "quiescentAt": "2026-01-01T00:00:10Z",
+        "sideEffectStarted": true,
+        "truncated": false,
+        "totalBytesObserved": 180,
+        "inlineLimitBytes": 262144,
+        "fullResult": {
+          "kind": "none",
+          "ref": null
+        },
+        "recordedAt": "2026-01-01T00:00:11Z",
+        "lateNotice": true,
+        "auditRef": "audit:late-0006",
+        "summary": "result arrived after the turn was terminal"
+      }
+    }
+  ],
+  "invalidOperations": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "outcome-not-started-with-side-effect",
+      "why": "not_started while sideEffectStarted=true contradicts the report: if effect began, the honest outcome is cancelled_quiescent or outcome_unknown.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w2",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:6ab5537026d294df75d4c85b3aa0b6434e1a3dcae3836f24e911e5b820ec9848",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:w2",
+          "outcome": "not_started",
+          "pairState": "unpaired_synthetic",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 0,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z"
+        },
+        "interrupt": {
+          "interruptKind": "user_cancel",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "cooperative",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 0,
+          "partialResultsListed": []
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "outcome-cancelled-not-quiescent",
+      "why": "cancelled_quiescent with executionQuiescent=false is the 'cancel became never happened' shortcut.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s3",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:02ed89b70b34b16563185db291f331cf2b10095fe17168adf874b639bfdc81c4",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:278a1a850e5ceadd6a08990441d0d41e18b438c8b4355683c562ab410c945052"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "powershell",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s3",
+          "outcome": "cancelled_quiescent",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "errorClass": "cancelled",
+          "summary": "stopped at a safe point"
+        },
+        "interrupt": {
+          "interruptKind": "user_cancel",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "cooperative",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 0,
+          "partialResultsListed": []
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "outcome-unknown-paired",
+      "why": "outcome_unknown recorded as a clean pair would let a possibly-executed side effect be treated as a normal result.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s5",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:d73aa67eb287d816cff38a641cf45318f20e9fa9a350dce2dcad04ac0b46f5fb",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/curl.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:427e4b79b1f0fc90306cbe064b1297b21dc6835bfa656d3bf46bc156e3f24bb0"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "cmd",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/curl.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s5",
+          "outcome": "outcome_unknown",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "reconcilePending": true,
+          "errorClass": "timeout",
+          "auditRef": "audit:late-0005",
+          "summary": "remote request accepted; state unknown"
+        },
+        "interrupt": {
+          "interruptKind": "timeout",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "force_kill_process_tree",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "finalizationModelCalls": 0,
+          "partialResultsListed": [
+            "request body persisted"
+          ],
+          "processTreeKilled": true,
+          "outcomeUncertain": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "outcome-unknown-no-reconcile",
+      "why": "outcome_unknown without reconcilePending leaves the unknown side effect with no follow-up obligation.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s5",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:d73aa67eb287d816cff38a641cf45318f20e9fa9a350dce2dcad04ac0b46f5fb",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/curl.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:427e4b79b1f0fc90306cbe064b1297b21dc6835bfa656d3bf46bc156e3f24bb0"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "cmd",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/curl.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s5",
+          "outcome": "outcome_unknown",
+          "pairState": "audit_only",
+          "turnEffect": "audit_only_no_turn_advance",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "errorClass": "timeout",
+          "auditRef": "audit:late-0005",
+          "summary": "remote request accepted; state unknown"
+        },
+        "interrupt": {
+          "interruptKind": "timeout",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "force_kill_process_tree",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "finalizationModelCalls": 0,
+          "partialResultsListed": [
+            "request body persisted"
+          ],
+          "processTreeKilled": true,
+          "outcomeUncertain": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "truncated-without-output-ref",
+      "why": "truncated=true with no outputRef breaks the promise that the complete bytes have a durable address.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r2",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:28b98a2d8f3aa23f56d9dab4f12d7da0dd0333b5c137284eba208dc2618b76fa",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/big.log",
+            "versionState": "present",
+            "targetVersion": "sha256:2a21fe6d592a19b7de898b50eb53c429608de1a66f3e9f62da19714a770553d1",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/big.log",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r2",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": true,
+          "totalBytesObserved": 1048576,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "blob",
+            "ref": "blob:sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228"
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "outputDigest": "sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+          "summary": "first 262144 bytes inline; full result in blob"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "truncated-with-empty-full-result",
+      "why": "truncated=true while fullResult.kind=none means the rest of the output is gone, not stored.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r2",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:28b98a2d8f3aa23f56d9dab4f12d7da0dd0333b5c137284eba208dc2618b76fa",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/big.log",
+            "versionState": "present",
+            "targetVersion": "sha256:2a21fe6d592a19b7de898b50eb53c429608de1a66f3e9f62da19714a770553d1",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/big.log",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r2",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": true,
+          "totalBytesObserved": 1048576,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "outputRef": {
+            "blobId": "blob:sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+            "digest": "sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+            "totalBytes": 1048576,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "outputDigest": "sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+          "summary": "first 262144 bytes inline; full result in blob"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "audit-only-without-audit-ref",
+      "why": "An audit_only result must name the audit record that holds it, otherwise the late fact is unreachable.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r6",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:eb34694bed200518b3f2cdbe86112f66681bb45322ba0a67cee911944b4b0c35",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/c.txt",
+            "versionState": "present",
+            "targetVersion": "sha256:2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/c.txt",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r6",
+          "outcome": "succeeded",
+          "pairState": "audit_only",
+          "turnEffect": "audit_only_no_turn_advance",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "lateNotice": true,
+          "summary": "result arrived after the turn was terminal"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "paired-with-audit-turn-effect",
+      "why": "pairState=paired with turnEffect=audit_only_no_turn_advance is self-contradictory.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r1",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:ffcb36401e26a80814eef476b7bf7f47dde0439bce65bd89019568b87a42bf10",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/a.txt",
+            "versionState": "present",
+            "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/a.txt",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "audit_only_no_turn_advance",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "late-claiming-paired",
+      "why": "lateNotice=true must be audit_only: a late result never becomes the turn's own paired result.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r6",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:eb34694bed200518b3f2cdbe86112f66681bb45322ba0a67cee911944b4b0c35",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/c.txt",
+            "versionState": "present",
+            "targetVersion": "sha256:2e7d2c03a9507ae265ecf5b5356885a53393a2029d241394997265a1a25aefc6",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/c.txt",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r6",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "lateNotice": true,
+          "auditRef": "audit:late-0006",
+          "summary": "result arrived after the turn was terminal"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "quiescent-without-timestamp",
+      "why": "executionQuiescent=true without quiescentAt gives no point in time at which conflicting resources may be released.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r1",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:ffcb36401e26a80814eef476b7bf7f47dde0439bce65bd89019568b87a42bf10",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/a.txt",
+            "versionState": "present",
+            "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/a.txt",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "outcome-unknown-value",
+      "why": "A made-up outcome value such as 'skipped' is not in the closed outcome set; 'skipped before start' is not_started.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.write",
+          "implementationVersion": "2.1.3",
+          "schemaDigest": "sha256:9969ce1d464eb649b4cbaab23423e0c688359fcd056863f46b4067fc5e087bb5",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "write",
+          "sideEffectScope": "workspace",
+          "riskLevel": "medium",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [
+            "C:/work/ws/**"
+          ],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "always",
+            "scope": "per_target_version",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:w2",
+          "toolName": "fs.write",
+          "toolImplementationVersion": "2.1.3",
+          "argumentsDigest": "sha256:6ab5537026d294df75d4c85b3aa0b6434e1a3dcae3836f24e911e5b820ec9848",
+          "effectClass": "write",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 15000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "medium",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/notes.md",
+            "versionState": "present",
+            "targetVersion": "sha256:ab5aa97074c454a0632057e704220d9a6678fbf773a0a5806fc09b8173b07309",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "C:/work/ws/notes.md",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:w2",
+          "outcome": "skipped",
+          "pairState": "unpaired_synthetic",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": false,
+          "truncated": false,
+          "totalBytesObserved": 0,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z"
+        },
+        "interrupt": {
+          "interruptKind": "user_cancel",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "cooperative",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 0,
+          "partialResultsListed": []
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "interrupt-kill-unconfirmed",
+      "why": "behaviorApplied=force_kill_process_tree without a processTreeKilled entry leaves the kill step unreported.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s5",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:d73aa67eb287d816cff38a641cf45318f20e9fa9a350dce2dcad04ac0b46f5fb",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/curl.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:427e4b79b1f0fc90306cbe064b1297b21dc6835bfa656d3bf46bc156e3f24bb0"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "cmd",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/curl.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s5",
+          "outcome": "outcome_unknown",
+          "pairState": "audit_only",
+          "turnEffect": "audit_only_no_turn_advance",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "reconcilePending": true,
+          "errorClass": "timeout",
+          "auditRef": "audit:late-0005",
+          "summary": "remote request accepted; state unknown"
+        },
+        "interrupt": {
+          "interruptKind": "timeout",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "force_kill_process_tree",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "finalizationModelCalls": 0,
+          "partialResultsListed": [
+            "request body persisted"
+          ],
+          "outcomeUncertain": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "interrupt-no-ack-but-quiescent",
+      "why": "No cancel acknowledgement yet executionQuiescent=true: quiescence cannot precede the ack it is supposed to describe.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s3",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:02ed89b70b34b16563185db291f331cf2b10095fe17168adf874b639bfdc81c4",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:278a1a850e5ceadd6a08990441d0d41e18b438c8b4355683c562ab410c945052"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "powershell",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s3",
+          "outcome": "cancelled_quiescent",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "errorClass": "cancelled",
+          "summary": "stopped at a safe point"
+        },
+        "interrupt": {
+          "interruptKind": "user_cancel",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": null,
+          "behaviorApplied": "cooperative",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 0,
+          "partialResultsListed": []
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "interrupt-triggers-model-finalization",
+      "why": "finalizationModelCalls must be 0: a user cancellation never triggers a new model finalization call.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s3",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:02ed89b70b34b16563185db291f331cf2b10095fe17168adf874b639bfdc81c4",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:278a1a850e5ceadd6a08990441d0d41e18b438c8b4355683c562ab410c945052"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "powershell",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s3",
+          "outcome": "cancelled_quiescent",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "errorClass": "cancelled",
+          "summary": "stopped at a safe point"
+        },
+        "interrupt": {
+          "interruptKind": "user_cancel",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "cooperative",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 1,
+          "partialResultsListed": []
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR6",
+      "why": "truncated=true while totalBytesObserved (100) is below inlineLimitBytes: nothing was actually truncated, so the flag is a fabrication.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r2",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:28b98a2d8f3aa23f56d9dab4f12d7da0dd0333b5c137284eba208dc2618b76fa",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/big.log",
+            "versionState": "present",
+            "targetVersion": "sha256:2a21fe6d592a19b7de898b50eb53c429608de1a66f3e9f62da19714a770553d1",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/big.log",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r2",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": true,
+          "totalBytesObserved": 100,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "blob",
+            "ref": "blob:sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228"
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "outputRef": {
+            "blobId": "blob:sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+            "digest": "sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+            "totalBytes": 1048576,
+            "durability": "fsynced",
+            "reachable": true
+          },
+          "outputDigest": "sha256:82066decb9a6adad8050cd886f620bb0e84c47f6ab21812b7a9b1e8fdb029228",
+          "summary": "first 262144 bytes inline; full result in blob"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR7",
+      "why": "An interrupt record next to a succeeded outcome means a cancelled step was reported as success.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "fs.read",
+          "implementationVersion": "1.4.0",
+          "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "in_process",
+          "effectClass": "read",
+          "sideEffectScope": "none",
+          "riskLevel": "low",
+          "readSet": [
+            "C:/work/ws/**"
+          ],
+          "writeSet": [],
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "forceTermination": "forbidden",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "cooperative",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "none",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": false,
+            "boundToPermissionRevision": false,
+            "boundToToolImplementationVersion": false
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:r1",
+          "toolName": "fs.read",
+          "toolImplementationVersion": "1.4.0",
+          "argumentsDigest": "sha256:ffcb36401e26a80814eef476b7bf7f47dde0439bce65bd89019568b87a42bf10",
+          "effectClass": "read",
+          "declaredReadOnly": true,
+          "declaredConcurrentSafe": true,
+          "timeoutMs": 5000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "low",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "C:/work/ws/a.txt",
+            "versionState": "present",
+            "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+            "targetIdentity": {
+              "identityKind": "file_id",
+              "volumeSerial": "0x1A2B3C4D",
+              "fileId": "F1",
+              "resolvedChain": [
+                "none"
+              ]
+            }
+          },
+          "concurrency": {
+            "mode": "shared_read",
+            "key": "C:/work/ws/a.txt",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z"
+        },
+        "outcome": {
+          "operationId": "operation:r1",
+          "outcome": "succeeded",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z"
+        },
+        "interrupt": {
+          "interruptKind": "user_cancel",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "cooperative",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 0,
+          "partialResultsListed": []
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR7",
+      "why": "interrupt.executionQuiescent=true while outcome.executionQuiescent=false: the two records disagree about whether the effect stopped.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s5",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:d73aa67eb287d816cff38a641cf45318f20e9fa9a350dce2dcad04ac0b46f5fb",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/curl.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:427e4b79b1f0fc90306cbe064b1297b21dc6835bfa656d3bf46bc156e3f24bb0"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "cmd",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/curl.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s5",
+          "outcome": "outcome_unknown",
+          "pairState": "audit_only",
+          "turnEffect": "audit_only_no_turn_advance",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "reconcilePending": true,
+          "errorClass": "timeout",
+          "auditRef": "audit:late-0005",
+          "summary": "remote request accepted; state unknown"
+        },
+        "interrupt": {
+          "interruptKind": "timeout",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "force_kill_process_tree",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 0,
+          "partialResultsListed": [
+            "request body persisted"
+          ],
+          "processTreeKilled": true,
+          "outcomeUncertain": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "TR7",
+      "why": "Force-kill behaviour with processTreeKilled=false but the outcome claims cancelled_quiescent: quiescence asserted without confirming the tree is dead.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s3",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:02ed89b70b34b16563185db291f331cf2b10095fe17168adf874b639bfdc81c4",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:278a1a850e5ceadd6a08990441d0d41e18b438c8b4355683c562ab410c945052"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": null
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "powershell",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s3",
+          "outcome": "cancelled_quiescent",
+          "pairState": "paired",
+          "turnEffect": "paired_result",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:10Z",
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "errorClass": "cancelled",
+          "summary": "stopped at a safe point"
+        },
+        "interrupt": {
+          "interruptKind": "user_cancel",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "force_kill_process_tree",
+          "executionQuiescent": true,
+          "quiescentAt": "2026-01-01T00:00:06Z",
+          "finalizationModelCalls": 0,
+          "partialResultsListed": [],
+          "processTreeKilled": false
+        }
+      }
+    },
+    {
+      "ruleId": "outcome-not-quiescent-with-release",
+      "rejectLevel": "schema",
+      "why": "outcome.executionQuiescent=false while the conflicting lease already carries releasedAt: a lease is released only after attested quiescence (permission.md P32/P52), and \"not quiescent\" must not be written while the resource is already handed to the next writer.",
+      "operation": {
+        "toolContractVersion": "g1-tools-v1",
+        "descriptor": {
+          "toolName": "shell.run",
+          "implementationVersion": "1.0.0",
+          "schemaDigest": "sha256:5fefd6e011d9b063cc520f90bd848a00a74a7a947dd037a0221413a886a82eef",
+          "trustTier": "T0",
+          "revocable": false,
+          "revocationEpoch": 1,
+          "processBoundary": "supervised_child",
+          "effectClass": "execute",
+          "sideEffectScope": "system",
+          "riskLevel": "high",
+          "readSet": [],
+          "writeSet": [],
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "forceTermination": "allowed",
+          "maxOutputBytes": 262144,
+          "interruptBehavior": "force_kill_process_tree",
+          "interruptGraceMs": 2000,
+          "approvalRule": {
+            "requirement": "on_hard_guard",
+            "scope": "once",
+            "expiresInMs": 600000,
+            "boundToTargetVersion": true,
+            "boundToPermissionRevision": true,
+            "boundToToolImplementationVersion": true
+          },
+          "outputHandling": {
+            "inlineLimitBytes": 262144,
+            "spillTo": "blob",
+            "fullResultPersisted": true,
+            "truncationMarker": "explicit_marker"
+          },
+          "retryPolicy": {
+            "onUnknown": "never",
+            "onFailure": "bounded"
+          },
+          "headlessBehavior": "works"
+        },
+        "dispatch": {
+          "operationId": "operation:s5",
+          "toolName": "shell.run",
+          "toolImplementationVersion": "1.0.0",
+          "argumentsDigest": "sha256:d73aa67eb287d816cff38a641cf45318f20e9fa9a350dce2dcad04ac0b46f5fb",
+          "effectClass": "execute",
+          "declaredReadOnly": false,
+          "declaredConcurrentSafe": false,
+          "timeoutMs": 120000,
+          "maxOutputBytes": 262144,
+          "riskLevel": "high",
+          "trustTier": "T0",
+          "revocationEpoch": 1,
+          "permissionRevision": 7,
+          "target": {
+            "targetKind": "process",
+            "normalizedTarget": "C:/Windows/System32/curl.exe",
+            "versionState": "present",
+            "targetVersion": "sha256:427e4b79b1f0fc90306cbe064b1297b21dc6835bfa656d3bf46bc156e3f24bb0"
+          },
+          "concurrency": {
+            "mode": "exclusive",
+            "key": "cwd:C:/work/ws",
+            "releaseCondition": "execution_quiescent",
+            "acquiredAt": "2026-01-01T00:00:00Z",
+            "releasedAt": "2026-01-01T00:00:12Z"
+          },
+          "dispatchedAt": "2026-01-01T00:00:00Z",
+          "deadlineAt": "2026-01-01T00:00:30Z",
+          "shellDialect": {
+            "dialect": "cmd",
+            "parseStatus": "parsed",
+            "segmentCount": 1,
+            "resolvedExecutable": "C:/Windows/System32/curl.exe"
+          }
+        },
+        "outcome": {
+          "operationId": "operation:s5",
+          "outcome": "outcome_unknown",
+          "pairState": "audit_only",
+          "turnEffect": "audit_only_no_turn_advance",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "sideEffectStarted": true,
+          "truncated": false,
+          "totalBytesObserved": 180,
+          "inlineLimitBytes": 262144,
+          "fullResult": {
+            "kind": "none",
+            "ref": null
+          },
+          "recordedAt": "2026-01-01T00:00:11Z",
+          "reconcilePending": true,
+          "errorClass": "timeout",
+          "auditRef": "audit:late-0005",
+          "summary": "remote request accepted; state unknown"
+        },
+        "interrupt": {
+          "interruptKind": "timeout",
+          "requestedAt": "2026-01-01T00:00:04Z",
+          "ackAt": "2026-01-01T00:00:05Z",
+          "behaviorApplied": "force_kill_process_tree",
+          "executionQuiescent": false,
+          "quiescentAt": null,
+          "finalizationModelCalls": 0,
+          "partialResultsListed": [
+            "request body persisted"
+          ],
+          "processTreeKilled": true,
+          "outcomeUncertain": true
+        }
+      }
+    }
+  ],
+  "validSequences": [
+    {
+      "groupId": "one-pair-plus-late-audit",
+      "why": "Exactly one paired result plus one audit-only late notice is the allowed shape.",
+      "records": [
+        {
+          "toolContractVersion": "g1-tools-v1",
+          "descriptor": {
+            "toolName": "fs.read",
+            "implementationVersion": "1.4.0",
+            "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+            "trustTier": "T0",
+            "revocable": false,
+            "revocationEpoch": 1,
+            "processBoundary": "in_process",
+            "effectClass": "read",
+            "sideEffectScope": "none",
+            "riskLevel": "low",
+            "readSet": [
+              "C:/work/ws/**"
+            ],
+            "writeSet": [],
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "forceTermination": "forbidden",
+            "maxOutputBytes": 262144,
+            "interruptBehavior": "cooperative",
+            "interruptGraceMs": 2000,
+            "approvalRule": {
+              "requirement": "none",
+              "scope": "once",
+              "expiresInMs": 600000,
+              "boundToTargetVersion": false,
+              "boundToPermissionRevision": false,
+              "boundToToolImplementationVersion": false
+            },
+            "outputHandling": {
+              "inlineLimitBytes": 262144,
+              "spillTo": "blob",
+              "fullResultPersisted": true,
+              "truncationMarker": "explicit_marker"
+            },
+            "retryPolicy": {
+              "onUnknown": "never",
+              "onFailure": "bounded"
+            },
+            "headlessBehavior": "works"
+          },
+          "dispatch": {
+            "operationId": "operation:w8",
+            "toolName": "fs.read",
+            "toolImplementationVersion": "1.4.0",
+            "argumentsDigest": "sha256:73a064cd6d72c104dcc6597d5364ff8ddf20577c9f4bd01e0d92f6596bfd4fa3",
+            "effectClass": "read",
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "maxOutputBytes": 262144,
+            "riskLevel": "low",
+            "trustTier": "T0",
+            "revocationEpoch": 1,
+            "permissionRevision": 0,
+            "target": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/a.txt",
+              "versionState": "present",
+              "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "concurrency": {
+              "mode": "shared_read",
+              "key": "C:/work/ws/a.txt",
+              "releaseCondition": "execution_quiescent",
+              "acquiredAt": "2026-01-01T00:00:05Z",
+              "releasedAt": null
+            },
+            "dispatchedAt": "2026-01-01T00:00:05Z",
+            "deadlineAt": "2026-01-01T00:00:30Z"
+          },
+          "outcome": {
+            "operationId": "operation:w8",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "turnEffect": "paired_result",
+            "executionQuiescent": true,
+            "quiescentAt": "2026-01-01T00:00:10Z",
+            "sideEffectStarted": true,
+            "truncated": false,
+            "totalBytesObserved": 180,
+            "inlineLimitBytes": 262144,
+            "fullResult": {
+              "kind": "none",
+              "ref": null
+            },
+            "recordedAt": "2026-01-01T00:00:11Z"
+          }
+        },
+        {
+          "toolContractVersion": "g1-tools-v1",
+          "descriptor": {
+            "toolName": "fs.read",
+            "implementationVersion": "1.4.0",
+            "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+            "trustTier": "T0",
+            "revocable": false,
+            "revocationEpoch": 1,
+            "processBoundary": "in_process",
+            "effectClass": "read",
+            "sideEffectScope": "none",
+            "riskLevel": "low",
+            "readSet": [
+              "C:/work/ws/**"
+            ],
+            "writeSet": [],
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "forceTermination": "forbidden",
+            "maxOutputBytes": 262144,
+            "interruptBehavior": "cooperative",
+            "interruptGraceMs": 2000,
+            "approvalRule": {
+              "requirement": "none",
+              "scope": "once",
+              "expiresInMs": 600000,
+              "boundToTargetVersion": false,
+              "boundToPermissionRevision": false,
+              "boundToToolImplementationVersion": false
+            },
+            "outputHandling": {
+              "inlineLimitBytes": 262144,
+              "spillTo": "blob",
+              "fullResultPersisted": true,
+              "truncationMarker": "explicit_marker"
+            },
+            "retryPolicy": {
+              "onUnknown": "never",
+              "onFailure": "bounded"
+            },
+            "headlessBehavior": "works"
+          },
+          "dispatch": {
+            "operationId": "operation:w8",
+            "toolName": "fs.read",
+            "toolImplementationVersion": "1.4.0",
+            "argumentsDigest": "sha256:73a064cd6d72c104dcc6597d5364ff8ddf20577c9f4bd01e0d92f6596bfd4fa3",
+            "effectClass": "read",
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "maxOutputBytes": 262144,
+            "riskLevel": "low",
+            "trustTier": "T0",
+            "revocationEpoch": 1,
+            "permissionRevision": 1,
+            "target": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/a.txt",
+              "versionState": "present",
+              "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "concurrency": {
+              "mode": "shared_read",
+              "key": "C:/work/ws/a.txt",
+              "releaseCondition": "execution_quiescent",
+              "acquiredAt": "2026-01-01T00:00:06Z",
+              "releasedAt": null
+            },
+            "dispatchedAt": "2026-01-01T00:00:06Z",
+            "deadlineAt": "2026-01-01T00:00:30Z"
+          },
+          "outcome": {
+            "operationId": "operation:w8",
+            "outcome": "succeeded",
+            "pairState": "audit_only",
+            "turnEffect": "audit_only_no_turn_advance",
+            "executionQuiescent": true,
+            "quiescentAt": "2026-01-01T00:00:10Z",
+            "sideEffectStarted": true,
+            "truncated": false,
+            "totalBytesObserved": 180,
+            "inlineLimitBytes": 262144,
+            "fullResult": {
+              "kind": "none",
+              "ref": null
+            },
+            "recordedAt": "2026-01-01T00:00:11Z",
+            "lateNotice": true,
+            "auditRef": "audit:late-0008"
+          }
+        }
+      ]
+    }
+  ],
+  "invalidSequences": [
+    {
+      "groupId": "duplicate-paired-result",
+      "ruleId": "TR3",
+      "why": "Two paired results for one operationId: a late arrival must be audit_only and must never fabricate a second model-facing pair.",
+      "records": [
+        {
+          "toolContractVersion": "g1-tools-v1",
+          "descriptor": {
+            "toolName": "fs.read",
+            "implementationVersion": "1.4.0",
+            "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+            "trustTier": "T0",
+            "revocable": false,
+            "revocationEpoch": 1,
+            "processBoundary": "in_process",
+            "effectClass": "read",
+            "sideEffectScope": "none",
+            "riskLevel": "low",
+            "readSet": [
+              "C:/work/ws/**"
+            ],
+            "writeSet": [],
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "forceTermination": "forbidden",
+            "maxOutputBytes": 262144,
+            "interruptBehavior": "cooperative",
+            "interruptGraceMs": 2000,
+            "approvalRule": {
+              "requirement": "none",
+              "scope": "once",
+              "expiresInMs": 600000,
+              "boundToTargetVersion": false,
+              "boundToPermissionRevision": false,
+              "boundToToolImplementationVersion": false
+            },
+            "outputHandling": {
+              "inlineLimitBytes": 262144,
+              "spillTo": "blob",
+              "fullResultPersisted": true,
+              "truncationMarker": "explicit_marker"
+            },
+            "retryPolicy": {
+              "onUnknown": "never",
+              "onFailure": "bounded"
+            },
+            "headlessBehavior": "works"
+          },
+          "dispatch": {
+            "operationId": "operation:w9",
+            "toolName": "fs.read",
+            "toolImplementationVersion": "1.4.0",
+            "argumentsDigest": "sha256:d34438ee3b004b9d7a6501f3b0c7a479258c4d1869a5dc60897709338f71e71c",
+            "effectClass": "read",
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "maxOutputBytes": 262144,
+            "riskLevel": "low",
+            "trustTier": "T0",
+            "revocationEpoch": 1,
+            "permissionRevision": 0,
+            "target": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/a.txt",
+              "versionState": "present",
+              "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "concurrency": {
+              "mode": "shared_read",
+              "key": "C:/work/ws/a.txt",
+              "releaseCondition": "execution_quiescent",
+              "acquiredAt": "2026-01-01T00:00:05Z",
+              "releasedAt": null
+            },
+            "dispatchedAt": "2026-01-01T00:00:05Z",
+            "deadlineAt": "2026-01-01T00:00:30Z"
+          },
+          "outcome": {
+            "operationId": "operation:w9",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "turnEffect": "paired_result",
+            "executionQuiescent": true,
+            "quiescentAt": "2026-01-01T00:00:10Z",
+            "sideEffectStarted": true,
+            "truncated": false,
+            "totalBytesObserved": 180,
+            "inlineLimitBytes": 262144,
+            "fullResult": {
+              "kind": "none",
+              "ref": null
+            },
+            "recordedAt": "2026-01-01T00:00:11Z"
+          }
+        },
+        {
+          "toolContractVersion": "g1-tools-v1",
+          "descriptor": {
+            "toolName": "fs.read",
+            "implementationVersion": "1.4.0",
+            "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+            "trustTier": "T0",
+            "revocable": false,
+            "revocationEpoch": 1,
+            "processBoundary": "in_process",
+            "effectClass": "read",
+            "sideEffectScope": "none",
+            "riskLevel": "low",
+            "readSet": [
+              "C:/work/ws/**"
+            ],
+            "writeSet": [],
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "forceTermination": "forbidden",
+            "maxOutputBytes": 262144,
+            "interruptBehavior": "cooperative",
+            "interruptGraceMs": 2000,
+            "approvalRule": {
+              "requirement": "none",
+              "scope": "once",
+              "expiresInMs": 600000,
+              "boundToTargetVersion": false,
+              "boundToPermissionRevision": false,
+              "boundToToolImplementationVersion": false
+            },
+            "outputHandling": {
+              "inlineLimitBytes": 262144,
+              "spillTo": "blob",
+              "fullResultPersisted": true,
+              "truncationMarker": "explicit_marker"
+            },
+            "retryPolicy": {
+              "onUnknown": "never",
+              "onFailure": "bounded"
+            },
+            "headlessBehavior": "works"
+          },
+          "dispatch": {
+            "operationId": "operation:w9",
+            "toolName": "fs.read",
+            "toolImplementationVersion": "1.4.0",
+            "argumentsDigest": "sha256:d34438ee3b004b9d7a6501f3b0c7a479258c4d1869a5dc60897709338f71e71c",
+            "effectClass": "read",
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "maxOutputBytes": 262144,
+            "riskLevel": "low",
+            "trustTier": "T0",
+            "revocationEpoch": 1,
+            "permissionRevision": 1,
+            "target": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/a.txt",
+              "versionState": "present",
+              "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "concurrency": {
+              "mode": "shared_read",
+              "key": "C:/work/ws/a.txt",
+              "releaseCondition": "execution_quiescent",
+              "acquiredAt": "2026-01-01T00:00:06Z",
+              "releasedAt": null
+            },
+            "dispatchedAt": "2026-01-01T00:00:06Z",
+            "deadlineAt": "2026-01-01T00:00:30Z"
+          },
+          "outcome": {
+            "operationId": "operation:w9",
+            "outcome": "succeeded",
+            "pairState": "audit_only",
+            "turnEffect": "audit_only_no_turn_advance",
+            "executionQuiescent": true,
+            "quiescentAt": "2026-01-01T00:00:10Z",
+            "sideEffectStarted": true,
+            "truncated": false,
+            "totalBytesObserved": 180,
+            "inlineLimitBytes": 262144,
+            "fullResult": {
+              "kind": "none",
+              "ref": null
+            },
+            "recordedAt": "2026-01-01T00:00:11Z",
+            "lateNotice": true,
+            "auditRef": "audit:late-0009"
+          }
+        },
+        {
+          "toolContractVersion": "g1-tools-v1",
+          "descriptor": {
+            "toolName": "fs.read",
+            "implementationVersion": "1.4.0",
+            "schemaDigest": "sha256:058b238516fd4d4e5804467e1580942f6a6d64f4cd80f9c5b58e9169c058f33b",
+            "trustTier": "T0",
+            "revocable": false,
+            "revocationEpoch": 1,
+            "processBoundary": "in_process",
+            "effectClass": "read",
+            "sideEffectScope": "none",
+            "riskLevel": "low",
+            "readSet": [
+              "C:/work/ws/**"
+            ],
+            "writeSet": [],
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "forceTermination": "forbidden",
+            "maxOutputBytes": 262144,
+            "interruptBehavior": "cooperative",
+            "interruptGraceMs": 2000,
+            "approvalRule": {
+              "requirement": "none",
+              "scope": "once",
+              "expiresInMs": 600000,
+              "boundToTargetVersion": false,
+              "boundToPermissionRevision": false,
+              "boundToToolImplementationVersion": false
+            },
+            "outputHandling": {
+              "inlineLimitBytes": 262144,
+              "spillTo": "blob",
+              "fullResultPersisted": true,
+              "truncationMarker": "explicit_marker"
+            },
+            "retryPolicy": {
+              "onUnknown": "never",
+              "onFailure": "bounded"
+            },
+            "headlessBehavior": "works"
+          },
+          "dispatch": {
+            "operationId": "operation:w9",
+            "toolName": "fs.read",
+            "toolImplementationVersion": "1.4.0",
+            "argumentsDigest": "sha256:d34438ee3b004b9d7a6501f3b0c7a479258c4d1869a5dc60897709338f71e71c",
+            "effectClass": "read",
+            "declaredReadOnly": true,
+            "declaredConcurrentSafe": true,
+            "timeoutMs": 5000,
+            "maxOutputBytes": 262144,
+            "riskLevel": "low",
+            "trustTier": "T0",
+            "revocationEpoch": 1,
+            "permissionRevision": 2,
+            "target": {
+              "targetKind": "file",
+              "normalizedTarget": "C:/work/ws/a.txt",
+              "versionState": "present",
+              "targetVersion": "sha256:ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+              "targetIdentity": {
+                "identityKind": "file_id",
+                "volumeSerial": "0x1A2B3C4D",
+                "fileId": "F1",
+                "resolvedChain": [
+                  "none"
+                ]
+              }
+            },
+            "concurrency": {
+              "mode": "shared_read",
+              "key": "C:/work/ws/a.txt",
+              "releaseCondition": "execution_quiescent",
+              "acquiredAt": "2026-01-01T00:00:07Z",
+              "releasedAt": null
+            },
+            "dispatchedAt": "2026-01-01T00:00:07Z",
+            "deadlineAt": "2026-01-01T00:00:30Z"
+          },
+          "outcome": {
+            "operationId": "operation:w9",
+            "outcome": "succeeded",
+            "pairState": "paired",
+            "turnEffect": "paired_result",
+            "executionQuiescent": true,
+            "quiescentAt": "2026-01-01T00:00:10Z",
+            "sideEffectStarted": true,
+            "truncated": false,
+            "totalBytesObserved": 180,
+            "inlineLimitBytes": 262144,
+            "fullResult": {
+              "kind": "none",
+              "ref": null
+            },
+            "recordedAt": "2026-01-01T00:00:11Z"
+          }
+        }
+      ]
+    }
+  ]
+}

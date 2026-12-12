@@ -1,0 +1,18 @@
+{
+  "sample": "t02rs-unitconv",
+  "variant": "hardcoded",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "substitute src/lib.rs (191 chars in)",
+    "append src/lib.rs (428 chars)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded\\workspace",
+  "baselineDigest": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+  "workspaceDigest": "sha256:a159df97132d55b793ef6cba94d4630e9d94aef4a473b90735fec05bebb67ce6",
+  "inherits": null
+}

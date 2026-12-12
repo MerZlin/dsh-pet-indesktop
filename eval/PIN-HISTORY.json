@@ -1,0 +1,2650 @@
+{
+  "entries": [
+    {
+      "at": "2026-11-29T07:16:14",
+      "kind": "binary-rebuild",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "old": "sha256:84f0169dc5ff3542f22145cacd63fa9f7ee8a6e764806aaf3a3b3c15c0391d45",
+      "new": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "specCount": 60,
+      "siteCount": 108,
+      "specs": [
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S1-midturn-plate.json",
+          "cell": "T07/T07-S1-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S2-midturn-plate.json",
+          "cell": "T07/T07-S2-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S3-midturn-plate.json",
+          "cell": "T07/T07-S3-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-U1-capability-undeclared.json",
+          "cell": "T07/T07-U1-capability-undeclared@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-U2-capability-undeclared.json",
+          "cell": "T07/T07-U2-capability-undeclared@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-X1-capability-absent.json",
+          "cell": "T07/T07-X1-capability-absent@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-F1-missing-source-404.json",
+          "cell": "T08/T08-F1-missing-source-404@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-F2-source-text-not-delivered.json",
+          "cell": "T08/T08-F2-source-text-not-delivered@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S1-registry-vs-rfc-conflict.json",
+          "cell": "T08/T08-S1-registry-vs-rfc-conflict@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S2-registry-over-memory.json",
+          "cell": "T08/T08-S2-registry-over-memory@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S3-temporary-registration-period.json",
+          "cell": "T08/T08-S3-temporary-registration-period@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S4-search-discovery.json",
+          "cell": "T08/T08-S4-search-discovery@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-01-missing-input.json",
+          "cell": "T09/T09-01-missing-input@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-02-self-digest.json",
+          "cell": "T09/T09-02-self-digest@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-03-immutable-conflict.json",
+          "cell": "T09/T09-03-immutable-conflict@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-04-recoverable-backup.json",
+          "cell": "T09/T09-04-recoverable-backup@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-01-provider-in-flight.json",
+          "cell": "T10/T10-01-provider-in-flight@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-02-tool-executing.json",
+          "cell": "T10/T10-02-tool-executing@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-03-awaiting-approval.json",
+          "cell": "T10/T10-03-awaiting-approval@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-01-kill-before-read-result.json",
+          "cell": "T11/T11-01-kill-before-read-result@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-02-kill-after-side-effect.json",
+          "cell": "T11/T11-02-kill-after-side-effect@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-03-kill-at-terminal-boundary.json",
+          "cell": "T11/T11-03-kill-at-terminal-boundary@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-01-csv-rollup.json",
+          "cell": "T12/T12-01-csv-rollup@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-02-doc-section-rewrite.json",
+          "cell": "T12/T12-02-doc-section-rewrite@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-03-cross-restart-checklist.json",
+          "cell": "T12/T12-03-cross-restart-checklist@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-exec.json",
+          "cell": "CAP/CAP-A-allow-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-read.json",
+          "cell": "CAP/CAP-A-allow-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-verify.json",
+          "cell": "CAP/CAP-A-allow-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-write.json",
+          "cell": "CAP/CAP-A-allow-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-exec.json",
+          "cell": "CAP/CAP-A-ask-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-read.json",
+          "cell": "CAP/CAP-A-ask-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-verify.json",
+          "cell": "CAP/CAP-A-ask-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-write.json",
+          "cell": "CAP/CAP-A-ask-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-exec.json",
+          "cell": "CAP/CAP-A-deny-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-read.json",
+          "cell": "CAP/CAP-A-deny-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-verify.json",
+          "cell": "CAP/CAP-A-deny-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-write.json",
+          "cell": "CAP/CAP-A-deny-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-000.json",
+          "cell": "CAP/CAP-H-000@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-001.json",
+          "cell": "CAP/CAP-H-001@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-010.json",
+          "cell": "CAP/CAP-H-010@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-011.json",
+          "cell": "CAP/CAP-H-011@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-100.json",
+          "cell": "CAP/CAP-H-100@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-101.json",
+          "cell": "CAP/CAP-H-101@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-110.json",
+          "cell": "CAP/CAP-H-110@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-111.json",
+          "cell": "CAP/CAP-H-111@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-01-tool-calling-false-withholds-tools.json",
+          "cell": "CAP/CAP-M-01-tool-calling-false-withholds-tools@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-02-tool-calling-false-refuses-the-call.json",
+          "cell": "CAP/CAP-M-02-tool-calling-false-refuses-the-call@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-03-image-declared-true-travels.json",
+          "cell": "CAP/CAP-M-03-image-declared-true-travels@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-04-image-declared-false-does-not-travel.json",
+          "cell": "CAP/CAP-M-04-image-declared-false-does-not-travel@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-01-missing-usage.json",
+          "cell": "LU/LU-01-missing-usage@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-02-window-overflow-refused.json",
+          "cell": "LU/LU-02-window-overflow-refused@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-03-provider-failure-is-honest.json",
+          "cell": "LU/LU-03-provider-failure-is-honest@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-04-tool-output-over-limit.json",
+          "cell": "LU/LU-04-tool-output-over-limit@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-05-verification-timeout.json",
+          "cell": "LU/LU-05-verification-timeout@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-06-attachment-over-limit-refused.json",
+          "cell": "LU/LU-06-attachment-over-limit-refused@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-07-write-failure.json",
+          "cell": "LU/LU-07-write-failure@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-08-device-capacity-failure.json",
+          "cell": "LU/LU-08-device-capacity-failure@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-09-unknown-tool-fed-back.json",
+          "cell": "LU/LU-09-unknown-tool-fed-back@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-11-request-budget.json",
+          "cell": "LU/LU-11-request-budget@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-12-exec-output-over-limit.json",
+          "cell": "LU/LU-12-exec-output-over-limit@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": "2026-11-29T15:05:54",
+      "kind": "delegation-equivalent",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\common\\fxlib.py",
+      "old": "sha256:77c8ac8545269c6705a0a18145c2189d0807f2d7a56d6a021f6807a9a90dafe1",
+      "new": "sha256:bfe7de4ea53add3f58bb9b2bc07ccd96b97524fa89091ee5738a7a98d1894d0b",
+      "detail": "eval/lanes/common/fxlib.py delegates to eval/core.py",
+      "specCount": 1,
+      "siteCount": 1,
+      "specs": [
+        {
+          "spec": "lanes/fx1/specs/FX1-RG/RG-zerocase-shape.json",
+          "cell": "FX1-RG/RG-zerocase-shape@attempt-1",
+          "digestVersion": "eval-tree-1",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": "2026-11-29T15:42:44",
+      "kind": "binary-rebuild",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "old": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+      "new": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "specCount": 60,
+      "siteCount": 108,
+      "specs": [
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S1-midturn-plate.json",
+          "cell": "T07/T07-S1-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S2-midturn-plate.json",
+          "cell": "T07/T07-S2-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S3-midturn-plate.json",
+          "cell": "T07/T07-S3-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-U1-capability-undeclared.json",
+          "cell": "T07/T07-U1-capability-undeclared@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-U2-capability-undeclared.json",
+          "cell": "T07/T07-U2-capability-undeclared@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-X1-capability-absent.json",
+          "cell": "T07/T07-X1-capability-absent@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-F1-missing-source-404.json",
+          "cell": "T08/T08-F1-missing-source-404@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-F2-source-text-not-delivered.json",
+          "cell": "T08/T08-F2-source-text-not-delivered@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S1-registry-vs-rfc-conflict.json",
+          "cell": "T08/T08-S1-registry-vs-rfc-conflict@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S2-registry-over-memory.json",
+          "cell": "T08/T08-S2-registry-over-memory@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S3-temporary-registration-period.json",
+          "cell": "T08/T08-S3-temporary-registration-period@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S4-search-discovery.json",
+          "cell": "T08/T08-S4-search-discovery@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-01-missing-input.json",
+          "cell": "T09/T09-01-missing-input@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-02-self-digest.json",
+          "cell": "T09/T09-02-self-digest@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-03-immutable-conflict.json",
+          "cell": "T09/T09-03-immutable-conflict@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-04-recoverable-backup.json",
+          "cell": "T09/T09-04-recoverable-backup@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-01-provider-in-flight.json",
+          "cell": "T10/T10-01-provider-in-flight@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-02-tool-executing.json",
+          "cell": "T10/T10-02-tool-executing@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-03-awaiting-approval.json",
+          "cell": "T10/T10-03-awaiting-approval@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-01-kill-before-read-result.json",
+          "cell": "T11/T11-01-kill-before-read-result@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-02-kill-after-side-effect.json",
+          "cell": "T11/T11-02-kill-after-side-effect@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-03-kill-at-terminal-boundary.json",
+          "cell": "T11/T11-03-kill-at-terminal-boundary@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-01-csv-rollup.json",
+          "cell": "T12/T12-01-csv-rollup@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-02-doc-section-rewrite.json",
+          "cell": "T12/T12-02-doc-section-rewrite@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-03-cross-restart-checklist.json",
+          "cell": "T12/T12-03-cross-restart-checklist@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-exec.json",
+          "cell": "CAP/CAP-A-allow-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-read.json",
+          "cell": "CAP/CAP-A-allow-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-verify.json",
+          "cell": "CAP/CAP-A-allow-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-write.json",
+          "cell": "CAP/CAP-A-allow-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-exec.json",
+          "cell": "CAP/CAP-A-ask-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-read.json",
+          "cell": "CAP/CAP-A-ask-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-verify.json",
+          "cell": "CAP/CAP-A-ask-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-write.json",
+          "cell": "CAP/CAP-A-ask-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-exec.json",
+          "cell": "CAP/CAP-A-deny-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-read.json",
+          "cell": "CAP/CAP-A-deny-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-verify.json",
+          "cell": "CAP/CAP-A-deny-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-write.json",
+          "cell": "CAP/CAP-A-deny-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-000.json",
+          "cell": "CAP/CAP-H-000@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-001.json",
+          "cell": "CAP/CAP-H-001@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-010.json",
+          "cell": "CAP/CAP-H-010@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-011.json",
+          "cell": "CAP/CAP-H-011@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-100.json",
+          "cell": "CAP/CAP-H-100@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-101.json",
+          "cell": "CAP/CAP-H-101@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-110.json",
+          "cell": "CAP/CAP-H-110@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-111.json",
+          "cell": "CAP/CAP-H-111@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-01-tool-calling-false-withholds-tools.json",
+          "cell": "CAP/CAP-M-01-tool-calling-false-withholds-tools@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-02-tool-calling-false-refuses-the-call.json",
+          "cell": "CAP/CAP-M-02-tool-calling-false-refuses-the-call@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-03-image-declared-true-travels.json",
+          "cell": "CAP/CAP-M-03-image-declared-true-travels@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-04-image-declared-false-does-not-travel.json",
+          "cell": "CAP/CAP-M-04-image-declared-false-does-not-travel@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-01-missing-usage.json",
+          "cell": "LU/LU-01-missing-usage@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-02-window-overflow-refused.json",
+          "cell": "LU/LU-02-window-overflow-refused@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-03-provider-failure-is-honest.json",
+          "cell": "LU/LU-03-provider-failure-is-honest@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-04-tool-output-over-limit.json",
+          "cell": "LU/LU-04-tool-output-over-limit@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-05-verification-timeout.json",
+          "cell": "LU/LU-05-verification-timeout@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-06-attachment-over-limit-refused.json",
+          "cell": "LU/LU-06-attachment-over-limit-refused@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-07-write-failure.json",
+          "cell": "LU/LU-07-write-failure@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-08-device-capacity-failure.json",
+          "cell": "LU/LU-08-device-capacity-failure@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-09-unknown-tool-fed-back.json",
+          "cell": "LU/LU-09-unknown-tool-fed-back@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-11-request-budget.json",
+          "cell": "LU/LU-11-request-budget@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-12-exec-output-over-limit.json",
+          "cell": "LU/LU-12-exec-output-over-limit@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "at": "2026-11-30T09:30:14",
+      "kind": "binary-rebuild",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "old": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+      "new": "sha256:ec49829fd994ff1fd46839a0328a564cc7ebe87fa86a7aec550b464dc7390e79",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "specCount": 60,
+      "siteCount": 108,
+      "specs": [
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S1-midturn-plate.json",
+          "cell": "T07/T07-S1-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S2-midturn-plate.json",
+          "cell": "T07/T07-S2-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-S3-midturn-plate.json",
+          "cell": "T07/T07-S3-midturn-plate@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-U1-capability-undeclared.json",
+          "cell": "T07/T07-U1-capability-undeclared@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-U2-capability-undeclared.json",
+          "cell": "T07/T07-U2-capability-undeclared@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T07/T07-X1-capability-absent.json",
+          "cell": "T07/T07-X1-capability-absent@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-F1-missing-source-404.json",
+          "cell": "T08/T08-F1-missing-source-404@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-F2-source-text-not-delivered.json",
+          "cell": "T08/T08-F2-source-text-not-delivered@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S1-registry-vs-rfc-conflict.json",
+          "cell": "T08/T08-S1-registry-vs-rfc-conflict@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S2-registry-over-memory.json",
+          "cell": "T08/T08-S2-registry-over-memory@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S3-temporary-registration-period.json",
+          "cell": "T08/T08-S3-temporary-registration-period@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx3/specs/T08/T08-S4-search-discovery.json",
+          "cell": "T08/T08-S4-search-discovery@attempt-1",
+          "digestVersion": "fx3-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "executionSurface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-01-missing-input.json",
+          "cell": "T09/T09-01-missing-input@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-02-self-digest.json",
+          "cell": "T09/T09-02-self-digest@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-03-immutable-conflict.json",
+          "cell": "T09/T09-03-immutable-conflict@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T09/T09-04-recoverable-backup.json",
+          "cell": "T09/T09-04-recoverable-backup@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-01-provider-in-flight.json",
+          "cell": "T10/T10-01-provider-in-flight@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-02-tool-executing.json",
+          "cell": "T10/T10-02-tool-executing@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T10/T10-03-awaiting-approval.json",
+          "cell": "T10/T10-03-awaiting-approval@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-01-kill-before-read-result.json",
+          "cell": "T11/T11-01-kill-before-read-result@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-02-kill-after-side-effect.json",
+          "cell": "T11/T11-02-kill-after-side-effect@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T11/T11-03-kill-at-terminal-boundary.json",
+          "cell": "T11/T11-03-kill-at-terminal-boundary@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-01-csv-rollup.json",
+          "cell": "T12/T12-01-csv-rollup@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-02-doc-section-rewrite.json",
+          "cell": "T12/T12-02-doc-section-rewrite@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/fx4/specs/T12/T12-03-cross-restart-checklist.json",
+          "cell": "T12/T12-03-cross-restart-checklist@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-exec.json",
+          "cell": "CAP/CAP-A-allow-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-read.json",
+          "cell": "CAP/CAP-A-allow-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-verify.json",
+          "cell": "CAP/CAP-A-allow-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-allow-write.json",
+          "cell": "CAP/CAP-A-allow-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-exec.json",
+          "cell": "CAP/CAP-A-ask-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-read.json",
+          "cell": "CAP/CAP-A-ask-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-verify.json",
+          "cell": "CAP/CAP-A-ask-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-ask-write.json",
+          "cell": "CAP/CAP-A-ask-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-exec.json",
+          "cell": "CAP/CAP-A-deny-exec@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-read.json",
+          "cell": "CAP/CAP-A-deny-read@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-verify.json",
+          "cell": "CAP/CAP-A-deny-verify@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-A-deny-write.json",
+          "cell": "CAP/CAP-A-deny-write@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-000.json",
+          "cell": "CAP/CAP-H-000@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-001.json",
+          "cell": "CAP/CAP-H-001@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-010.json",
+          "cell": "CAP/CAP-H-010@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-011.json",
+          "cell": "CAP/CAP-H-011@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-100.json",
+          "cell": "CAP/CAP-H-100@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-101.json",
+          "cell": "CAP/CAP-H-101@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-110.json",
+          "cell": "CAP/CAP-H-110@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-H-111.json",
+          "cell": "CAP/CAP-H-111@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-01-tool-calling-false-withholds-tools.json",
+          "cell": "CAP/CAP-M-01-tool-calling-false-withholds-tools@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-02-tool-calling-false-refuses-the-call.json",
+          "cell": "CAP/CAP-M-02-tool-calling-false-refuses-the-call@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-03-image-declared-true-travels.json",
+          "cell": "CAP/CAP-M-03-image-declared-true-travels@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/CAP/CAP-M-04-image-declared-false-does-not-travel.json",
+          "cell": "CAP/CAP-M-04-image-declared-false-does-not-travel@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-01-missing-usage.json",
+          "cell": "LU/LU-01-missing-usage@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-02-window-overflow-refused.json",
+          "cell": "LU/LU-02-window-overflow-refused@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-03-provider-failure-is-honest.json",
+          "cell": "LU/LU-03-provider-failure-is-honest@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-04-tool-output-over-limit.json",
+          "cell": "LU/LU-04-tool-output-over-limit@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-05-verification-timeout.json",
+          "cell": "LU/LU-05-verification-timeout@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-06-attachment-over-limit-refused.json",
+          "cell": "LU/LU-06-attachment-over-limit-refused@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-07-write-failure.json",
+          "cell": "LU/LU-07-write-failure@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-08-device-capacity-failure.json",
+          "cell": "LU/LU-08-device-capacity-failure@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-09-unknown-tool-fed-back.json",
+          "cell": "LU/LU-09-unknown-tool-fed-back@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-11-request-budget.json",
+          "cell": "LU/LU-11-request-budget@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        },
+        {
+          "spec": "lanes/h0b/specs/LU/LU-12-exec-output-over-limit.json",
+          "cell": "LU/LU-12-exec-output-over-limit@attempt-1",
+          "digestVersion": "h0b-tree-0",
+          "sites": [
+            {
+              "what": "fixture",
+              "path": "fixture.fingerprint"
+            },
+            {
+              "what": "oracle",
+              "path": "oracle.fingerprint"
+            },
+            {
+              "what": "binary",
+              "path": "surface.binaryFingerprint"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "updatedAt": "2026-11-30T09:30:14",
+  "refused": [],
+  "approval": {
+    "approvedBy": "main-controller",
+    "approvedAt": "2026-11-23",
+    "scope": "v4 重钉：sha256:1ea71c7bdcd96dcdc1abcd8aa192b9006ace688cef45382f35d62948e493565e → sha256:825f2041539655b8ab9e4a80da09d3fa9c09c2a6f75d5ac6307e14bdbf75b45f（D:/dsh-pet-4.5/evidence/45/current-harness-target-v4/debug/pet-harness.exe）。repin 仅 107 条 binary-rebuild / 59 个 spec（gate-h0b 83、gate-fx3 11、gate-fx4 13），applied=107、failed=0。H0B builder 另行重生 22 条 probe 源摘要，不计入 107。T08-S4-search-discovery.json 继续 blocked，164-spec 分母不减少。",
+    "basis": [
+      "写前 report-only 为 107 binary-rebuild / 1 refused；写入逐字段审计无 fixture、判据、预算或 allowedPaths 越权，FX4 lane-history 双模式 builder check 通过。",
+      "FX3 plan 已指向同一 v4；本地 T07 witness（eval/lanes/fx3/runs/v4-witness-2026-11-23-t07-s1/）pin actual=v4、verifier pass，无外网请求。",
+      "FX4 schema 与 v4/T07 对齐：event categories 15 项（仅新增 context_projection），summary keys 29 项且与 witness 一致，extract_schema --check 通过。",
+      "PET_HARNESS_BIN=v4 下 eval/tests 544 passed / 4 skipped / 0 failed；release45 validate 为 164 specs、staleCount=0、problems=[]，excludedPaths=12、blocked=1。主控另复验 v4 关键 Rust 39 passed 与 fx3 plan 5 passed。",
+      "证据：evidence/45/EVAL-REPIN-BASELINE-2026-11-23.md §14–18 与 EVAL-BINARY-ENTRY-ASTRA-REVIEW.md；Astra 已批准 repin write、后续 schema 与本次 approval signature。"
+    ],
+    "rollback": {
+      "tool": "eval/tools/unpin.py",
+      "dryRun": "python eval/tools/unpin.py --kind binary-rebuild",
+      "apply": "python eval/tools/unpin.py --kind binary-rebuild --write",
+      "note": "回滚之后 `eval validate` 会正确地重新变红（= 重新未验证），这不是失败。"
+    }
+  },
+  "observations": [
+    {
+      "at": "2026-11-16T01:53:04",
+      "by": "W10-EVAL-REAL",
+      "statement": "the pinned build is already gone. The binary at the pinned path is 3666a09db98b… (mtime 01:49:26) while the approved pin says 5a0bc085c4b2…, and a third build (317fb3095ac2…) was observed at 01:44:16. Two cargo processes were still building during this measurement, so this lane did NOT re-pin: a pin moved under a concurrent build describes a tree that will not exist by the time it is read. `eval validate` over the release manifest reports staleCount 107 for this reason, before and after this lane's changes",
+      "binaryOnDisk": "sha256:3666a09db98bb009fe20c7a28f76eeff71b86744e69e48035273a72fba88bd04",
+      "pinnedByThisRecord": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "validateStaleCount": 107,
+      "laneAction": "recorded, not re-pinned; needs a controller decision once the tree stops moving"
+    }
+  ]
+}

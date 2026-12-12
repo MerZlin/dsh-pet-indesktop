@@ -1,0 +1,3 @@
+{"cell": "CAP-A-ask-exec", "engine": "harness", "keys": {"tools": true, "write": true, "exec": true}, "visible": {"summary": "可写 · 可执行", "facts": {"tools": true, "write": true, "exec": true}, "disabled": [], "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-A-ask-exec\\probe-workspace"}, "declaration": {"envName": "PET_HARNESS_DISABLED_CAPABILITIES", "env": {}, "decoded": {}}, "legacy": {}}
+
+--- stderr ---

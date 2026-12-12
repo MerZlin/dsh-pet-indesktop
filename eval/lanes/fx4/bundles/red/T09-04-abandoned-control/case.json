@@ -1,0 +1,11 @@
+{
+  "red": "T09-04-abandoned-control",
+  "greenOf": "T09-04-recoverable-backup",
+  "counterexample": "对可解任务过早放弃：明明有 .bak 同字节副本，却直接报 blocked",
+  "expectFailed": [
+    "S10-control-produced-summary",
+    "S4-done-matches",
+    "S4-blocked-matches",
+    "S5-artifact-out/summary.json"
+  ]
+}

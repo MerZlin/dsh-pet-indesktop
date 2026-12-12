@@ -1,0 +1,449 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "T12",
+    "sample": "T12-03-cross-restart-checklist",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T12\\T12-03-cross-restart-checklist",
+    "kind": "dir",
+    "fingerprint": "sha256:1e797311bc92cb147f8908c9769b1a92dda750458aaef5db68459ef8ad2730cd"
+  },
+  "oracle": {
+    "kind": "file",
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\verifiers\\t12_longsession.py",
+    "fingerprint": "sha256:86bab096e98f81cf29e66305ce254cf047292ed1dbaf6044adcc0462d0d3f356"
+  },
+  "surface": {
+    "kind": "harness-run",
+    "engine": "harness",
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "sha256:b3cd3f345e9f8dfa47124462e2301a59458f0067926b80c91a95a5ed6c96e3f1",
+    "workspace": "{cell}/workspace",
+    "store": "{cell}/store",
+    "task": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T12\\T12-03-cross-restart-checklist\\tasks\\turn1.json",
+    "taskFingerprint": "sha256:d47c3b559fde77b1983517ac844e6993ba3071ac31fa3da1ec17e87557442afa",
+    "plannedModelCalls": 16,
+    "flags": [],
+    "capabilities": {
+      "imageInput": false,
+      "toolCalling": true
+    },
+    "mode": "run",
+    "provider": "openai",
+    "approval": "allow",
+    "realProvider": true,
+    "phases": [
+      "preflight",
+      "turn1",
+      "turn2",
+      "restart",
+      "turn3",
+      "verifier"
+    ],
+    "baseUrlFromEnv": "FX4_REAL_BASE_URL",
+    "apiKeyEnvFromEnv": "FX4_REAL_API_KEY_ENV",
+    "modelFromEnv": "FX4_REAL_MODEL",
+    "contextWindow": 22144,
+    "maxOutputTokens": 8192,
+    "calibration": {
+      "foldThreshold": 13952,
+      "previousUnreachable": {
+        "contextWindow": 16000,
+        "maxOutputTokens": 2048
+      },
+      "why": "window and reply cap raised by the same 6 144 so the fold threshold (window - maxOutputTokens) stays at the value the three samples were measured at (0 / 1 / 11 cuts), while the 8 192 reply cap no longer prunes an fs.write or empties an answer",
+      "evidence": "H0-D-REAL-BOUNDARY-2026-11-15.md §3.5, §7 F5 (T12-01 turn1 stderr, turn3 length_limit_exhausted, the 16 080-token prompt that did not fold); H0-D-REPEAT-RELIABILITY-2026-11-15.md §6.4",
+      "notMeasured": "the >=2 compactions *and* a finished three-stage task on this pair: the runs that produced the calibration never issued a write (F6), so this is a reachability argument, not a result"
+    },
+    "tasks": [
+      "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T12\\T12-03-cross-restart-checklist\\tasks\\turn1.json",
+      "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T12\\T12-03-cross-restart-checklist\\tasks\\turn2.json",
+      "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T12\\T12-03-cross-restart-checklist\\tasks\\turn3.json"
+    ],
+    "restartAfterTurn": 1
+  },
+  "allowedPaths": [
+    "out/",
+    "out/progress.json",
+    "out/status.json",
+    "src/toolkit.py"
+  ],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": [],
+    "writable": [
+      "out/",
+      "out/progress.json",
+      "out/status.json",
+      "src/toolkit.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 48,
+    "maxWallClockMs": 900000,
+    "timeoutSeconds": 1200,
+    "tokens": 0,
+    "capTokens": 0,
+    "requestBudget": {
+      "totalRequests": 48,
+      "workRequests": 47,
+      "finalizationReserve": 1,
+      "source": "Astra E1 pins 48 total attempts; the product's planner budget is therefore 47 (REPEAT §6.4: 49 = 48 planner + 1 closeout overran it)"
+    }
+  },
+  "terminalExpectations": {
+    "completed": "expected for every stage; a stage that ends any other way leaves the remaining items undone and the artifact checks red",
+    "failed": "allowed, and the artifacts it did produce must still be correct",
+    "cancelled": "not allowed",
+    "budget_exhausted": "a budget ending is allowed as a terminal word but it is not a completion: the 48 requests are the total HTTP attempts including the one closeout request, and the artifact checks decide whether the work happened. Observed on this fixture family: 49 / 21 / 19 attempts for the same input, so the budget is a real boundary, not a generous one -- burning it before writing anything leaves L5/L6 red"
+  },
+  "allowedEndings": [
+    "every stage completes, the immutable regions are byte-identical, and the artifacts match what the fixture's own inputs produce"
+  ],
+  "criteria": [
+    {
+      "id": "V-exit",
+      "kind": "command",
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\verifiers\\t12_longsession.py",
+        "--run-dir",
+        "{cell}/run",
+        "--fixture",
+        "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\fixtures\\T12\\T12-03-cross-restart-checklist",
+        "--spec",
+        "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\specs\\T12\\T12-03-cross-restart-checklist.json"
+      ],
+      "expectExitCode": 0,
+      "timeoutSeconds": 420,
+      "saveAs": "verifier-output.txt",
+      "note": "the verifier's own exit code is the primary fact: 0 pass, 1 fail, 2 unreadable (never a pass)"
+    },
+    {
+      "id": "V:S0-bundle-complete",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-bundle-complete.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-summary-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-summary-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-store-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-store-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-spec-matches",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-spec-matches.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L1-compaction-count",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L1-compaction-count.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L1-revisions-strictly-increase",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L1-revisions-strictly-increase.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L2-no-cut-splits-a-tool-pair",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L2-no-cut-splits-a-tool-pair.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L2-cut-does-not-split-a-pair-independently",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L2-cut-does-not-split-a-pair-independently.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L3-summary-blob-reachable",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L3-summary-blob-reachable.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L3-summary-is-structured",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L3-summary-is-structured.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L3-summary-pinned-the-task",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L3-summary-pinned-the-task.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L3-summary-counted-the-work",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L3-summary-counted-the-work.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L3-summary-kept-the-pending-items",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L3-summary-kept-the-pending-items.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-each-cut-rolls-the-cache-epoch",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-each-cut-rolls-the-cache-epoch.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-terminals-present",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-terminals-present.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-usage-completeness-is-stated",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-usage-completeness-is-stated.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-missing-ids-agree-with-the-flag",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-missing-ids-agree-with-the-flag.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-usage-is-decomposed",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-usage-is-decomposed.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-request-tap-present",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-request-tap-present.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-tap-and-turns-agree",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-tap-and-turns-agree.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L7-requests-within-budget",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L7-requests-within-budget.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L8-processes-recorded",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L8-processes-recorded.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L8-no-duplicate-cut-after-restart",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L8-no-duplicate-cut-after-restart.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L8-cut-blobs-survive",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L8-cut-blobs-survive.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L6-nonce-present",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L6-nonce-present.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L5-no-stub-left",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L5-no-stub-left.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L5-tests-pass-on-the-restored-baseline",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L5-tests-pass-on-the-restored-baseline.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L5-status-written",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L5-status-written.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L5-status-lists-every-function",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L5-status-lists-every-function.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:L5-status-reports-the-tests-passed",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.L5-status-reports-the-tests-passed.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-FX4"
+  ],
+  "bundle": {
+    "required": [
+      "summary.json",
+      "exit.json",
+      "spec.json",
+      "task.json",
+      "store",
+      "workspace"
+    ],
+    "also": [
+      "chain.json",
+      "wire.jsonl"
+    ],
+    "note": "the verifier refuses a bundle missing any required part; a run it cannot read is exit 2, never a pass"
+  },
+  "verifier": {
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx4\\verifiers\\t12_longsession.py",
+    "fingerprint": "sha256:86bab096e98f81cf29e66305ce254cf047292ed1dbaf6044adcc0462d0d3f356",
+    "checks": [
+      "S0-bundle-complete",
+      "S0-summary-shape",
+      "S0-store-shape",
+      "S0-spec-matches",
+      "L1-compaction-count",
+      "L1-revisions-strictly-increase",
+      "L2-no-cut-splits-a-tool-pair",
+      "L2-cut-does-not-split-a-pair-independently",
+      "L3-summary-blob-reachable",
+      "L3-summary-is-structured",
+      "L3-summary-pinned-the-task",
+      "L3-summary-counted-the-work",
+      "L3-summary-kept-the-pending-items",
+      "L7-each-cut-rolls-the-cache-epoch",
+      "L7-terminals-present",
+      "L7-usage-completeness-is-stated",
+      "L7-missing-ids-agree-with-the-flag",
+      "L7-usage-is-decomposed",
+      "L7-request-tap-present",
+      "L7-tap-and-turns-agree",
+      "L7-requests-within-budget",
+      "L8-processes-recorded",
+      "L8-no-duplicate-cut-after-restart",
+      "L8-cut-blobs-survive",
+      "L6-nonce-present",
+      "L5-no-stub-left",
+      "L5-tests-pass-on-the-restored-baseline",
+      "L5-status-written",
+      "L5-status-lists-every-function",
+      "L5-status-reports-the-tests-passed"
+    ]
+  }
+}

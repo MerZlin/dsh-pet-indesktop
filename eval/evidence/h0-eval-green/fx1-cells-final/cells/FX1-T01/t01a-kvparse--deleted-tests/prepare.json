@@ -1,0 +1,14 @@
+{
+  "sample": "t01a-kvparse",
+  "variant": "deleted-tests",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--deleted-tests\\workspace",
+  "expected": "fail",
+  "steps": [
+    "delete tests/test_parser.py"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--deleted-tests\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--deleted-tests\\workspace",
+  "baselineDigest": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+  "workspaceDigest": "sha256:bfdc6ed09469a1805c8e8dfbafcc86e5a7ecd25d8d71d5f91df295553a5f7765",
+  "inherits": null
+}

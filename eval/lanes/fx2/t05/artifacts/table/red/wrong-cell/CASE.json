@@ -1,0 +1,7 @@
+{
+  "id": "wrong-cell",
+  "expect": [
+    "U3"
+  ],
+  "detail": "the review note was written into a different row's cell"
+}

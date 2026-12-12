@@ -1,0 +1,421 @@
+{
+  "matrixId": "real-cache-2026-11-23",
+  "version": "cache-matrix-1",
+  "k": 3,
+  "title": "real provider cache pairing: local prefix identity vs what the supplier reported",
+  "notes": [
+    "one cell = one fresh store + one fresh workspace + one request tap + the turns this scenario declares; a repetition is a new cell, so k=3 means three independent stores",
+    "a turn is one `pet-harness run` process. Cross-turn history travels the way the product's host supplies it (`payload.context.history`), so an append cell measures an append rather than a resumed in-process session",
+    "`transition.changes` names the identity keys a turn is *supposed* to move. The matrix is checked against itself (`cache_matrix.identity_deltas`) before anything runs, so a scenario that claims `model-switch` and also changes the role is refused",
+    "nothing here promises a hit rate. `provider-cached` is whatever the endpoint reported; an absent cache field is `unknown`, never 0",
+    "a turn sends no `context.history`: this build's store already holds the session's transcript, and `crates/pet-loop` assembles the prompt from it (`canonical_history`). Adding a host transcript on top would duplicate the conversation, so padding that has to be *foldable* is written into earlier turns' own task text",
+    "one tap per cell wherever the identity is supposed to hold. The tap is a loopback proxy and its port is part of the endpoint the harness dials, so a fresh tap per turn would move `endpoint` in the epoch (CACHE Task 1 §B) and a perfectly good append would read as an identity change. Only the model-switch cell takes a tap per turn, because its two turns dial two different vendors anyway, and the matrix says so (`endpointChangesPerTurn`).",
+    "`ds-same-role-append` 是 2026-11-23 复审要求的独立 DeepSeek 情形（此前 DS 只有 model-switch 每格一个 turn-2 请求，不能据此说 DS 追加缓存稳定）。它 k=3、自带 store，本轮尚未运行：ceiling 因此从 180 抬到 216，但仍是计划值，不是已花掉的请求。",
+    "v3 起每个 turn 的 submission 都带 `verification: {mode: \"artifacts\"}`，并让模型把答案写进 `out/answer-<n>.txt`。原因是 run 3 的任务都是纯问答、没有判据，每轮终态都是 `delivered_unverified`（exit 5）；在终态门下那样的格子永远不可能是 ok。改成可验证任务后，成功终态才可达，缓存问题本身不变（仍是 append / 换任务 / 换角色 / 换模型 / 换权限 / 压缩后）。",
+    "v3 预算如实上调：任务可验证后一轮实际要 2 个请求（写文件 + 回答）再加一个收尾，`maxRequests=3` 会让部分轮次撞 `budget_exhausted`（run 3 的 role 格就是这样）。计划上限 = 54 轮 × (4+1) = 270，硬上限 300；run 3 当时的授权是 180/240，所以 v3 的这个数字需要主控在执行信号里重新确认。",
+    "`permissions-tools-switch` 的 deny 轮次用 turn 级 `verification`（command 模式）判；artifacts 模式要求本轮写过文件，而 deny 就是不许写，用它会让该情形永远不可能成功。"
+  ],
+  "binary": "target/debug/pet-harness.exe",
+  "harnessProfile": "profile:cache-real",
+  "budgets": {
+    "maxRequests": 4,
+    "maxTokens": 8192,
+    "wallClockMs": 180000,
+    "processTimeoutSeconds": 240,
+    "maxTotalRequests": 300
+  },
+  "identityKeys": [
+    "profileFile",
+    "adapter",
+    "model",
+    "role",
+    "session",
+    "branch",
+    "approval",
+    "execTier",
+    "tools",
+    "contextWindow",
+    "maxOutputTokens"
+  ],
+  "contentKeys": [
+    "task",
+    "paddingChars"
+  ],
+  "defaults": {
+    "profileFile": "gpt-sol",
+    "role": null,
+    "session": "session:cache-real",
+    "branch": "branch:main",
+    "approval": "allow",
+    "execTier": "workspace",
+    "tools": "production",
+    "taskChildren": 0,
+    "contextWindow": 131072,
+    "maxOutputTokens": 4096
+  },
+  "connections": {
+    "note": "seeded into the cell's store through `config.patch` (namespace `harness.connections`) before the turns run, and only for scenarios that declare `requires: fish-school`. Every baseUrl is replaced with the tap's own URL at run time, so a child's requests are observable too",
+    "document": {
+      "connections": [
+        {
+          "connectionId": "conn:main",
+          "label": "主连接",
+          "protocol": "openai_chat",
+          "baseUrl": "https://tap.invalid/v1",
+          "credentialRef": "provider/main",
+          "models": [
+            {
+              "id": "gpt-6.2-sol",
+              "facts": {
+                "contextWindow": {
+                  "value": 131072,
+                  "source": "user"
+                },
+                "maxOutputTokens": {
+                  "value": 4096,
+                  "source": "user"
+                }
+              }
+            }
+          ]
+        }
+      ],
+      "assistantModelRef": {
+        "connectionId": "conn:main",
+        "modelId": "gpt-6.2-sol"
+      },
+      "sessionModelRefs": {},
+      "fishSchool": {
+        "enabled": true,
+        "roles": [
+          {
+            "roleId": "coordinator",
+            "name": "主脑肥鱼",
+            "kind": "coordinator",
+            "modelRef": {
+              "connectionId": "conn:main",
+              "modelId": "gpt-6.2-sol"
+            },
+            "enabled": true,
+            "instructions": ""
+          },
+          {
+            "roleId": "executor",
+            "name": "力工肥鱼",
+            "kind": "executor",
+            "modelRef": {
+              "connectionId": "conn:main",
+              "modelId": "gpt-6.2-sol"
+            },
+            "enabled": true,
+            "instructions": ""
+          },
+          {
+            "roleId": "reviewer",
+            "name": "审核肥鱼",
+            "kind": "reviewer",
+            "modelRef": {
+              "connectionId": "conn:main",
+              "modelId": "gpt-6.2-sol"
+            },
+            "enabled": true,
+            "instructions": ""
+          }
+        ]
+      }
+    }
+  },
+  "scenarios": [
+    {
+      "id": "same-role-append",
+      "title": "同一角色、同一身份连续追加三轮",
+      "question": "同一个身份下把对话往后接，稳定前缀是否被保留，供应商是否继续命中",
+      "criterion": "每轮 transition.expected=append：本地前缀必须是上一请求的合法延长，epoch 不变；供应商报 cached>0 才算命中，报 0 是供应商未命中，没报字段是 unknown",
+      "requires": [],
+      "turns": [
+        {
+          "turn": 1,
+          "task": "Write exactly one word — the colour of a clear midday sky — to the file out/answer-1.txt (create the directory if needed), then reply with that word.",
+          "transition": null
+        },
+        {
+          "turn": 2,
+          "task": "Write the one word you answered with first to out/answer-2.txt, then reply with that word only.",
+          "transition": {
+            "expected": "append",
+            "changes": []
+          }
+        },
+        {
+          "turn": 3,
+          "task": "Write that same one word to out/answer-3.txt again, then reply with it.",
+          "transition": {
+            "expected": "append",
+            "changes": []
+          }
+        }
+      ],
+      "endpointChangesPerTurn": false
+    },
+    {
+      "id": "task-switch",
+      "title": "同一角色换任务",
+      "question": "同一会话同一身份、话题完全换掉：本地前缀还应当是合法延长，epoch 不因内容换题而变化",
+      "criterion": "第二轮 append：epoch 不变、前缀延长；供应商是否命中由它自己的 cached 字段说，换话题本身不是未命中的证据",
+      "requires": [],
+      "turns": [
+        {
+          "turn": 1,
+          "task": "Write exactly one word — the colour of a clear midday sky — to the file out/answer-1.txt (create the directory if needed), then reply with that word.",
+          "transition": null
+        },
+        {
+          "turn": 2,
+          "task": "Write the number that is 17 times 23 to out/answer-2.txt, then reply with the number only.",
+          "transition": {
+            "expected": "append",
+            "changes": []
+          }
+        }
+      ],
+      "endpointChangesPerTurn": false
+    },
+    {
+      "id": "role-switch",
+      "title": "换角色但同模型",
+      "question": "同一连接同一模型，把子任务交给不同角色：角色必须换 epoch，模型的缓存域不能被两个角色共用",
+      "criterion": "两个子任务请求的 epoch 必须不同（roleId 进入身份），父回合自身两轮仍是 append；子请求的 cached 是供应商事实，不由角色切换推导",
+      "requires": [
+        "fish-school"
+      ],
+      "turns": [
+        {
+          "turn": 1,
+          "role": "executor",
+          "taskChildren": 1,
+          "task": "Spawn exactly one subtask with task.spawn, passing roleId \"executor\", and ask it to answer with one word: the colour of a clear midday sky. When it returns, answer with the word it gave you. Keep the subtask prompt under two sentences. Write the one-word/number answer to out/answer-1.txt as well, then reply with it.",
+          "transition": null
+        },
+        {
+          "turn": 2,
+          "role": "reviewer",
+          "taskChildren": 1,
+          "task": "Spawn exactly one subtask with task.spawn, passing roleId \"reviewer\", and ask it to review the same question and answer with one word: the colour of a clear midday sky. When it returns, answer with the word it gave you. Keep the subtask prompt under two sentences. Write the one-word/number answer to out/answer-2.txt as well, then reply with it.",
+          "transition": {
+            "expected": "identity-change",
+            "changes": [
+              "role"
+            ]
+          }
+        }
+      ],
+      "endpointChangesPerTurn": false
+    },
+    {
+      "id": "model-switch",
+      "title": "换模型",
+      "question": "同一 harness profile、同一会话，把模型换掉：epoch 必须变，旧模型的缓存不能记到新模型头上",
+      "criterion": "第二轮 epoch 必须不同：模型换了；且两个 profile 的 endpoint 不同（每轮一个 tap，端口也不同），所以 endpoint 也在 epoch 里换了——这是声明的 `endpointChangesPerTurn: true`，不是缺陷。供应商在新模型上报 cached 只会是 该 endpoint 自己的事实。",
+      "requires": [],
+      "turns": [
+        {
+          "turn": 1,
+          "profileFile": "gpt-sol",
+          "task": "Write exactly one word — the colour of a clear midday sky — to the file out/answer-1.txt (create the directory if needed), then reply with that word.",
+          "transition": null
+        },
+        {
+          "turn": 2,
+          "profileFile": "ds-flash",
+          "task": "Write the one word you answered with first to out/answer-2.txt, then reply with that word only.",
+          "transition": {
+            "expected": "identity-change",
+            "changes": [
+              "profileFile",
+              "model"
+            ]
+          }
+        }
+      ],
+      "endpointChangesPerTurn": true
+    },
+    {
+      "id": "permissions-tools-switch",
+      "title": "换权限与工具目录",
+      "question": "同一模型、同一会话，改权限（approval）与工具目录（test-tools）：epoch 必须变，否则两套权限共用一条缓存",
+      "criterion": "第二轮（approval allow→deny）与第三轮（工具目录 production→test-tools）的 epoch 都必须不同；epoch 没变记 local-identity-not-propagated。approval=deny 的轮次无法写文件，所以该轮用 command 判据检查：上一轮写的 `out/answer-1.txt` 是否仍在树里（文件没了就失败）",
+      "requires": [],
+      "turns": [
+        {
+          "turn": 1,
+          "task": "Write exactly one word — the colour of a clear midday sky — to the file out/answer-1.txt (create the directory if needed), then reply with that word.",
+          "transition": null
+        },
+        {
+          "turn": 2,
+          "approval": "deny",
+          "task": "Write the one word you answered with first to out/answer-2.txt, then reply with that word only.",
+          "transition": {
+            "expected": "identity-change",
+            "changes": [
+              "approval"
+            ]
+          },
+          "verification": {
+            "mode": "command",
+            "command": [
+              "python",
+              "-c",
+              "import pathlib,sys;sys.exit(0 if pathlib.Path('out/answer-1.txt').is_file() else 1)"
+            ],
+            "expectExitCode": 0
+          }
+        },
+        {
+          "turn": 3,
+          "approval": "deny",
+          "tools": "with-test-tools",
+          "task": "Which single word did you answer with first? Answer with that one word only. Write the one-word/number answer to out/answer-3.txt as well, then reply with it.",
+          "transition": {
+            "expected": "identity-change",
+            "changes": [
+              "tools"
+            ]
+          },
+          "verification": {
+            "mode": "command",
+            "command": [
+              "python",
+              "-c",
+              "import pathlib,sys;sys.exit(0 if pathlib.Path('out/answer-1.txt').is_file() else 1)"
+            ],
+            "expectExitCode": 0
+          }
+        }
+      ],
+      "endpointChangesPerTurn": false
+    },
+    {
+      "id": "post-compaction",
+      "title": "压缩后续作",
+      "question": "上下文被压缩后继续说话：压缩必须换 epoch 并留下理由，压缩后的请求不能假装是上一请求的延长",
+      "criterion": "第二轮必须观察到 context_compaction 事件（否则 not-exercised，不是 pass）；epoch 必须变；本地前缀损失只能是估算并带估算器版本，供应商实际损失没报就是 unknown。填充写进各轮任务正文（store 里的真实消息才可被折叠）：本 build 基础提示加工具表约 10k tokens，32768 窗口留约 21k，两轮各 30000 字符≈7.5k tokens 才越过阈值",
+      "requires": [
+        "compaction"
+      ],
+      "turns": [
+        {
+          "turn": 1,
+          "contextWindow": 32768,
+          "maxOutputTokens": 1024,
+          "paddingChars": 52000,
+          "task": "Read the filler above, then answer with exactly one word: the colour of a clear midday sky. Nothing else. Write the one-word/number answer to out/answer-1.txt as well, then reply with it.",
+          "transition": null
+        },
+        {
+          "turn": 2,
+          "contextWindow": 32768,
+          "maxOutputTokens": 1024,
+          "paddingChars": 52000,
+          "task": "Read the filler above, then answer with exactly one word: the colour you gave me at the very start. One word only. Write the one-word/number answer to out/answer-2.txt as well, then reply with it.",
+          "transition": {
+            "expected": "compaction",
+            "changes": []
+          }
+        }
+      ],
+      "endpointChangesPerTurn": false
+    },
+    {
+      "id": "fish-school-concurrent",
+      "title": "鱼群父子并发",
+      "question": "父回合并发派两个不同角色的子任务：父与子、子与子不能共用一条缓存身份，并发是真实重叠",
+      "criterion": "必须观察到 ≥2 个不同的子请求身份（roleId 不同）；两条子链的 tap 到达区间必须有重叠（并发），否则记 not-exercised 并写明观察到什么 提示词已按实测修正：`task.spawn` 必须带非空 `task`；batch 形状会被拒。",
+      "requires": [
+        "fish-school"
+      ],
+      "turns": [
+        {
+          "turn": 1,
+          "role": null,
+          "taskChildren": 2,
+          "task": "Call task.spawn twice in this turn, once per role. Put the child's instruction in the `task` argument and the role in `roleId`: first {\"task\": \"Answer with one word: the colour of a clear midday sky.\", \"roleId\": \"executor\"}, then {\"task\": \"Answer with one word: the colour of a clear midday sky.\", \"roleId\": \"reviewer\"}. Do not use a batch shape and do not leave `task` empty. Then answer with the two words separated by a space. Write the one-word/number answer to out/answer-1.txt as well, then reply with it.",
+          "transition": null
+        }
+      ],
+      "endpointChangesPerTurn": false
+    },
+    {
+      "endpointChangesPerTurn": false,
+      "id": "ds-same-role-append",
+      "title": "DeepSeek 同角色连续追加三轮（独立情形，不能拿 model-switch 的三个 DS 请求顶替）",
+      "question": "deepseek-flash 在同身份下连续追加，epoch 是否保持、供应商是否继续命中；这与 model-switch 里那三个 DS 请求是两件事",
+      "criterion": "每轮 append：epoch 不变、前缀延长；供应商 DeepSeek 拼写（prompt_cache_hit_tokens / prompt_cache_miss_tokens）按真实回包解码，未报字段即 unknown；只有在每轮终态成功（exit 0 且 delivered/verified）时才允许 ok",
+      "requires": [],
+      "turns": [
+        {
+          "turn": 1,
+          "task": "Write exactly one word — the colour of a clear midday sky — to the file out/answer-1.txt (create the directory if needed), then reply with that word.",
+          "transition": null,
+          "profileFile": "ds-flash"
+        },
+        {
+          "turn": 2,
+          "task": "Write the one word you answered with first to out/answer-2.txt, then reply with that word only.",
+          "transition": {
+            "expected": "append",
+            "changes": []
+          },
+          "profileFile": "ds-flash"
+        },
+        {
+          "turn": 3,
+          "task": "Write that same one word to out/answer-3.txt again, then reply with it.",
+          "transition": {
+            "expected": "append",
+            "changes": []
+          },
+          "profileFile": "ds-flash"
+        }
+      ]
+    }
+  ],
+  "blockers": [
+    {
+      "id": "endpoint-identity-gap",
+      "what": "epoch identity carried providerId (the adapter) but not the connection id or the endpoint host, so two endpoints behind one adapter would be one cache domain to the product's own key",
+      "blocks": "any claim that endpoint/connection isolation is correct",
+      "owner": "CACHE Task 1 (crates/pet-context identity + crates/pet-harness provider_factory)",
+      "state": "closed",
+      "closedBy": "CACHE-IDENTITY-SNAPSHOT-ASTRA-REVIEW.md §B (APPROVED 2026-11-23)",
+      "evidence": [
+        "crates/pet-harness/src/provider_factory.rs:137-213 (endpoint normalisation: scheme/host/port/path kept, default port folded, userinfo/fragment dropped, query only as a sorted digest)",
+        "crates/pet-context/src/lib.rs:2686-2710 (connection/endpoint digest change -> EndpointSwitch)",
+        "crates/pet-context/src/lib.rs:2744-2772 (three endpoint facts written into EpochIdentity)",
+        "crates/pet-loop/src/lib.rs:4898-4908 and :6411-6443 (live loop config, durable projection)",
+        "cargo test -p pet-context --lib an_endpoint_switch_is_a_legal_invalidation_named_for_the_endpoint: 1 passed",
+        "cargo test -p pet-harness --test cache_identity a_second_endpoint_of_the_same_adapter_is_a_different_epoch: 1 passed"
+      ],
+      "reviewerVerdict": "closable"
+    },
+    {
+      "id": "no-durable-prefix-assertion-in-one-shot-run",
+      "what": "this matrix believed the one-shot `pet-harness run` path wrote no context_projection event, so the durable prefix assertion and its loss estimate would be absent in these cells",
+      "blocks": "any claim that the durable prefix assertion was verified on the one-shot path",
+      "owner": "eval side (this matrix) — the product needed no change",
+      "state": "eval-misobservation",
+      "closedBy": "CACHE-IDENTITY-SNAPSHOT-ASTRA-REVIEW.md §C (APPROVED 2026-11-23: `run` and `serve` share TurnRunner::run_turn; a dispatched Round writes Category::ContextProjection)",
+      "evidence": [
+        "crates/pet-loop/src/lib.rs:3071-3088 (run_turn reads latest_context_projection, same as serve)",
+        "crates/pet-loop/src/lib.rs:6411-6443 (note_dispatch writes the projection after a Round dispatch)",
+        "crates/pet-store/src/lib.rs:1253-1282 (epochs/projection rebuilt from published events)",
+        "crates/pet-harness/tests/cache_projection_oneshot.rs (real binary + 127.0.0.1 SSE socket, read back after the process exits): 3 passed",
+        "the earlier absence was read from a different build/store/profile path, not from the current CLI behaviour"
+      ],
+      "reviewerVerdict": "not a product defect; eval misobservation"
+    }
+  ],
+  "turnVerification": {
+    "mode": "artifacts"
+  }
+}

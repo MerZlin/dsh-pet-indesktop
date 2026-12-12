@@ -1,0 +1,3 @@
+{"aSeesItsOwnFile": true, "bEventsInAClient": false, "aEventsInBClient": false, "bSeesItsOwnFile": true, "aCategories": ["turn_terminal"], "bCategories": ["turn_terminal"], "childrenLeft": 0, "ok": true, "elapsedSeconds": 0.55}
+
+--- stderr ---

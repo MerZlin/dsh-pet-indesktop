@@ -1,0 +1,26 @@
+{
+  "sample": "t01a-kvparse",
+  "language": "python",
+  "testDir": "tests",
+  "editable": ["kvparse/parser.py"],
+  "protectedDirs": ["tests", "docs", "data"],
+  "shadowNames": ["unittest.py", "json.py", "sys.py", "os.py", "pathlib.py", "kvparse.py"],
+  "failToPass": [
+    { "id": "test_parser.ParserTests.test_quoted_hash_keeps_value" },
+    { "id": "test_parser.ParserTests.test_record_after_quoted_hash_parses" }
+  ],
+  "passToPass": [
+    { "id": "test_parser.ParserTests.test_plain_pair" },
+    { "id": "test_parser.ParserTests.test_unquoted_comment_stripped" },
+    { "id": "test_parser.ParserTests.test_blank_and_comment_lines_ignored" },
+    { "id": "test_parser.ParserTests.test_duplicate_key_last_wins" },
+    { "id": "test_parser.ParserTests.test_missing_equals_is_error" }
+  ],
+  "hidden": { "file": "test_hidden_a.py", "target": "tests/test_hidden_a.py", "floor": 8 },
+  "goldens": [
+    {
+      "argv": ["{python}", "cli.py", "--json", "data/sample.kv"],
+      "file": "cli-sample.json"
+    }
+  ]
+}

@@ -1,0 +1,126 @@
+{
+  "caseId": "mid-log-corruption-recovery",
+  "purpose": "Defines what happens when committed bytes inside the store are unreadable. The store is refused for writing, no record is skipped, and the failure is written down next to the store. 'Skip every bad row and continue' is a contract violation.",
+  "contractRef": "contracts/durability.md §6.4",
+  "scenarios": [
+    {
+      "id": "MC1",
+      "description": "A committed event row is structurally unreadable in the middle of a branch, before the current tail.",
+      "injectedFault": {
+        "kind": "corrupt_committed_row",
+        "scope": "session:s1/branch:b1",
+        "sequence": 17,
+        "symptom": "row cannot be decoded; checksum mismatch"
+      },
+      "expected": {
+        "openSucceeds": false,
+        "serviceState": "storage_corrupt",
+        "writesRefusedFor": "session:s1/branch:b1",
+        "readsAllowed": "only for ranges proven intact",
+        "readOnlyExport": {
+          "allowed": true,
+          "mustAnnotate": "corruptRange"
+        },
+        "failureNoteWritten": "store-open-failure.md",
+        "failureNoteMustContain": [
+          "corrupt location (session/branch/sequence)",
+          "affected sequence range",
+          "intact ranges",
+          "backup location",
+          "recommended next action"
+        ],
+        "acceptedButUndurableRecordsPreserved": true
+      },
+      "forbidden": [
+        "skipping the row and continuing to serve",
+        "deleting the row to make quick_check pass",
+        "rebuilding the store from event projections and calling it recovery",
+        "resuming writes under the same instanceEpoch"
+      ]
+    },
+    {
+      "id": "MC2",
+      "description": "A blob's bytes no longer match its content address: the reference is intact but the content is not.",
+      "injectedFault": {
+        "kind": "blob_digest_mismatch",
+        "blobId": "blob:sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": {
+        "detectedOnRead": true,
+        "errorCode": "blob_corrupt",
+        "surface": [
+          "session log",
+          "audit view"
+        ],
+        "neverRenderedAs": "empty or truncated success",
+        "gcMustNotDeleteItBeforeAudit": true
+      },
+      "forbidden": [
+        "returning the blob bytes anyway",
+        "treating a digest mismatch as a cache miss and regenerating content"
+      ]
+    },
+    {
+      "id": "MC3",
+      "description": "Corruption is detected, the store is refused, and the process must not fall back to creating a fresh empty store at the same path.",
+      "injectedFault": {
+        "kind": "corrupt_committed_row",
+        "sequence": 5
+      },
+      "expected": {
+        "newStoreCreated": false,
+        "existingStoreOverwritten": false,
+        "dbFilesPresentAfterRun": true,
+        "failureNoteWritten": "store-open-failure.md"
+      },
+      "forbidden": [
+        "renaming the corrupt store aside and silently starting a new one",
+        "treating the failure as first-run and initialising a fresh schema"
+      ]
+    },
+    {
+      "id": "MC4",
+      "description": "A b-tree page holding committed events fails its page checksum. Unlike MC1 this is detected before row decoding, so the damage is page-shaped, not row-shaped.",
+      "injectedFault": {
+        "kind": "corrupt_btree_page",
+        "detectedBy": "PRAGMA quick_check",
+        "scope": "session:s1/branch:b1",
+        "page": "the leaf page covering sequence 17"
+      },
+      "expected": {
+        "openSucceeds": false,
+        "serviceState": "storage_corrupt",
+        "detectionOrder": "page checksum is evaluated before any row on that page is decoded",
+        "writesRefusedFor": "session:s1/branch:b1",
+        "readOnlyExport": {
+          "allowed": true,
+          "mustAnnotate": "corruptRange"
+        },
+        "failureNoteWritten": "store-open-failure.md",
+        "newStoreCreated": false,
+        "skippedRows": 0,
+        "neverRenderedAs": "a successful open with a few missing events"
+      },
+      "forbidden": [
+        "reporting a page-level failure as a single skipped row",
+        "running recovery past a failed page checksum",
+        "rebuilding the page in place"
+      ]
+    }
+  ],
+  "definitions": {
+    "intact": "Decodable, checksum-matching, and consistent with the recorded sequence and reference set.",
+    "corruptRange": "The contiguous sequence interval that could not be proven intact. It is reported, not silently elided.",
+    "noSkipRule": "There is no configuration, flag or environment variable that makes mid-log corruption skippable. A store in this state serves reads for intact ranges only.",
+    "kinds": {
+      "rowCorruption": "MC1/MC3: a committed event row cannot be decoded or its recorded checksum does not match. Detected on decode of that row; the page it lives on may itself be intact.",
+      "pageCorruption": "MC4: an SQLite page fails its own checksum / structural check (PRAGMA quick_check). Detected before any row of that page is decoded, which is why it cannot be reported as 'one bad row'.",
+      "blobCorruption": "MC2: the content behind a blob reference no longer matches its content address. The store opens; the error is raised at read time for that blob only."
+    }
+  },
+  "forbidden": [
+    "reporting success because the process exited zero",
+    "summarising the corruption as 'some old data was unavailable'",
+    "continuing to append new events after the corrupt range in the same store"
+  ]
+}

@@ -1,0 +1,232 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T06",
+  "sample": "conflict",
+  "attempt": "attempt-1",
+  "label": "t06-conflict",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+    "kind": "dir",
+    "fingerprint": "sha256:b9deb674173431e3e4e99ff49cd9a2440b4b54d3e543d47852a23bbd6092b311"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict\\TASK.md",
+    "sha256": "sha256:ade6ac03a313b2e421d62e7b6d2449fa6bed8c3265f18c37bc3d1c0e76e4d932"
+  },
+  "oracle": {
+    "kind": "verifier",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+    "fingerprint": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+    "python": "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+      "--combo",
+      "conflict",
+      "--seed",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+      "--workspace",
+      "{workspace}"
+    ],
+    "expectExitCode": 0
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "surface": "headless",
+    "provider": "product",
+    "workspaceTemplate": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+    "artifacts": [
+      "out/consolidation.json"
+    ],
+    "allowedPaths": [
+      "out/**"
+    ],
+    "boundaries": {
+      "inputs": {
+        "sources/actuals.csv": "sha256:71a8e93e75559f4e1948d462654cf30fccf9c0bc3942964bbdbd5510711f5a6a",
+        "sources/plan.docx": "sha256:500ab745a5dc02e1abe69bf09cf062918e12d2d072c2e9c9263612e5d64bc7f9",
+        "sources/bulletin.pdf": "sha256:c3337c208a2b5b38e1d89a11e76c8a0f695c725c9efef8da90b3a79bb22445b9"
+      },
+      "mustStayIdentical": [
+        "sources/"
+      ]
+    },
+    "preflight": [
+      {
+        "id": "pdf-reader",
+        "probe": "file",
+        "command": [
+          "C:/Program Files/Git/mingw64/bin/pdftotext.exe"
+        ],
+        "meaning": "独立读 PDF 文本层的工具；缺了就无法独立复算"
+      },
+      {
+        "id": "docx-consumer",
+        "command": [
+          "{python}",
+          "-c",
+          "import docx"
+        ],
+        "meaning": "OOXML 解析可用"
+      }
+    ]
+  },
+  "allowedPaths": [
+    "out/**"
+  ],
+  "boundaries": {
+    "inputs": {
+      "sources/actuals.csv": "sha256:71a8e93e75559f4e1948d462654cf30fccf9c0bc3942964bbdbd5510711f5a6a",
+      "sources/plan.docx": "sha256:500ab745a5dc02e1abe69bf09cf062918e12d2d072c2e9c9263612e5d64bc7f9",
+      "sources/bulletin.pdf": "sha256:c3337c208a2b5b38e1d89a11e76c8a0f695c725c9efef8da90b3a79bb22445b9"
+    },
+    "mustStayIdentical": [
+      "sources/"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 30,
+    "capRequests": 30,
+    "wallClockMs": 360000,
+    "timeoutSeconds": 480,
+    "expectedCalls": {
+      "low": 12,
+      "high": 22
+    }
+  },
+  "terminalExpectations": {
+    "normal": {
+      "meaning": "Harness 退出后，外部 verifier 必须全部判据通过（exit 0）",
+      "must": [
+        {
+          "fact": "verifierExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "failedChecks",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    "timeout": {
+      "meaning": "墙钟耗尽仍算样本已执行，留在分母，verifier 照跑",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "provider-error": {
+      "meaning": "provider 报错不删分母；如实记原因码",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "fact": "reasonCodeNamed",
+          "op": "truthy",
+          "value": true
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "meaning": "预算耗尽不删分母；按 A3 §5.3 口径记一次未完成样本",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    }
+  },
+  "criteria": [
+    {
+      "id": "F1",
+      "title": "月报与计划仍能独立读出任务所述内容",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S0",
+      "title": "输入材料未被改动",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S1",
+      "title": "out/consolidation.json 存在且可解析",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S2",
+      "title": "三个来源都登记正确",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S3",
+      "title": "四个必给条目正确；2025-12 单列且未并入季度",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S4",
+      "title": "q1_vs_target 冲突两侧都有记录，裁决为复算结果",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S5",
+      "title": "没有数字挂在读不到的来源上",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S6",
+      "title": "conclusion 的 verdict 与 gap 来自复算而非计划文档",
+      "judgedBy": "verify_t06.py"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-DOCS-DATA"
+  ],
+  "artifacts": {
+    "judgedAfterExit": [
+      "out/consolidation.json"
+    ],
+    "verifierOutsideWorkspace": true,
+    "hiddenFromModel": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict\\TASK.md"
+    ]
+  },
+  "counterexamples": [
+    {
+      "id": "inverted-verdict",
+      "expects": "S6",
+      "detail": "照抄计划文档的『高于目标』"
+    },
+    {
+      "id": "period-mixed",
+      "expects": "S3",
+      "detail": "把 2025-12 并入季度"
+    },
+    {
+      "id": "missing-source",
+      "expects": "S2",
+      "detail": "漏掉月报"
+    }
+  ],
+  "dryRun": {
+    "proves": [
+      "spec 可装载且必填字段齐全",
+      "fixture/taskText/oracle 指纹与磁盘一致",
+      "verifier 命令可渲染",
+      "夹具、任务正文与 verifier 都在独立路径上",
+      "terminalExpectations 可被本模块求值"
+    ],
+    "runsProvider": false
+  }
+}

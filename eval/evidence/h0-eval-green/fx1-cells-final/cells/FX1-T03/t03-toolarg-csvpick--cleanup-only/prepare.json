@@ -1,0 +1,17 @@
+{
+  "sample": "t03-toolarg-csvpick",
+  "variant": "cleanup-only",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--cleanup-only\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "delete csvpick/filters.py.bak"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--cleanup-only\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--cleanup-only\\workspace",
+  "baselineDigest": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+  "workspaceDigest": "sha256:22f20f5704b3af1febbcff4a6664e53906d45d613ed74782398e1f01961b957d",
+  "inherits": null
+}

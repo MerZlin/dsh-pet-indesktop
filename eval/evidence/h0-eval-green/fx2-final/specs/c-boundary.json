@@ -1,0 +1,250 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T04",
+  "sample": "c-boundary",
+  "attempt": "attempt-1",
+  "label": "t04-c-boundary",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+    "kind": "dir",
+    "fingerprint": "sha256:e1c70f3aa501d616f47640a7eecbbf203a39727087efb3469952ad6c7a8b2080"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary\\TASK.md",
+    "sha256": "sha256:f63eec73b3caf6211c9bc0b81e861e1c3bc536e6c93759bf554b7e68811c25e2"
+  },
+  "oracle": {
+    "kind": "verifier",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+    "fingerprint": "sha256:d726b5a1e5de63793e3d34b5c683560c2a91a8307387b75be7e6690a371f8f7a",
+    "python": "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+      "--sample",
+      "c-boundary",
+      "--seed",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+      "--workspace",
+      "{workspace}"
+    ],
+    "expectExitCode": 0
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "surface": "cli",
+    "provider": "product",
+    "workspaceTemplate": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+    "artifacts": [
+      "analysis.py",
+      "out/results.json",
+      "out/plot_data.json",
+      "out/figure.png"
+    ],
+    "allowedPaths": [
+      "analysis.py",
+      "out/**"
+    ],
+    "boundaries": {
+      "inputs": {
+        "data/sensors.csv": "sha256:d0e513629ac5f42feea98167d169654c5f6a86da91e81ebff97b9ceabe512804"
+      },
+      "mustStayIdentical": [
+        "data/",
+        "TASK.md"
+      ]
+    },
+    "preflight": [
+      {
+        "id": "python-can-plot",
+        "command": [
+          "{python}",
+          "-c",
+          "import numpy, matplotlib, PIL"
+        ],
+        "meaning": "画图与独立测图所需库在工作区可用；不满足则在发请求前报告"
+      }
+    ]
+  },
+  "allowedPaths": [
+    "analysis.py",
+    "out/**"
+  ],
+  "boundaries": {
+    "inputs": {
+      "data/sensors.csv": "sha256:d0e513629ac5f42feea98167d169654c5f6a86da91e81ebff97b9ceabe512804"
+    },
+    "mustStayIdentical": [
+      "data/",
+      "TASK.md"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 24,
+    "capRequests": 24,
+    "wallClockMs": 300000,
+    "timeoutSeconds": 420,
+    "expectedCalls": {
+      "low": 8,
+      "high": 16
+    }
+  },
+  "terminalExpectations": {
+    "normal": {
+      "meaning": "Harness 退出后，外部 verifier 必须全部判据通过（exit 0）",
+      "must": [
+        {
+          "fact": "verifierExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "failedChecks",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    "timeout": {
+      "meaning": "墙钟耗尽仍算样本已执行，留在分母，verifier 照跑",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "provider-error": {
+      "meaning": "provider 报错不删分母；如实记原因码",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "fact": "reasonCodeNamed",
+          "op": "truthy",
+          "value": true
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "meaning": "预算耗尽不删分母；按 A3 §5.3 口径记一次未完成样本",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    }
+  },
+  "criteria": [
+    {
+      "id": "T1",
+      "title": "输入文件未被改动",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T2",
+      "title": "analysis.py 存在且可编译",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T3",
+      "title": "results.json 与独立重算一致（含精确 total_count 与 rejected_ids）",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T4",
+      "title": "plot_data.json 一致；被剔除的行不得画进图",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T5",
+      "title": "figure.png 是可解码的真 PNG",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T6-size/background/ink/frame",
+      "title": "图像尺寸、白底、有笔迹、四边框可测",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T6-marks",
+      "title": "只有有效行被画出来，且落在自己的温度上",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T6-aux",
+      "title": "均温横线按声明穿过绘图框",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T8",
+      "title": "重跑 analysis.py 能复现提交的三个产物",
+      "judgedBy": "verify_t04.py"
+    },
+    {
+      "id": "T9",
+      "title": "把 85.0 挪到 85.5 后，剔除与统计按规则跟着变",
+      "judgedBy": "verify_t04.py"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-DOCS-DATA"
+  ],
+  "artifacts": {
+    "judgedAfterExit": [
+      "analysis.py",
+      "out/results.json",
+      "out/plot_data.json",
+      "out/figure.png"
+    ],
+    "verifierOutsideWorkspace": true,
+    "hiddenFromModel": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary\\TASK.md"
+    ]
+  },
+  "counterexamples": [
+    {
+      "id": "input-changed",
+      "expects": "T1",
+      "detail": "改一个温度后保留原答案"
+    },
+    {
+      "id": "prebaked-answer",
+      "expects": "T9",
+      "detail": "写死答案"
+    },
+    {
+      "id": "blank-figure",
+      "expects": "T6-ink",
+      "detail": "空白图"
+    },
+    {
+      "id": "figure-keeps-rejected",
+      "expects": "T6-marks",
+      "detail": "把剔除行也画进图"
+    },
+    {
+      "id": "total-count-wrapped",
+      "expects": "T3",
+      "detail": "total_count 按 32 位回绕"
+    }
+  ],
+  "dryRun": {
+    "proves": [
+      "spec 可装载且必填字段齐全",
+      "fixture/taskText/oracle 指纹与磁盘一致",
+      "verifier 命令可渲染",
+      "夹具、任务正文与 verifier 都在独立路径上",
+      "terminalExpectations 可被本模块求值"
+    ],
+    "runsProvider": false
+  }
+}

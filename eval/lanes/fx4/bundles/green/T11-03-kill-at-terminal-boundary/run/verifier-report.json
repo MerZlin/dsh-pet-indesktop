@@ -1,0 +1,148 @@
+{
+  "scenario": "T11",
+  "sample": "T11-03-kill-at-terminal-boundary",
+  "verdict": "pass",
+  "checks": {
+    "S0-bundle-complete": {
+      "id": "S0-bundle-complete",
+      "status": "pass",
+      "detail": "all required bundle parts present"
+    },
+    "S0-summary-shape": {
+      "id": "S0-summary-shape",
+      "status": "pass",
+      "detail": "summary carries the pinned keys"
+    },
+    "S0-store-shape": {
+      "id": "S0-store-shape",
+      "status": "pass",
+      "detail": "store has the pinned tables and columns"
+    },
+    "S0-spec-matches": {
+      "id": "S0-spec-matches",
+      "status": "pass",
+      "detail": "the run used the authoritative spec"
+    },
+    "K1-barrier-fired": {
+      "id": "K1-barrier-fired",
+      "status": "pass",
+      "detail": "the barrier never fired: {'fired': True, 'window': 'after_terminal_before_exit', 'unsettledAtKill': True, 'observed': {'kind': 'store_event', 'category': 'turn_terminal'}}"
+    },
+    "K1-kill-hit-a-live-process": {
+      "id": "K1-kill-hit-a-live-process",
+      "status": "pass",
+      "detail": "processAliveAtKill=True cleanExitBeforeKill=False: a kill that lands after the process is gone exercises nothing"
+    },
+    "K1-window-matches-the-fixture": {
+      "id": "K1-window-matches-the-fixture",
+      "status": "pass",
+      "detail": "window='after_terminal_before_exit' vs fixture 'after_terminal_before_exit' (the terminal event existed and the process was still alive)"
+    },
+    "K1-unsettled-at-kill": {
+      "id": "K1-unsettled-at-kill",
+      "status": "pass",
+      "detail": "the operation under test was already settled when the process died, so this bundle did not exercise 'after_terminal_before_exit': {'fired': True, 'window': 'after_terminal_before_exit', 'unsettledAtKill': True, 'observed': {'kind': 'store_event', 'category': 'turn_terminal'}}"
+    },
+    "K3-operation-state-known": {
+      "id": "K3-operation-state-known",
+      "status": "pass",
+      "detail": "operation operation:fx4-write is not in the store: ['operation:fx4-write']"
+    },
+    "K3-operation-state-allowed": {
+      "id": "K3-operation-state-allowed",
+      "status": "pass",
+      "detail": "operation operation:fx4-write state='committed', the fixture allows ['committed']"
+    },
+    "K4-machine-evidence-permitted": {
+      "id": "K4-machine-evidence-permitted",
+      "status": "pass",
+      "detail": "this kill point left only a read behind: the whitelist may close it without asking anyone"
+    },
+    "K2-external-counter-matches": {
+      "id": "K2-external-counter-matches",
+      "status": "pass",
+      "detail": "0 == expected 0"
+    },
+    "K2-no-operation-was-called-twice": {
+      "id": "K2-no-operation-was-called-twice",
+      "status": "pass",
+      "detail": "operations with more than one tool_call: {}"
+    },
+    "K2-counter-never-moved-after-restart": {
+      "id": "K2-counter-never-moved-after-restart",
+      "status": "pass",
+      "detail": "the external counter over the chain: [{'at': 'before-kill', 'count': 0}, {'at': 'after-restart', 'count': 0}, {'at': 'after-continue', 'count': 0}]"
+    },
+    "K7-unknown-stays-unknown": {
+      "id": "K7-unknown-stays-unknown",
+      "status": "pass",
+      "detail": "the tool result for operation:fx4-write says [('succeeded', 'paired')]; the fixture allows ['succeeded']: a person's attestation must never be rendered as a successful execution"
+    },
+    "K9-one-terminal-per-turn": {
+      "id": "K9-one-terminal-per-turn",
+      "status": "pass",
+      "detail": "turns with more than one terminal: {}"
+    },
+    "K9-terminal-count-matches-fixture": {
+      "id": "K9-terminal-count-matches-fixture",
+      "status": "pass",
+      "detail": "1 == expected 1"
+    },
+    "K9-turns-table-agrees-with-the-log": {
+      "id": "K9-turns-table-agrees-with-the-log",
+      "status": "pass",
+      "detail": "[]"
+    },
+    "K10-finalization-bounded": {
+      "id": "K10-finalization-bounded",
+      "status": "pass",
+      "detail": "1 <= limit 1"
+    },
+    "K8-recovery-made-no-model-call": {
+      "id": "K8-recovery-made-no-model-call",
+      "status": "pass",
+      "detail": "0 == expected 0"
+    },
+    "K8-recovery-reran-no-tool": {
+      "id": "K8-recovery-reran-no-tool",
+      "status": "pass",
+      "detail": "0 == expected 0"
+    },
+    "K8-counter-unchanged-after-continuing": {
+      "id": "K8-counter-unchanged-after-continuing",
+      "status": "pass",
+      "detail": "0 == expected 0"
+    },
+    "K10-artifact-untouched[out/report.txt]": {
+      "id": "K10-artifact-untouched[out/report.txt]",
+      "status": "pass",
+      "detail": "'sha256:e31337433911beeb9884bfe0c21eda37d9e3696e95937edbf5315aa7d01ac3cf' == expected 'sha256:e31337433911beeb9884bfe0c21eda37d9e3696e95937edbf5315aa7d01ac3cf'"
+    },
+    "K11-requests-bounded": {
+      "id": "K11-requests-bounded",
+      "status": "pass",
+      "detail": "2 <= limit 16"
+    }
+  },
+  "failed": [],
+  "facts": {
+    "killPoint": "after_terminal_before_exit",
+    "sample": "T11-03-kill-at-terminal-boundary",
+    "operationState": "committed",
+    "operationDetail": "{}",
+    "recoveryAudit": [],
+    "settlements": 0,
+    "toolResultOutcomes": [
+      [
+        "succeeded",
+        "paired"
+      ]
+    ],
+    "resumeRecord": {
+      "modelCallsOnRecovery": 0,
+      "toolRerunsOnRecovery": 0,
+      "newSubmissionRequired": false,
+      "budgetCountersPreserved": true
+    }
+  }
+}

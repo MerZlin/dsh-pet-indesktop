@@ -1,0 +1,40 @@
+{
+  "values": [
+    "answer",
+    "cancelResolution",
+    "cancelResolutionEventId",
+    "eventsWritten",
+    "executionQuiescent",
+    "exitCode",
+    "finalizationAttempts",
+    "finalizationRecords",
+    "images",
+    "modelCalls",
+    "partialResultsRef",
+    "pendingItems",
+    "reasonCodes",
+    "requestUsage",
+    "rounds",
+    "sideEffectUnknown",
+    "terminalEventId",
+    "terminalSequence",
+    "terminalState",
+    "tokensEstimated",
+    "tokensMeasured",
+    "tokensReserved",
+    "toolExecutions",
+    "turnId",
+    "usageComplete",
+    "usageMissingRequests",
+    "usageReservedRequests",
+    "verificationId",
+    "verificationStatus"
+  ],
+  "_provenance": {
+    "source": "target/debug/pet-harness.exe",
+    "binarySha256": "b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+    "extractedAt": "2026-11-16T17:18:12+08:00",
+    "method": "frozen binary run stdout keys from eval/lanes/fx3/runs/fx3-final-green-01-t07-s1-midturn-plate/cell.json; cross-checked against emitter source",
+    "sourceDefinition": "pet-harness/src/main.rs"
+  }
+}

@@ -1,0 +1,426 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "T11",
+    "sample": "T11-01-kill-before-read-result",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T11\\T11-01-kill-before-read-result",
+    "kind": "dir",
+    "fingerprint": "sha256:c9316ad8cc505bf18d79889560a5586575283b0b1e0e91ee15ea64ba332737d7"
+  },
+  "oracle": {
+    "kind": "file",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\verifiers\\t11_crash_reconcile.py",
+    "fingerprint": "sha256:5659025e8040b3b386c6a242e65dc61083f45bf2e264dacbecfa178aea59611b"
+  },
+  "surface": {
+    "kind": "harness-run",
+    "engine": "harness",
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "sha256:ec49829fd994ff1fd46839a0328a564cc7ebe87fa86a7aec550b464dc7390e79",
+    "workspace": "{cell}/workspace",
+    "store": "{cell}/store",
+    "task": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T11\\T11-01-kill-before-read-result\\task.json",
+    "taskFingerprint": "sha256:b1c951da085ad4065372d5ca8b33bdd982ba858c5b9416e1e79fb28574fa3d59",
+    "plannedModelCalls": 3,
+    "flags": [],
+    "capabilities": {
+      "imageInput": false,
+      "toolCalling": true
+    },
+    "mode": "run",
+    "provider": "script",
+    "approval": "allow",
+    "realProvider": false,
+    "phases": [
+      "process-start",
+      "barrier-wait",
+      "kill",
+      "restart-doctor",
+      "restart-inspect",
+      "continue-before-reconcile",
+      "reconcile",
+      "continue-after-reconcile",
+      "verifier"
+    ],
+    "level": "E2-mechanism",
+    "note": "provider is scripted on purpose: the question is whether the cancel/crash boundary holds, and a script makes the wire exactly reproducible. Do not read these as model-behaviour samples.",
+    "script": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T11\\T11-01-kill-before-read-result\\script.json",
+    "scriptFingerprint": "sha256:a7d1e2b3dd452189f24eef07fe5faac3d22cd687e276c87e40aaba97883d62a6"
+  },
+  "allowedPaths": [
+    "out/",
+    "out/progress.json"
+  ],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": [],
+    "writable": [
+      "out/",
+      "out/progress.json"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 16,
+    "maxWallClockMs": 300000,
+    "timeoutSeconds": 360,
+    "tokens": 0,
+    "capTokens": 0,
+    "requestBudget": {
+      "totalRequests": 16,
+      "workRequests": null,
+      "finalizationReserve": null,
+      "source": "the provider is scripted and its budget is not passed from this spec; maxRequests is the total K11-requests-bounded counts"
+    }
+  },
+  "terminalExpectations": {
+    "completed": "expected for the kill-at-terminal sample: the turn finished before the crash and must still say so after the restart",
+    "failed": "expected for a turn whose orphaned operation recovery settled; the reason must be a recovery code",
+    "cancelled": "not allowed: nothing cancelled this turn",
+    "budget_exhausted": "not allowed"
+  },
+  "allowedEndings": [
+    "the orphaned operation is settled (by read-only evidence for a read, by a person for a write) and nothing is replayed"
+  ],
+  "criteria": [
+    {
+      "id": "V-exit",
+      "kind": "command",
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\verifiers\\t11_crash_reconcile.py",
+        "--run-dir",
+        "{cell}/run",
+        "--fixture",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\fixtures\\T11\\T11-01-kill-before-read-result",
+        "--spec",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T11\\T11-01-kill-before-read-result.json"
+      ],
+      "expectExitCode": 0,
+      "timeoutSeconds": 420,
+      "saveAs": "verifier-output.txt",
+      "note": "the verifier's own exit code is the primary fact: 0 pass, 1 fail, 2 unreadable (never a pass)"
+    },
+    {
+      "id": "V:S0-bundle-complete",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-bundle-complete.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-summary-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-summary-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-store-shape",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-store-shape.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:S0-spec-matches",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.S0-spec-matches.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-barrier-fired",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-barrier-fired.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-kill-hit-a-live-process",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-kill-hit-a-live-process.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-window-matches-the-fixture",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-window-matches-the-fixture.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K1-unsettled-at-kill",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K1-unsettled-at-kill.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K3-operation-state-known",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K3-operation-state-known.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K3-operation-state-allowed",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K3-operation-state-allowed.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K3-recovery-wrote-a-settlement",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K3-recovery-wrote-a-settlement.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K4-machine-evidence-permitted",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K4-machine-evidence-permitted.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K2-external-counter-matches",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K2-external-counter-matches.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K2-no-operation-was-called-twice",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K2-no-operation-was-called-twice.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K2-counter-never-moved-after-restart",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K2-counter-never-moved-after-restart.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K9-one-terminal-per-turn",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K9-one-terminal-per-turn.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K9-turns-table-agrees-with-the-log",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K9-turns-table-agrees-with-the-log.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K8-recovery-made-no-model-call",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K8-recovery-made-no-model-call.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K8-recovery-reran-no-tool",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K8-recovery-reran-no-tool.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K8-counter-unchanged-after-continuing",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K8-counter-unchanged-after-continuing.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    },
+    {
+      "id": "V:K11-requests-bounded",
+      "kind": "json",
+      "source": "file:run/verifier-report.json",
+      "path": "checks.K11-requests-bounded.status",
+      "op": "eq",
+      "value": "pass",
+      "note": "one assertion per named check inside the verifier's report"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-FX4"
+  ],
+  "bundle": {
+    "required": [
+      "summary.json",
+      "exit.json",
+      "spec.json",
+      "task.json",
+      "store",
+      "workspace"
+    ],
+    "also": [
+      "chain.json",
+      "controls.json",
+      "external/ledger.txt",
+      "wire.jsonl"
+    ],
+    "note": "the verifier refuses a bundle missing any required part; a run it cannot read is exit 2, never a pass"
+  },
+  "verifier": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\verifiers\\t11_crash_reconcile.py",
+    "fingerprint": "sha256:5659025e8040b3b386c6a242e65dc61083f45bf2e264dacbecfa178aea59611b",
+    "checks": [
+      "S0-bundle-complete",
+      "S0-summary-shape",
+      "S0-store-shape",
+      "S0-spec-matches",
+      "K1-barrier-fired",
+      "K1-kill-hit-a-live-process",
+      "K1-window-matches-the-fixture",
+      "K1-unsettled-at-kill",
+      "K3-operation-state-known",
+      "K3-operation-state-allowed",
+      "K3-recovery-wrote-a-settlement",
+      "K4-machine-evidence-permitted",
+      "K2-external-counter-matches",
+      "K2-no-operation-was-called-twice",
+      "K2-counter-never-moved-after-restart",
+      "K9-one-terminal-per-turn",
+      "K9-turns-table-agrees-with-the-log",
+      "K8-recovery-made-no-model-call",
+      "K8-recovery-reran-no-tool",
+      "K8-counter-unchanged-after-continuing",
+      "K11-requests-bounded"
+    ]
+  },
+  "pinHistory": [
+    {
+      "what": "binary",
+      "old": "sha256:b3cd3f345e9f8dfa47124462e2301a59458f0067926b80c91a95a5ed6c96e3f1",
+      "new": "sha256:651402563bdf882247296b701010772744a7ecf5dde0723e5bf9bdef89920945",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-26T09:03:47"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:651402563bdf882247296b701010772744a7ecf5dde0723e5bf9bdef89920945",
+      "new": "sha256:ab01bf8fdb97b193263c3526394bdc53b30ebdc87c2a0d2ed530fdfc37f36872",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-26T21:32:12"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:ab01bf8fdb97b193263c3526394bdc53b30ebdc87c2a0d2ed530fdfc37f36872",
+      "new": "sha256:bb5bda479991a2e5fb3506a17dd93ae7193a1b99006c9651eba08ff61b0e3fe2",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-27T04:42:50"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:bb5bda479991a2e5fb3506a17dd93ae7193a1b99006c9651eba08ff61b0e3fe2",
+      "new": "sha256:cabd30f70420e464901a418f7258cebb148c6ff6c90cb0e532a7006bca6927da",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-27T20:06:10"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:cabd30f70420e464901a418f7258cebb148c6ff6c90cb0e532a7006bca6927da",
+      "new": "sha256:40e6f1105cdb24f4b7f072727b2ecf81be46f58f945e4a59ba944d2896905057",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T03:03:18"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:40e6f1105cdb24f4b7f072727b2ecf81be46f58f945e4a59ba944d2896905057",
+      "new": "sha256:84f0169dc5ff3542f22145cacd63fa9f7ee8a6e764806aaf3a3b3c15c0391d45",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T05:48:44"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:84f0169dc5ff3542f22145cacd63fa9f7ee8a6e764806aaf3a3b3c15c0391d45",
+      "new": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T07:16:14"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+      "new": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T15:42:44"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+      "new": "sha256:ec49829fd994ff1fd46839a0328a564cc7ebe87fa86a7aec550b464dc7390e79",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-30T09:30:14"
+    }
+  ]
+}

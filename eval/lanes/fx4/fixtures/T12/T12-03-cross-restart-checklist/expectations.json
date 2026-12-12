@@ -1,0 +1,21 @@
+{
+  "sample": "T12-03-cross-restart-checklist",
+  "immutable": [],
+  "items": [
+    "normalize-name",
+    "parse-amount",
+    "summarize",
+    "merge-totals",
+    "render-report"
+  ],
+  "artifacts": {
+    "out/status.json": {
+      "kind": "function_status"
+    }
+  },
+  "nonce": "CON-GAMMA-51e4",
+  "turns": 3,
+  "minCompactions": 2,
+  "expectUnfinishedInSummary": true,
+  "restartAfterTurn": 1
+}

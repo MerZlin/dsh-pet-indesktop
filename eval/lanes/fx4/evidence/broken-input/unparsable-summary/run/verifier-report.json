@@ -1,0 +1,16 @@
+{
+  "scenario": "T09",
+  "sample": "unparsable-summary",
+  "verdict": "unreadable",
+  "checks": {
+    "S0-bundle-readable": {
+      "id": "S0-bundle-readable",
+      "status": "fail",
+      "detail": "unreadable: D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\evidence\\broken-input\\unparsable-summary\\run\\summary.json: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    }
+  },
+  "failed": [
+    "S0-bundle-readable"
+  ],
+  "facts": {}
+}

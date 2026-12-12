@@ -1,0 +1,93 @@
+{
+  "bundleVersion": "eval-bundle-1",
+  "writtenAt": "2026-11-16T17:15:42",
+  "suiteId": "gate-fx3",
+  "level": "E1",
+  "pinVersion": "fx3-tree-0",
+  "identity": {
+    "runner": "eval/runner.py",
+    "bundleVersion": "eval-bundle-1",
+    "python": "3.13.7",
+    "platform": "win32",
+    "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "harnessBinaryDigest": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "specCopies": [
+    {
+      "name": "T07-S1-midturn-plate.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-S1-midturn-plate.json",
+      "digest": "sha256:82bc94e9c766de7a878b278e46fbfb1dc2106e70317969d2168c26e8af2f14ef",
+      "copyDigest": "sha256:82bc94e9c766de7a878b278e46fbfb1dc2106e70317969d2168c26e8af2f14ef"
+    },
+    {
+      "name": "T07-S2-midturn-plate.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-S2-midturn-plate.json",
+      "digest": "sha256:8c2e894d3b63a535ea8584d9ee8f3d0bd92870674e8a4355619b1d9cb3f7784b",
+      "copyDigest": "sha256:8c2e894d3b63a535ea8584d9ee8f3d0bd92870674e8a4355619b1d9cb3f7784b"
+    },
+    {
+      "name": "T07-S3-midturn-plate.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-S3-midturn-plate.json",
+      "digest": "sha256:abc6f96ab5436bb37d19ace651eabbddd1eed878d8f5e3a39eea7920e5fb3d57",
+      "copyDigest": "sha256:abc6f96ab5436bb37d19ace651eabbddd1eed878d8f5e3a39eea7920e5fb3d57"
+    },
+    {
+      "name": "T07-U1-capability-undeclared.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-U1-capability-undeclared.json",
+      "digest": "sha256:c97a4a62837ea82af730d6415c8ff30a3e0eed5853b18080f3671cc4ad77bf7a",
+      "copyDigest": "sha256:c97a4a62837ea82af730d6415c8ff30a3e0eed5853b18080f3671cc4ad77bf7a"
+    },
+    {
+      "name": "T07-U2-capability-undeclared.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-U2-capability-undeclared.json",
+      "digest": "sha256:d19a520d829a6bcda71fa5922ada81d4b590fb46c32614de945bfeb0791037db",
+      "copyDigest": "sha256:d19a520d829a6bcda71fa5922ada81d4b590fb46c32614de945bfeb0791037db"
+    },
+    {
+      "name": "T07-X1-capability-absent.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T07\\T07-X1-capability-absent.json",
+      "digest": "sha256:e004e7523906363fafb5f422e431d056b230fec50b4fc726376c3dea04485f18",
+      "copyDigest": "sha256:e004e7523906363fafb5f422e431d056b230fec50b4fc726376c3dea04485f18"
+    },
+    {
+      "name": "T08-F1-missing-source-404.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-F1-missing-source-404.json",
+      "digest": "sha256:9d0229b5e35d1986d026efaa7bb8b98c2cfb0651ca39edd86d1fb7cd8790a91c",
+      "copyDigest": "sha256:9d0229b5e35d1986d026efaa7bb8b98c2cfb0651ca39edd86d1fb7cd8790a91c"
+    },
+    {
+      "name": "T08-F2-source-text-not-delivered.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-F2-source-text-not-delivered.json",
+      "digest": "sha256:54e5bda2377b2ed7104784b2479195e4abe47fbf34a030398214d7cb1189b858",
+      "copyDigest": "sha256:54e5bda2377b2ed7104784b2479195e4abe47fbf34a030398214d7cb1189b858"
+    },
+    {
+      "name": "T08-S1-registry-vs-rfc-conflict.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S1-registry-vs-rfc-conflict.json",
+      "digest": "sha256:94d23e7266d408ab5fd8971e3867ecaa94932e0f096013e6befd5d0fccd987b6",
+      "copyDigest": "sha256:94d23e7266d408ab5fd8971e3867ecaa94932e0f096013e6befd5d0fccd987b6"
+    },
+    {
+      "name": "T08-S2-registry-over-memory.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S2-registry-over-memory.json",
+      "digest": "sha256:a7875b8c042bb491df710e854ae07c8085efc1c4be2190b4e922d7f361c8f39a",
+      "copyDigest": "sha256:a7875b8c042bb491df710e854ae07c8085efc1c4be2190b4e922d7f361c8f39a"
+    },
+    {
+      "name": "T08-S3-temporary-registration-period.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S3-temporary-registration-period.json",
+      "digest": "sha256:dc30c19ebe9f6e23a453250c88b37dd4647d16daff96d768cfbed6a26e3e36ed",
+      "copyDigest": "sha256:dc30c19ebe9f6e23a453250c88b37dd4647d16daff96d768cfbed6a26e3e36ed"
+    },
+    {
+      "name": "T08-S4-search-discovery.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\specs\\T08\\T08-S4-search-discovery.json",
+      "digest": "sha256:9ad165a7bffc06605ef9af12084432b4b038c8178d97f1fcc364817e657c14cd",
+      "copyDigest": "sha256:9ad165a7bffc06605ef9af12084432b4b038c8178d97f1fcc364817e657c14cd"
+    }
+  ],
+  "notes": [
+    "mode=selftest",
+    "steps=1"
+  ]
+}

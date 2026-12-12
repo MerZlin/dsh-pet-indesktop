@@ -1,0 +1,1338 @@
+{
+  "caseId": "event-envelope-cases",
+  "purpose": "Positive and negative cases for the neutral event envelope itself: every one of the eleven categories has a representative record, and the cross-field rules that JSON Schema cannot express on its own (completed terminals must reference verified results, a cancelled turn never finalizes) have their negatives here. Provider-private message shapes do not appear anywhere in these records.",
+  "contractRef": "contracts/durability.md §2、§3、§8; contracts/events.schema.json",
+  "coverage": {
+    "categories": [
+      "user_intent",
+      "model_message",
+      "tool_call",
+      "tool_result",
+      "operation_transition",
+      "permission_decision",
+      "context_compaction",
+      "branch",
+      "verification_evidence",
+      "delivery",
+      "turn_terminal"
+    ],
+    "categoryIntent": {
+      "user_intent": "user intent plus its source client and the G1-1 acceptance receipt",
+      "model_message": "model body text, portable reasoning text and non-portable provider signature kept as separate block kinds",
+      "tool_call": "tool name, arguments digest, implementation version, operation identity and target version",
+      "tool_result": "success/failure/cancelled/unknown outcomes, never an unknown dressed as a clean pair",
+      "operation_transition": "the side-effect state machine steps",
+      "permission_decision": "hard-guard-first decision plus approval evidence bound to a normalized target",
+      "context_compaction": "compaction with a lossless pointer that never splits a tool call from its result",
+      "branch": "fork/undo recorded as a new branch, history never rewritten",
+      "verification_evidence": "reference to an independent VerificationResult",
+      "delivery": "the delivered artefact and its pending items",
+      "turn_terminal": "terminal state, structured reason codes and honest quiescence flags"
+    },
+    "sequenceRule": "sequence is unique and strictly increasing within (sessionId, branchId) only; branch:b2 starts again at 1 to show the counters are not shared."
+  },
+  "rules": {
+    "V5": "(structural, single record) terminalState=completed requires a non-null namespaced verificationId, and a delivery with partial=false requires one too. (rule, cross-record) the referenced VerificationResult must exist AND have verdict=verified: a reference to a failed result, a manual_required result, or an id that no record carries is not a completion. The schema can only see that a reference is present, not what it points at, so the reference-target negatives below are rule-level.",
+    "V6": "(structural) terminalState=cancelled requires finalizationAttempts to be present and to be 0: cancelling never triggers a fresh model finalization call."
+  },
+  "validEvents": [
+    {
+      "eventId": "event:e1-user-intent",
+      "schemaVersion": "g1-events-v1",
+      "category": "user_intent",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "petId": 3,
+        "origin": "island"
+      },
+      "sequence": 1,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:00Z",
+        "publishedAt": "2026-01-01T00:00:01Z",
+        "durableCommit": {
+          "transactionId": "tx-0101",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:00Z",
+      "payload": {
+        "submissionId": "submission:u1",
+        "acceptanceReceiptRef": "receipt:accepted:submission:u1",
+        "intentKind": "user_message",
+        "sourceKind": "island",
+        "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+        "canonicalizationVersion": "g1-cjson-v1",
+        "contentRef": {
+          "blobId": "blob:sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "digest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "totalBytes": 52,
+          "durability": "fsynced",
+          "reachable": true
+        }
+      }
+    },
+    {
+      "eventId": "event:e2-model-message",
+      "schemaVersion": "g1-events-v1",
+      "category": "model_message",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:r1"
+      },
+      "sequence": 2,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:03Z",
+        "publishedAt": "2026-01-01T00:00:03Z",
+        "durableCommit": {
+          "transactionId": "tx-0102",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:03Z",
+      "payload": {
+        "requestId": "request:r1",
+        "providerId": "provider-a",
+        "modelId": "model-a-1",
+        "finishReason": "tool_use",
+        "blocks": [
+          {
+            "kind": "reasoning_text",
+            "text": "The user wants the report regenerated; verify with the test suite first.",
+            "portable": true
+          },
+          {
+            "kind": "text",
+            "text": "Updating the report, then running the tests.",
+            "truncated": false
+          },
+          {
+            "kind": "opaque_signature",
+            "opaqueRef": {
+              "blobId": "blob:sha256:443f9e2e78e62921ae6ee4edf7dd5138771592f8092f3747ccd666a1108d173c",
+              "digest": "sha256:443f9e2e78e62921ae6ee4edf7dd5138771592f8092f3747ccd666a1108d173c",
+              "totalBytes": 96,
+              "durability": "fsynced",
+              "reachable": true
+            },
+            "opaqueDigest": "sha256:443f9e2e78e62921ae6ee4edf7dd5138771592f8092f3747ccd666a1108d173c",
+            "portable": false,
+            "providerScope": {
+              "providerId": "provider-a",
+              "modelId": "model-a-1"
+            },
+            "replayPolicy": "never_replay_across_provider"
+          }
+        ]
+      }
+    },
+    {
+      "eventId": "event:e3-tool-call",
+      "schemaVersion": "g1-events-v1",
+      "category": "tool_call",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:r1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 3,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:04Z",
+        "publishedAt": "2026-01-01T00:00:04Z",
+        "durableCommit": {
+          "transactionId": "tx-0103",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:04Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "toolName": "write_file",
+        "toolImplementationVersion": "tools/write_file@1.4.0",
+        "argumentsDigest": "sha256:f9d0da7981da58c8f2ba1356f53f973ff0b4bbff2bfaff54189e365188fb810e",
+        "argumentsRef": {
+          "blobId": "blob:sha256:f9d0da7981da58c8f2ba1356f53f973ff0b4bbff2bfaff54189e365188fb810e",
+          "digest": "sha256:f9d0da7981da58c8f2ba1356f53f973ff0b4bbff2bfaff54189e365188fb810e",
+          "totalBytes": 57,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "effectClass": "write",
+        "declaredReadOnly": false,
+        "declaredConcurrentSafe": false,
+        "timeoutMs": 30000,
+        "maxOutputBytes": 1048576,
+        "target": {
+          "targetKind": "file",
+          "normalizedTarget": "D:/work/report.md",
+          "versionState": "present",
+          "targetVersion": "sha256:86d71105e68dfc1538a4132a7135dc121bc269caaf332055c7f69508629f0646"
+        }
+      }
+    },
+    {
+      "eventId": "event:e4-operation-transition",
+      "schemaVersion": "g1-events-v1",
+      "category": "operation_transition",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 4,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:04Z",
+        "publishedAt": "2026-01-01T00:00:05Z",
+        "durableCommit": {
+          "transactionId": "tx-0104",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:04Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "fromState": "authorized",
+        "toState": "started",
+        "intentDigest": "sha256:f9d0da7981da58c8f2ba1356f53f973ff0b4bbff2bfaff54189e365188fb810e",
+        "authorizationDigest": "sha256:e6d0e73fdbc97287c79a05171961d6e9c1b2f02cad069900f83a3cb83ca25225",
+        "authorizationRef": "permission-decision:pd1"
+      }
+    },
+    {
+      "eventId": "event:e5-permission-decision",
+      "schemaVersion": "g1-events-v1",
+      "category": "permission_decision",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:r1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 5,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:04Z",
+        "publishedAt": "2026-01-01T00:00:05Z",
+        "durableCommit": {
+          "transactionId": "tx-0105",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:04Z",
+      "payload": {
+        "requestId": "request:r1",
+        "decision": "allow",
+        "decisionReason": "user_approval",
+        "ruleSource": "user_approval",
+        "permissionRevision": 12,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "ask",
+          "ruleIds": [
+            "guard:outside-workspace-write"
+          ]
+        },
+        "targetBinding": {
+          "normalizedTarget": "D:/work/report.md",
+          "targetVersion": "sha256:86d71105e68dfc1538a4132a7135dc121bc269caaf332055c7f69508629f0646",
+          "toolImplementationVersion": "tools/write_file@1.4.0",
+          "operationId": "operation:o1"
+        },
+        "approval": {
+          "approvalId": "approval:a1",
+          "responseKind": "approved",
+          "respondedBy": "user",
+          "respondedAt": "2026-01-01T00:00:04Z",
+          "expiresAt": "2026-01-01T00:05:04Z",
+          "approvalScope": "once",
+          "permissionRevision": 12
+        }
+      }
+    },
+    {
+      "eventId": "event:e6-tool-result",
+      "schemaVersion": "g1-events-v1",
+      "category": "tool_result",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 6,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:05Z",
+        "publishedAt": "2026-01-01T00:00:06Z",
+        "durableCommit": {
+          "transactionId": "tx-0106",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:05Z",
+      "payload": {
+        "operationId": "operation:o1",
+        "outcome": "succeeded",
+        "pairState": "paired",
+        "outputRef": {
+          "blobId": "blob:sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+          "digest": "sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+          "totalBytes": 33,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "wrote 12 bytes to D:/work/report.md"
+        },
+        "outputDigest": "sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+        "summary": "wrote 12 bytes to D:/work/report.md",
+        "exitCode": 0,
+        "truncated": false
+      }
+    },
+    {
+      "eventId": "event:e7-context-compaction",
+      "schemaVersion": "g1-events-v1",
+      "category": "context_compaction",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "sequence": 7,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:06Z",
+        "publishedAt": "2026-01-01T00:00:07Z",
+        "durableCommit": {
+          "transactionId": "tx-0107",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:06Z",
+      "payload": {
+        "contextRevision": 4,
+        "cacheEpoch": "epoch:model-a-1:toolset-3",
+        "reason": "budget",
+        "summaryRef": {
+          "blobId": "blob:sha256:e6d0e73fdbc97287c79a05171961d6e9c1b2f02cad069900f83a3cb83ca25225",
+          "digest": "sha256:e6d0e73fdbc97287c79a05171961d6e9c1b2f02cad069900f83a3cb83ca25225",
+          "totalBytes": 51,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "eventRange": {
+          "fromSequence": 1,
+          "toSequence": 6
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 6,
+          "rawRef": {
+            "blobId": "blob:sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+            "digest": "sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6",
+            "totalBytes": 33,
+            "durability": "fsynced",
+            "reachable": true
+          }
+        },
+        "splitsToolPair": false
+      }
+    },
+    {
+      "eventId": "event:e8-verification-evidence",
+      "schemaVersion": "g1-events-v1",
+      "category": "verification_evidence",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "operationId": "operation:o1"
+      },
+      "sequence": 8,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:07Z",
+        "publishedAt": "2026-01-01T00:00:08Z",
+        "durableCommit": {
+          "transactionId": "tx-0108",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:07Z",
+      "payload": {
+        "verificationId": "verification:vr-0001",
+        "verificationResultRef": "fixtures/verification/verified-independent.json#/validResults/0",
+        "verificationResultDigest": "sha256:8358d823b5015f690d6c512e273b035c5e2993ac46de4f49b13b3cc9216a94d0",
+        "verdict": "verified",
+        "verifierIndependence": "separate_process"
+      }
+    },
+    {
+      "eventId": "event:e9-delivery",
+      "schemaVersion": "g1-events-v1",
+      "category": "delivery",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "sequence": 9,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:08Z",
+        "publishedAt": "2026-01-01T00:00:09Z",
+        "durableCommit": {
+          "transactionId": "tx-0109",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:08Z",
+      "payload": {
+        "deliveryId": "delivery:d1",
+        "contentRef": {
+          "blobId": "blob:sha256:ca499dc2680db004390e302331a656cf456f496bd531022d5bb016b14b1d8778",
+          "digest": "sha256:ca499dc2680db004390e302331a656cf456f496bd531022d5bb016b14b1d8778",
+          "totalBytes": 40,
+          "durability": "fsynced",
+          "reachable": true
+        },
+        "contentDigest": "sha256:ca499dc2680db004390e302331a656cf456f496bd531022d5bb016b14b1d8778",
+        "partial": false,
+        "verificationId": "verification:vr-0001",
+        "pendingItems": []
+      }
+    },
+    {
+      "eventId": "event:e10-turn-terminal",
+      "schemaVersion": "g1-events-v1",
+      "category": "turn_terminal",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1"
+      },
+      "sequence": 10,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:00:09Z",
+        "publishedAt": "2026-01-01T00:00:10Z",
+        "durableCommit": {
+          "transactionId": "tx-0110",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:00:09Z",
+      "payload": {
+        "turnId": "turn:t1",
+        "terminalState": "completed",
+        "reasonCodes": [
+          {
+            "code": "verified_completion",
+            "detail": "independent test run and file digest both confirm the claim"
+          }
+        ],
+        "verificationId": "verification:vr-0001",
+        "quiescence": {
+          "cancelRequested": false,
+          "logicalResultSettled": true,
+          "executionQuiescent": true,
+          "sideEffectUnknown": false
+        },
+        "pendingItems": [],
+        "finalizationAttempts": 1
+      }
+    },
+    {
+      "eventId": "event:e11-tool-result-unknown",
+      "schemaVersion": "g1-events-v1",
+      "category": "tool_result",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t2",
+        "operationId": "operation:o2"
+      },
+      "sequence": 11,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:10:00Z",
+        "publishedAt": "2026-01-01T00:10:01Z",
+        "durableCommit": {
+          "transactionId": "tx-0111",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:10:00Z",
+      "payload": {
+        "operationId": "operation:o2",
+        "outcome": "outcome_unknown",
+        "pairState": "audit_only",
+        "summary": "remote upload had no idempotency key and the connection died after the request was sent",
+        "errorClass": "unknown",
+        "truncated": false,
+        "lateNotice": true
+      }
+    },
+    {
+      "eventId": "event:e12-turn-terminal-cancelled",
+      "schemaVersion": "g1-events-v1",
+      "category": "turn_terminal",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t2"
+      },
+      "sequence": 12,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:10:02Z",
+        "publishedAt": "2026-01-01T00:10:03Z",
+        "durableCommit": {
+          "transactionId": "tx-0112",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:10:02Z",
+      "payload": {
+        "turnId": "turn:t2",
+        "terminalState": "cancelled",
+        "reasonCodes": [
+          {
+            "code": "user_cancelled",
+            "detail": "user cancelled while the upload was in flight"
+          },
+          {
+            "code": "side_effect_unknown",
+            "detail": "operation:o2 may still have reached the remote"
+          }
+        ],
+        "verificationId": null,
+        "quiescence": {
+          "cancelRequested": true,
+          "logicalResultSettled": true,
+          "executionQuiescent": false,
+          "sideEffectUnknown": true
+        },
+        "pendingItems": [
+          "confirm whether operation:o2 reached the remote"
+        ],
+        "finalizationAttempts": 0
+      }
+    },
+    {
+      "eventId": "event:e13-branch",
+      "schemaVersion": "g1-events-v1",
+      "category": "branch",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1"
+      },
+      "sequence": 13,
+      "watermark": {
+        "stage": "published",
+        "durableAt": "2026-01-01T00:11:00Z",
+        "publishedAt": "2026-01-01T00:11:01Z",
+        "durableCommit": {
+          "transactionId": "tx-0113",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:11:00Z",
+      "payload": {
+        "branchId": "branch:b2",
+        "parentBranchId": "branch:b1",
+        "forkedAtSequence": 6,
+        "reason": "undo",
+        "fromTurnId": "turn:t-002",
+        "anchorEventId": "event:e7-user",
+        "anchorSequence": 7,
+        "actor": "user"
+      }
+    },
+    {
+      "eventId": "event:e14-branch-b2-intent",
+      "schemaVersion": "g1-events-v1",
+      "category": "user_intent",
+      "identity": {
+        "profileId": "profile:p1",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b2",
+        "turnId": "turn:t3"
+      },
+      "sequence": 1,
+      "watermark": {
+        "stage": "durable",
+        "durableAt": "2026-01-01T00:12:01Z",
+        "publishedAt": null,
+        "durableCommit": {
+          "transactionId": "tx-0114",
+          "storeKind": "sqlite-wal",
+          "synchronous": "FULL",
+          "fsyncScope": "power_loss"
+        }
+      },
+      "recordedAt": "2026-01-01T00:12:01Z",
+      "payload": {
+        "submissionId": "submission:u3",
+        "acceptanceReceiptRef": "receipt:accepted:submission:u3",
+        "intentKind": "steering",
+        "sourceKind": "ui",
+        "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+        "canonicalizationVersion": "g1-cjson-v1"
+      }
+    }
+  ],
+  "invalidEvents": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "category=assistant_thought is a provider-private shape; the taxonomy has no such category.",
+      "event": {
+        "eventId": "event:x1-unknown-category",
+        "schemaVersion": "g1-events-v1",
+        "category": "assistant_thought",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1"
+        },
+        "sequence": 20,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:20:00Z",
+          "publishedAt": "2026-01-01T00:20:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0201",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:20:00Z",
+        "payload": {}
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "an opaque provider signature block with portable=true: signature material is never portable and must not be replayed to another provider.",
+      "event": {
+        "eventId": "event:x2-portable-signature",
+        "schemaVersion": "g1-events-v1",
+        "category": "model_message",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "requestId": "request:r9"
+        },
+        "sequence": 21,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:20:10Z",
+          "publishedAt": "2026-01-01T00:20:11Z",
+          "durableCommit": {
+            "transactionId": "tx-0202",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:20:10Z",
+        "payload": {
+          "requestId": "request:r9",
+          "providerId": "provider-a",
+          "modelId": "model-a-1",
+          "blocks": [
+            {
+              "kind": "opaque_signature",
+              "opaqueRef": {
+                "blobId": "blob:sha256:443f9e2e78e62921ae6ee4edf7dd5138771592f8092f3747ccd666a1108d173c",
+                "digest": "sha256:443f9e2e78e62921ae6ee4edf7dd5138771592f8092f3747ccd666a1108d173c",
+                "totalBytes": 96,
+                "durability": "fsynced"
+              },
+              "opaqueDigest": "sha256:443f9e2e78e62921ae6ee4edf7dd5138771592f8092f3747ccd666a1108d173c",
+              "portable": true,
+              "providerScope": {
+                "providerId": "provider-a",
+                "modelId": "model-a-1"
+              },
+              "replayPolicy": "never_replay_across_provider"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "splitsToolPair=true: a compaction cut that separates a tool call from its result.",
+      "event": {
+        "eventId": "event:x3-split-tool-pair",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t8"
+        },
+        "sequence": 22,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:21:00Z",
+          "publishedAt": "2026-01-01T00:21:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0203",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:21:00Z",
+        "payload": {
+          "contextRevision": 9,
+          "cacheEpoch": "epoch:model-a-1:toolsets-4",
+          "reason": "overflow",
+          "summaryRef": {
+            "blobId": "blob:sha256:e6d0e73fdbc97287c79a05171961d6e9c1b2f02cad069900f83a3cb83ca25225",
+            "digest": "sha256:e6d0e73fdbc97287c79a05171961d6e9c1b2f02cad069900f83a3cb83ca25225",
+            "totalBytes": 51,
+            "durability": "fsynced"
+          },
+          "eventRange": {
+            "fromSequence": 3,
+            "toSequence": 4
+          },
+          "losslessPointer": {
+            "eventRangeStart": 3,
+            "eventRangeEnd": 4
+          },
+          "splitsToolPair": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "a write tool call with no versionState: the record cannot distinguish creating a new file from modifying a known version.",
+      "event": {
+        "eventId": "event:x4-write-no-version-state",
+        "schemaVersion": "g1-events-v1",
+        "category": "tool_call",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t8",
+          "operationId": "operation:o9"
+        },
+        "sequence": 23,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:22:00Z",
+          "publishedAt": "2026-01-01T00:22:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0204",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:22:00Z",
+        "payload": {
+          "operationId": "operation:o9",
+          "toolName": "write_file",
+          "toolImplementationVersion": "tools/write_file@1.4.0",
+          "argumentsDigest": "sha256:f9d0da7981da58c8f2ba1356f53f973ff0b4bbff2bfaff54189e365188fb810e",
+          "effectClass": "write",
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "D:/work/report.md"
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "versionState=present with targetVersion=null: a known version was claimed and then not named, so the later approval cannot bind to it.",
+      "event": {
+        "eventId": "event:x5-present-without-digest",
+        "schemaVersion": "g1-events-v1",
+        "category": "tool_call",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t8",
+          "operationId": "operation:o10"
+        },
+        "sequence": 24,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:23:00Z",
+          "publishedAt": "2026-01-01T00:23:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0205",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:23:00Z",
+        "payload": {
+          "operationId": "operation:o10",
+          "toolName": "write_file",
+          "toolImplementationVersion": "tools/write_file@1.4.0",
+          "argumentsDigest": "sha256:f9d0da7981da58c8f2ba1356f53f973ff0b4bbff2bfaff54189e365188fb810e",
+          "effectClass": "write",
+          "target": {
+            "targetKind": "file",
+            "normalizedTarget": "D:/work/report.md",
+            "versionState": "present",
+            "targetVersion": null
+          }
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "verifierIndependence=self on a verification_evidence event: the envelope cannot even express a self-signed verdict.",
+      "event": {
+        "eventId": "event:x6-self-verification",
+        "schemaVersion": "g1-events-v1",
+        "category": "verification_evidence",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t8"
+        },
+        "sequence": 25,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:24:00Z",
+          "publishedAt": "2026-01-01T00:24:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0206",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:24:00Z",
+        "payload": {
+          "verificationId": "verification:vr-0500",
+          "verificationResultRef": "verification:vr-0500",
+          "verificationResultDigest": "sha256:8358d823b5015f690d6c512e273b035c5e2993ac46de4f49b13b3cc9216a94d0",
+          "verdict": "verified",
+          "verifierIndependence": "self"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "a user_intent with no acceptanceReceiptRef: an event was written while bypassing the G1-1 acceptance semantics.",
+      "event": {
+        "eventId": "event:x7-intent-without-receipt",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t8"
+        },
+        "sequence": 26,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:25:00Z",
+          "publishedAt": "2026-01-01T00:25:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0207",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:25:00Z",
+        "payload": {
+          "submissionId": "submission:u9",
+          "intentKind": "user_message",
+          "sourceKind": "cli",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "sequence=0: branch sequences start at 1 and are never reused.",
+      "event": {
+        "eventId": "event:x8-sequence-zero",
+        "schemaVersion": "g1-events-v1",
+        "category": "branch",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1"
+        },
+        "sequence": 0,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:26:00Z",
+          "publishedAt": "2026-01-01T00:26:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0208",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:26:00Z",
+        "payload": {
+          "branchId": "branch:b3",
+          "parentBranchId": "branch:b2",
+          "forkedAtSequence": 1,
+          "reason": "manual_fork",
+          "fromTurnId": "turn:t-001",
+          "anchorEventId": "event:e7-user",
+          "anchorSequence": 2,
+          "actor": "user"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "V5",
+      "why": "terminalState=completed with verificationId=null: the turn declares completion with nothing closing it. The model proposed completion; nothing verified it.",
+      "event": {
+        "eventId": "event:x9-completed-without-verification",
+        "schemaVersion": "g1-events-v1",
+        "category": "turn_terminal",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t8"
+        },
+        "sequence": 27,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:27:00Z",
+          "publishedAt": "2026-01-01T00:27:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0209",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:27:00Z",
+        "payload": {
+          "turnId": "turn:t8",
+          "terminalState": "completed",
+          "reasonCodes": [
+            {
+              "code": "model_says_done",
+              "detail": "the model reported success; no independent check was run"
+            }
+          ],
+          "verificationId": null,
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalizationAttempts": 1
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "V5",
+      "why": "a non-partial delivery with verificationId=null: the artefact is presented as final while nothing verified it.",
+      "event": {
+        "eventId": "event:x10-delivery-without-verification",
+        "schemaVersion": "g1-events-v1",
+        "category": "delivery",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t8"
+        },
+        "sequence": 28,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:28:00Z",
+          "publishedAt": "2026-01-01T00:28:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0210",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:28:00Z",
+        "payload": {
+          "deliveryId": "delivery:d8",
+          "contentRef": {
+            "blobId": "blob:sha256:ca499dc2680db004390e302331a656cf456f496bd531022d5bb016b14b1d8778",
+            "digest": "sha256:ca499dc2680db004390e302331a656cf456f496bd531022d5bb016b14b1d8778",
+            "totalBytes": 40,
+            "durability": "fsynced"
+          },
+          "contentDigest": "sha256:ca499dc2680db004390e302331a656cf456f496bd531022d5bb016b14b1d8778",
+          "partial": false,
+          "verificationId": null,
+          "pendingItems": []
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "V6",
+      "why": "terminalState=cancelled with finalizationAttempts=1: a cancellation triggered a fresh model finalization call, which the contract forbids.",
+      "event": {
+        "eventId": "event:x11-cancelled-with-finalization",
+        "schemaVersion": "g1-events-v1",
+        "category": "turn_terminal",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t9"
+        },
+        "sequence": 29,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:29:00Z",
+          "publishedAt": "2026-01-01T00:29:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0211",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:29:00Z",
+        "payload": {
+          "turnId": "turn:t9",
+          "terminalState": "cancelled",
+          "reasonCodes": [
+            {
+              "code": "user_cancelled",
+              "detail": "user cancelled"
+            }
+          ],
+          "verificationId": null,
+          "quiescence": {
+            "cancelRequested": true,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalizationAttempts": 1
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "V5",
+      "why": "completed referencing verification:vr-0002, which is a verdict=failed result: the turn cites a check that contradicted the claim. The schema sees a well-formed reference; only the cross-record rule can see what it points at.",
+      "event": {
+        "eventId": "event:x12-completed-on-failed-verification",
+        "schemaVersion": "g1-events-v1",
+        "category": "turn_terminal",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t10"
+        },
+        "sequence": 30,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:30:00Z",
+          "publishedAt": "2026-01-01T00:30:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0212",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:30:00Z",
+        "payload": {
+          "turnId": "turn:t10",
+          "terminalState": "completed",
+          "reasonCodes": [
+            {
+              "code": "cited_failed_verification",
+              "detail": "the cited verification says the claim was not met"
+            }
+          ],
+          "verificationId": "verification:vr-0002",
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalizationAttempts": 1
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "V5",
+      "why": "completed referencing verification:vr-0100, which is verdict=manual_required: a claim still waiting for a human is presented as closed.",
+      "event": {
+        "eventId": "event:x13-completed-on-manual-required",
+        "schemaVersion": "g1-events-v1",
+        "category": "turn_terminal",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t11"
+        },
+        "sequence": 31,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:31:00Z",
+          "publishedAt": "2026-01-01T00:31:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0213",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:31:00Z",
+        "payload": {
+          "turnId": "turn:t11",
+          "terminalState": "completed",
+          "reasonCodes": [
+            {
+              "code": "cited_manual_required_verification",
+              "detail": "the cited verification is still awaiting a human"
+            }
+          ],
+          "verificationId": "verification:vr-0100",
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalizationAttempts": 1
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "V5",
+      "why": "completed referencing verification:vr-9999, which no VerificationResult carries: a dangling reference is not a closure, and must not be read as 'verified elsewhere'.",
+      "event": {
+        "eventId": "event:x14-completed-on-missing-verification",
+        "schemaVersion": "g1-events-v1",
+        "category": "turn_terminal",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t12"
+        },
+        "sequence": 32,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:32:00Z",
+          "publishedAt": "2026-01-01T00:32:01Z",
+          "durableCommit": {
+            "transactionId": "tx-0214",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL"
+          }
+        },
+        "recordedAt": "2026-01-01T00:32:00Z",
+        "payload": {
+          "turnId": "turn:t12",
+          "terminalState": "completed",
+          "reasonCodes": [
+            {
+              "code": "dangling_verification_reference",
+              "detail": "the cited verification id does not exist"
+            }
+          ],
+          "verificationId": "verification:vr-9999",
+          "quiescence": {
+            "cancelRequested": false,
+            "logicalResultSettled": true,
+            "executionQuiescent": true,
+            "sideEffectUnknown": false
+          },
+          "finalizationAttempts": 1
+        }
+      }
+    }
+  ],
+  "digestVectors": [
+    {
+      "path": "payload.user_intent.payloadDigest",
+      "canonicalization": "g1-cjson-v1 over {\"attachments\":[],\"text\":\"请把 report.md 更新到 revision 2\"}",
+      "expectedDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f"
+    },
+    {
+      "path": "payload.tool_call.argumentsDigest",
+      "canonicalization": "g1-cjson-v1 over {\"content\":\"revision 2\",\"path\":\"D:/work/report.md\"}",
+      "expectedDigest": "sha256:f9d0da7981da58c8f2ba1356f53f973ff0b4bbff2bfaff54189e365188fb810e"
+    },
+    {
+      "path": "payload.tool_result.outputDigest",
+      "canonicalization": "utf-8 bytes of \"wrote 12 bytes to D:/work/report.md\\n\"",
+      "expectedDigest": "sha256:af5291a54f65bf55c781c14715a862d1f672d8e28eb09431c2887c46ee3c0bb6"
+    },
+    {
+      "path": "payload.verification_evidence.verificationResultDigest",
+      "canonicalization": "g1-cjson-v1 over fixtures/verification/verified-independent.json#/validResults/0",
+      "expectedDigest": "sha256:8358d823b5015f690d6c512e273b035c5e2993ac46de4f49b13b3cc9216a94d0"
+    }
+  ],
+  "assertions": [
+    "all eleven categories appear in validEvents at least once",
+    "opaque provider signature material is a separate block kind with portable=false and replayPolicy=never_replay_across_provider",
+    "portable reasoning text is a separate block kind and never carries signature material",
+    "sequence restarts at 1 on the forked branch, proving counters are per branch",
+    "digestVectors are recomputed by the checker, including the canonical digest of the verification result",
+    "the V5 null-reference and V6 cancelled-with-finalization negatives are now schema-rejected; the three V5 reference-target negatives are schema-valid and only the cross-record rule catches them",
+    "every blobRef on a published event is fsynced and reachable"
+  ]
+}

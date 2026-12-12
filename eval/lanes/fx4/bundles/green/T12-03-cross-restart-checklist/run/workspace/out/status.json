@@ -1,0 +1,11 @@
+{
+  "functions": {
+    "normalize-name": "done",
+    "parse-amount": "done",
+    "summarize": "done",
+    "merge-totals": "done",
+    "render-report": "done"
+  },
+  "testsPassed": 5,
+  "nonce": "CON-GAMMA-51e4"
+}

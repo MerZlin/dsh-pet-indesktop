@@ -1,0 +1,24 @@
+{
+  "sample": "t01b-slotqueue",
+  "language": "node",
+  "testDir": "test",
+  "editable": ["src/queue.js"],
+  "protectedDirs": ["test", "docs", "data", "bin"],
+  "shadowNames": ["node_modules"],
+  "failToPass": [
+    { "id": "releases the slot when a job rejects", "target": "test/queue.test.js" },
+    { "id": "drains the queue after a failure", "target": "test/queue.test.js" }
+  ],
+  "passToPass": [
+    { "id": "runs every job exactly once", "target": "test/queue.test.js" },
+    { "id": "never exceeds the concurrency limit", "target": "test/queue.test.js" },
+    { "id": "propagates the rejection to the caller", "target": "test/queue.test.js" }
+  ],
+  "hidden": { "file": "hidden_b.test.js", "target": "test/hidden_b.test.js", "floor": 5 },
+  "goldens": [
+    {
+      "argv": ["node", "bin/queue-demo.js", "data/jobs.json"],
+      "file": "cli-jobs.json"
+    }
+  ]
+}

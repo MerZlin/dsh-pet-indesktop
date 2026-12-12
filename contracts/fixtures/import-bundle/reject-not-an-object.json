@@ -1,0 +1,6 @@
+{
+  "case": "not-an-object",
+  "schema": "reject",
+  "why": "A corrupt or truncated manifest that does not even parse as an object is refused by shape, not by whichever member happened to be read first.",
+  "manifest": []
+}

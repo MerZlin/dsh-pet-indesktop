@@ -1,0 +1,20 @@
+{
+  "profileId": "local-scripted",
+  "provider": "openai",
+  "model": "pet-eval-scripted-model",
+  "endpointMode": "scripted",
+  "credentialEnv": "PET_EVAL_LOCAL_KEY",
+  "contextWindow": 131072,
+  "maxOutputTokens": 8192,
+  "capabilities": {
+    "imageInput": false,
+    "toolCalling": true
+  },
+  "surface": {
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ]
+  },
+  "notes": "The endpoint is a loopback script served by the runner itself: the harness talks real HTTP and real SSE to it, and the answers come from the sample's `scriptedTurns`. So this profile proves the run branch end to end and proves nothing about a model -- every bundle written with it records realProviderCalls: 0. It needs no credential; `credentialEnv` is named (not filled) so a run cannot silently start believing it is talking to a real endpoint. For a real provider, copy this file, set provider/baseUrl/model/credentialEnv and endpointMode: proxy, and export the variable named in credentialEnv -- the key never enters the profile."
+}

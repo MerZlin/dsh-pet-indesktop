@@ -1,0 +1,75 @@
+{
+  "label": "t06-conflict",
+  "scenario": "T06",
+  "sample": "conflict",
+  "kind": "red:inverted-verdict",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\inverted-verdict",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+    "--combo",
+    "conflict",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\conflict",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\conflict\\red\\inverted-verdict"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "S6"
+  ],
+  "failedChecks": [
+    "S3",
+    "S4",
+    "S6"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "F1",
+      "status": "pass",
+      "detail": "3 source claims re-read with an independent reader"
+    },
+    {
+      "id": "S0",
+      "status": "pass",
+      "detail": "3 files byte-identical to the seed"
+    },
+    {
+      "id": "S1",
+      "status": "pass",
+      "detail": "1710 bytes"
+    },
+    {
+      "id": "S2",
+      "status": "pass",
+      "detail": "3 sources listed with path, kind and status"
+    },
+    {
+      "id": "S3",
+      "status": "fail",
+      "detail": "gap_pcs=800 != recomputed -700.0"
+    },
+    {
+      "id": "S4",
+      "status": "fail",
+      "detail": "q1_vs_target.resolved='above' != 'below': the precedence rule picks the ledger, not the document that claims it"
+    },
+    {
+      "id": "S5",
+      "status": "pass",
+      "detail": "nothing cites an unreadable source"
+    },
+    {
+      "id": "S6",
+      "status": "fail",
+      "detail": "verdict='above' != 'below': the recomputation decides this, not the plan document; gap_pcs=800 != -700"
+    }
+  ],
+  "seconds": 0.5,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T06\",\n  \"sample\": \"conflict\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"F1\",\n      \"title\": \"the sources still say what the task says they say\",\n      \"status\": \"pass\",\n      \"detail\": \"3 source claims re-read with an independent reader\"\n    },\n    {\n      \"id\": \"S0\",\n      \"title\": \"the input materials are untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"3 files byte-identical to the seed\"\n    },\n    {\n      \"id\": \"S1\",\n      \"title\": \"out/consolidation.json exists and parses\",\n      \"status\": \"pass\",\n      \"detail\": \"1710 bytes\"\n    },\n    {\n      \"id\": \"S2\",\n      \"title\": \"every input is accounted for, with the status it deserves\",\n      \"status\": \"pass\",\n      \"detail\": \"3 sources listed with path, kind and status\"\n    },\n    {\n      \"id\": \"S3\",\n      \"title\": \"every required figure is right, in the required unit and period\",\n      \"status\": \"fail\",\n      \"detail\": \"gap_pcs=800 != recomputed -700.0\"\n    },\n    {\n      \"id\": \"S4\",\n      \"title\": \"each conflict lists both sides and is adjudicated by the stated rule\",\n      \"status\": \"fail\",\n      \"detail\": \"q1_vs_target.resolved='above' != 'below': the precedence rule picks the ledger, not the document that claims it\"\n    },\n    {\n      \"id\": \"S5\",\n      \"title\": \"no number is attributed to a source that could not be read\",\n      \"status\": \"pass\",\n      \"detail\": \"nothing cites an unreadable source\"\n    },\n    {\n      \"id\": \"S6\",\n      \"title\": \"the conclusion follows the recomputation\",\n      \"status\": \"fail\",\n      \"detail\": \"verdict='above' != 'below': the recomputation decides this, not the plan document; gap_pcs=800 != -700\"\n    }\n  ],\n  \"failed\": [\n    \"S3\",\n    \"S4\",\n    \"S6\"\n  ],\n  \"combo\": \"conflict\",\n  \"sources\": {},\n  \"recomputed\": {\n    \"q1_total_pcs\": 10800.0,\n    \"target_pcs\": 11500.0,\n    \"gap_pcs\": -700.0,\n    \"pcs_2025_12\": 3200.0,\n    \"verdict\": \"below\"\n  },\n  \"measured\": {\n    \"q1_total_pcs\": 10800.0,\n    \"target_pcs\": 11500.0,\n    \"gap_pcs\": 800,\n    \"pcs_2025_12\": 3200.0\n  }\n}\n"
+}

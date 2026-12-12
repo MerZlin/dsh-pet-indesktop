@@ -1,0 +1,16 @@
+[package]
+name = "pet-store"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "the authoritative SQLite store: WAL+FULL, format marker, single-writer lease, events and watermarks, blobs"
+
+[dependencies]
+pet-kernel.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true

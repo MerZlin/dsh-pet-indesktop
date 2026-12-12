@@ -1,0 +1,67 @@
+{
+  "pairedId": "dsh-pet-paired-example",
+  "title": "本仓系统 vs dim —— dim 那一臂的 driver 不在这里（占位，未跑过）",
+  "specVersion": "eval-paired-1",
+  "repeats": 1,
+  "systems": {
+    "baseline": {
+      "label": "dim：另一个仓，本仓没有它的 driver —— 待填（填之前 paired.py 会整份拒绝）",
+      "script": "lanes/paired/dim/run_arm.py"
+    },
+    "candidate": {
+      "label": "本仓：pet-harness 经 lanes/paired/run_arm.py，账本由 loopback tap 转写",
+      "script": "lanes/paired/run_arm.py",
+      "config": "profiles/local-scripted.json",
+      "args": [
+        "--artifact",
+        "{artifact}",
+        "--home",
+        "{home}",
+        "--work",
+        "{work}",
+        "--profile",
+        "{config}",
+        "--script",
+        "lanes/paired/turns.example.json",
+        "--task",
+        "{task}",
+        "--attempt-ceiling",
+        "{attemptCeiling}",
+        "--wall-clock-ms",
+        "{wallClockMs}",
+        "--chain",
+        "{chain}",
+        "--system",
+        "{system}",
+        "--repeat",
+        "{repeat}"
+      ]
+    }
+  },
+  "verifier": {
+    "label": "待填：外部 verifier 是另一个进程，两个臂必须交给同一个",
+    "script": "lanes/paired/verifiers/enough.py",
+    "args": [
+      "--artifact",
+      "{artifact}",
+      "--criteria",
+      "{criteria}",
+      "--out",
+      "{verdict}"
+    ],
+    "timeoutSeconds": 300
+  },
+  "chains": [
+    {
+      "chainId": "填一个真实 chain",
+      "task": "待填：两个系统被问的同一道题",
+      "criteria": [
+        "待填：怎么判这道题算过"
+      ],
+      "attemptCeiling": 8,
+      "wallClockMs": 300000,
+      "notes": "不写 price：scripted profile 下 usage.json 的 token 字段是 unknown（脚本常数不是计量），没有可乘的量，写价格只会得到一个乘了空的东西。真实 profile（endpointMode=proxy）那一路才有 tokens 可记，那时再补 priceSource/asOf/currency/unit/amount。"
+    }
+  ],
+  "notes": "这份 manifest 是占位：chains/systems/verifier 里仍有「待填」，paired.run_paired 会以 placeholder-task 整份拒绝，这是有意的——dim 那一臂在本仓没有 driver，一个「跑起来了」的假 baseline 会产出一个看起来像对照、其实什么都没测的数字。candidate 这一臂的接线是真实的：脚本、profile、budget 占位符都指向本仓存在的文件。与 eval/suites/dim-paired.json 的关系：那份是两臂全空的形状示例，这份只把 candidate 接到本仓的 driver 上，dim 仍留占位。"
+}

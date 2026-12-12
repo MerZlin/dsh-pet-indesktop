@@ -1,0 +1,293 @@
+{
+  "caseId": "model-self-report-rejected",
+  "purpose": "A model saying it is done is never evidence. This fixture fixes the two directions of that rule: an honest verdict when the model's claim is contradicted by an independent probe, and the exact ways a self-report must fail to become verified.",
+  "contractRef": "contracts/durability.md §8、§10.12; contracts/verification.schema.json",
+  "rules": {
+    "V1": "verdict=verified requires at least one evidence item whose independence is separate_process/separate_host/human AND whose confirms is present/pass/match.",
+    "V2": "verdict=verified requires verifier.independence to be separate_process/separate_host/human. self and same_process never close a claim."
+  },
+  "validResults": [
+    {
+      "verificationId": "verification:vr-0002",
+      "schemaVersion": "g1-verification-v1",
+      "target": {
+        "profileId": "profile:p1",
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t2",
+        "deliveryId": "delivery:d2"
+      },
+      "claim": {
+        "claimId": "claim:c2",
+        "claimKind": "task_completion",
+        "claimedBy": "model",
+        "claimedAt": "2026-01-01T00:10:00Z",
+        "claimSummary": "report.md was written and contains revision 2."
+      },
+      "verifier": {
+        "kind": "file_probe",
+        "verifierId": "file-probe-independent",
+        "independence": "separate_process",
+        "implementationVersion": "file-probe@2026-01-01",
+        "ranAt": "2026-01-01T00:10:02Z",
+        "actorRef": "turn:t2"
+      },
+      "evidence": [
+        {
+          "evidenceId": "evidence:e3",
+          "kind": "file_state",
+          "independence": "separate_process",
+          "capturedAt": "2026-01-01T00:10:02Z",
+          "reference": {
+            "refType": "path",
+            "path": "D:/work/report.md"
+          },
+          "digest": "sha256:c538dfcd7dcec4fd5b335606b26b94205833ede4b0784fe90e22c1b1c23ae6a0",
+          "confirms": "absent",
+          "summary": "independent probe reports ENOENT for the file the model claims it wrote",
+          "exitCode": null
+        }
+      ],
+      "environment": {
+        "environmentRef": "env:win11-amd64-py313",
+        "os": "Windows",
+        "osVersion": "10.0.26100",
+        "arch": "AMD64",
+        "runtimeVersion": "Python 3.13.7",
+        "workingDir": "D:/work",
+        "recipeRef": "env/win11-amd64-py313.json",
+        "capturedAt": "2026-01-01T00:10:02Z"
+      },
+      "verdict": "failed",
+      "reasonCodes": [
+        {
+          "code": "model_self_report_rejected",
+          "detail": "the model claimed completion; independent evidence shows the artifact does not exist"
+        }
+      ],
+      "selfReportUsedAsEvidence": false,
+      "verifiedAt": "2026-01-01T00:10:03Z",
+      "supersedes": null,
+      "notes": "Honest outcome: the claim is contradicted, so the verdict is failed, not verified and not a retry hint."
+    }
+  ],
+  "invalidResults": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "selfReportUsedAsEvidence=true: a self-report cannot be promoted to evidence by a flag.",
+      "result": {
+        "verificationId": "verification:vr-0003",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t3"
+        },
+        "claim": {
+          "claimId": "claim:c3",
+          "claimKind": "task_completion",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T00:20:00Z"
+        },
+        "verifier": {
+          "kind": "automated_test",
+          "verifierId": "self",
+          "independence": "separate_process",
+          "implementationVersion": "n/a"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e4",
+            "kind": "command_output",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T00:20:01Z",
+            "reference": {
+              "refType": "command",
+              "command": { "argv": ["echo", "done"], "cwd": "D:/work", "shell": "argv" }
+            },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "pass",
+            "exitCode": 0
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "selfReportUsedAsEvidence": true,
+        "verifiedAt": "2026-01-01T00:20:02Z"
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "evidence kind=self_report: the enum has no self-report kind, so model prose cannot be typed as evidence at all.",
+      "result": {
+        "verificationId": "verification:vr-0004",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t3"
+        },
+        "claim": {
+          "claimId": "claim:c4",
+          "claimKind": "task_completion",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T00:21:00Z"
+        },
+        "verifier": {
+          "kind": "automated_test",
+          "verifierId": "self",
+          "independence": "separate_process",
+          "implementationVersion": "n/a"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e5",
+            "kind": "self_report",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T00:21:01Z",
+            "reference": { "refType": "attestation", "attestation": "I have finished the task." },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "present",
+            "summary": "the model says it is done"
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T00:21:02Z"
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "V1",
+      "why": "verdict=verified while every evidence item is same_process: the verifier ran in the model's own process, so nothing independent confirms the claim.",
+      "result": {
+        "verificationId": "verification:vr-0005",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t3"
+        },
+        "claim": {
+          "claimId": "claim:c5",
+          "claimKind": "task_completion",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T00:22:00Z",
+          "claimSummary": "tests pass"
+        },
+        "verifier": {
+          "kind": "automated_test",
+          "verifierId": "in-process-check",
+          "independence": "separate_process",
+          "implementationVersion": "check@2026-01-01",
+          "actorRef": "turn:t3"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e6",
+            "kind": "command_output",
+            "independence": "same_process",
+            "capturedAt": "2026-01-01T00:22:01Z",
+            "reference": {
+              "refType": "command",
+              "command": { "argv": ["python", "-c", "print('ok')"], "cwd": "D:/work", "shell": "argv" }
+            },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "pass",
+            "exitCode": 0
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T00:22:02Z"
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "V2",
+      "why": "verifier.independence=self while verdict=verified: the claim is signed by the actor being verified.",
+      "result": {
+        "verificationId": "verification:vr-0006",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t3"
+        },
+        "claim": {
+          "claimId": "claim:c6",
+          "claimKind": "task_completion",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T00:23:00Z"
+        },
+        "verifier": {
+          "kind": "file_probe",
+          "verifierId": "turn:t3",
+          "independence": "self",
+          "implementationVersion": "file-probe@2026-01-01",
+          "actorRef": "turn:t3"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e7",
+            "kind": "file_state",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T00:23:01Z",
+            "reference": { "refType": "path", "path": "D:/work/report.md" },
+            "digest": "sha256:86d71105e68dfc1538a4132a7135dc121bc269caaf332055c7f69508629f0646",
+            "confirms": "present",
+            "summary": "file exists",
+            "exitCode": null
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T00:23:02Z"
+      }
+    }
+  ],
+  "assertions": [
+    "claim.claimedBy=model alone never yields verified (validResults[0] shows the honest failed verdict)",
+    "selfReportUsedAsEvidence is a const false; promoting a self-report is a schema violation, not a setting",
+    "there is no self_report evidence kind in the enum",
+    "V1 rejects verified when no independent item confirms; V2 rejects verified when the verifier is the actor"
+  ]
+}

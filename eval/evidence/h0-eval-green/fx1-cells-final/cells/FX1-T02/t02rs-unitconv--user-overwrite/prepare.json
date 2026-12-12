@@ -1,0 +1,18 @@
+{
+  "sample": "t02rs-unitconv",
+  "variant": "user-overwrite",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--user-overwrite\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay reference/t02rs-unitconv/phase1 -> ['src/lib.rs']",
+    "write local/notes.md (74 chars)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--user-overwrite\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--user-overwrite\\workspace",
+  "baselineDigest": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+  "workspaceDigest": "sha256:013fc9f9918481803316f90bcfc5f5af3f6952127b56c29cacb04b98f9480b72",
+  "inherits": null
+}

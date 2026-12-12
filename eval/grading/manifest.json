@@ -1,0 +1,37 @@
+{
+  "gradingVersion": "eval-grading-1",
+  "title": "D9 同题对照的外置判分面：一个目录、一份契约、一个真能跑的示例 verifier",
+  "contract": "README.md",
+  "default": "criteria-lines",
+  "verifiers": {
+    "criteria-lines": {
+      "label": "机械判据示例：criteria 里每一行都必须出现在该臂 artifact/answer.txt 里",
+      "script": "verifiers/criteria_lines.py",
+      "args": [
+        "--artifact",
+        "{artifact}",
+        "--criteria",
+        "{criteria}",
+        "--out",
+        "{verdict}"
+      ],
+      "timeoutSeconds": 120,
+      "reads": [
+        "{artifact}/answer.txt",
+        "{criteria}"
+      ],
+      "notes": "确定性、离线、不调模型：两个臂交给同一个脚本，判据来自 chain 自己声明的 criteria。它存在的用途是把契约跑通（argv 三个事实、verdict 三字段、退出码只表示 verifier 自己成败），真链要判退出码/文件摘要/rubric 时按同一形状换实现。"
+    }
+  },
+  "fieldDocs": {
+    "gradingVersion": "必填，本 reader 只认 eval-grading-1（另一个版本等于一份看不懂的契约）",
+    "contract": "必填，相对本目录的契约文档；文件不存在 = 判分面不可审，直接判红",
+    "default": "必填，suite 没有点名 verifier 时用它；必须是 verifiers 的一个键",
+    "verifiers.<id>.label": "可选，人读的一行说明，进结果与 CLI 输出",
+    "verifiers.<id>.script": "必填，相对本目录的 python 文件（绝对路径也接受）",
+    "verifiers.<id>.args": "可选，argv 模板，占位符只认 eval/paired.py 的 PLACEHOLDERS",
+    "verifiers.<id>.timeoutSeconds": "可选，默认 300 s（eval/paired.py 的 DEFAULT_VERIFIER_TIMEOUT）",
+    "verifiers.<id>.reads": "可选，声明该 verifier 会读哪些路径（给审的人看；runner 不用它判分）",
+    "verifiers.<id>.notes": "可选，为什么这么判 / 换真链时改什么"
+  }
+}

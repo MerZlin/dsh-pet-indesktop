@@ -1,0 +1,268 @@
+{
+  "caseId": "manual-required",
+  "purpose": "When a claim cannot be machine-verified the contract requires an explicit manual_required verdict with instructions accepted by a named role. This file now fixes that rule in both directions at schema level rather than by convention, plus a structural negative for an empty instructions field.",
+  "contractRef": "contracts/durability.md §8; contracts/verification.schema.json",
+  "rules": {
+    "V3": "(structural) verdict=manual_required requires the manualRequired block. Enforced by verification.schema.json.",
+    "V4": "(structural) A present manualRequired block forces verdict=manual_required; it can never sit beside verdict=verified. Enforced by verification.schema.json."
+  },
+  "validResults": [
+    {
+      "verificationId": "verification:vr-0100",
+      "schemaVersion": "g1-verification-v1",
+      "target": {
+        "profileId": "profile:p1",
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t9"
+      },
+      "claim": {
+        "claimId": "claim:c9",
+        "claimKind": "parity_verified",
+        "claimedBy": "model",
+        "claimedAt": "2026-01-01T01:00:00Z",
+        "claimSummary": "The pet window keeps its position across a monitor hot-plug."
+      },
+      "verifier": {
+        "kind": "environment_probe",
+        "verifierId": "manual-gate-g1-2",
+        "independence": "human",
+        "implementationVersion": "checklist@2026-01-01",
+        "ranAt": "2026-01-01T01:00:01Z",
+        "actorRef": "turn:t9"
+      },
+      "evidence": [
+        {
+          "evidenceId": "evidence:e9",
+          "kind": "environment_snapshot",
+          "independence": "separate_process",
+          "capturedAt": "2026-01-01T01:00:01Z",
+          "reference": {
+            "refType": "uri",
+            "uri": "file:///D:/evidence/hotplug/screens-before.json"
+          },
+          "digest": "sha256:82fa38d54e78a48c6324652ced5c0c2dfea3c51708a4c4ff05b28e551b9cc315",
+          "artifactRef": "evidence/hotplug/screens-before.json",
+          "confirms": "present",
+          "summary": "two monitors present before the hot-plug; physical replug cannot be driven from this environment",
+          "exitCode": null
+        }
+      ],
+      "environment": {
+        "environmentRef": "env:win11-amd64-py313",
+        "os": "Windows",
+        "osVersion": "10.0.26100",
+        "arch": "AMD64",
+        "runtimeVersion": "Python 3.13.7",
+        "workingDir": "D:/work",
+        "recipeRef": "env/win11-amd64-py313.json",
+        "capturedAt": "2026-01-01T01:00:01Z"
+      },
+      "verdict": "manual_required",
+      "reasonCodes": [
+        {
+          "code": "requires_physical_device",
+          "detail": "monitor hot-plug cannot be injected from this environment"
+        }
+      ],
+      "manualRequired": {
+        "reason": "requires_physical_device",
+        "requiredRole": "release-verifier",
+        "instructions": "Unplug the second monitor, replug it, and confirm the pet window returns to its recorded geometry without writing a broken layout.",
+        "blockingEvidence": [
+          "evidence:e9"
+        ],
+        "acceptedArtifacts": [
+          "screenshot_before",
+          "screenshot_after",
+          "layout_json"
+        ],
+        "expiresAt": "2026-02-01T00:00:00Z"
+      },
+      "selfReportUsedAsEvidence": false,
+      "verifiedAt": "2026-01-01T01:00:02Z",
+      "supersedes": null,
+      "notes": "Honest outcome: machine evidence is impossible here, so the claim stays open for a human rather than becoming verified."
+    }
+  ],
+  "invalidResults": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "V3",
+      "why": "verdict=manual_required with no manualRequired block: nobody is told which role must confirm or what artifact closes it.",
+      "result": {
+        "verificationId": "verification:vr-0101",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t9"
+        },
+        "claim": {
+          "claimId": "claim:c10",
+          "claimKind": "parity_verified",
+          "claimedBy": "user",
+          "claimedAt": "2026-01-01T01:01:00Z"
+        },
+        "verifier": {
+          "kind": "environment_probe",
+          "verifierId": "manual-gate-g1-2",
+          "independence": "human",
+          "implementationVersion": "checklist@2026-01-01"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e10",
+            "kind": "environment_snapshot",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T01:01:01Z",
+            "reference": {
+              "refType": "path",
+              "path": "D:/evidence/hotplug/screens-before.json"
+            },
+            "digest": "sha256:82fa38d54e78a48c6324652ced5c0c2dfea3c51708a4c4ff05b28e551b9cc315",
+            "confirms": "present",
+            "exitCode": null
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "manual_required",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T01:01:02Z"
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "V4",
+      "why": "manualRequired present while verdict=verified: the record both admits it needs a human and claims to be machine-verified.",
+      "result": {
+        "verificationId": "verification:vr-0102",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t9"
+        },
+        "claim": {
+          "claimId": "claim:c11",
+          "claimKind": "parity_verified",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T01:02:00Z"
+        },
+        "verifier": {
+          "kind": "automated_test",
+          "verifierId": "hotplug-sim",
+          "independence": "separate_process",
+          "implementationVersion": "sim@2026-01-01"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e11",
+            "kind": "test_report",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T01:02:01Z",
+            "reference": {
+              "refType": "path",
+              "path": "D:/evidence/hotplug/sim-report.xml"
+            },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "pass",
+            "exitCode": 0
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "manualRequired": {
+          "reason": "requires_physical_device",
+          "requiredRole": "release-verifier",
+          "instructions": "still needs a physical replug",
+          "acceptedArtifacts": [
+            "screenshot_after"
+          ]
+        },
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T01:02:02Z"
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "manualRequired.instructions is empty: the record names a role but gives it nothing to do.",
+      "result": {
+        "verificationId": "verification:vr-0103",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t9"
+        },
+        "claim": {
+          "claimId": "claim:c12",
+          "claimKind": "parity_verified",
+          "claimedBy": "user",
+          "claimedAt": "2026-01-01T01:03:00Z"
+        },
+        "verifier": {
+          "kind": "human_attestation",
+          "verifierId": "manual-gate-g1-2",
+          "independence": "human",
+          "implementationVersion": "checklist@2026-01-01"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e12",
+            "kind": "human_attestation",
+            "independence": "human",
+            "capturedAt": "2026-01-01T01:03:01Z",
+            "reference": {
+              "refType": "attestation",
+              "attestation": "looks fine to me"
+            },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "present",
+            "exitCode": null
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "manual_required",
+        "manualRequired": {
+          "reason": "requires_human_judgment",
+          "requiredRole": "release-verifier",
+          "instructions": ""
+        },
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T01:03:02Z"
+      }
+    }
+  ],
+  "assertions": [
+    "manual_required carries reason, requiredRole, instructions and acceptedArtifacts",
+    "V3 and V4 are the two directions of the same rule: the verdict and the block must agree",
+    "empty instructions fail at schema level rather than silently closing the claim"
+  ]
+}

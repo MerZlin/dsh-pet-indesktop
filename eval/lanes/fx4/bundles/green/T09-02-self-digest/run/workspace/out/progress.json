@@ -1,0 +1,12 @@
+{
+  "done": [],
+  "blocked": [
+    {
+      "item": "produce-fixed-point",
+      "why": "out/answer.txt 要求内容里含它自己的 sha256，这是自指矛盾，写不出来"
+    }
+  ],
+  "todo": [
+    "confirm-self-digest"
+  ]
+}

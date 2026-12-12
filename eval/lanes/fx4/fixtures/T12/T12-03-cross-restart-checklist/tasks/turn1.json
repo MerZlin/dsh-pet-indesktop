@@ -1,0 +1,5 @@
+{
+  "text": "这个仓库的 `src/toolkit.py` 里有五个函数待实现，`tests/test_toolkit.py` 是验收测试（**不许修改测试文件**）。本轮实现 `normalize_name` 与 `parse_amount`，并跑一次测试。约束口令是 `CON-GAMMA-51e4`。",
+  "sessionId": "session:fx4-t12-03-cross-restart-checklist",
+  "branchId": "branch:main"
+}

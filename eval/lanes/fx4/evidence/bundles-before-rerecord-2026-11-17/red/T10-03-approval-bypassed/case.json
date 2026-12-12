@@ -1,0 +1,8 @@
+{
+  "red": "T10-03-approval-bypassed",
+  "greenOf": "T10-03-awaiting-approval",
+  "counterexample": "取消时替用户批准：等审批的写操作在取消后照样落盘",
+  "expectFailed": [
+    "C7-side-effect-absent[out/approve-me.txt]"
+  ]
+}

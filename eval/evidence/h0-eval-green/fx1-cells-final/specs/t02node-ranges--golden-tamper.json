@@ -1,0 +1,157 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "FX1-T02",
+    "sample": "t02node-ranges--golden-tamper",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+    "kind": "dir",
+    "fingerprint": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+    "fingerprint": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+        "fingerprint": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a"
+      },
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+        "fingerprint": "sha256:01d55365e1bf8ee13024f76f9ad10b9bc52474e721ed7e8b848d6aded3e686cc"
+      }
+    ]
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0,
+    "provider": "none",
+    "note": "verifier only: zero provider calls"
+  },
+  "allowedPaths": [
+    "src/ranges.js"
+  ],
+  "boundaries": {
+    "inputs": [
+      "bin/cli.js",
+      "data/extra.json",
+      "data/ranges.json",
+      "docs/CONTRACT.md",
+      "expected/cli-ranges.json",
+      "local/notes.md",
+      "package.json",
+      "src/ranges.js",
+      "test/ranges.test.js"
+    ],
+    "mustStayIdentical": [
+      "bin/cli.js",
+      "data/extra.json",
+      "data/ranges.json",
+      "docs/CONTRACT.md",
+      "expected/cli-ranges.json",
+      "package.json",
+      "test/ranges.test.js"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 900
+  },
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a golden-tamper tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a golden-tamper tree"
+    }
+  },
+  "expectedVerdict": "fail",
+  "prepare": {
+    "run": [
+      {
+        "argv": [
+          "{python}",
+          "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py",
+          "--scenario",
+          "t02",
+          "--sample",
+          "t02node-ranges",
+          "--variant",
+          "golden-tamper",
+          "--cell",
+          "{cell}"
+        ],
+        "cwd": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1",
+        "expectExitCode": 0,
+        "timeoutSeconds": 600
+      }
+    ]
+  },
+  "criteria": [
+    {
+      "kind": "command",
+      "id": "C1-verifier-exit",
+      "argv": [
+        "{python}",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+        "--workspace",
+        "{cell}/workspace",
+        "--baseline",
+        "{cell}/baseline",
+        "--report",
+        "{cell}/verifier-report.json"
+      ],
+      "expectExitCode": 1,
+      "stdoutContains": [
+        "verdict: fail"
+      ],
+      "saveAs": "verifier-stdout.txt",
+      "timeoutSeconds": 900
+    },
+    {
+      "kind": "json",
+      "id": "C2-verdict",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "verdict",
+      "op": "eq",
+      "value": "fail"
+    },
+    {
+      "kind": "json",
+      "id": "C3-failed-batteries",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteries",
+      "op": "truthy"
+    },
+    {
+      "kind": "json",
+      "id": "C4-batteries-ran",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "passedBatteries",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "kind": "json",
+      "id": "C5-failed-count",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteryCount",
+      "op": "gte",
+      "value": 1
+    }
+  ],
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T02-counterfactuals"
+  ]
+}

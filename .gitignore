@@ -1,0 +1,30 @@
+# Rust 构建产物
+/target/
+/target-*/
+
+# 打包/分发产物
+/dist-*/
+*.zip
+*.exe
+*.pdb
+*.dll
+*.so
+*.dylib
+*.rlib
+*.rmeta
+
+# Python 缓存与本地环境
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# 运行日志与崩溃转储
+*.log
+*.stackdump
+
+# 评测运行产物：fixtures/specs/evidence 等内容入库，运行结果不入库
+/runs/
+/eval-out/
+eval/lanes/fx3/runs/

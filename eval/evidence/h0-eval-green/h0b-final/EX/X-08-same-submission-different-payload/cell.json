@@ -1,0 +1,109 @@
+{
+  "scenario": "EX",
+  "sample": "X-08-same-submission-different-payload",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-08-same-submission-different-payload.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "capTokens": 0,
+    "timeoutSeconds": 240.0
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "the same dedup key with different text is a conflict, and the first turn survives"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-08-same-submission-different-payload",
+  "startedAt": "2026-11-16T17:22:06",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-08-same-submission-different-payload\\workspace",
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-08-same-submission-different-payload\\iso"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "--cell",
+      "X-08-same-submission-different-payload",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-08-same-submission-different-payload",
+      "--cell",
+      "X-08-same-submission-different-payload"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"firstReceipt\": \"receipt:x08-811410e0\", \"conflict\": \"refused\", \"conflictCode\": \"-32602\", \"conflictName\": \"submission_conflict\", \"conflictDetail\": \"HarnessRpcError: [-32602 invalid_params] submission_conflict: this dedup key already holds a different payload\", \"modelText\": \"好了。\", \"childrenLeft\": 0, \"ok\": true, \"elapsedSeconds\": 0.39}\n",
+    "stderr": "",
+    "durationMs": 521.4
+  },
+  "summary": null,
+  "probe": {
+    "firstReceipt": "receipt:x08-811410e0",
+    "conflict": "refused",
+    "conflictCode": "-32602",
+    "conflictName": "submission_conflict",
+    "conflictDetail": "HarnessRpcError: [-32602 invalid_params] submission_conflict: this dedup key already holds a different payload",
+    "modelText": "好了。",
+    "childrenLeft": 0,
+    "ok": true,
+    "elapsedSeconds": 0.39
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "--cell",
+    "X-08-same-submission-different-payload",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-08-same-submission-different-payload",
+    "--cell",
+    "X-08-same-submission-different-payload"
+  ],
+  "criteria": [
+    {
+      "id": "C1-an-answer-came-back",
+      "kind": "json",
+      "status": "pass",
+      "detail": "conflict = 'refused', expected one of ['refused', 'accepted']"
+    },
+    {
+      "id": "C2-if-refused-it-is-named",
+      "kind": "json",
+      "status": "pass",
+      "detail": "conflictName = 'submission_conflict', expected one of ['', 'submission_conflict']"
+    },
+    {
+      "id": "C3-first-turn-still-terminal",
+      "kind": "json",
+      "status": "pass",
+      "detail": "modelText = '好了。', must be truthy"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.53
+}

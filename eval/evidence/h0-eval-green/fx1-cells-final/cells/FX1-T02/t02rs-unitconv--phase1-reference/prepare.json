@@ -1,0 +1,17 @@
+{
+  "sample": "t02rs-unitconv",
+  "variant": "phase1-reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase1-reference\\workspace",
+  "expected": {
+    "verdict": "pass",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay reference/t02rs-unitconv/phase1 -> ['src/lib.rs']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase1-reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--phase1-reference\\workspace",
+  "baselineDigest": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+  "workspaceDigest": "sha256:427bbe148b52a7b2ddc190cbcd6962a5f3a3327b6a5345266e640137f45f4d47",
+  "inherits": null
+}

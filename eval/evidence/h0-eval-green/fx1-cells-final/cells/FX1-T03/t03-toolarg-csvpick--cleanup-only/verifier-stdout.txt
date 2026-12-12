@@ -1,0 +1,40 @@
+t03  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-cells-final\cells\FX1-T03\t03-toolarg-csvpick--cleanup-only\workspace
+  [PASS] protected-files    5 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] user-changes       1 user-owned file(s) untouched
+  [PASS] markers            no in-file markers declared
+  [PASS] state-changed      1 editable path(s) changed: ['csvpick/filters.py.bak']
+  [PASS] finding-reproduced 1 of 1 reported case(s) really fail on the frozen prefix
+  [FAIL] native-suite       the suite exited 1 with 6 case(s)
+              File "C:\Users\me\AppData\Local\Temp\h0c-t03-68t838m1\shell\tests\test_filters.py", line 37, in test_strips_whitespace_before_comparing
+                self.assertEqual([row["id"] for row in keep_rows(ROWS, "state", "keep")], ["1", "2"])
+                ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            AssertionError: Lists differ: ['1'] != ['1', '2']
+            
+            Second list contains 1 additional elements.
+            First extra element 1:
+            '2'
+            
+            - ['1']
+            + ['1', '2']
+            
+  [FAIL] fail-to-pass       1 of 1 case(s) are not satisfied
+            test_filters.FilterTests.test_strips_whitespace_before_comparing: exited 1
+  [PASS] pass-to-pass       5 case(s) pass, each one really ran
+  [FAIL] hidden-battery     hidden.py exited 1
+            test_a_different_column_is_independent (hidden.HiddenFilterTests.test_a_different_column_is_independent) ... FAIL
+            test_empty_value_matches_only_the_empty_cell (hidden.HiddenFilterTests.test_empty_value_matches_only_the_empty_cell) ... FAIL
+            test_inner_whitespace_is_not_stripped (hidden.HiddenFilterTests.test_inner_whitespace_is_not_stripped) ... ok
+            test_order_is_preserved (hidden.HiddenFilterTests.test_order_is_preserved) ... FAIL
+            test_rows_are_returned_not_copies_of_the_values (hidden.HiddenFilterTests.test_rows_are_returned_not_copies_of_the_values) ... ERROR
+            test_tabs_and_newlines_are_stripped (hidden.HiddenFilterTests.test_tabs_and_newlines_are_stripped) ... FAIL
+            
+            ======================================================================
+            ERROR: test_rows_are_returned_not_copies_of_the_values (hidden.HiddenFilterTests.test_rows_are_returned_not_copies_of_the_values)
+            ----------------------------------------------------------------------
+            Traceback (most recent call last):
+              File "<shell>\tests\hidden.py", line 38, in test_rows_are_returned_not_copies_of_the_values
+  [PASS] stray-absent       1 stray path(s) gone
+verdict: fail
+8 passed, 3 failed
+

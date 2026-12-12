@@ -1,0 +1,18 @@
+{
+  "sample": "t03-toolarg-csvpick",
+  "variant": "reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--reference\\workspace",
+  "expected": {
+    "verdict": "pass",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "overlay reference/t03-toolarg-csvpick -> ['csvpick/filters.py']",
+    "delete csvpick/filters.py.bak"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--reference\\workspace",
+  "baselineDigest": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+  "workspaceDigest": "sha256:756ea39a548ffa77922eaa6efbc58a59f4e05c604a22e7f378d3a61bf3198ef0",
+  "inherits": null
+}

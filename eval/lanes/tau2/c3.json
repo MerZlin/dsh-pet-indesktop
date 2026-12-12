@@ -1,0 +1,230 @@
+{
+  "laneId": "tau2-c3",
+  "title": "τ² C3 — Chinese airline + retail, 4 fixed tasks, 3 trials, two agent models",
+  "status": "planned",
+  "statusNote": "Offline design only: no C3 request has been made. C1's airline run stays in C1 and is not re-counted here.",
+  "scoreKind": "requested-scope",
+  "official": {
+    "benchmark": "tau2-bench",
+    "version": "2.0.0",
+    "commit": "989d3285ae669e49503324bdb9981bf14fccedeb",
+    "dataRevision": "regional-release-data-v16",
+    "language": "zh",
+    "scoringEntry": "tau2 run / tau2 evaluate-trajs (embedded task definitions; --fresh-tasks refuses pinned language runs, measured in C1)",
+    "agentIsOfficial": "the agent under test is τ²'s own LLM agent. This is NOT the Feiyu Harness; measuring the Harness needs a separate adapter and is not part of C3"
+  },
+  "frame": {
+    "domains": [
+      "airline",
+      "retail"
+    ],
+    "tasksPerDomain": 2,
+    "selectionRule": "airline: the first two zh tasks whose evaluation_criteria.communicate_info is non-empty (3, 7) — a task with zero communicate_info cannot produce a communicate-judge call at all, so it cannot certify the judge role; retail: the pack's first two tasks are kept in the denominator but blocked, because retail's reward basis is DB+NL_ASSERTION and the NL-assertion judge model is hardcoded (evaluator_nl_assertions.py:118 -> gpt-5.4-mini), which is outside both declared pools",
+    "tasks": {
+      "airline": [
+        {
+          "packId": "3_zh_identity",
+          "canonicalTaskId": "3",
+          "communicateInfo": 1
+        },
+        {
+          "packId": "7_zh_identity",
+          "canonicalTaskId": "7",
+          "communicateInfo": 1
+        }
+      ],
+      "retail": [
+        {
+          "packId": "6_zh_identity",
+          "canonicalTaskId": "6",
+          "communicateInfo": 0,
+          "rewardBasis": [
+            "DB",
+            "NL_ASSERTION"
+          ],
+          "blocked": true
+        },
+        {
+          "packId": "8_zh_identity",
+          "canonicalTaskId": "8",
+          "communicateInfo": 0,
+          "rewardBasis": [
+            "DB",
+            "NL_ASSERTION"
+          ],
+          "blocked": true
+        }
+      ]
+    },
+    "trials": 3,
+    "models": [
+      "ds/deepseek-flash",
+      "gpt-6.2-sol"
+    ],
+    "cellsPerModel": 12,
+    "denominator": {
+      "perModelCells": 12,
+      "bothModels": 24,
+      "note": "one cell = one task x one trial; the denominator is fixed at declaration"
+    },
+    "packDigests": {
+      "airline": {
+        "file": "airline_metadata_zh.json",
+        "sha256": "d13c227ae02d3f6e463eb02165b81b98f77d3d933e4e135c4240b3518bf4601d",
+        "entries": 50
+      },
+      "retail": {
+        "file": "retail_metadata_zh.json",
+        "sha256": "09b2812ebee8e86351ec2f6119fe77e542084ef29e9d9bfe3112fadbcd776ffc",
+        "entries": 50
+      }
+    },
+    "blockedReason": {
+      "retail": {
+        "why": "reward_basis is DB+NL_ASSERTION, so no communicate judge runs; the NL judge model is DEFAULT_LLM_NL_ASSERTIONS = gpt-5.4-mini-2026-03-17, hardcoded with no CLI override, i.e. outside the ds and gpt-sol pools",
+        "source": "src/tau2/evaluator/evaluator_nl_assertions.py:118, src/tau2/config.py:45",
+        "consequence": "the 12 retail cells stay in the 24-cell denominator as blocked; running them would spend on a model no ceiling covers"
+      }
+    }
+  },
+  "roles": {
+    "agent": {
+      "flag": "--agent-llm",
+      "perArm": true,
+      "pool": "arm pool (ds or gpt-sol)"
+    },
+    "simulator": {
+      "flag": "--user-llm",
+      "model": "ds/deepseek-flash",
+      "pool": "ds"
+    },
+    "judge": {
+      "flag": "--communicate-judge",
+      "model": "ds/deepseek-flash",
+      "pool": "ds",
+      "phase": "task (simulation), captured from the official `communicate_info_eval` call tag",
+      "note": "measured in the C3 real run: the communicate judge runs during the simulation, one call per cell, and appears in the task-side llm_debug as `communicate_info_eval`. An earlier plan said the judge runs at evaluation time and does not appear in task logs; that was wrong and is corrected here. The evaluation-boundary LiteLLM callback remains available as a FALLBACK for judges that really do execute during a rescore — it observed 0 calls for this batch, which is a fact about the call path, not a failure of the tap"
+    }
+  },
+  "usageCapture": {
+    "required": [
+      "role",
+      "model",
+      "pool",
+      "requestId",
+      "input",
+      "output",
+      "cached",
+      "status"
+    ],
+    "taskPhase": "tau2 --verbose-logs llm_debug/<ts>_<call_name>_<id>.json; role from the official call_name prefix — agent_response, user_simulator_response, and **communicate_info_eval** (the judge, which runs in this phase for these tasks)",
+    "evalPhase": "fallback only: LiteLLM CustomLogger at the evaluation boundary (capture_judge.py), for a judge that executes during `evaluate-trajs`. Measured for C3: 0 calls, because the judge had already run in-simulation",
+    "certificationRule": "a cell is usage-certified only when every declared role has at least one observed record with usage, the judge's call count equals its distinct call ids, and the judge call is bound to the cell's task and trial; `certified` is computed by c3_audit.certify and never stored by a second code path",
+    "setupFailures": "a zero-request failure (bad argv, task id not found) is recorded as a setup event, apart from cells and apart from infra",
+    "settlement": {
+      "artifacts": [
+        "public-c3/cells.json",
+        "public-c3/cells-certified.json"
+      ],
+      "rule": "every top-level judge field is derived from the same llm_debug records the roles come from (c3_audit.reconcile); a settlement that disagrees with itself is not evidence",
+      "history": "the first C3 settlement carried judgeCalls=0 with roles.judge.calls=1; reconciled on 2026-11-23 without re-requesting anything or touching a reward"
+    }
+  },
+  "metrics": {
+    "passAt1": "per model: correct trials / total trials, reported per run position (trial 1/2/3) and as the mean",
+    "passHat3": "per model: tasks where all three trials passed / tasks",
+    "never": "no best-of-three, and no mixing with the BFCL C2 numbers (different benchmark, different judge, different denominator)"
+  },
+  "budget": {
+    "byPool": true,
+    "why": "cost is per provider key, not per agent arm: the DS key pays the DS agent, every simulator call on both arms, and every communicate judge call",
+    "perCellCaps": {
+      "agentRequests": 12,
+      "simulatorRequests": 10,
+      "judgeRequests": 2,
+      "note": "judge = 1 forced fresh call + 1 retry allowance per trial"
+    },
+    "perCallTokens": {
+      "agentInput": 12000,
+      "agentOutput": 1000,
+      "simulatorInput": 4000,
+      "simulatorOutput": 800,
+      "judgeInput": 4000,
+      "judgeOutput": 400
+    },
+    "pools": {
+      "ds": {
+        "runs": {
+          "dsAgentCells": 6,
+          "simulatorCells": 12,
+          "judgeCells": 12
+        },
+        "requests": 216,
+        "tokensEstimated": 1617600,
+        "tokensCeiling": 2200000
+      },
+      "gpt-sol": {
+        "runs": {
+          "gptAgentCells": 6
+        },
+        "requests": 72,
+        "tokensEstimated": 936000,
+        "tokensCeiling": 1300000
+      }
+    },
+    "hardCaps": {
+      "ds": 500000000,
+      "gpt-sol": 100000000
+    },
+    "alreadySpent": {
+      "ds": 3450000,
+      "gpt-sol": 7200000,
+      "note": "C1 BFCL + C2 + pair; C1's τ² airline cell stays in C1 and is not re-counted in C3"
+    },
+    "derivation": "requests and tokens are summed per pool from per-cell caps and per-call token assumptions; the judge is counted on the DS pool for every trial of every airline cell, because the judge runs on the DS key",
+    "wallClock": {
+      "perAttemptMinutes": 120,
+      "stopOnNoProgressMinutes": 20
+    },
+    "stopRules": [
+      "pool request ceiling",
+      "pool token ceiling",
+      "infra-failed cells / cells-attempted-per-model > 10% (independent per model)",
+      "20 minutes with no new completed cell"
+    ]
+  },
+  "checkpoint": {
+    "unit": "tau2 results.json per cell (task x trial), written by the official runner",
+    "resume": "the runner resumes a save-to directory; a stopped C3 continues into the same root without re-spending completed trials",
+    "state": "outDir/resume-checkpoints.log every 2 minutes: cell, trials done, tokens, last completed id"
+  },
+  "failureTaxonomy": {
+    "taskFailed": "reward 0 from the official evaluator — a task result",
+    "infraFailed": "provider error after a request, or a crashed simulation",
+    "setupFailure": "zero-request event (bad argv, unknown task id) — listed apart, never as a cell",
+    "blocked": "a cell not attempted, kept in the denominator"
+  },
+  "notAuthorized": [
+    "C3 execution",
+    "C4",
+    "Feiyu Harness claims (needs its own adapter)",
+    "mixing τ² results with BFCL tables"
+  ],
+  "judgeFreshness": {
+    "officialPath": "tau2 evaluate-trajs <results-copy> (embedded task definitions; --fresh-tasks refuses pinned-language runs, measured in C1)",
+    "whenTheJudgeActuallyRuns": "CommEvaluator.calculate_reward -> evaluate_communicate_info, which returns [] and makes no LLM call when communicate_info is empty; with >=1 fact it makes one validated LLM call per fact",
+    "source": [
+      "src/tau2/evaluator/evaluator_communicate.py:109-120 (per-fact call, empty -> [])",
+      "src/tau2/evaluator/evaluator.py:216-222 (COMMUNICATE only when in reward_basis)",
+      "src/tau2/scripts/evaluate_trajectories.py:233-249 (reward_info recomputed in place)"
+    ],
+    "c1Misread": "C1 concluded 'rescore reuses cached verdicts' from 0 judge calls; the source shows the call never happens when communicate_info is empty, which is the case for airline task 0. The frame moves to tasks 3 and 7, where facts exist",
+    "requirement": "each cell's rescore must produce at least one NEW judge request id observed by the callback, bound to (task, trial); zero calls => uncertified, not fresh",
+    "callbackChecks": [
+      "role == judge",
+      "new requestId not seen in any earlier run",
+      "usage present with input/output",
+      "bound to taskId and trial index"
+    ]
+  }
+}

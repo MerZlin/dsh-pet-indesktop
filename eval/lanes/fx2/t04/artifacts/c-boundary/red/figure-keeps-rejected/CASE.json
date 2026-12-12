@@ -1,0 +1,8 @@
+{
+  "id": "figure-keeps-rejected",
+  "kind": "rewrite",
+  "expect": [
+    "T6-marks"
+  ],
+  "detail": "analysis.py now plots something else (axes.plot(positions, temperatures, \"o\" -> axes.plot(positions[::-1], temperatures, \"o\")"
+}

@@ -1,0 +1,50 @@
+{
+  "suiteId": "real-smoke-pass",
+  "title": "one real turn through pet-harness: the answer lands and the verifier accepts it",
+  "level": "E3",
+  "lane": "real",
+  "pinVersion": "eval-tree-1",
+  "specGlobs": [
+    "lanes/real/specs/answer.json"
+  ],
+  "expected": {
+    "cells": 1
+  },
+  "modes": [
+    "run"
+  ],
+  "providerCalls": "0 real: the endpoint is the runner's own loopback script, and every bundle records realProviderCalls",
+  "realSample": {
+    "spec": "lanes/real/specs/answer.json",
+    "expect": {
+      "cause": "normal",
+      "verifier": "pass",
+      "maxModelCalls": 5,
+      "maxModelCallsSource": "maxRequests(4) work requests + 1 wrap-up request: the wrap-up is the one request a turn at its ceiling may still make, so 4 alone would fail a legal run"
+    }
+  },
+  "adapter": {
+    "script": "lanes/real/run_one.py",
+    "args": [
+      "--suite",
+      "real-smoke-pass",
+      "--profile",
+      "{profile}",
+      "--budget-requests",
+      "{budgetRequests}",
+      "--wall-clock-ms",
+      "{wallClockMs}",
+      "--out",
+      "{run}",
+      "--scoreboard",
+      "{run}/scoreboard.json",
+      "--label",
+      "real-smoke-pass"
+    ],
+    "scoreboard": "{run}/scoreboard.json"
+  },
+  "notes": [
+    "the first branch of `eval run` that spawns a turn at all",
+    "a torn pin is `stale` and the turn is not run: nothing is graded"
+  ]
+}

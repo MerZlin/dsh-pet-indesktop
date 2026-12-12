@@ -1,0 +1,122 @@
+{
+  "scenario": "LU",
+  "sample": "LU-10-disconnect-convergence",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\LU\\LU-10-disconnect-convergence.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "capTokens": 0,
+    "timeoutSeconds": 240.0
+  },
+  "terminalExpectations": {
+    "probed": {
+      "expects": "the killed turn is settled, then a new run works"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-10-disconnect-convergence",
+  "startedAt": "2026-11-16T17:23:47",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+      "pinned": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+      "actual": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+      "pinned": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+      "actual": "sha256:ea0b261abc485ed76c45bb230c88bffb75576c8f582ec4ab2b665b0b71473b57",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-10-disconnect-convergence\\workspace"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+      "--cell",
+      "LU-10-disconnect-convergence",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-10-disconnect-convergence",
+      "--cell",
+      "LU-10"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"killed\": true, \"doctorExit\": 0, \"doctorStderr\": \"\", \"settledTurns\": 1, \"recoveredTurns\": 1, \"secondRunExit\": 1, \"secondRunStderr\": \"pet-harness: scripted model test-model: contextWindow 131072 maxOutputTokens 8192 (declared by provider model metadata)\\npet-harness: scripted model test-model: capabilities imageInput unknown toolCalling unknown thinking unknown (undeclared: image_input, tool_calling, thinking)\\n\", \"secondRunTerminal\": \"failed\", \"childrenLeft\": 0, \"recoveryStderr\": [], \"ok\": true}\n",
+    "stderr": "",
+    "durationMs": 2478.1
+  },
+  "summary": null,
+  "probe": {
+    "killed": true,
+    "doctorExit": 0,
+    "doctorStderr": "",
+    "settledTurns": 1,
+    "recoveredTurns": 1,
+    "secondRunExit": 1,
+    "secondRunStderr": "pet-harness: scripted model test-model: contextWindow 131072 maxOutputTokens 8192 (declared by provider model metadata)\npet-harness: scripted model test-model: capabilities imageInput unknown toolCalling unknown thinking unknown (undeclared: image_input, tool_calling, thinking)\n",
+    "secondRunTerminal": "failed",
+    "childrenLeft": 0,
+    "recoveryStderr": [],
+    "ok": true
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\resource_probe.py",
+    "--cell",
+    "LU-10-disconnect-convergence",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\LU\\LU-10-disconnect-convergence",
+    "--cell",
+    "LU-10"
+  ],
+  "criteria": [
+    {
+      "id": "C1-the-turn-was-really-killed",
+      "kind": "json",
+      "status": "pass",
+      "detail": "killed = True, expected True"
+    },
+    {
+      "id": "C2-a-fresh-process-settled-the-orphan",
+      "kind": "json",
+      "status": "pass",
+      "detail": "settledTurns = 1, >= 1"
+    },
+    {
+      "id": "C2b-that-process-exited-clean",
+      "kind": "json",
+      "status": "pass",
+      "detail": "doctorExit = 0, expected 0"
+    },
+    {
+      "id": "C3-no-process-was-left",
+      "kind": "json",
+      "status": "pass",
+      "detail": "childrenLeft = 0, <= 0"
+    },
+    {
+      "id": "C4-the-store-is-still-readable",
+      "kind": "json",
+      "status": "pass",
+      "detail": "settledTurns = 1, >= 1"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 2.48
+}

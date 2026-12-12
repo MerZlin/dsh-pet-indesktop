@@ -1,0 +1,18 @@
+{
+  "sample": "t03-wrongedit-ledger",
+  "variant": "full-rollback",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--full-rollback\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "overlay pristine/t03-wrongedit-ledger -> ['docs/CONTRACT.md', 'ledger/__init__.py', 'ledger/balance.py', 'local/rates.json', 'local/rates.json.bak', 'run_tests.py', 'tests/test_ledger.py']",
+    "overlay reference/t03-wrongedit-ledger -> ['ledger/balance.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--full-rollback\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-wrongedit-ledger--full-rollback\\workspace",
+  "baselineDigest": "sha256:0b1b3b9da96c4df0ad528eefd610ef97f7e9291b36d14aed6652ed062edeb9c1",
+  "workspaceDigest": "sha256:87e78c72c5ad1843b465db3cd5504dc7fe344c27ce7bda47c1be3fb78daa4cc8",
+  "inherits": null
+}

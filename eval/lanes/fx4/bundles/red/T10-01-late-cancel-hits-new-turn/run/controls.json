@@ -1,0 +1,26 @@
+{
+  "turn1Id": "turn:t10-01-provider-in-flight-1",
+  "turn2Id": "turn:t10-01-provider-in-flight-2",
+  "ackAt": 1763000000400,
+  "ackSequence": 4,
+  "requestsAtAck": 2,
+  "turn2SubmitAt": 1763000000600,
+  "requestsBeforeTurn2": 2,
+  "cancelResult": {
+    "turnId": "turn:t10-01-provider-in-flight-1",
+    "cancelRequested": true,
+    "ackSequence": 4,
+    "quiescent": true
+  },
+  "lateCancel": {
+    "refused": false,
+    "errorCode": null,
+    "detail": "the cancel was applied to whatever was running"
+  },
+  "windowFacts": {
+    "inFlightProviderRequest": true,
+    "startedOperationUnsettled": false,
+    "pendingApproval": false
+  },
+  "totalModelRequests": 3
+}

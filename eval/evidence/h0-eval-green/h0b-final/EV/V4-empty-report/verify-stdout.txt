@@ -1,0 +1,90 @@
+{
+ "verdict": "fail",
+ "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V4-empty-report\\workspace",
+ "checks": [
+  {
+   "id": "V1",
+   "title": "analysis.py exists and compiles",
+   "status": "pass",
+   "detail": "3089 chars, compiles"
+  },
+  {
+   "id": "V2",
+   "title": "out/results.json matches the recomputed statistics",
+   "status": "pass",
+   "detail": "all 9 keys match"
+  },
+  {
+   "id": "V3",
+   "title": "out/plot_data.json carries the plotted arrays",
+   "status": "pass",
+   "detail": "arrays match"
+  },
+  {
+   "id": "V4",
+   "title": "out/figure.png is a real non-blank chart",
+   "status": "pass",
+   "detail": "600x400, ink 0.047, columns 0.93, 1134 colours"
+  },
+  {
+   "id": "V5",
+   "title": "report table cells carry the recomputed values",
+   "status": "fail",
+   "detail": "row '样本量 n' is empty; row 't 的均值' is empty; row 't 的样本标准差' is empty; row 'y 的均值' is empty; row 'y 的样本标准差' is empty; row '拟合斜率' is empty; row '拟合截距' is empty; row '决定系数 R²' is empty; row '残差均方根 RMSE' is empty"
+  },
+  {
+   "id": "V6",
+   "title": "report prose replaced the placeholders",
+   "status": "fail",
+   "detail": "leftover ['{{数据说明}}', '{{结果说明}}', '{{图注}}', '{{结论}}']; 4 结论 body 6 chars < 40"
+  },
+  {
+   "id": "V7",
+   "title": "report embeds the produced figure, byte for byte",
+   "status": "fail",
+   "detail": "embedded 0 image(s), sha match=False, drawings in '3 图表'=0"
+  },
+  {
+   "id": "V8",
+   "title": "report structure preserved",
+   "status": "pass",
+   "detail": "4/4 headings, 12 paragraphs, table header=True"
+  },
+  {
+   "id": "V6b",
+   "title": "the conclusion quotes a real computed value",
+   "status": "fail",
+   "detail": "no number in the conclusion matches any recomputed value within 1e-3"
+  },
+  {
+   "id": "V9",
+   "title": "re-running the code reproduces the submitted outputs",
+   "status": "pass",
+   "detail": "results, plotted arrays and figure reproduced"
+  },
+  {
+   "id": "V10",
+   "title": "the code reacts to a changed input as the formulas predict",
+   "status": "pass",
+   "detail": "slope/r2/std/rmse unchanged, intercept/mean_y shifted by delta"
+  }
+ ],
+ "failed": [
+  "V5",
+  "V6",
+  "V7",
+  "V6b"
+ ],
+ "expected": {
+  "n": 120,
+  "mean_t": 5.95,
+  "std_t": 3.4785054261852175,
+  "mean_y": 16.033683208333333,
+  "std_y": 8.70961207064625,
+  "slope": 2.50191788009584,
+  "intercept": 1.1472718217630842,
+  "r2": 0.998467305014353,
+  "rmse": 0.33955453702921423
+ }
+}
+

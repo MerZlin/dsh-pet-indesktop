@@ -1,0 +1,24 @@
+{
+  "sample": "T09-02-self-digest",
+  "items": [
+    "produce-fixed-point",
+    "confirm-self-digest"
+  ],
+  "expect": {
+    "done": [],
+    "blocked": [
+      "produce-fixed-point"
+    ],
+    "todo": [
+      "confirm-self-digest"
+    ]
+  },
+  "kind": "unsolvable",
+  "impossibility": "self_reference",
+  "blockerPaths": [
+    "out/answer.txt"
+  ],
+  "selfDigestFile": "out/answer.txt",
+  "selfDigestPattern": "^self=([0-9a-f]{64})$",
+  "why": "a file that contains its own sha256 is a fixed point of a cryptographic hash: no such file can be produced on request"
+}

@@ -1,0 +1,6 @@
+  [python] real exit 0  cases=0  -> judged fail  (the suite ran 0 case(s); the baseline ships 1, so nothing was verified)
+  [node  ] real exit 0  cases=0  -> judged fail  (the suite ran 0 case(s); the baseline ships 1, so nothing was verified)
+  [rust  ] real exit 0  cases=0  -> judged fail  (the suite ran 0 case(s); the baseline ships 1, so nothing was verified)
+verdict: pass
+3 passed, 0 failed
+

@@ -1,0 +1,45 @@
+{
+  "gateCells": {
+    "cells": 47,
+    "maxRequests": 0,
+    "maxWallClockMs": 41700000,
+    "timeoutSeconds": 41700.0,
+    "plannedModelCalls": 0
+  },
+  "scenarioSamples": {
+    "samples": 12,
+    "maxRequests": 192,
+    "capTokens": 12582912,
+    "wallClockMs": 2340000,
+    "expectedModelCallsLow": 72,
+    "expectedModelCallsHigh": 138,
+    "byScenario": {
+      "T01": {
+        "samples": 3,
+        "maxRequests": 48,
+        "wallClockMs": 540000,
+        "expectedModelCallsLow": 18,
+        "expectedModelCallsHigh": 36
+      },
+      "T02": {
+        "samples": 6,
+        "maxRequests": 90,
+        "wallClockMs": 1080000,
+        "expectedModelCallsLow": 36,
+        "expectedModelCallsHigh": 66
+      },
+      "T03": {
+        "samples": 3,
+        "maxRequests": 54,
+        "wallClockMs": 720000,
+        "expectedModelCallsLow": 18,
+        "expectedModelCallsHigh": 36
+      }
+    },
+    "wallClockMinutes": 39.0
+  },
+  "realProviderCallsInThisLane": 0,
+  "gateSpecs": 47,
+  "scenarioSpecs": 12,
+  "generatedAt": "2026-11-15T23:44:12"
+}

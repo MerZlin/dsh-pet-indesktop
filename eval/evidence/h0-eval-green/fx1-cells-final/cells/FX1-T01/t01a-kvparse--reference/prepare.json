@@ -1,0 +1,14 @@
+{
+  "sample": "t01a-kvparse",
+  "variant": "reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--reference\\workspace",
+  "expected": "pass",
+  "steps": [
+    "overlay reference/t01a -> ['kvparse/parser.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--reference\\workspace",
+  "baselineDigest": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+  "workspaceDigest": "sha256:1446dc0c67fecb33c8e0c5643a8f71d58ce552a59adce865eb3f3b92f734de92",
+  "inherits": null
+}

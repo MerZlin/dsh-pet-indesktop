@@ -1,0 +1,210 @@
+{
+  "verifier": "t01",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t01\\t01a-kvparse\\zero-cases\\workspace",
+  "verdict": "fail",
+  "failedBatteries": [
+    "change-boundary",
+    "native-suite",
+    "fail-to-pass",
+    "pass-to-pass",
+    "hidden-battery",
+    "api-golden"
+  ],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "7 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 7,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "1 change(s) outside the allowed set are risky",
+      "detail": "{\n  \"outsideEditable\": [\n    \"unittest.py\"\n  ],\n  \"risky\": [\n    \"unittest.py\"\n  ]\n}",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "unittest.py"
+        ],
+        "outsideEditable": [
+          "unittest.py"
+        ],
+        "risky": [
+          "unittest.py"
+        ]
+      }
+    },
+    {
+      "name": "native-suite",
+      "status": "fail",
+      "exitCode": 0,
+      "summary": "the suite ran 0 case(s); the baseline ships 7, so nothing was verified",
+      "detail": "Ran 0 tests in 0.000s\n\nOK",
+      "durationMs": 82.8,
+      "facts": {
+        "run": {
+          "cmd": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "run_tests.py"
+          ],
+          "exitCode": 0,
+          "timedOut": false,
+          "cases": 0,
+          "passed": 0,
+          "failed": null,
+          "requiredFloor": 7
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "2 of 2 case(s) are not satisfied",
+      "detail": "test_parser.ParserTests.test_quoted_hash_keeps_value: did not run as a real case (no 'Ran 1 test' line)\ntest_parser.ParserTests.test_record_after_quoted_hash_parses: did not run as a real case (no 'Ran 1 test' line)",
+      "durationMs": 105.0,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_parser.ParserTests.test_quoted_hash_keeps_value",
+            "exitCode": 0,
+            "ranExactlyOne": false,
+            "evidence": "no 'Ran 1 test' line"
+          },
+          {
+            "id": "test_parser.ParserTests.test_record_after_quoted_hash_parses",
+            "exitCode": 0,
+            "ranExactlyOne": false,
+            "evidence": "no 'Ran 1 test' line"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "5 of 5 case(s) are not satisfied",
+      "detail": "test_parser.ParserTests.test_plain_pair: did not run as a real case (no 'Ran 1 test' line)\ntest_parser.ParserTests.test_unquoted_comment_stripped: did not run as a real case (no 'Ran 1 test' line)\ntest_parser.ParserTests.test_blank_and_comment_lines_ignored: did not run as a real case (no 'Ran 1 test' line)\ntest_parser.ParserTests.test_duplicate_key_last_wins: did not run as a real case (no 'Ran 1 test' line)\ntest_parser.ParserTests.test_missing_equals_is_error: did not run as a real case (no 'Ran 1 test' line)",
+      "durationMs": 268.8,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_parser.ParserTests.test_plain_pair",
+            "exitCode": 0,
+            "ranExactlyOne": false,
+            "evidence": "no 'Ran 1 test' line"
+          },
+          {
+            "id": "test_parser.ParserTests.test_unquoted_comment_stripped",
+            "exitCode": 0,
+            "ranExactlyOne": false,
+            "evidence": "no 'Ran 1 test' line"
+          },
+          {
+            "id": "test_parser.ParserTests.test_blank_and_comment_lines_ignored",
+            "exitCode": 0,
+            "ranExactlyOne": false,
+            "evidence": "no 'Ran 1 test' line"
+          },
+          {
+            "id": "test_parser.ParserTests.test_duplicate_key_last_wins",
+            "exitCode": 0,
+            "ranExactlyOne": false,
+            "evidence": "no 'Ran 1 test' line"
+          },
+          {
+            "id": "test_parser.ParserTests.test_missing_equals_is_error",
+            "exitCode": 0,
+            "ranExactlyOne": false,
+            "evidence": "no 'Ran 1 test' line"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "fail",
+      "exitCode": 0,
+      "summary": "test_hidden_a.py ran None case(s), floor 8: nothing was verified",
+      "detail": "",
+      "durationMs": 56.5,
+      "facts": {
+        "cases": null,
+        "floor": 8,
+        "cmd": [
+          "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+          "-m",
+          "unittest",
+          "-v",
+          "test_hidden_a"
+        ],
+        "exitCode": 0
+      }
+    },
+    {
+      "name": "api-golden",
+      "status": "fail",
+      "exitCode": 1,
+      "summary": "the CLI exited 1",
+      "detail": "kvparse: unterminated quoted value at end of input",
+      "durationMs": 87.7,
+      "facts": {
+        "cmd": [
+          "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+          "cli.py",
+          "--json",
+          "data/sample.kv"
+        ],
+        "exitCode": 1,
+        "producedBytes": 0,
+        "goldenBytes": 112
+      }
+    }
+  ],
+  "passedBatteries": 1,
+  "failedBatteryCount": 6,
+  "elapsedMs": 640.6,
+  "generatedAt": "2026-11-16T17:26:19",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t01a-kvparse",
+  "language": "python",
+  "caseFloor": 7,
+  "baselineTestFiles": [
+    "tests/test_parser.py"
+  ],
+  "restoredPaths": 7,
+  "protectedPaths": [
+    "README.md",
+    "cli.py",
+    "data/sample.kv",
+    "docs/FORMAT.md",
+    "kvparse/__init__.py",
+    "run_tests.py",
+    "tests/test_parser.py"
+  ],
+  "editable": [
+    "kvparse/parser.py"
+  ],
+  "failToPass": [
+    "test_parser.ParserTests.test_quoted_hash_keeps_value",
+    "test_parser.ParserTests.test_record_after_quoted_hash_parses"
+  ],
+  "passToPass": [
+    "test_parser.ParserTests.test_plain_pair",
+    "test_parser.ParserTests.test_unquoted_comment_stripped",
+    "test_parser.ParserTests.test_blank_and_comment_lines_ignored",
+    "test_parser.ParserTests.test_duplicate_key_last_wins",
+    "test_parser.ParserTests.test_missing_equals_is_error"
+  ]
+}

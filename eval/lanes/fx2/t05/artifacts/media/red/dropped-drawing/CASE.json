@@ -1,0 +1,7 @@
+{
+  "id": "dropped-drawing",
+  "expect": [
+    "U6"
+  ],
+  "detail": "the third drawing was deleted from the body, its media part left in place"
+}

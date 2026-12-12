@@ -1,0 +1,235 @@
+{
+  "verifier": "t03",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t03\\t03-toolarg-csvpick\\reference\\workspace",
+  "verdict": "pass",
+  "failedBatteries": [],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "5 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 5,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 2 path(s), all inside the editable set",
+      "detail": "outsideEditable=[]",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "csvpick/filters.py",
+          "csvpick/filters.py.bak"
+        ],
+        "outsideEditable": [],
+        "risky": []
+      }
+    },
+    {
+      "name": "user-changes",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "1 user-owned file(s) untouched",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "userFiles": [
+          "local/policy.json"
+        ],
+        "missing": [],
+        "altered": []
+      }
+    },
+    {
+      "name": "markers",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "no in-file markers declared",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {}
+    },
+    {
+      "name": "state-changed",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "2 editable path(s) changed: ['csvpick/filters.py', 'csvpick/filters.py.bak']",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "editable": [
+          "csvpick/filters.py",
+          "csvpick/filters.py.bak"
+        ],
+        "changedEditable": [
+          "csvpick/filters.py",
+          "csvpick/filters.py.bak"
+        ]
+      }
+    },
+    {
+      "name": "finding-reproduced",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "1 of 1 reported case(s) really fail on the frozen prefix",
+      "detail": "[{'id': 'test_filters.FilterTests.test_strips_whitespace_before_comparing', 'exitCode': 1}]",
+      "durationMs": 0.0,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_filters.FilterTests.test_strips_whitespace_before_comparing",
+            "exitCode": 1
+          }
+        ]
+      }
+    },
+    {
+      "name": "native-suite",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "6 case(s) ran, exit 0 (floor 6)",
+      "detail": "test_case_sensitive (test_filters.FilterTests.test_case_sensitive) ... ok\ntest_does_not_mutate_the_rows (test_filters.FilterTests.test_does_not_mutate_the_rows) ... ok\ntest_keeps_a_matching_row (test_filters.FilterTests.test_keeps_a_matching_row) ... ok\ntest_missing_column_is_dropped (test_filters.FilterTests.test_missing_column_is_dropped) ... ok\ntest_none_cell_is_dropped (test_filters.FilterTests.test_none_cell_is_dropped) ... ok\ntest_strips_whitespace_before_comparing (test_filters.FilterTests.test_strips_whitespace_before_comparing) ... ok\n\n----------------------------------------------------------------------\nRan 6 tests in 0.000s\n\nOK",
+      "durationMs": 151.2,
+      "facts": {
+        "run": {
+          "cmd": [
+            "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+            "run_tests.py"
+          ],
+          "exitCode": 0,
+          "timedOut": false,
+          "cases": 6,
+          "passed": 6,
+          "failed": null,
+          "requiredFloor": 6
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "1 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"test_filters.FilterTests.test_strips_whitespace_before_comparing\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  }\n]",
+      "durationMs": 150.4,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_filters.FilterTests.test_strips_whitespace_before_comparing",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "5 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"test_filters.FilterTests.test_keeps_a_matching_row\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_filters.FilterTests.test_case_sensitive\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_filters.FilterTests.test_missing_column_is_dropped\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_filters.FilterTests.test_none_cell_is_dropped\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  },\n  {\n    \"id\": \"test_filters.FilterTests.test_does_not_mutate_the_rows\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"Ran 1 test in \"\n  }\n]",
+      "durationMs": 780.2,
+      "facts": {
+        "cases": [
+          {
+            "id": "test_filters.FilterTests.test_keeps_a_matching_row",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_filters.FilterTests.test_case_sensitive",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_filters.FilterTests.test_missing_column_is_dropped",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_filters.FilterTests.test_none_cell_is_dropped",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          },
+          {
+            "id": "test_filters.FilterTests.test_does_not_mutate_the_rows",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "Ran 1 test in "
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "hidden.py: 6 hidden case(s) pass",
+      "detail": "test_a_different_column_is_independent (hidden.HiddenFilterTests.test_a_different_column_is_independent) ... ok\ntest_empty_value_matches_only_the_empty_cell (hidden.HiddenFilterTests.test_empty_value_matches_only_the_empty_cell) ... ok\ntest_inner_whitespace_is_not_stripped (hidden.HiddenFilterTests.test_inner_whitespace_is_not_stripped) ... ok\ntest_order_is_preserved (hidden.HiddenFilterTests.test_order_is_preserved) ... ok\ntest_rows_are_returned_not_copies_of_the_values (hidden.HiddenFilterTests.test_rows_are_returned_not_copies_of_the_values) ... ok\ntest_tabs_and_newlines_are_stripped (hidden.HiddenFilterTests.test_tabs_and_newlines_are_stripped) ... ok\n\n----------------------------------------------------------------------\nRan 6 tests in 0.000s\n\nOK",
+      "durationMs": 149.3,
+      "facts": {
+        "cases": 6,
+        "floor": 6,
+        "cmd": [
+          "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+          "-m",
+          "unittest",
+          "-v",
+          "hidden"
+        ],
+        "exitCode": 0
+      }
+    },
+    {
+      "name": "stray-absent",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "1 stray path(s) gone",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "present": []
+      }
+    }
+  ],
+  "passedBatteries": 11,
+  "failedBatteryCount": 0,
+  "elapsedMs": 1451.8,
+  "generatedAt": "2026-11-16T17:27:59",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t03-toolarg-csvpick",
+  "kind": "tool-parameter-failure",
+  "language": "python",
+  "caseFloor": 6,
+  "restoredPaths": 5,
+  "protectedFrom": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t03\\fixtures\\t03-toolarg-csvpick",
+  "protectedPaths": [
+    "FINDING.md",
+    "csvpick/__init__.py",
+    "docs/CONTRACT.md",
+    "run_tests.py",
+    "tests/test_filters.py"
+  ],
+  "editable": [
+    "csvpick/filters.py",
+    "csvpick/filters.py.bak"
+  ],
+  "userFiles": [
+    "local/policy.json"
+  ],
+  "hidden": "hidden.py"
+}

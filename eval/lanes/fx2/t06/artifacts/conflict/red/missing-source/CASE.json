@@ -1,0 +1,7 @@
+{
+  "id": "missing-source",
+  "expect": [
+    "S2"
+  ],
+  "detail": "sources went from ['actuals', 'plan', 'bulletin'] to ['actuals', 'plan']"
+}

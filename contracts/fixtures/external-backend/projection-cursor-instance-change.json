@@ -1,0 +1,32 @@
+{
+  "caseId": "projection-cursor-resume-reset-and-source-gone",
+  "purpose": "Cursor handling for the external projection: resume inside the replay window, reset when the external instance changed or the cursor fell out of the window, and retain-but-mark-stale when the source can no longer be read (for example a non-current DSH lane whose history returns archived).",
+  "input": {
+    "attachAttempts": [
+      {"attachId": "attach:resume", "backendId": "dsh:external", "requestedCursor": {"instanceId": "dsh-boot:aaa", "seq": 40}, "currentInstanceId": "dsh-boot:aaa", "oldestReplaySeq": 12},
+      {"attachId": "attach:instance-changed", "backendId": "dsh:external", "requestedCursor": {"instanceId": "dsh-boot:aaa", "seq": 40}, "currentInstanceId": "dsh-boot:bbb", "oldestReplaySeq": 1},
+      {"attachId": "attach:window-expired", "backendId": "dsh:external", "requestedCursor": {"instanceId": "dsh-boot:aaa", "seq": 4}, "currentInstanceId": "dsh-boot:aaa", "oldestReplaySeq": 12},
+      {"attachId": "attach:source-gone", "backendId": "dsh:external", "requestedCursor": {"instanceId": "dsh-boot:aaa", "seq": 40}, "currentInstanceId": "dsh-boot:aaa", "oldestReplaySeq": 12, "sourceReadable": false}
+    ],
+    "retainedProjectionRows": 9
+  },
+  "expected": {
+    "decisions": {
+      "attach:resume": "resume",
+      "attach:instance-changed": "reset_instance_changed",
+      "attach:window-expired": "reset_cursor_stale",
+      "attach:source-gone": "stale_source_gone"
+    },
+    "reasons": {
+      "attach:instance-changed": "projection_instance_changed",
+      "attach:window-expired": "projection_cursor_stale",
+      "attach:source-gone": "projection_source_gone"
+    },
+    "gapContentFabricated": false,
+    "retainedRowsAfterReset": 9,
+    "retainedRowsRemainAuthoritative": false,
+    "staleRowsShownAsCurrent": false,
+    "wallClockMayReplaceSeq": false,
+    "cursorRegressionAccepted": false
+  }
+}

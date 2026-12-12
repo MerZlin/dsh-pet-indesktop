@@ -1,0 +1,292 @@
+{
+  "contracts": [
+    {
+      "canonicalSha256": "16719d0f7933053e272b99ed7c63126dd5b78d570fa1c13519dbedd6e537c374",
+      "docs": [
+        "submit-acceptance.md"
+      ],
+      "fixtureCategories": [
+        "identity"
+      ],
+      "id": "identity",
+      "schemaFile": "identity.schema.json",
+      "schemaSha256": "379c93a3dd286b79e5a979e12e32b0dfd816dfd7ec8fe3a8e19ebcbdcf58bc6b",
+      "sourceFile": "crates/pet-types/src/contracts/identity.rs",
+      "title": "G1-1 Identity and Submission Acceptance"
+    },
+    {
+      "canonicalSha256": "97dbc776ec57970f6865ab002db2cd7d255cb3d1ca9c8ae945498b129e61882e",
+      "docs": [
+        "durability.md",
+        "budget.md"
+      ],
+      "fixtureCategories": [
+        "events"
+      ],
+      "id": "events",
+      "schemaFile": "events.schema.json",
+      "schemaSha256": "db3305ee4dc5f748b8ee326d41157dda12cdfd03611d417135f6b206d0ef144f",
+      "sourceFile": "crates/pet-types/src/contracts/events.rs",
+      "title": "G1-2 neutral durable event envelope"
+    },
+    {
+      "canonicalSha256": "20f8f000dfa77f335d0d8882641a3fea55d731528f02d1b584d16263e7a4ebe8",
+      "docs": [],
+      "fixtureCategories": [
+        "verification"
+      ],
+      "id": "verification",
+      "schemaFile": "verification.schema.json",
+      "schemaSha256": "80b57632122bcd55dad9726453eced65550b7a1aeaca70c2de3e4af9c6086ccd",
+      "sourceFile": "crates/pet-types/src/contracts/verification.rs",
+      "title": "G1-2 VerificationResult"
+    },
+    {
+      "canonicalSha256": "71a35486ccd7a96d266ca5b7f842c45a75e17d1fee20055856a5b735c2bfca39",
+      "docs": [
+        "ipc-v1.md"
+      ],
+      "fixtureCategories": [
+        "ipc"
+      ],
+      "id": "ipc",
+      "schemaFile": "ipc.schema.json",
+      "schemaSha256": "09a2b6bf2830e138f9cf03c6e90fd0df5f83626cf09fb42c7a40f649f875fcbf",
+      "sourceFile": "crates/pet-types/src/contracts/ipc.rs",
+      "title": "G1-3 IPC v1 frame contract (JSON-RPC 2.0 over NDJSON)"
+    },
+    {
+      "canonicalSha256": "c36c47d8f0a9fabe8e1c91b4fb9d7ebbe01b632ea37845bf650799f13137bf08",
+      "docs": [
+        "permission.md",
+        "desktop-capability.md"
+      ],
+      "fixtureCategories": [
+        "tools",
+        "permissions"
+      ],
+      "id": "tool",
+      "schemaFile": "tool.schema.json",
+      "schemaSha256": "5ab1aeabe7fa8f7db11db4fd8ebcab2ccc3b93c24a9f75a66d2b7136a7cd8888",
+      "sourceFile": "crates/pet-types/src/contracts/tool.rs",
+      "title": "G1-4 Tool, Permission and Desktop Capability Contract"
+    },
+    {
+      "canonicalSha256": "c1a1e54d6093e0d71e4704ebd1453f956459bf883a3ee4a90243697c9c91e924",
+      "docs": [
+        "service-lifecycle.md"
+      ],
+      "fixtureCategories": [
+        "lifecycle"
+      ],
+      "id": "service-lifecycle",
+      "schemaFile": "service-lifecycle.schema.json",
+      "schemaSha256": "3e8bc6070c886e89d551df3548d239b388b5b2d9eca661d76c9fdb735f8ee46a",
+      "sourceFile": "crates/pet-types/src/contracts/service_lifecycle.rs",
+      "title": "G1-5 Service Lifecycle and Owner Arbitration"
+    },
+    {
+      "canonicalSha256": "e4f11987324d7edf09205681f2d7322af882f60bd2e9303463091fd974d30433",
+      "docs": [
+        "external-agent-backend.md"
+      ],
+      "fixtureCategories": [
+        "external-backend"
+      ],
+      "id": "external-agent-backend",
+      "schemaFile": "external-agent-backend.schema.json",
+      "schemaSha256": "8732ce3dc5d8c8fae8465897cceb0aeb3d7240d960066c792e9352f3a07ca158",
+      "sourceFile": "crates/pet-types/src/contracts/external_agent_backend.rs",
+      "title": "G1-6 External Agent Backend boundary: three chains, read-only projection, capability provenance"
+    },
+    {
+      "canonicalSha256": "bcefe4d9286428d96e32fb9b19d0c249d60d632d123477a3bf7f8f9400b11bf7",
+      "docs": [
+        "turn-lifecycle.md"
+      ],
+      "fixtureCategories": [
+        "turn"
+      ],
+      "id": "turn-lifecycle",
+      "schemaFile": "turn-lifecycle.schema.json",
+      "schemaSha256": "d947d7e7bb9411c374bebec67e30a10d1d88a94ad0e844c8c4eb5ed28fdc58f9",
+      "sourceFile": "crates/pet-types/src/contracts/turn_lifecycle.rs",
+      "title": "G1-7 turn terminal, cancel resolution, finalization, budget and undo records"
+    },
+    {
+      "canonicalSha256": "d0c6ca1de15c500a7974af1c5265e61b6bd49b8cf43c8e0d8a13835db622151f",
+      "docs": [
+        "context.md"
+      ],
+      "fixtureCategories": [
+        "context"
+      ],
+      "id": "context",
+      "schemaFile": "context.schema.json",
+      "schemaSha256": "6d2fff0a62b3984b620e0fe40f31928ae46deab62705ddc2a6d4f684f24d6609",
+      "sourceFile": "crates/pet-types/src/contracts/context.rs",
+      "title": "G1-8 context projection, cache epoch, compaction cut, per-request usage"
+    },
+    {
+      "canonicalSha256": "8c79fdbe25bdabbf3065cfc99c72dd7b3bc678cb6fed727b2aaa4fdf653c57e2",
+      "docs": [
+        "config.md"
+      ],
+      "fixtureCategories": [
+        "config"
+      ],
+      "id": "config",
+      "schemaFile": "config.schema.json",
+      "schemaSha256": "08cf121c78bfcb62e6a88257c5f2b0952056dc38861e290e8065e1f9acd14697",
+      "sourceFile": "crates/pet-types/src/contracts/config.rs",
+      "title": "G2-1 configuration service replies (config.* / runtime.describe)"
+    },
+    {
+      "canonicalSha256": "a4c142be5a50dfdb7aaef0354132615470a2c56f6bf3b9bcfc09d9a6f1d09686",
+      "docs": [
+        "import-bundle.md"
+      ],
+      "fixtureCategories": [
+        "import-bundle"
+      ],
+      "id": "import-bundle",
+      "schemaFile": "import-bundle.schema.json",
+      "schemaSha256": "5595e0e679be8f90c6f122931a890fdfefa046113e9e7f2611ffbd452a371605",
+      "sourceFile": "crates/pet-types/src/contracts/import_bundle.rs",
+      "title": "G3-1 legacy migration bundle manifest (manifest.json)"
+    }
+  ],
+  "docs": [
+    "budget.md",
+    "config.md",
+    "context.md",
+    "desktop-capability.md",
+    "durability.md",
+    "external-agent-backend.md",
+    "import-bundle.md",
+    "ipc-v1.md",
+    "permission.md",
+    "service-lifecycle.md",
+    "submit-acceptance.md",
+    "turn-lifecycle.md"
+  ],
+  "fixtures": {
+    "byCategory": {
+      "config": [
+        "describe-reply.json",
+        "get-reply.json",
+        "patch-commit.json",
+        "patch-conflict.json",
+        "schema-reply.json",
+        "validate-reply.json"
+      ],
+      "context": [
+        "b03-table-scope.json",
+        "compaction-cuts.json",
+        "epoch-boundaries.json",
+        "prefix-stability.json",
+        "structured-prefix-guard.json",
+        "token-estimation.json",
+        "usage-ledger-203688.json",
+        "usage-missing-and-retry.json"
+      ],
+      "events": [
+        "bad-tail.json",
+        "blob-reachability.json",
+        "crash-points.json",
+        "disk-write-failure.json",
+        "event-envelope-cases.json",
+        "mid-log-corruption.json",
+        "operation-state-machine.json",
+        "submission-acceptance-vs-event.json",
+        "unknown-recovery.json",
+        "watermark-ladder.json"
+      ],
+      "external-backend": [
+        "adapter-removal.json",
+        "cancel-direction.json",
+        "chain-topology.json",
+        "projection-cursor-authority.json",
+        "projection-cursor-instance-change.json",
+        "projection-no-writeback.json",
+        "same-id-isolation.json",
+        "unauthorized-desktop-action.json"
+      ],
+      "identity": [
+        "canonical-digests.json",
+        "different-id-same-content.json",
+        "invalid-identities.json",
+        "replay-conflict.json",
+        "replay-same.json",
+        "scope-isolation.json"
+      ],
+      "import-bundle": [
+        "accept-full-bundle.json",
+        "accept-minimal-envelope.json",
+        "accept-open-descriptive-members.json",
+        "newer-format-version.json",
+        "reject-malformed-digest.json",
+        "reject-missing-tree-digest.json",
+        "reject-not-an-object.json",
+        "reject-prefixed-blob-hex.json",
+        "reject-typed-count.json",
+        "reject-unknown-identity-member.json",
+        "reject-unknown-root-member.json",
+        "reject-writable-source.json"
+      ],
+      "ipc": [
+        "attach-high-watermark.json",
+        "backpressure-limits.json",
+        "control-priority.json",
+        "cursor-epoch.json",
+        "endpoint-binding.json",
+        "framing-limits.json",
+        "hello-handshake.json",
+        "history-api.json",
+        "rpc-envelope.json",
+        "traffic-classes.json"
+      ],
+      "lifecycle": [
+        "concurrent-attach.json",
+        "desktop-vs-background.json",
+        "external-process-attribution.json",
+        "instance-collision.json",
+        "instance-epoch.json",
+        "job-object.json",
+        "lifecycle-phases.json",
+        "remote-lease.json"
+      ],
+      "permissions": [
+        "exec-usability.json",
+        "headless-no-ui.json",
+        "mode-matrix.json",
+        "plugin-revocation.json",
+        "toctou-junction-symlink.json"
+      ],
+      "tools": [
+        "tool-approval-binding.json",
+        "tool-concurrency-interrupt.json",
+        "tool-descriptor-matrix.json",
+        "tool-outcome-matrix.json"
+      ],
+      "turn": [
+        "budget-wrapup.json",
+        "cancel-boundaries.json",
+        "delivered-unverified.json",
+        "finalization-bounded.json",
+        "recovery-no-resume.json",
+        "terminal-same-source.json",
+        "undo-fork.json"
+      ],
+      "verification": [
+        "insufficient-evidence.json",
+        "manual-required.json",
+        "model-self-report-rejected.json",
+        "verified-independent.json"
+      ]
+    },
+    "totalFiles": 88
+  },
+  "generator": "cargo run -p xtask -- generate",
+  "schemaDialect": "https://json-schema.org/draft/2020-12/schema"
+}

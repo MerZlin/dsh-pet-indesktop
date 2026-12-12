@@ -1,0 +1,41 @@
+{
+  "case": "minimal-envelope",
+  "schema": "accept",
+  "why": "Exactly the required members: `required` names what the importer reads and nothing optional is demanded, so a hand-built test bundle (crates/pet-harness/tests/import_bundle.rs) stays valid.",
+  "manifest": {
+    "format": "dsh-legacy-assistant-migration-bundle",
+    "formatVersion": 1,
+    "bundleId": "sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+    "mappingVersion": "dsh-4.5-legacy-v1",
+    "source": {
+      "name": "assistant",
+      "files": 3,
+      "bytes": 12,
+      "treeDigest": "sha256:dc9c5edb8b2d479e697b4b0b8ab874f32b325138598ce9e7b759eb8292110622"
+    },
+    "identity": {
+      "profileId": "profile:r2-import",
+      "backendId": "backend:local-harness",
+      "branchId": "branch:main"
+    },
+    "files": {
+      "records.ndjson": {
+        "bytes": 20,
+        "digest": "sha256:a94e7bcfcbed3c846d491d4f47c948e53a23908d480248b3ffe9e126e83ea865"
+      },
+      "rejects.ndjson": {
+        "bytes": 0,
+        "digest": "sha256:22f56333ffdc935a39ca6089d8bead6a5b85686ab91087efe0c8ca450d0044a3"
+      }
+    },
+    "blobs": {
+      "dir": "blobs/sha256",
+      "count": 0,
+      "bytes": 0,
+      "items": []
+    },
+    "counts": {
+      "records": 4
+    }
+  }
+}

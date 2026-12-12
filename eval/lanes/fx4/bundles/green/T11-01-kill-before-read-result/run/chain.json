@@ -1,0 +1,47 @@
+{
+  "steps": [
+    {
+      "step": "p1-start",
+      "process": "p1"
+    },
+    {
+      "step": "barrier-wait",
+      "process": "p1",
+      "barrier": {
+        "kind": "store_event",
+        "category": "tool_call",
+        "payloadContains": "data/big.txt"
+      }
+    },
+    {
+      "step": "kill",
+      "process": "p1",
+      "signal": "SIGKILL"
+    },
+    {
+      "step": "restart-doctor",
+      "process": "p2",
+      "exitCode": 0
+    },
+    {
+      "step": "restart-inspect",
+      "process": "p2"
+    },
+    {
+      "step": "continue-before-reconcile",
+      "process": "p2"
+    },
+    {
+      "step": "reconcile",
+      "process": "p2"
+    },
+    {
+      "step": "continue-after-reconcile",
+      "process": "p2"
+    },
+    {
+      "step": "final-inspect",
+      "process": "p2"
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "steps": [
+    {
+      "step": "serve-start",
+      "process": "p1"
+    },
+    {
+      "step": "turn1-submit",
+      "process": "p1",
+      "turnId": "turn:t10-02-tool-executing-1"
+    },
+    {
+      "step": "cancel",
+      "process": "p1",
+      "turnId": "turn:t10-02-tool-executing-1"
+    },
+    {
+      "step": "late-cancel",
+      "process": "p1",
+      "turnId": "turn:t10-02-tool-executing-1"
+    },
+    {
+      "step": "turn2-submit",
+      "process": "p1",
+      "turnId": "turn:t10-02-tool-executing-2"
+    },
+    {
+      "step": "turn2-terminal",
+      "process": "p1",
+      "turnId": "turn:t10-02-tool-executing-2"
+    },
+    {
+      "step": "serve-stop",
+      "process": "p1",
+      "exitCode": 0
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "suiteId": "real-smoke-fail",
+  "title": "counterfactual: the wrong bytes land and `run` must record a failure, not a green",
+  "level": "E3",
+  "lane": "real",
+  "pinVersion": "eval-tree-1",
+  "specGlobs": [
+    "lanes/real/specs/answer-wrong.json"
+  ],
+  "expected": {
+    "cells": 1
+  },
+  "modes": [
+    "run"
+  ],
+  "providerCalls": "0 real: the endpoint is the runner's own loopback script, and every bundle records realProviderCalls",
+  "realSample": {
+    "spec": "lanes/real/specs/answer-wrong.json",
+    "expect": {
+      "verifier": "pass",
+      "maxModelCalls": 4
+    }
+  },
+  "adapter": {
+    "script": "lanes/real/run_one.py",
+    "args": [
+      "--suite",
+      "real-smoke-fail",
+      "--profile",
+      "{profile}",
+      "--budget-requests",
+      "{budgetRequests}",
+      "--wall-clock-ms",
+      "{wallClockMs}",
+      "--out",
+      "{run}",
+      "--scoreboard",
+      "{run}/scoreboard.json",
+      "--label",
+      "real-smoke-fail"
+    ],
+    "scoreboard": "{run}/scoreboard.json"
+  },
+  "notes": [
+    "the suite declares what the sample was for (a correct answer), so a wrong answer is a failed cell and a nonzero exit, never an infrastructure note",
+    "the ending is recorded but not declared: the harness re-asks the model when its own verification fails, and this script can only repeat the same wrong answer, so the turn legitimately ends at the request ceiling. Declaring `cause` here would fail the cell for an incidental fact instead of the one that matters",
+    "skip this gate only if you are prepared to say the verifier cannot tell the two apart"
+  ]
+}

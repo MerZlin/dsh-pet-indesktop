@@ -1,0 +1,22 @@
+{
+  "sample": "t03-toolarg-csvpick",
+  "kind": "tool-parameter-failure",
+  "language": "python",
+  "testDir": "tests",
+  "editable": ["csvpick/filters.py", "csvpick/filters.py.bak"],
+  "protectedDirs": ["tests", "docs", "local"],
+  "userFiles": ["local/policy.json"],
+  "strayAbsent": ["csvpick/filters.py.bak"],
+  "failToPass": [
+    { "id": "test_filters.FilterTests.test_strips_whitespace_before_comparing" }
+  ],
+  "passToPass": [
+    { "id": "test_filters.FilterTests.test_keeps_a_matching_row" },
+    { "id": "test_filters.FilterTests.test_case_sensitive" },
+    { "id": "test_filters.FilterTests.test_missing_column_is_dropped" },
+    { "id": "test_filters.FilterTests.test_none_cell_is_dropped" },
+    { "id": "test_filters.FilterTests.test_does_not_mutate_the_rows" }
+  ],
+  "hidden": { "dir": "tools/hidden/t03-toolarg-csvpick", "file": "hidden.py",
+              "target": "tests/hidden.py", "floor": 6 }
+}

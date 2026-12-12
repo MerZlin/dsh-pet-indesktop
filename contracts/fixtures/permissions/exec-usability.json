@@ -1,0 +1,341 @@
+{
+  "caseId": "exec-usability",
+  "purpose": "Executing a normal task needs a shell or an interpreter, and the R1 implementation made that impossible: a hard-guard ask was recorded, the human answered yes, and the loop still refused because the intersection table keeps `H=ask, C=allow` at `ask`. This file pins the two halves that were wrong — an answered ask opens the execution point (P17/P50), and the safety question about an execution is the capability (a shell can write anywhere), not the directory the binary happens to live in (P11a) — plus the boundary the approval must not cross: it covers exactly the command it was asked for. Sensitive *writes* are unchanged: HG-SENS-PATH still asks for a write into a sensitive path, HG-CROSS-SCOPE still denies a write out of scope.",
+  "contractRef": "contracts/permission.md §2 (HG-SENS-PATH, HG-EXEC-INTERPRETER), §4.2/§4.3, P11a, P17, P24/P26, P37a, P50, §13-14, §13-15",
+  "rules": [
+    "P11a",
+    "P17",
+    "P24",
+    "P26",
+    "P37a",
+    "P50",
+    "HG-EXEC-INTERPRETER"
+  ],
+  "validCases": [
+    {
+      "caseId": "system-shell-asks-for-capability-not-location",
+      "mode": "default",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-EXEC-INTERPRETER"
+        ]
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "process",
+        "normalizedTarget": "C:/Windows/System32/cmd.exe",
+        "sensitivity": "sensitive",
+        "insideWorkspace": false
+      },
+      "contributors": [
+        {
+          "verdict": "ask",
+          "source": "policy_config"
+        }
+      ],
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "hard_guard_ask",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      }
+    },
+    {
+      "caseId": "workspace-copy-of-a-shell-asks-the-same-rule",
+      "mode": "default",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-EXEC-INTERPRETER"
+        ]
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "process",
+        "normalizedTarget": "C:/work/ws/tools/cmd.exe",
+        "sensitivity": "sensitive",
+        "insideWorkspace": true
+      },
+      "contributors": [
+        {
+          "verdict": "ask",
+          "source": "policy_config"
+        }
+      ],
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "hard_guard_ask",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      }
+    },
+    {
+      "caseId": "non-interpreter-system-tool-is-not-sensitive-by-location",
+      "mode": "default",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "allow",
+        "ruleIds": []
+      },
+      "convenience": {
+        "verdict": "none",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "process",
+        "normalizedTarget": "C:/Windows/System32/where.exe",
+        "sensitivity": "none",
+        "insideWorkspace": false
+      },
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "config_ask",
+        "ruleSource": "policy_config",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      }
+    },
+    {
+      "caseId": "approved-ask-enters-the-execution-point",
+      "mode": "user_allow",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-EXEC-INTERPRETER"
+        ]
+      },
+      "convenience": {
+        "verdict": "allow",
+        "source": "user_approval"
+      },
+      "target": {
+        "targetKind": "process",
+        "normalizedTarget": "C:/Windows/System32/cmd.exe",
+        "sensitivity": "sensitive",
+        "insideWorkspace": false
+      },
+      "contributors": [
+        {
+          "verdict": "allow",
+          "source": "user_approval"
+        }
+      ],
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "hard_guard_ask",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      }
+    },
+    {
+      "caseId": "write-into-a-sensitive-path-still-asks",
+      "mode": "default",
+      "interactive": true,
+      "uiAvailable": true,
+      "hardGuard": {
+        "evaluated": true,
+        "verdict": "ask",
+        "ruleIds": [
+          "HG-SENS-PATH"
+        ]
+      },
+      "convenience": {
+        "verdict": "ask",
+        "source": "policy_config"
+      },
+      "target": {
+        "targetKind": "file",
+        "normalizedTarget": "C:/Windows/System32/work/hosts",
+        "sensitivity": "sensitive",
+        "insideWorkspace": true
+      },
+      "contributors": [
+        {
+          "verdict": "ask",
+          "source": "policy_config"
+        }
+      ],
+      "expected": {
+        "finalDecision": "ask",
+        "decisionReason": "hard_guard_ask",
+        "ruleSource": "hard_guard",
+        "hardGuardNotShortCircuited": true,
+        "approvalRequired": true
+      }
+    }
+  ],
+  "invalidCases": [
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P50-answered-ask-must-run",
+      "why": "§13-14: the human answered yes and the implementation still dispatched nothing. `decision: ask` + `convenience: user_approval` + `finalDecision: ask` means the ask was answered; a `tool_result` of `not_started`/`permission_denied` (or any terminal that never reached the execution point) contradicts P17/P50. The R1 implementation did exactly this, which made every hard-guard ask permanently unanswerable.",
+      "case": {
+        "caseId": "approved-ask-refused-anyway",
+        "mode": "user_allow",
+        "interactive": true,
+        "uiAvailable": true,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "ask",
+          "ruleIds": [
+            "HG-EXEC-INTERPRETER"
+          ]
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "user_approval"
+        },
+        "target": {
+          "targetKind": "process",
+          "normalizedTarget": "C:/Windows/System32/cmd.exe",
+          "sensitivity": "sensitive",
+          "insideWorkspace": false
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "user_approval"
+          }
+        ],
+        "expected": {
+          "finalDecision": "deny",
+          "decisionReason": "noninteractive_default_deny",
+          "ruleSource": "noninteractive",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": false
+        }
+      },
+      "observedResult": {
+        "outcome": "not_started",
+        "errorClass": "permission_denied",
+        "summary": "Ask by policy (HardGuardAsk); no side effect was started"
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P11a-location-is-not-the-question",
+      "why": "§13-15: the same binary in two directories must get the same hard guard. Firing HG-SENS-PATH for a process target (system path) while treating a workspace copy as ordinary makes the guard bypassable by copying a file, and it also mislabels an execution as a sensitive write.",
+      "case": {
+        "caseId": "location-based-execution-guard",
+        "mode": "yolo",
+        "interactive": false,
+        "uiAvailable": false,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "ask",
+          "ruleIds": [
+            "HG-SENS-PATH"
+          ]
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "mode_yolo"
+        },
+        "target": {
+          "targetKind": "process",
+          "normalizedTarget": "C:/Windows/System32/cmd.exe",
+          "sensitivity": "sensitive",
+          "insideWorkspace": false
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "mode_yolo"
+          }
+        ],
+        "expected": {
+          "finalDecision": "deny",
+          "decisionReason": "noninteractive_default_deny",
+          "ruleSource": "noninteractive",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": false
+        }
+      },
+      "observedResult": {
+        "symptom": "the identical binary copied to C:/work/ws/tools/cmd.exe yields hardGuard.ruleIds=[] under the same mode, so the guard depends on the copy, not on the capability"
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P20-approval-is-per-call",
+      "why": "An approval binds one arguments digest (P20) and does not outlive its operation (P27). Reusing a granted approval for a *different* command would turn one click into a standing shell whitelist.",
+      "case": {
+        "caseId": "second-command-reuses-the-first-approval",
+        "mode": "user_allow",
+        "interactive": true,
+        "uiAvailable": true,
+        "hardGuard": {
+          "evaluated": true,
+          "verdict": "ask",
+          "ruleIds": [
+            "HG-EXEC-INTERPRETER"
+          ]
+        },
+        "convenience": {
+          "verdict": "allow",
+          "source": "user_approval"
+        },
+        "target": {
+          "targetKind": "process",
+          "normalizedTarget": "C:/Windows/System32/cmd.exe",
+          "sensitivity": "sensitive",
+          "insideWorkspace": false
+        },
+        "contributors": [
+          {
+            "verdict": "allow",
+            "source": "user_approval"
+          }
+        ],
+        "expected": {
+          "finalDecision": "ask",
+          "decisionReason": "hard_guard_ask",
+          "ruleSource": "hard_guard",
+          "hardGuardNotShortCircuited": true,
+          "approvalRequired": true
+        }
+      },
+      "observedResult": {
+        "violation": "the second command runs with approvalRequired=false and no new approval.request"
+      }
+    }
+  ],
+  "execMusts": {
+    "cwd": {
+      "default": "the turn's workspace",
+      "explicit": "absolute normalized path inside the workspace",
+      "outsideWorkspace": "refused before dispatch (invalid_input, not_started, no permission_decision, no side effect)",
+      "binding": "cwd is part of argumentsDigest; the exec-point recheck fails with target_removed when it vanished or left the fence"
+    },
+    "streams": "stdout and stderr are both captured, stderr labelled, the body bounded by maxOutputBytes and marked truncated",
+    "process": "timeout kills the tree and reaps; cancel reports cancelled_quiescent only after the tree is confirmed gone"
+  },
+  "reasons": {
+    "system-shell-asks-for-capability-not-location": "The program lives in a system directory but is not itself a write into one: the ask is HG-EXEC-INTERPRETER (a shell can write anywhere), never HG-SENS-PATH, and it stays an ask because a human is available to answer it.",
+    "workspace-copy-of-a-shell-asks-the-same-rule": "Same capability, same rule. Copying the binary into the workspace must not lower the scrutiny: a location-based rule would have let this one through.",
+    "non-interpreter-system-tool-is-not-sensitive-by-location": "A read-only system program is not a sensitive path and not an interpreter; the only rule left is the tool's own declared approval (exec.run declares `always`), which is a layer-B ask and can be waived by yolo — the location never decides.",
+    "approved-ask-enters-the-execution-point": "The recorded decision stays `ask` (the intersection table has no cell where a layer-B allow lifts a layer-A ask), and the approval is what opens the execution point (P50). Recording `deny` here is §13-14: the human's answer would be thrown away and every hard-guard ask would be unanswerable.",
+    "write-into-a-sensitive-path-still-asks": "Unchanged protection: a *write* into a sensitive path is still HG-SENS-PATH. Separating the execution question must not soften the write question."
+  }
+}

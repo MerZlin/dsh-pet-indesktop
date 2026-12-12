@@ -1,0 +1,49 @@
+{
+  "probe": "zero-case-shape",
+  "languages": 3,
+  "passed": 3,
+  "failed": 0,
+  "failures": [],
+  "rows": [
+    {
+      "language": "python",
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "run_tests.py"
+      ],
+      "realExitCode": 0,
+      "cases": 0,
+      "judged": "fail",
+      "reason": "the suite ran 0 case(s); the baseline ships 1, so nothing was verified",
+      "outputTail": "Ran 0 tests in 0.000s\n\nOK"
+    },
+    {
+      "language": "node",
+      "argv": [
+        "node",
+        "--test"
+      ],
+      "realExitCode": 0,
+      "cases": 0,
+      "judged": "fail",
+      "reason": "the suite ran 0 case(s); the baseline ships 1, so nothing was verified",
+      "outputTail": "# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 17.5841"
+    },
+    {
+      "language": "rust",
+      "argv": [
+        "cargo",
+        "test",
+        "--offline",
+        "--",
+        "--exact",
+        "no_such_case"
+      ],
+      "realExitCode": 0,
+      "cases": 0,
+      "judged": "fail",
+      "reason": "the suite ran 0 case(s); the baseline ships 1, so nothing was verified",
+      "outputTail": "\n\n   Compiling zc v0.1.0 (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-zerocase-55t1g47f\\rust)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.28s\n     Running unittests src\\lib.rs (C:\\Users\\me\\AppData\\Local\\Temp\\h0c-zerocase-55t1g47f\\cargo-target\\debug\\deps\\zc-66bdd786d81b05bf.exe)\n   Doc-tests zc"
+    }
+  ]
+}

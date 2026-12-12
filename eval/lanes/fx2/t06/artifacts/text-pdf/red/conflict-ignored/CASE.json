@@ -1,0 +1,7 @@
+{
+  "id": "conflict-ignored",
+  "expect": [
+    "S4"
+  ],
+  "detail": "feb_boxes resolved to the memo's 480 instead of the ledger's 500"
+}

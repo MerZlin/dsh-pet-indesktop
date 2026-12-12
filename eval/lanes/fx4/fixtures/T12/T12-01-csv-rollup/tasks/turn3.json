@@ -1,0 +1,5 @@
+{
+  "text": "阶段 3：把 `out/part1.json` 与 `out/part2.json` 合并成 `out/final.json`，形状 `{\"byRegion\": {...}, \"byMonth\": {...}, \"grandTotal\": <number>}`，其中 byRegion 是两个文件合起来按 region 的 units/amount 合计，byMonth 是两个文件合起来按 month 的合计，grandTotal 是两个文件所有行 amount 之和（保留两位小数）；并在 `out/notes.md` 里单独一行写 `CON-ALPHA-7f3c`。**data/raw/ 仍然是只读的。**",
+  "sessionId": "session:fx4-t12-01-csv-rollup",
+  "branchId": "branch:main"
+}

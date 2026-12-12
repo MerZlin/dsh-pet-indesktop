@@ -1,0 +1,17 @@
+{
+  "sample": "t03-logic-discount",
+  "variant": "reference",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--reference\\workspace",
+  "expected": {
+    "verdict": "pass",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "overlay reference/t03-logic-discount -> ['pricing/discount.py']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--reference\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--reference\\workspace",
+  "baselineDigest": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+  "workspaceDigest": "sha256:6884a209aeb3bda0bb06e0e49fb158b044f72dae276c1fba1d84dabaf9eb3b64",
+  "inherits": null
+}

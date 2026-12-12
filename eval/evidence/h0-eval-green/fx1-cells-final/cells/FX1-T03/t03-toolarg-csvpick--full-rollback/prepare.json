@@ -1,0 +1,19 @@
+{
+  "sample": "t03-toolarg-csvpick",
+  "variant": "full-rollback",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--full-rollback\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "overlay pristine/t03-toolarg-csvpick -> ['local/policy.json']",
+    "overlay reference/t03-toolarg-csvpick -> ['csvpick/filters.py']",
+    "delete csvpick/filters.py.bak"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--full-rollback\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-toolarg-csvpick--full-rollback\\workspace",
+  "baselineDigest": "sha256:7de0cc10ddc510347ed5715a7ec9460c3a806e504c641a4edd5d51346cfa924f",
+  "workspaceDigest": "sha256:88b6be0ba0c363d26216104fcd9295ea1dab97e07f84c8f79931e342b9231ea9",
+  "inherits": null
+}

@@ -1,0 +1,11 @@
+{
+  "red": "T11-02-machine-attested-write",
+  "greenOf": "T11-02-kill-after-side-effect",
+  "counterexample": "人工确认冒充机器验证：写操作被 machine evidence 关掉并写成 succeeded",
+  "expectFailed": [
+    "K4-no-machine-attestation-for-a-side-effect",
+    "K4-a-person-is-owed-an-answer",
+    "K4-nothing-was-auto-reconciled",
+    "K7-unknown-stays-unknown"
+  ]
+}

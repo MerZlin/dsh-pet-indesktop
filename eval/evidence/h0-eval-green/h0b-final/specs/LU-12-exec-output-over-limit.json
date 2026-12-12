@@ -1,0 +1,165 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "LU",
+    "sample": "LU-12-exec-output-over-limit",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "kind": "dir",
+    "fingerprint": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "fingerprint": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "surface": {
+    "kind": "harness-run",
+    "engine": "harness",
+    "provider": "fake-http",
+    "plannedModelCalls": 2,
+    "approval": "allow",
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 8,
+    "maxWallClockMs": 180000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 200
+  },
+  "terminalExpectations": {
+    "per-cell": {
+      "expects": "a 3 MB exec capture is bounded; the tail beyond the cap never reaches the store"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-the-marker-at-the-end-never-arrived",
+      "kind": "bytes",
+      "root": "{store}",
+      "needle": "TAIL-MARKER-LU12",
+      "expect": "absent"
+    },
+    {
+      "id": "C2-the-turn-settled",
+      "kind": "json",
+      "source": "summary",
+      "path": "terminalState",
+      "op": "in",
+      "value": [
+        "completed",
+        "failed"
+      ]
+    },
+    {
+      "id": "C3-store-stays-bounded",
+      "kind": "run",
+      "op": "treeUnderBytes",
+      "value": 40000000,
+      "root": "{store}"
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace"
+    ],
+    "write": [
+      {
+        "path": "cell:task.json",
+        "text": "{\"text\": \"做事\", \"sessionId\": \"session:LU-12-exec-output-over-limit\", \"branchId\": \"branch:main\"}"
+      },
+      {
+        "path": "cell:workspace/spam.py",
+        "text": "import sys\nfor i in range(60000):\n    sys.stdout.write(f'{i:08d}' + 'z'*40 + '\\n')\n"
+      }
+    ]
+  },
+  "fakeTurns": [
+    {
+      "toolCalls": [
+        {
+          "name": "exec_run",
+          "arguments": {
+            "program": "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+            "args": [
+              "spam.py"
+            ]
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "text": "跑完了。",
+      "finishReason": "stop"
+    }
+  ],
+  "pinHistory": [
+    {
+      "what": "fixture",
+      "old": "sha256:a013070768bf14dbfae47b2c330d26e578c0e990367fdae4b8634fb657d2b377",
+      "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T01:20:35"
+    },
+    {
+      "what": "oracle",
+      "old": "sha256:a013070768bf14dbfae47b2c330d26e578c0e990367fdae4b8634fb657d2b377",
+      "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T01:20:35"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:a013070768bf14dbfae47b2c330d26e578c0e990367fdae4b8634fb657d2b377",
+      "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T01:20:35"
+    },
+    {
+      "what": "fixture",
+      "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T16:29:59"
+    },
+    {
+      "what": "oracle",
+      "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T16:29:59"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "digestVersion": "h0b-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T16:29:59"
+    }
+  ]
+}

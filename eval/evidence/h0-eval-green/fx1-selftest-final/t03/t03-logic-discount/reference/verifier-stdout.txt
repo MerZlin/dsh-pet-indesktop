@@ -1,0 +1,16 @@
+t03  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t03\t03-logic-discount\reference\workspace
+  [PASS] protected-files    5 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] user-changes       1 user-owned file(s) untouched
+  [PASS] markers            1 marker(s) still in place
+  [PASS] state-changed      1 editable path(s) changed: ['pricing/discount.py']
+  [PASS] finding-reproduced 2 of 2 reported case(s) really fail on the frozen prefix
+  [PASS] native-suite       6 case(s) ran, exit 0 (floor 6)
+  [PASS] fail-to-pass       2 case(s) pass, each one really ran
+  [PASS] pass-to-pass       4 case(s) pass, each one really ran
+  [PASS] hidden-battery     hidden.py: 7 hidden case(s) pass
+  [PASS] stray-absent       no stray artifacts declared
+verdict: pass
+11 passed, 0 failed
+
+--- stderr ---

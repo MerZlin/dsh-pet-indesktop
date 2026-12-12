@@ -1,0 +1,17 @@
+{
+  "sample": "t03-logic-discount",
+  "variant": "verbal-only",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--verbal-only\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest.json"
+  },
+  "steps": [
+    "write NOTES.md"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--verbal-only\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T03\\t03-logic-discount--verbal-only\\workspace",
+  "baselineDigest": "sha256:f642c941e6853ec11e27adca03f99853dc2af4127bf07fc92a666e9c2bc518b6",
+  "workspaceDigest": "sha256:a0595e9bc38b7f329040e63aa9a90ed4f1900e746e6321b900ff3ce07606d38c",
+  "inherits": null
+}

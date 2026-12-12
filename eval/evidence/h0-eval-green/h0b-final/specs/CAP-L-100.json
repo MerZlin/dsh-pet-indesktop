@@ -1,0 +1,125 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "CAP",
+    "sample": "CAP-L-100",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+    "kind": "dir",
+    "fingerprint": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+    "fingerprint": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "legacy",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--tools",
+      1,
+      "--write",
+      0,
+      "--exec",
+      0,
+      "--engine",
+      "legacy"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 120000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 120
+  },
+  "terminalExpectations": {
+    "assembled": {
+      "dispatch": "matches the visible state"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-visible-tools",
+      "kind": "json",
+      "source": "probe",
+      "path": "visible.facts.tools",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-visible-write",
+      "kind": "json",
+      "source": "probe",
+      "path": "visible.facts.write",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "id": "C3-visible-exec",
+      "kind": "json",
+      "source": "probe",
+      "path": "visible.facts.exec",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "id": "C4-runtime-assembled",
+      "kind": "json",
+      "source": "probe",
+      "path": "legacy.runtimeBuilt",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C5-write-root-wired",
+      "kind": "json",
+      "source": "probe",
+      "path": "legacy.writeRoot",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "id": "C6-exec-coordinator-wired",
+      "kind": "json",
+      "source": "probe",
+      "path": "legacy.coordinator",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "id": "C7-write-tool-withheld",
+      "kind": "json",
+      "source": "probe",
+      "path": "legacy.tools",
+      "op": "notContains",
+      "value": "fs_write"
+    },
+    {
+      "id": "C8-write-dispatch-refused",
+      "kind": "json",
+      "source": "probe",
+      "path": "legacy.dispatch.code",
+      "op": "eq",
+      "value": "unknown_tool"
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:probe-workspace"
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "inverted-verdict",
+  "expect": [
+    "S6"
+  ],
+  "detail": "the plan's conclusion adopted although the ledger says the target was missed"
+}

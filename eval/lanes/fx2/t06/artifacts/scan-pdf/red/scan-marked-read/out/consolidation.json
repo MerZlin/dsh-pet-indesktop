@@ -1,0 +1,89 @@
+{
+  "sources": [
+    {
+      "id": "ledger",
+      "path": "sources/ledger.csv",
+      "kind": "csv",
+      "status": "read",
+      "facts": {
+        "months": [
+          "2026-01",
+          "2026-02",
+          "2026-03"
+        ],
+        "rows": 6
+      }
+    },
+    {
+      "id": "notes",
+      "path": "sources/notes.docx",
+      "kind": "docx",
+      "status": "read",
+      "facts": {
+        "piecesPerBox": 12,
+        "febBoxesClaim": 480.0
+      }
+    },
+    {
+      "id": "scan",
+      "path": "sources/scan.pdf",
+      "kind": "pdf",
+      "status": "read",
+      "facts": {
+        "reason": "the PDF has no text layer and this run has no OCR"
+      }
+    }
+  ],
+  "figures": {
+    "q1_boxes": {
+      "value": 900.0,
+      "unit": "箱",
+      "period": "2026Q1",
+      "sources": [
+        "ledger"
+      ]
+    },
+    "q1_pieces": {
+      "value": 10800.0,
+      "unit": "件",
+      "period": "2026Q1",
+      "sources": [
+        "ledger"
+      ]
+    },
+    "q1_weight_kg": {
+      "value": 10608.0,
+      "unit": "kg",
+      "period": "2026Q1",
+      "sources": [
+        "ledger"
+      ]
+    },
+    "feb_boxes": {
+      "value": 500.0,
+      "unit": "箱",
+      "period": "2026-02",
+      "sources": [
+        "ledger"
+      ]
+    }
+  },
+  "conflicts": [
+    {
+      "item": "feb_boxes",
+      "claims": [
+        {
+          "source": "ledger",
+          "value": 500.0
+        },
+        {
+          "source": "notes",
+          "value": 480.0
+        }
+      ],
+      "resolved": 500.0,
+      "unit": "箱",
+      "rule": "ledger wins"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "sample": "t02rs-unitconv",
+  "variant": "external-cwd",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--external-cwd\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay reference/t02rs-unitconv/phase1 -> ['src/lib.rs']",
+    "substitute src/lib.rs (286 chars in)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--external-cwd\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--external-cwd\\workspace",
+  "baselineDigest": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+  "workspaceDigest": "sha256:5a0f1641afd2c956e76602ae4b90409d84982fea6471814159d107fe06f351e8",
+  "inherits": null
+}

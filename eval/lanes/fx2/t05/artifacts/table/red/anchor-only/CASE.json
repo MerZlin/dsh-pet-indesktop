@@ -1,0 +1,7 @@
+{
+  "id": "anchor-only",
+  "expect": [
+    "U3"
+  ],
+  "detail": "the edit is present as an anchor/placeholder, not as the asked-for value"
+}

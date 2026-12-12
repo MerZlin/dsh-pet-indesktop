@@ -1,0 +1,812 @@
+{
+  "caseId": "ctx-usage-missing-and-retry",
+  "fixtureVersion": "g1-8-fixtures-v1",
+  "purpose": "usage 缺失必须显式（不捏造数字）；累计把\"尝试账\"与\"逻辑请求账\"分开：重试成功后旧 attempt 只是 superseded，不再算未完成请求；估算只在 estimatesRef 里作参考，不顶替 usage。",
+  "contractRef": [
+    "contracts/context.md §8",
+    "contracts/context.md §10"
+  ],
+  "ruleNamespace": "g1-8",
+  "rules": {
+    "L4": "同一 (session,branch,turn,request,attempt) 只能有一行；重试必须递增 attempt",
+    "L6": "usage 缺失必须显式：provider_missing 行不得捏造数字（input/cachedInput/output/total 必须为 0 且带 missing.reason）",
+    "L7": "累计必须可拆：rollup 的 derivedFrom 不得为空；attemptCount 等于派生的行数；requestCount 等于不同逻辑请求数（identity 去掉 attempt）",
+    "L9": "尝试账与逻辑请求账必须分开：missingRequestIds 只列\"最后一次 attempt 仍缺失\"的逻辑 requestId；被后续成功 attempt 取代的缺失 attempt 只进 supersededAttemptIds；usageComplete ⇔ missingRequestIds 为空"
+  },
+  "records": [
+    {
+      "kind": "usage_request",
+      "usageId": "usage:q01-a1",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s2",
+        "branchId": "branch:b1",
+        "turnId": "turn:t2",
+        "requestId": "request:q01"
+      },
+      "epochId": "epoch:5b1c0d2e7a94f36c",
+      "attempt": 1,
+      "requestKind": "planner",
+      "usageSource": "provider_missing",
+      "accountingBasis": "full_input",
+      "inputTokens": 0,
+      "cachedInputTokens": 0,
+      "cacheWriteTokens": null,
+      "outputTokens": 0,
+      "reasoningTokens": null,
+      "totalTokens": 0,
+      "missing": {
+        "reason": "http_error_no_body",
+        "estimatesRef": "estimate:q01"
+      },
+      "recordedAt": "2026-11-10T06:01:00.000Z"
+    },
+    {
+      "kind": "usage_request",
+      "usageId": "usage:q01-a2",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s2",
+        "branchId": "branch:b1",
+        "turnId": "turn:t2",
+        "requestId": "request:q01"
+      },
+      "epochId": "epoch:5b1c0d2e7a94f36c",
+      "attempt": 2,
+      "requestKind": "planner",
+      "usageSource": "provider_reported",
+      "accountingBasis": "full_input",
+      "inputTokens": 5000,
+      "cachedInputTokens": 0,
+      "cacheWriteTokens": null,
+      "outputTokens": 300,
+      "reasoningTokens": null,
+      "totalTokens": 5300,
+      "missing": null,
+      "recordedAt": "2026-11-10T06:02:00.000Z"
+    },
+    {
+      "kind": "usage_request",
+      "usageId": "usage:q02-a1",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s2",
+        "branchId": "branch:b1",
+        "turnId": "turn:t2",
+        "requestId": "request:q02"
+      },
+      "epochId": "epoch:5b1c0d2e7a94f36c",
+      "attempt": 1,
+      "requestKind": "planner",
+      "usageSource": "provider_missing",
+      "accountingBasis": "full_input",
+      "inputTokens": 0,
+      "cachedInputTokens": 0,
+      "cacheWriteTokens": null,
+      "outputTokens": 0,
+      "reasoningTokens": null,
+      "totalTokens": 0,
+      "missing": {
+        "reason": "cancelled_before_first_usage",
+        "estimatesRef": null
+      },
+      "recordedAt": "2026-11-10T06:01:00.000Z"
+    },
+    {
+      "kind": "token_estimate",
+      "estimateId": "estimate:q01",
+      "projectionId": "projection:q01",
+      "estimatorVersion": "g1-est-v1",
+      "provider": "openai-compat",
+      "model": "deepseek-chat",
+      "baseline": {
+        "systemPromptTokens": 900,
+        "toolSchemaTokens": 400,
+        "protocolOverheadTokens": 100,
+        "totalTokens": 1400
+      },
+      "increments": [
+        {
+          "source": "message",
+          "index": 0,
+          "tokens": 12
+        }
+      ],
+      "estimatedInputTokens": 1412,
+      "estimatedOutputTokens": null,
+      "notUsage": true
+    },
+    {
+      "kind": "usage_rollup",
+      "rollupId": "rollup:turn-t2",
+      "profileId": "profile:default",
+      "scope": "turn",
+      "scopeId": "turn:t2",
+      "derivedFrom": [
+        "usage:q01-a1",
+        "usage:q01-a2",
+        "usage:q02-a1"
+      ],
+      "attemptCount": 3,
+      "requestCount": 2,
+      "supersededAttemptIds": [
+        "usage:q01-a1"
+      ],
+      "inputTokens": 5000,
+      "cachedInputTokens": 0,
+      "outputTokens": 300,
+      "totalTokens": 5300,
+      "usageComplete": false,
+      "missingRequestIds": [
+        "request:q02"
+      ],
+      "authoritative": false,
+      "rebuildable": true,
+      "rebuiltAt": "2026-11-10T06:05:00.000Z"
+    }
+  ],
+  "cases": [],
+  "invalidRecords": [
+    {
+      "ruleId": "L6",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_request",
+        "usageId": "usage:q01-a1",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s2",
+          "branchId": "branch:b1",
+          "turnId": "turn:t2",
+          "requestId": "request:q01"
+        },
+        "epochId": "epoch:5b1c0d2e7a94f36c",
+        "attempt": 1,
+        "requestKind": "planner",
+        "usageSource": "provider_missing",
+        "accountingBasis": "full_input",
+        "inputTokens": 0,
+        "cachedInputTokens": 0,
+        "cacheWriteTokens": null,
+        "outputTokens": 0,
+        "reasoningTokens": null,
+        "totalTokens": 0,
+        "missing": null,
+        "recordedAt": "2026-11-10T06:01:00.000Z"
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "L6",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_request",
+        "usageId": "usage:q01-a1",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s2",
+          "branchId": "branch:b1",
+          "turnId": "turn:t2",
+          "requestId": "request:q01"
+        },
+        "epochId": "epoch:5b1c0d2e7a94f36c",
+        "attempt": 1,
+        "requestKind": "planner",
+        "usageSource": "provider_missing",
+        "accountingBasis": "full_input",
+        "inputTokens": 1412,
+        "cachedInputTokens": 0,
+        "cacheWriteTokens": null,
+        "outputTokens": 0,
+        "reasoningTokens": null,
+        "totalTokens": 1412,
+        "missing": {
+          "reason": "http_error_no_body",
+          "estimatesRef": "estimate:q01"
+        },
+        "recordedAt": "2026-11-10T06:01:00.000Z"
+      },
+      "expectedViolations": [
+        "L6"
+      ]
+    },
+    {
+      "ruleId": "L9",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_rollup",
+        "rollupId": "rollup:turn-t2",
+        "profileId": "profile:default",
+        "scope": "turn",
+        "scopeId": "turn:t2",
+        "derivedFrom": [
+          "usage:q01-a1",
+          "usage:q01-a2",
+          "usage:q02-a1"
+        ],
+        "attemptCount": 3,
+        "requestCount": 2,
+        "supersededAttemptIds": [
+          "usage:q01-a1"
+        ],
+        "inputTokens": 5000,
+        "cachedInputTokens": 0,
+        "outputTokens": 300,
+        "totalTokens": 5300,
+        "usageComplete": true,
+        "missingRequestIds": [],
+        "authoritative": false,
+        "rebuildable": true,
+        "rebuiltAt": "2026-11-10T06:05:00.000Z"
+      },
+      "expectedViolations": [
+        "L9"
+      ],
+      "support": [
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "http_error_no_body",
+            "estimatesRef": "estimate:q01"
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a2",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 2,
+          "requestKind": "planner",
+          "usageSource": "provider_reported",
+          "accountingBasis": "full_input",
+          "inputTokens": 5000,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 300,
+          "reasoningTokens": null,
+          "totalTokens": 5300,
+          "missing": null,
+          "recordedAt": "2026-11-10T06:02:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q02-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q02"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "cancelled_before_first_usage",
+            "estimatesRef": null
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        }
+      ],
+      "why": "rollup 把\"尝试账\"当\"请求账\"：早期 attempt 被后续成功 attempt 取代后仍按未完成处理，missingRequestIds 与 usageComplete 随之错"
+    },
+    {
+      "ruleId": "L9",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_rollup",
+        "rollupId": "rollup:turn-t2",
+        "profileId": "profile:default",
+        "scope": "turn",
+        "scopeId": "turn:t2",
+        "derivedFrom": [
+          "usage:q01-a1",
+          "usage:q01-a2",
+          "usage:q02-a1"
+        ],
+        "attemptCount": 3,
+        "requestCount": 2,
+        "supersededAttemptIds": [
+          "usage:q01-a1"
+        ],
+        "inputTokens": 5000,
+        "cachedInputTokens": 0,
+        "outputTokens": 300,
+        "totalTokens": 5300,
+        "usageComplete": false,
+        "missingRequestIds": [],
+        "authoritative": false,
+        "rebuildable": true,
+        "rebuiltAt": "2026-11-10T06:05:00.000Z"
+      },
+      "expectedViolations": [
+        "L9"
+      ],
+      "support": [
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "http_error_no_body",
+            "estimatesRef": "estimate:q01"
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a2",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 2,
+          "requestKind": "planner",
+          "usageSource": "provider_reported",
+          "accountingBasis": "full_input",
+          "inputTokens": 5000,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 300,
+          "reasoningTokens": null,
+          "totalTokens": 5300,
+          "missing": null,
+          "recordedAt": "2026-11-10T06:02:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q02-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q02"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "cancelled_before_first_usage",
+            "estimatesRef": null
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        }
+      ],
+      "why": "rollup 把\"尝试账\"当\"请求账\"：早期 attempt 被后续成功 attempt 取代后仍按未完成处理，missingRequestIds 与 usageComplete 随之错"
+    },
+    {
+      "ruleId": "L7",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_rollup",
+        "rollupId": "rollup:turn-t2",
+        "profileId": "profile:default",
+        "scope": "turn",
+        "scopeId": "turn:t2",
+        "derivedFrom": [
+          "usage:q01-a1",
+          "usage:q01-a2",
+          "usage:q02-a1"
+        ],
+        "attemptCount": 2,
+        "requestCount": 2,
+        "supersededAttemptIds": [
+          "usage:q01-a1"
+        ],
+        "inputTokens": 5000,
+        "cachedInputTokens": 0,
+        "outputTokens": 300,
+        "totalTokens": 5300,
+        "usageComplete": false,
+        "missingRequestIds": [
+          "request:q02"
+        ],
+        "authoritative": false,
+        "rebuildable": true,
+        "rebuiltAt": "2026-11-10T06:05:00.000Z"
+      },
+      "expectedViolations": [
+        "L7"
+      ],
+      "support": [
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "http_error_no_body",
+            "estimatesRef": "estimate:q01"
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a2",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 2,
+          "requestKind": "planner",
+          "usageSource": "provider_reported",
+          "accountingBasis": "full_input",
+          "inputTokens": 5000,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 300,
+          "reasoningTokens": null,
+          "totalTokens": 5300,
+          "missing": null,
+          "recordedAt": "2026-11-10T06:02:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q02-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q02"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "cancelled_before_first_usage",
+            "estimatesRef": null
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        }
+      ]
+    },
+    {
+      "ruleId": "L9",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_rollup",
+        "rollupId": "rollup:turn-t2",
+        "profileId": "profile:default",
+        "scope": "turn",
+        "scopeId": "turn:t2",
+        "derivedFrom": [
+          "usage:q01-a1",
+          "usage:q01-a2",
+          "usage:q02-a1"
+        ],
+        "attemptCount": 3,
+        "requestCount": 2,
+        "supersededAttemptIds": [
+          "usage:q01-a1"
+        ],
+        "inputTokens": 5000,
+        "cachedInputTokens": 0,
+        "outputTokens": 300,
+        "totalTokens": 5300,
+        "usageComplete": false,
+        "missingRequestIds": [
+          "usage:q01-a1"
+        ],
+        "authoritative": false,
+        "rebuildable": true,
+        "rebuiltAt": "2026-11-10T06:05:00.000Z"
+      },
+      "support": [
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "http_error_no_body",
+            "estimatesRef": "estimate:q01"
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a2",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 2,
+          "requestKind": "planner",
+          "usageSource": "provider_reported",
+          "accountingBasis": "full_input",
+          "inputTokens": 5000,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 300,
+          "reasoningTokens": null,
+          "totalTokens": 5300,
+          "missing": null,
+          "recordedAt": "2026-11-10T06:02:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q02-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q02"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "cancelled_before_first_usage",
+            "estimatesRef": null
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        }
+      ],
+      "expectedViolations": [
+        "L9"
+      ],
+      "why": "missingRequestIds holds usageIds instead of logical requestIds. The old shape mixed the two ledgers, so a retried-and-succeeded request looked permanently incomplete."
+    }
+  ],
+  "invalidCases": [
+    {
+      "id": "retry-reuses-attempt",
+      "ruleId": "L4",
+      "records": [
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a1",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_missing",
+          "accountingBasis": "full_input",
+          "inputTokens": 0,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 0,
+          "reasoningTokens": null,
+          "totalTokens": 0,
+          "missing": {
+            "reason": "http_error_no_body",
+            "estimatesRef": "estimate:q01"
+          },
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        },
+        {
+          "kind": "usage_request",
+          "usageId": "usage:q01-a1-retry",
+          "identity": {
+            "profileId": "profile:default",
+            "instanceId": "instance:harness-01",
+            "instanceEpoch": 3,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s2",
+            "branchId": "branch:b1",
+            "turnId": "turn:t2",
+            "requestId": "request:q01"
+          },
+          "epochId": "epoch:5b1c0d2e7a94f36c",
+          "attempt": 1,
+          "requestKind": "planner",
+          "usageSource": "provider_reported",
+          "accountingBasis": "full_input",
+          "inputTokens": 5000,
+          "cachedInputTokens": 0,
+          "cacheWriteTokens": null,
+          "outputTokens": 300,
+          "reasoningTokens": null,
+          "totalTokens": 5300,
+          "missing": null,
+          "recordedAt": "2026-11-10T06:01:00.000Z"
+        }
+      ],
+      "expectedViolations": [
+        "L4"
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "id": "honest-missing",
+      "statement": "usage:q01-a1 是 provider_missing + 全 0 + missing.reason，estimate:q01 只挂在 estimatesRef：估算不填补 usage 数字。"
+    },
+    {
+      "id": "retry-is-separate-row",
+      "statement": "q01 的 attempt 1（失败无 usage）与 attempt 2（5,000/300）是两行；累计只把真实发生的产出算进去，并由 usageComplete=false + missingRequestIds 说明缺口。"
+    },
+    {
+      "id": "drift-query",
+      "statement": "SUM(totalTokens) 与 rollup.totalTokens 的差额查询仍应可用；缺口必须能归因到具体 requestId，而不是“总量差一点”。"
+    }
+  ]
+}

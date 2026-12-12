@@ -1,0 +1,3 @@
+{"terminal": "failed", "cancelAfterTerminal": "refused", "cancelDetail": "AttributeError: 'TerminalWait' object has no attribute 'turn_id'", "terminalAfterCancel": "turn_terminal", "terminals": 1, "childrenLeft": 0, "ok": true, "elapsedSeconds": 0.97}
+
+--- stderr ---

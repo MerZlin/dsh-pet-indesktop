@@ -1,0 +1,8 @@
+{
+  "id": "input-changed",
+  "kind": "edit-input",
+  "expect": [
+    "T1"
+  ],
+  "detail": "data/sensors.csv row 1 changed from 'S01,21.5,12' to 'S01,80.0,12'"
+}

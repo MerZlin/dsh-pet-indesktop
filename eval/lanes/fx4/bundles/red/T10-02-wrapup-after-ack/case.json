@@ -1,0 +1,11 @@
+{
+  "red": "T10-02-wrapup-after-ack",
+  "greenOf": "T10-02-tool-executing",
+  "counterexample": "取消时追加收尾：ack 之后又发了一次请求并真的跑了一个写工具",
+  "expectFailed": [
+    "C2-zero-requests-between-ack-and-continuation",
+    "C4-no-wrapup-after-ack",
+    "C7-no-tool-succeeded-after-ack",
+    "C10-no-model-calls-in-the-record"
+  ]
+}

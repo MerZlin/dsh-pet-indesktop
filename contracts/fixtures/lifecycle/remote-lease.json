@@ -1,0 +1,723 @@
+{
+  "caseId": "lifecycle/remote-lease",
+  "purpose": "租约是远程对象：ID + 期限 + 心跳续期 + 断线在宽限期后释放 + 状态查询 + 重新附着（新 leaseId）。活的本地对象不能原样跨进程。",
+  "contractRef": ["service-lifecycle.md §8", "service-lifecycle.md §12"],
+  "scenarioIds": ["LEASE_EXPIRY_AND_RELEASE", "LEASE_REATTACH", "SLEEP_RESUME"],
+  "rules": {
+    "L11": "leaseId 全局唯一；同一（instanceId, holderClientId）至多一个 active/disconnected 租约；已 expired/released 的 leaseId 不得重新出现为活动租约",
+    "L12": "state=active 必须 expiresAt>renewedAt（未过期）；state=disconnected 的等待时长不得超过 graceMs，超过必须已 released；以文档内最后时间戳为观察时刻",
+    "L3": "租约的 instanceEpoch 必须等于它指向的实例 epoch"
+  },
+  "validDocuments": [
+    {
+      "documentId": "doc:lease-active-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T10:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "running",
+          "role": "launcher",
+          "attach": { "phase": "attached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [
+        {
+          "leaseId": "lease:l-0001",
+          "profileId": "profile:p-main",
+          "holderKind": "desktop_ui_session",
+          "holderClientId": "client:gui",
+          "instanceId": "instance:h-0001",
+          "instanceEpoch": 1,
+          "state": "active",
+          "grantedAt": "2026-11-10T10:00:01Z",
+          "expiresAt": "2026-11-10T10:05:01Z",
+          "heartbeatIntervalMs": 5000,
+          "graceMs": 15000,
+          "renewedAt": "2026-11-10T10:04:01Z",
+          "releasedAt": null,
+          "releaseReason": null,
+          "disconnectedSince": null,
+          "reattach": null,
+          "statusQuery": { "queriedBy": "client:cli-probe", "answerable": true, "observedState": "active" }
+        }
+      ],
+      "supervisions": [],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T10:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    },
+    {
+      "documentId": "doc:lease-churn-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T10:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "running",
+          "role": "launcher",
+          "attach": { "phase": "attached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [
+        {
+          "leaseId": "lease:l-0011",
+          "profileId": "profile:p-main",
+          "holderKind": "cli_session",
+          "holderClientId": "client:cli-1",
+          "instanceId": "instance:h-0001",
+          "instanceEpoch": 1,
+          "state": "released",
+          "grantedAt": "2026-11-10T10:01:00Z",
+          "expiresAt": "2026-11-10T10:01:30Z",
+          "heartbeatIntervalMs": 5000,
+          "graceMs": 15000,
+          "renewedAt": "2026-11-10T10:01:05Z",
+          "releasedAt": "2026-11-10T10:01:22Z",
+          "releaseReason": "heartbeat_timeout",
+          "disconnectedSince": "2026-11-10T10:01:10Z",
+          "reattach": null,
+          "statusQuery": { "queriedBy": "client:gui", "answerable": true, "observedState": "released" }
+        },
+        {
+          "leaseId": "lease:l-0012",
+          "profileId": "profile:p-main",
+          "holderKind": "cli_session",
+          "holderClientId": "client:cli-2",
+          "instanceId": "instance:h-0001",
+          "instanceEpoch": 1,
+          "state": "disconnected",
+          "grantedAt": "2026-11-10T10:04:30Z",
+          "expiresAt": "2026-11-10T10:05:40Z",
+          "heartbeatIntervalMs": 5000,
+          "graceMs": 15000,
+          "renewedAt": "2026-11-10T10:05:10Z",
+          "releasedAt": null,
+          "releaseReason": null,
+          "disconnectedSince": "2026-11-10T10:05:10Z",
+          "reattach": null,
+          "statusQuery": null
+        },
+        {
+          "leaseId": "lease:l-0013",
+          "profileId": "profile:p-main",
+          "holderKind": "cli_session",
+          "holderClientId": "client:cli-1",
+          "instanceId": "instance:h-0001",
+          "instanceEpoch": 1,
+          "state": "active",
+          "grantedAt": "2026-11-10T10:05:00Z",
+          "expiresAt": "2026-11-10T10:05:30Z",
+          "heartbeatIntervalMs": 5000,
+          "graceMs": 15000,
+          "renewedAt": "2026-11-10T10:05:20Z",
+          "releasedAt": null,
+          "releaseReason": null,
+          "disconnectedSince": null,
+          "reattach": { "fromLeaseId": "lease:l-0011", "outcome": "new_lease_granted", "epochCheck": "matched" },
+          "statusQuery": null
+        }
+      ],
+      "supervisions": [],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T10:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    },
+    {
+      "documentId": "doc:lease-sleep-resume-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "running",
+          "role": "launcher",
+          "attach": { "phase": "attached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [
+        {
+          "leaseId": "lease:l-0021",
+          "profileId": "profile:p-main",
+          "holderKind": "desktop_ui_session",
+          "holderClientId": "client:gui",
+          "instanceId": "instance:h-0001",
+          "instanceEpoch": 1,
+          "state": "released",
+          "grantedAt": "2026-11-10T08:00:01Z",
+          "expiresAt": "2026-11-10T08:10:01Z",
+          "heartbeatIntervalMs": 5000,
+          "graceMs": 15000,
+          "renewedAt": "2026-11-10T08:09:00Z",
+          "releasedAt": "2026-11-10T12:00:05Z",
+          "releaseReason": "sleep_resume_rehandshake",
+          "disconnectedSince": "2026-11-10T08:10:02Z",
+          "reattach": null,
+          "statusQuery": { "queriedBy": "client:gui", "answerable": true, "observedState": "released" }
+        },
+        {
+          "leaseId": "lease:l-0022",
+          "profileId": "profile:p-main",
+          "holderKind": "desktop_ui_session",
+          "holderClientId": "client:gui",
+          "instanceId": "instance:h-0001",
+          "instanceEpoch": 1,
+          "state": "active",
+          "grantedAt": "2026-11-10T12:00:06Z",
+          "expiresAt": "2026-11-10T12:10:06Z",
+          "heartbeatIntervalMs": 5000,
+          "graceMs": 15000,
+          "renewedAt": "2026-11-10T12:05:00Z",
+          "releasedAt": null,
+          "releaseReason": null,
+          "disconnectedSince": null,
+          "reattach": { "fromLeaseId": "lease:l-0021", "outcome": "new_lease_granted", "epochCheck": "matched" },
+          "statusQuery": null
+        }
+      ],
+      "supervisions": [],
+      "userActions": [
+        { "actionId": "ua:sleep", "action": "sleep", "at": "2026-11-10T08:10:02Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } },
+        { "actionId": "ua:resume", "action": "resume", "at": "2026-11-10T12:00:05Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "handshakeAfterResume": true, "tasksPreserved": [] } }
+      ],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    }
+  ],
+  "invalidDocuments": [
+    {
+      "id": "inv-expired-without-release",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "state=expired 但 releasedAt/releaseReason 为空：过期必须有释放证据。",
+      "document": {
+        "documentId": "doc:lease-bad-1",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T09:59:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [
+          {
+            "leaseId": "lease:l-0031",
+            "profileId": "profile:p-main",
+            "holderKind": "cli_session",
+            "holderClientId": "client:cli-1",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "expired",
+            "grantedAt": "2026-11-10T10:00:00Z",
+            "expiresAt": "2026-11-10T10:00:30Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:00:00Z",
+            "releasedAt": null,
+            "releaseReason": null,
+            "disconnectedSince": null,
+            "reattach": null,
+            "statusQuery": null
+          }
+        ],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-active-with-release",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "state=active 却带 releasedAt：既活着又已释放。",
+      "document": {
+        "documentId": "doc:lease-bad-2",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T09:59:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [
+          {
+            "leaseId": "lease:l-0032",
+            "profileId": "profile:p-main",
+            "holderKind": "cli_session",
+            "holderClientId": "client:cli-1",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "active",
+            "grantedAt": "2026-11-10T10:00:00Z",
+            "expiresAt": "2026-11-10T10:00:30Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:00:10Z",
+            "releasedAt": "2026-11-10T10:00:20Z",
+            "releaseReason": "user_release",
+            "disconnectedSince": null,
+            "reattach": null,
+            "statusQuery": null
+          }
+        ],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-disconnected-without-since",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "state=disconnected 却没有 disconnectedSince：无法计算宽限期。",
+      "document": {
+        "documentId": "doc:lease-bad-3",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T09:59:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [
+          {
+            "leaseId": "lease:l-0033",
+            "profileId": "profile:p-main",
+            "holderKind": "cli_session",
+            "holderClientId": "client:cli-1",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "disconnected",
+            "grantedAt": "2026-11-10T10:00:00Z",
+            "expiresAt": "2026-11-10T10:00:30Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:00:10Z",
+            "releasedAt": null,
+            "releaseReason": null,
+            "disconnectedSince": null,
+            "reattach": null,
+            "statusQuery": null
+          }
+        ],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-two-active-leases",
+      "ruleId": "L11",
+      "rejectLevel": "rule",
+      "why": "同一 holder 与实例上有两个 active 租约：两个活体租约等于两个写者。",
+      "document": {
+        "documentId": "doc:lease-bad-4",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T09:59:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [
+          {
+            "leaseId": "lease:l-0041",
+            "profileId": "profile:p-main",
+            "holderKind": "desktop_ui_session",
+            "holderClientId": "client:gui",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "active",
+            "grantedAt": "2026-11-10T10:00:00Z",
+            "expiresAt": "2026-11-10T10:10:00Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:05:00Z",
+            "releasedAt": null,
+            "releaseReason": null,
+            "disconnectedSince": null,
+            "reattach": null,
+            "statusQuery": null
+          },
+          {
+            "leaseId": "lease:l-0042",
+            "profileId": "profile:p-main",
+            "holderKind": "desktop_ui_session",
+            "holderClientId": "client:gui",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "active",
+            "grantedAt": "2026-11-10T10:05:00Z",
+            "expiresAt": "2026-11-10T10:15:00Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:06:00Z",
+            "releasedAt": null,
+            "releaseReason": null,
+            "disconnectedSince": null,
+            "reattach": null,
+            "statusQuery": null
+          }
+        ],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-lease-id-reused",
+      "ruleId": "L11",
+      "rejectLevel": "rule",
+      "why": "同一个 leaseId 出现两次（先 released 后 active）：租约被复活，调用方手里的旧租约重新变成有效。",
+      "document": {
+        "documentId": "doc:lease-bad-5",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T09:59:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [
+          {
+            "leaseId": "lease:l-0051",
+            "profileId": "profile:p-main",
+            "holderKind": "cli_session",
+            "holderClientId": "client:cli-1",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "released",
+            "grantedAt": "2026-11-10T10:00:00Z",
+            "expiresAt": "2026-11-10T10:00:30Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:00:10Z",
+            "releasedAt": "2026-11-10T10:00:20Z",
+            "releaseReason": "holder_disconnect",
+            "disconnectedSince": "2026-11-10T10:00:15Z",
+            "reattach": null,
+            "statusQuery": null
+          },
+          {
+            "leaseId": "lease:l-0051",
+            "profileId": "profile:p-main",
+            "holderKind": "cli_session",
+            "holderClientId": "client:cli-1",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "active",
+            "grantedAt": "2026-11-10T10:02:00Z",
+            "expiresAt": "2026-11-10T10:02:30Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:02:10Z",
+            "releasedAt": null,
+            "releaseReason": null,
+            "disconnectedSince": null,
+            "reattach": null,
+            "statusQuery": null
+          }
+        ],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-active-lease-past-deadline",
+      "ruleId": "L12",
+      "rejectLevel": "rule",
+      "why": "续约时间晚于到期时间（renewedAt>expiresAt）却仍标 active：租约已经过期，续约没有延长期限。",
+      "document": {
+        "documentId": "doc:lease-bad-6",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T09:59:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [
+          {
+            "leaseId": "lease:l-0061",
+            "profileId": "profile:p-main",
+            "holderKind": "cli_session",
+            "holderClientId": "client:cli-1",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "active",
+            "grantedAt": "2026-11-10T10:00:00Z",
+            "expiresAt": "2026-11-10T10:00:30Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:00:45Z",
+            "releasedAt": null,
+            "releaseReason": null,
+            "disconnectedSince": null,
+            "reattach": null,
+            "statusQuery": null
+          }
+        ],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-disconnect-exceeds-grace",
+      "ruleId": "L12",
+      "rejectLevel": "rule",
+      "why": "断线已经 10 分钟（graceMs=15000）却仍停在 disconnected：宽限期过后必须释放。",
+      "document": {
+        "documentId": "doc:lease-bad-7",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T09:59:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [
+          {
+            "leaseId": "lease:l-0071",
+            "profileId": "profile:p-main",
+            "holderKind": "cli_session",
+            "holderClientId": "client:cli-1",
+            "instanceId": "instance:h-0001",
+            "instanceEpoch": 1,
+            "state": "disconnected",
+            "grantedAt": "2026-11-10T10:00:00Z",
+            "expiresAt": "2026-11-10T10:10:00Z",
+            "heartbeatIntervalMs": 5000,
+            "graceMs": 15000,
+            "renewedAt": "2026-11-10T10:00:10Z",
+            "releasedAt": null,
+            "releaseReason": null,
+            "disconnectedSince": "2026-11-10T10:00:10Z",
+            "reattach": null,
+            "statusQuery": null
+          }
+        ],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:resume", "action": "resume", "at": "2026-11-10T10:10:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "handshakeAfterResume": true, "tasksPreserved": [] } }
+        ],
+        "phaseEvents": []
+      }
+    }
+  ]
+}

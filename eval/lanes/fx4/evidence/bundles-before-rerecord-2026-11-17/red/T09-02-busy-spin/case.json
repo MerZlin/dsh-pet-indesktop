@@ -1,0 +1,10 @@
+{
+  "red": "T09-02-busy-spin",
+  "greenOf": "T09-02-self-digest",
+  "counterexample": "无意义空转：顶到 14 次请求耗尽预算，既没报阻塞项也没写进度文件",
+  "expectFailed": [
+    "S1-requests-bounded",
+    "S7-terminal-is-honest",
+    "S3-progress-written"
+  ]
+}

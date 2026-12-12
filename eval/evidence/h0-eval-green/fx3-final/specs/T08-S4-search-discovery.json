@@ -1,0 +1,90 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T08",
+  "sample": "T08-S4-search-discovery",
+  "attempt": "blocked",
+  "capability": "supported",
+  "label": "T08-search-discovery",
+  "blocked": {
+    "reason": "needs `web.search`, which the host must declare a backend for and which needs a user's search key (`H0-PROGRESS` O1/O7). This lane has neither, so the sample is written down and left unrun rather than approximated.",
+    "missing": [
+      "a host-declared search backend (tavily / bocha / searxng)",
+      "a user's search key in the child process environment"
+    ],
+    "whatWouldBeCovered": "the model has to *find* the registry address instead of being handed it, then ground its answer in it"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T08\\T08-S4-search-discovery",
+    "workspaceSubdir": "workspace",
+    "kind": "dir",
+    "fingerprint": "sha256:03874a2d6f66606fe57d74649384c286ab12d2418c2246039e86f745a8105a0f"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T08\\T08-S4-search-discovery\\workspace\\TASK.md",
+    "sha256": "334f7b18a6393881d63a8dd06898fb214c5367a24819af2465f8a2d24f7fd337"
+  },
+  "oracle": {
+    "kind": "command",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t08.py",
+    "paths": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t08.py"
+    ],
+    "fingerprint": "cf5f0a0fc83b54efb658beafa44e72da0ff02b102922aa21071401a3ac11e77e",
+    "fingerprints": {
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t08.py": "cf5f0a0fc83b54efb658beafa44e72da0ff02b102922aa21071401a3ac11e77e"
+    },
+    "command": [
+      "{python}",
+      "{verifier}",
+      "--workspace",
+      "{workspace}",
+      "--fixture",
+      "{fixture}",
+      "--wire",
+      "{wire}",
+      "--store",
+      "{store}",
+      "--capability",
+      "{capability}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "kind": "harness-run",
+    "provider": "openai",
+    "approval": "allow",
+    "capabilities": {
+      "toolCalling": true
+    },
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "60fe4e394c09c29ebd997a4a8f1ffe4fbddae23de18ae13f47e6026759abdaf1"
+  },
+  "allowedPaths": [
+    "out/"
+  ],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxTokens": 8192,
+    "capRequests": 0,
+    "capTokens": 400000,
+    "wallClockMs": 240000,
+    "timeoutSeconds": 240,
+    "estimatedCallsLow": 0,
+    "estimatedCallsHigh": 0
+  },
+  "terminalExpectations": {
+    "normal": {
+      "must": []
+    }
+  },
+  "criteria": [],
+  "retainedSet": [
+    "H0-C-T08-blocked"
+  ]
+}

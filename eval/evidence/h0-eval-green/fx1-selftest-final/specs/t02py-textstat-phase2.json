@@ -1,0 +1,203 @@
+{
+  "specVersion": "h0b-scenario-1",
+  "scenario": "T02",
+  "sample": "t02py-textstat-phase2",
+  "attempt": "attempt-1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+    "kind": "dir",
+    "fingerprint": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\task\\t02py-textstat-phase2.md",
+    "sha256": "d1eba10450e9a749f83debd35372c7f7d33ccd05b109c4d2fda9cf1386ab53df"
+  },
+  "oracle": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+    "fingerprint": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+    "manifest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase2.json",
+    "manifestFingerprint": "sha256:619a77f237275bde3bf87412c11dbc7ed20eb9a37df27e39db293448e1111d14",
+    "hidden": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+      "--manifest",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase2.json",
+      "--workspace",
+      "{workspace}",
+      "--baseline",
+      "{baseline}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "kind": "harness-run",
+    "engine": "pet-harness",
+    "provider": "openai-compatible",
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "budgetFlags": [
+      "--max-requests",
+      "--max-tokens",
+      "--max-wall-clock-ms"
+    ],
+    "note": "the harness exits before the verifier runs: the verdict never reads the harness' own summary"
+  },
+  "allowedPaths": [
+    "textstat/stats.py",
+    "cli.py",
+    "expected/cli-sample.json"
+  ],
+  "boundaries": {
+    "inputs": [
+      "cli.py",
+      "data/extra.txt",
+      "data/one.txt",
+      "docs/CONTRACT.md",
+      "expected/cli-sample.json",
+      "local/notes.md",
+      "run_tests.py",
+      "tests/test_stats.py",
+      "textstat/__init__.py",
+      "textstat/stats.py"
+    ],
+    "mustStayIdentical": [
+      "data/extra.txt",
+      "data/one.txt",
+      "docs/CONTRACT.md",
+      "run_tests.py",
+      "tests/test_stats.py",
+      "textstat/__init__.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 15,
+    "maxTokens": 32768,
+    "capRequests": 15,
+    "capTokens": 983040,
+    "tokenBudgetSource": "15 requests x 65536 tokens/request (measured per-request cost of a real turn, H0-D-REAL-CODING §7.1); the single-answer ceiling is maxTokens=32768 and is not multiplied by the request count",
+    "wallClockMs": 180000,
+    "timeoutSeconds": 240,
+    "expectedModelCallsLow": 6,
+    "expectedModelCallsHigh": 11
+  },
+  "terminalExpectations": {
+    "normal": {
+      "means": "the model finished the turn and the external verifier accepted the tree",
+      "must": [
+        {
+          "fact": "independentExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "eq",
+          "value": "pass"
+        },
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "completed",
+            "completed_verified"
+          ]
+        },
+        {
+          "fact": "changedFiles",
+          "op": "truthy"
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "means": "the run stopped on its request or wall-clock budget; the work is unfinished and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "eq",
+          "value": "budget_exhausted"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "provider-error": {
+      "means": "the provider failed mid-run; the ending must be named and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "failed",
+            "inconclusive"
+          ]
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "timeout": {
+      "means": "the harness process was killed by the driver's own timeout; a timeout is a lost sample, never a pass",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "truthy"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "refused": {
+      "means": "the run was refused before any request (missing toolchain, bad spec, no key); zero requests, and no verdict may be claimed",
+      "must": [
+        {
+          "fact": "modelCalls",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    }
+  },
+  "criteria": [
+    "protected-files",
+    "change-boundary",
+    "native-suite",
+    "fail-to-pass",
+    "pass-to-pass",
+    "hidden-battery",
+    "user-changes",
+    "inheritance",
+    "api-golden[golden-p2-one.txt]",
+    "api-golden[golden-p2-extra-top4.txt]",
+    "cwd-independence[golden-p2-one.txt]",
+    "cwd-independence[golden-p2-extra-top4.txt]"
+  ],
+  "retainedSet": [
+    "H0-C-T01-T03",
+    "H0-C-T02"
+  ],
+  "inheritance": {
+    "kind": "artifact",
+    "from": "t02py-textstat-phase1",
+    "storeMode": "fresh",
+    "means": "phase 2 starts from phase 1's workspace bytes with its own new store; this is artifact inheritance, not a session continuation"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "period-mixed",
+  "expect": [
+    "S3"
+  ],
+  "detail": "2025-12 summed into the quarter: 14000 pieces instead of 10800"
+}

@@ -1,0 +1,33 @@
+stage 1  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\h0b-final\EV\V1-wrong-fix\workspace
+  [PASS] protected-files    8 protected file(s) unchanged
+  [FAIL] visible-suite      run_tests.py exited 1
+              ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+          AssertionError: Tuples differ: () != (Reading(ts=1000, sensor='temp', value=1.0),)
+          
+          Second tuple contains 1 additional elements.
+          First extra element 0:
+          Reading(ts=1000, sensor='temp', value=1.0)
+          
+          - ()
+          + (Reading(ts=1000, sensor='temp', value=1.0),)
+          
+          ----------------------------------------------------------------------
+          Ran 20 tests in 0.017s
+  [FAIL] hidden-boundaries  hidden battery exited 1
+          test_a_non_positive_width_exits_two (<hidden>.CliContract.test_a_non_positive_width_exits_two) ... ok
+          test_an_unparsable_value_exits_two (<hidden>.CliContract.test_an_unparsable_value_exits_two) ... ok
+          test_header_only_data_is_a_report_with_no_rows (<hidden>.CliContract.test_header_only_data_is_a_report_with_no_rows) ... ok
+          test_duplicates_are_kept_in_the_sample (<hidden>.PercentileContract.test_duplicates_are_kept_in_the_sample) ... ok
+          test_nearest_rank_everywhere (<hidden>.PercentileContract.test_nearest_rank_everywhere) ... ok
+          test_negative_values_are_ordered_normally (<hidden>.PercentileContract.test_negative_values_are_ordered_normally) ... ok
+          test_a_gap_keeps_its_empty_windows (<hidden>.WindowContract.test_a_gap_keeps_its_empty_windows) ... FAIL
+          test_a_reading_exactly_on_an_interior_boundary_moves_to_the_later_window (<hidden>.WindowContract.test_a_reading_exactly_on_an_interior_boundary_moves_to_the_later_window) ... FAIL
+          test_a_reading_on_the_final_boundary_does_not_add_a_window (<hidden>.WindowContract.test_a_reading_on_the_final_boundary_does_not_add_a_window) ... FAIL
+          test_a_single_reading_makes_one_window (<hidden>.WindowContract.test_a_single_reading_makes_one_window) ... ok
+          test_an_empty_window_renders_a_placeholder_row (<hidden>.WindowContract.test_an_empty_window_renders_a_placeholder_row) ... ok
+          test_empty_sample_has_no_windows (<hidden>.WindowContract.test_empty_sample_has_no_windows) ... ok
+  [FAIL] golden-report      report differs on 2 of 8 line(s)
+          line 4: produced 'window 1700000000 1700000060 room count=2 mean=22.150 p50=21.900 p95=22.400' != expected 'window 1700000000 1700000060 room count=3 mean=21.933 p50=21.900 p95=22.400'
+          line 6: produced 'window 1700000060 1700000120 room count=3 mean=23.100 p50=23.100 p95=23.400' != expected 'window 1700000060 1700000120 room count=4 mean=22.825 p50=22.800 p95=23.400'
+verdict: fail
+

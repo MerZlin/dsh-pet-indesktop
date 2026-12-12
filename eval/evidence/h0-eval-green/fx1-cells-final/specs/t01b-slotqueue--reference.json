@@ -1,0 +1,151 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "FX1-T01",
+    "sample": "t01b-slotqueue--reference",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\fixtures\\t01b-slotqueue",
+    "kind": "dir",
+    "fingerprint": "sha256:c5390490a5a14f007a6c7165646f865e3c3f648941cd154d9567c61329a995ee",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+    "fingerprint": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+        "fingerprint": "sha256:5517c1ec526ae03d4197a792b59f2eb4ae6c63d12e4dbe81d4c347a21b4916f9"
+      }
+    ]
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0,
+    "provider": "none",
+    "note": "verifier only: zero provider calls"
+  },
+  "allowedPaths": [
+    "src/queue.js"
+  ],
+  "boundaries": {
+    "inputs": [
+      "README.md",
+      "bin/queue-demo.js",
+      "data/jobs.json",
+      "docs/CONTRACT.md",
+      "package.json",
+      "src/queue.js",
+      "test/queue.test.js"
+    ],
+    "mustStayIdentical": [
+      "README.md",
+      "bin/queue-demo.js",
+      "data/jobs.json",
+      "docs/CONTRACT.md",
+      "package.json",
+      "test/queue.test.js"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 900
+  },
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a reference tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a reference tree"
+    }
+  },
+  "expectedVerdict": "pass",
+  "prepare": {
+    "run": [
+      {
+        "argv": [
+          "{python}",
+          "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py",
+          "--scenario",
+          "t01",
+          "--sample",
+          "t01b-slotqueue",
+          "--variant",
+          "reference",
+          "--cell",
+          "{cell}"
+        ],
+        "cwd": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1",
+        "expectExitCode": 0,
+        "timeoutSeconds": 600
+      }
+    ]
+  },
+  "criteria": [
+    {
+      "kind": "command",
+      "id": "C1-verifier-exit",
+      "argv": [
+        "{python}",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\tools\\verify_t01.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t01\\expected\\t01b-slotqueue\\manifest.json",
+        "--workspace",
+        "{cell}/workspace",
+        "--baseline",
+        "{cell}/baseline",
+        "--report",
+        "{cell}/verifier-report.json"
+      ],
+      "expectExitCode": 0,
+      "stdoutContains": [
+        "verdict: pass"
+      ],
+      "saveAs": "verifier-stdout.txt",
+      "timeoutSeconds": 900,
+      "minPassed": 7
+    },
+    {
+      "kind": "json",
+      "id": "C2-verdict",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "verdict",
+      "op": "eq",
+      "value": "pass"
+    },
+    {
+      "kind": "json",
+      "id": "C3-failed-batteries",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteries",
+      "op": "empty"
+    },
+    {
+      "kind": "json",
+      "id": "C4-batteries-ran",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "passedBatteries",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "kind": "json",
+      "id": "C5-failed-count",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteryCount",
+      "op": "lte",
+      "value": 0
+    }
+  ],
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T01-counterfactuals"
+  ]
+}

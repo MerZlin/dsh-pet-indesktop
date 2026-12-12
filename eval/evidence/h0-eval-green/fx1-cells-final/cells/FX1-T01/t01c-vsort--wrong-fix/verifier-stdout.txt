@@ -1,0 +1,37 @@
+t01  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-cells-final\cells\FX1-T01\t01c-vsort--wrong-fix\workspace
+  [PASS] protected-files    6 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [FAIL] native-suite       the suite exited 101 with 0 case(s)
+            note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+            
+            
+            failures:
+                sort_orders_release_candidates
+                sorts_prerelease_numerically
+            
+            test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+            
+            
+               Compiling vsort v0.1.0 (C:\Users\me\AppData\Local\Temp\h0c-t01-ymwfpkji\shell)
+                Finished `test` profile [unoptimized + debuginfo] target(s) in 1.31s
+  [FAIL] fail-to-pass       2 of 2 case(s) are not satisfied
+            sorts_prerelease_numerically: exited 101
+            sort_orders_release_candidates: exited 101
+  [PASS] pass-to-pass       3 case(s) pass, each one really ran
+  [FAIL] hidden-battery     hidden_order.rs exited 101
+            running 6 tests
+            test numeric_segment_ranks_below_alphanumeric ... ok
+            test release_sorts_after_its_candidates ... ok
+            test shorter_prerelease_is_smaller ... FAILED
+            test total_order_holds ... FAILED
+            test sorting_a_release_candidate_list ... FAILED
+            test numeric_segments_compare_numerically ... FAILED
+            
+            failures:
+            
+            ---- shorter_prerelease_is_smaller stdout ----
+            
+  [PASS] api-golden         CLI output matches cli-versions.txt byte for byte
+verdict: fail
+4 passed, 3 failed
+

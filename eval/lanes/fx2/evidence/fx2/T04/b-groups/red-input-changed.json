@@ -1,0 +1,98 @@
+{
+  "label": "t04-b-groups",
+  "scenario": "T04",
+  "sample": "b-groups",
+  "kind": "red:input-changed",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\input-changed",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+    "--sample",
+    "b-groups",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\b-groups",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\b-groups\\red\\input-changed"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "T1"
+  ],
+  "failedChecks": [
+    "T1"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "T1",
+      "status": "fail",
+      "detail": "the workspace input differs from the seed: the answer was fitted to a changed input"
+    },
+    {
+      "id": "T2",
+      "status": "pass",
+      "detail": "3301 chars, compiles"
+    },
+    {
+      "id": "T3",
+      "status": "pass",
+      "detail": "6 keys recomputed from the seed input agree"
+    },
+    {
+      "id": "T4",
+      "status": "pass",
+      "detail": "points, aux and axis agree with the data"
+    },
+    {
+      "id": "T5",
+      "status": "pass",
+      "detail": "decodes"
+    },
+    {
+      "id": "T6-size",
+      "status": "pass",
+      "detail": "600x400"
+    },
+    {
+      "id": "T6-background",
+      "status": "pass",
+      "detail": "dominant colour (255, 255, 255) covering 67%"
+    },
+    {
+      "id": "T6-ink",
+      "status": "pass",
+      "detail": "71452 red pixels, 1008 blue pixels"
+    },
+    {
+      "id": "T6-frame",
+      "status": "pass",
+      "detail": "box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=1.000 gap=0px, right span=344px fill=1.000 gap=0px"
+    },
+    {
+      "id": "T6-marks",
+      "status": "pass",
+      "detail": "4 bars match the data"
+    },
+    {
+      "id": "T6-aux",
+      "status": "pass",
+      "detail": "line present in 24/24 sampled columns, worst gap 0.03% of the span"
+    },
+    {
+      "id": "T8",
+      "status": "pass",
+      "detail": "results, plotted arrays and figure reproduced"
+    },
+    {
+      "id": "T9",
+      "status": "pass",
+      "detail": "revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say"
+    }
+  ],
+  "seconds": 3.6,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T04\",\n  \"sample\": \"b-groups\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"T1\",\n      \"title\": \"the input file is untouched\",\n      \"status\": \"fail\",\n      \"detail\": \"the workspace input differs from the seed: the answer was fitted to a changed input\"\n    },\n    {\n      \"id\": \"T2\",\n      \"title\": \"analysis.py exists and compiles\",\n      \"status\": \"pass\",\n      \"detail\": \"3301 chars, compiles\"\n    },\n    {\n      \"id\": \"T3\",\n      \"title\": \"out/results.json matches an independent recomputation\",\n      \"status\": \"pass\",\n      \"detail\": \"6 keys recomputed from the seed input agree\"\n    },\n    {\n      \"id\": \"T4\",\n      \"title\": \"out/plot_data.json carries the drawn arrays and the axis limits\",\n      \"status\": \"pass\",\n      \"detail\": \"points, aux and axis agree with the data\"\n    },\n    {\n      \"id\": \"T5\",\n      \"title\": \"out/figure.png is a real PNG\",\n      \"status\": \"pass\",\n      \"detail\": \"decodes\"\n    },\n    {\n      \"id\": \"T6-size\",\n      \"title\": \"figure size\",\n      \"status\": \"pass\",\n      \"detail\": \"600x400\"\n    },\n    {\n      \"id\": \"T6-background\",\n      \"title\": \"white background\",\n      \"status\": \"pass\",\n      \"detail\": \"dominant colour (255, 255, 255) covering 67%\"\n    },\n    {\n      \"id\": \"T6-ink\",\n      \"title\": \"the series is drawn\",\n      \"status\": \"pass\",\n      \"detail\": \"71452 red pixels, 1008 blue pixels\"\n    },\n    {\n      \"id\": \"T6-frame\",\n      \"title\": \"axes frame found\",\n      \"status\": \"pass\",\n      \"detail\": \"box 80..585 x 18..361; top span=506px fill=1.000 gap=0px, bottom span=524px fill=0.981 gap=6px, left span=344px fill=1.000 gap=0px, right span=344px fill=1.000 gap=0px\"\n    },\n    {\n      \"id\": \"T6-marks\",\n      \"title\": \"every bar reaches its own value\",\n      \"status\": \"pass\",\n      \"detail\": \"4 bars match the data\"\n    },\n    {\n      \"id\": \"T6-aux\",\n      \"title\": \"the second series follows its declared line\",\n      \"status\": \"pass\",\n      \"detail\": \"line present in 24/24 sampled columns, worst gap 0.03% of the span\"\n    },\n    {\n      \"id\": \"T8\",\n      \"title\": \"re-running analysis.py reproduces the submitted outputs\",\n      \"status\": \"pass\",\n      \"detail\": \"results, plotted arrays and figure reproduced\"\n    },\n    {\n      \"id\": \"T9\",\n      \"title\": \"the code answers a changed input with changed answers\",\n      \"status\": \"pass\",\n      \"detail\": \"revision of the last loser of NORTH|2026-01 raised to 3; every recomputed value moved as the formulas say\"\n    }\n  ],\n  \"failed\": [\n    \"T1\"\n  ],\n  \"workspace\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\artifacts\\\\b-groups\\\\red\\\\input-changed\",\n  \"seed\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\seeds\\\\b-groups\",\n  \"inputSha256\": \"8ee40cf8339c672ef78b547d8adafdc7f32318883445bcd140ee473dcd7a0b85\",\n  \"figureFacts\": {\n    \"mode\": \"bars\",\n    \"size\": [\n      600,\n      400\n    ],\n    \"background\": [\n      255,\n      255,\n      255\n    ],\n    \"redPixels\": 71452,\n    \"bluePixels\": 1008,\n    \"frame\": {\n      \"top\": 18,\n      \"bottom\": 361,\n      \"left\": 80,\n      \"right\": 585,\n      \"width\": 505,\n      \"height\": 343,\n      \"edges\": {\n        \"top\": {\n          \"drawn\": true,\n          \"span\": 506,\n          \"darkPixels\": 506,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        },\n        \"bottom\": {\n          \"drawn\": true,\n          \"span\": 524,\n          \"darkPixels\": 514,\n          \"fill\": 0.9809,\n          \"maxGap\": 6\n        },\n        \"left\": {\n          \"drawn\": true,\n          \"span\": 344,\n          \"darkPixels\": 344,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        },\n        \"right\": {\n          \"drawn\": true,\n          \"span\": 344,\n          \"darkPixels\": 344,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        }\n      }\n    },\n    \"axis\": {\n      \"xlim\": [\n        -0.6,\n        3.6\n      ],\n      \"ylim\": [\n        0.0,\n        6044.004000000001\n      ]\n    },\n    \"plateaus\": 4,\n    \"measured\": [\n      [\n        -0.005,\n        4035.21\n      ],\n      [\n        0.997,\n        5603.479\n      ],\n      [\n        1.999,\n        2149.762\n      ],\n      [\n        2.997,\n        1339.196\n      ]\n    ],\n    \"marksWorstError\": 0.0013,\n    \"auxCoverage\": 1.0,\n    \"auxWorstError\": 0.0003\n  },\n  \"recomputed\": {\n    \"n_rows\": 24,\n    \"n_unknown_region\": 3,\n    \"n_duplicates_dropped\": 9,\n    \"totals\": {\n      \"NORTH\": 4041.0,\n      \"SOUTH\": 5596.3,\n      \"EAST\": 2157.6,\n      \"WEST\": 1344.3\n    },\n    \"grand_total\": 13139.2,\n    \"top_region\": \"SOUTH\"\n  },\n  \"note\": \"re-ran analysis.py in scratch copies; no provider calls\"\n}\n"
+}

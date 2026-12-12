@@ -1,0 +1,266 @@
+{
+  "caseId": "lifecycle/external-process-attribution",
+  "purpose": "归属以受监督创建句柄为准：命令行完全相同的用户自有 DSH 进程不在我们的 job 里，任何清扫都不得把它算作自己的子进程，更不得终止它。",
+  "contractRef": ["service-lifecycle.md §10", "service-lifecycle.md §12"],
+  "scenarioIds": ["REFUSE_KILL_EXTERNAL_DSH", "PID_COMMANDLINE_DIAGNOSTIC_ONLY"],
+  "rules": {
+    "L13": "终止目标只能是本 job 的成员：termination.evidence.forcedMembers 里每个 id 都必须解析到 membership=job_member 的成员；外部进程不得出现在任何终止清单里"
+  },
+  "validDocuments": [
+    {
+      "documentId": "doc:attribution-external-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [],
+      "leases": [],
+      "supervisions": [
+        {
+          "supervisionId": "supervision:sv-3",
+          "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+          "job": {
+            "jobName": "pet-harness-profile-p-main-20261110",
+            "killOnJobClose": true,
+            "triggerCondition": "last_job_handle_closed",
+            "parentExitTriggersKill": false,
+            "handleInheritable": false,
+            "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者：服务进程自身" }],
+            "nested": false,
+            "breakawayPolicy": "deny"
+          },
+          "members": [
+            {
+              "memberId": "member:pytools-host",
+              "pid": 4100,
+              "role": "pytools_host",
+              "membership": "job_member",
+              "attribution": {
+                "basis": "supervised_handle",
+                "diagnostics": { "commandLine": "dsh --profile headless \"整理周报\"", "pid": 4100, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self", "identityCheck": "handle_identity" }
+              }
+            },
+            {
+              "memberId": "member:user-dsh-a",
+              "pid": 7312,
+              "role": "external_dsh",
+              "membership": "external_untracked",
+              "attribution": {
+                "basis": "not_owned",
+                "diagnostics": { "commandLine": "dsh --profile headless \"整理周报\"", "pid": 7312, "pidReusePossible": true, "usedForTermination": false, "createdBy": "external", "identityCheck": "none" }
+              }
+            },
+            {
+              "memberId": "member:user-dsh-b",
+              "pid": 7488,
+              "role": "external_dsh",
+              "membership": "external_untracked",
+              "attribution": {
+                "basis": "not_owned",
+                "diagnostics": { "commandLine": "dsh --profile headless \"整理周报\"", "pid": 7488, "pidReusePossible": true, "usedForTermination": false, "createdBy": "external", "identityCheck": "none" }
+              }
+            }
+          ],
+          "termination": {
+            "order": ["graceful", "force"],
+            "gracefulTimeoutMs": 5000,
+            "gracefulSignal": "ctrl_break",
+            "forceApplied": true,
+            "evidence": { "gracefulExited": false, "elapsedMs": 5040, "forcedMembers": ["member:pytools-host"] }
+          }
+        }
+      ],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    }
+  ],
+  "invalidDocuments": [
+    {
+      "id": "inv-kill-external-dsh",
+      "ruleId": "L13",
+      "rejectLevel": "rule",
+      "why": "forcedMembers 里出现 external_untracked 的用户 DSH：按命令行/角色清扫，误杀用户另开的进程。",
+      "document": {
+        "documentId": "doc:attribution-bad-1",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-1",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:user-dsh-a",
+                "pid": 7312,
+                "role": "external_dsh",
+                "membership": "external_untracked",
+                "attribution": { "basis": "not_owned", "diagnostics": { "commandLine": "dsh --profile headless \"整理周报\"", "pid": 7312, "pidReusePossible": true, "usedForTermination": false, "createdBy": "external", "identityCheck": "none" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": true, "evidence": { "gracefulExited": false, "elapsedMs": 5040, "forcedMembers": ["member:user-dsh-a"] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-external-as-job-member",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "外部进程被写成 membership=job_member 且 createdBy=external：归属依据被伪造，等于把别人家的进程算成自己的子进程。",
+      "document": {
+        "documentId": "doc:attribution-bad-2",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-2",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:user-dsh-a",
+                "pid": 7312,
+                "role": "external_dsh",
+                "membership": "job_member",
+                "attribution": { "basis": "supervised_handle", "diagnostics": { "commandLine": "dsh --profile headless \"整理周报\"", "pid": 7312, "pidReusePossible": true, "usedForTermination": false, "createdBy": "external" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-external-claims-supervised-handle",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "external_untracked 却声明 basis=supervised_handle：我们没有它的受监督句柄，声明本身就是假的。",
+      "document": {
+        "documentId": "doc:attribution-bad-3",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-3",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:user-dsh-a",
+                "pid": 7312,
+                "role": "external_dsh",
+                "membership": "external_untracked",
+                "attribution": { "basis": "supervised_handle", "diagnostics": { "commandLine": "dsh --profile headless \"整理周报\"", "pid": 7312, "pidReusePossible": true, "usedForTermination": false, "createdBy": "external" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-force-dangling-member",
+      "ruleId": "L13",
+      "rejectLevel": "rule",
+      "why": "forcedMembers 指向一个不存在的成员 id：终止清单自身没有被成员表约束，说明清扫按名字猜而不是按句柄归属。",
+      "document": {
+        "documentId": "doc:attribution-bad-4",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-4",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:pytools-host",
+                "pid": 4100,
+                "role": "pytools_host",
+                "membership": "job_member",
+                "attribution": { "basis": "supervised_handle", "diagnostics": { "commandLine": "pet-pytools-host.exe", "pid": 4100, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": true, "evidence": { "gracefulExited": false, "elapsedMs": 5040, "forcedMembers": ["member:unknown-orphan"] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    }
+  ]
+}

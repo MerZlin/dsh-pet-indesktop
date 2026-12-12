@@ -1,0 +1,57 @@
+{
+  "suiteId": "gate-fx4",
+  "title": "H0-C FX4 (T09–T12): 15 counterexamples rejected, 13 green accepted, 60 judge invariants",
+  "level": "E1",
+  "lane": "fx4",
+  "pinVersion": "h0b-tree-0",
+  "specGlobs": [
+    "lanes/fx4/specs/**/*.json"
+  ],
+  "expected": {
+    "specs": 13,
+    "cases": 91
+  },
+  "casesNote": "91 = 15 red counterexamples rejected + 13 green bundles accepted + 3 unreadable bundles refused with exit 2 + 60 judge invariants run. The number is the sum of the counts the three steps print (see `counts`), compared by eval/runner.py; it used to say 72, which matched no sum at all and nothing checked.",
+  "steps": [
+    {
+      "id": "verifiers",
+      "script": "lanes/fx4/check_verifiers.py",
+      "args": [
+        "--scoreboard",
+        "{run}/verifier-matrix.json"
+      ],
+      "expect": {
+        "redRejected": 15,
+        "greenAccepted": 13
+      },
+      "counts": [
+        "redRejected",
+        "greenAccepted",
+        "unreadableCases"
+      ]
+    },
+    {
+      "id": "judge",
+      "script": "lanes/fx4/test_judge_fixes.py",
+      "args": [],
+      "expect": {
+        "checks": 60,
+        "failed": 0
+      },
+      "counts": [
+        "checks"
+      ]
+    },
+    {
+      "id": "dry-run",
+      "script": "lanes/fx4/run_fx.py",
+      "args": [
+        "--dry-run"
+      ]
+    }
+  ],
+  "modes": [
+    "selftest"
+  ],
+  "providerCalls": "none"
+}

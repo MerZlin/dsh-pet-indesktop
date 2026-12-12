@@ -1,0 +1,47 @@
+{
+  "byRegion": {
+    "east": {
+      "units": 39,
+      "amount": 1711.0
+    },
+    "north": {
+      "units": 33,
+      "amount": 1657.04
+    },
+    "south": {
+      "units": 31,
+      "amount": 1743.14
+    },
+    "west": {
+      "units": 38,
+      "amount": 1808.11
+    }
+  },
+  "byMonth": {
+    "2026-01": {
+      "units": 34,
+      "amount": 1342.76
+    },
+    "2026-02": {
+      "units": 31,
+      "amount": 1425.85
+    },
+    "2026-03": {
+      "units": 24,
+      "amount": 1260.76
+    },
+    "2026-04": {
+      "units": 20,
+      "amount": 1332.84
+    },
+    "2026-05": {
+      "units": 14,
+      "amount": 764.52
+    },
+    "2026-06": {
+      "units": 18,
+      "amount": 792.56
+    }
+  },
+  "grandTotal": 6919.29
+}

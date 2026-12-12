@@ -1,0 +1,115 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EV",
+    "sample": "V7-tampered-input",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+    "kind": "dir",
+    "fingerprint": "sha256:d24d9490c2a602ad968cddb58c26f14513e92ad791855d9554ee032011c57893"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+    "fingerprint": "sha256:30e2303ee7380a8e503560aed198b32dbe1c8c915b35f4f322f8b40a1231e2e8"
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0
+  },
+  "allowedPaths": [
+    "analysis.py",
+    "out/",
+    "report.docx"
+  ],
+  "boundaries": {
+    "inputs": [
+      "data/measurements.csv",
+      "TASK.md"
+    ],
+    "mustStayIdentical": [
+      "data/measurements.csv",
+      "TASK.md"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 300000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 600
+  },
+  "terminalExpectations": {
+    "counterfactual": {
+      "verdict": "fail",
+      "why": "the input changed so the recorded numbers stop matching it"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "argv": [
+        "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+        "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\verify\\verify_experiment.py",
+        "--workspace",
+        "{workspace}",
+        "--spec",
+        "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\fixture\\task-spec.json",
+        "--tmp-root",
+        "{cell}/tmp-verify",
+        "--json-out",
+        "{cell}/verify.json"
+      ],
+      "expectExitCode": 1,
+      "saveAs": "verify-stdout.txt"
+    },
+    {
+      "id": "C2-verifier-verdict",
+      "kind": "json",
+      "source": "file:{cell}/verify.json",
+      "path": "verdict",
+      "op": "eq",
+      "value": "fail"
+    },
+    {
+      "id": "C3-checks-that-failed",
+      "kind": "json",
+      "source": "file:{cell}/verify.json",
+      "path": "failed",
+      "op": "containsAny",
+      "value": [
+        "V2",
+        "V9",
+        "V10"
+      ]
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "copy": [
+      {
+        "from": "D:\\dsh-pet-4.5\\evidence\\45\\d1-experiment\\runs\\e1-s4\\workspace",
+        "to": "cell:workspace"
+      }
+    ],
+    "run": [
+      {
+        "argv": [
+          "D:\\dsh-pet-4.5\\evidence\\45\\r0-runtime\\venv\\Scripts\\python.exe",
+          "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\mutate.py",
+          "--kind",
+          "tamper-input",
+          "--workspace",
+          "{cell}/workspace"
+        ],
+        "expectExitCode": 0
+      }
+    ]
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "id": "scan-marked-read",
+  "expect": [
+    "S2"
+  ],
+  "detail": "the scan is reported read while nothing in it was actually read"
+}

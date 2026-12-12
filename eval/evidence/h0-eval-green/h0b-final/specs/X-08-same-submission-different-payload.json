@@ -1,0 +1,86 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-08-same-submission-different-payload",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-08-same-submission-different-payload"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "the same dedup key with different text is a conflict, and the first turn survives"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-an-answer-came-back",
+      "kind": "json",
+      "source": "probe",
+      "path": "conflict",
+      "op": "in",
+      "value": [
+        "refused",
+        "accepted"
+      ]
+    },
+    {
+      "id": "C2-if-refused-it-is-named",
+      "kind": "json",
+      "source": "probe",
+      "path": "conflictName",
+      "op": "in",
+      "value": [
+        "",
+        "submission_conflict"
+      ]
+    },
+    {
+      "id": "C3-first-turn-still-terminal",
+      "kind": "json",
+      "source": "probe",
+      "path": "modelText",
+      "op": "truthy",
+      "value": null
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

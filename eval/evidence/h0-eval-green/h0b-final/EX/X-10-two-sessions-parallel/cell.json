@@ -1,0 +1,125 @@
+{
+  "scenario": "EX",
+  "sample": "X-10-two-sessions-parallel",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-10-two-sessions-parallel.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "capTokens": 0,
+    "timeoutSeconds": 240.0
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "two turns in flight at once both settle and neither leaks into the other"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-10-two-sessions-parallel",
+  "startedAt": "2026-11-16T17:23:38",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-10-two-sessions-parallel\\workspace",
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-10-two-sessions-parallel\\iso"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "--cell",
+      "X-10-two-sessions-parallel",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-10-two-sessions-parallel",
+      "--cell",
+      "X-10-two-sessions-parallel"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"terminals\": {\"session:x10-b\": \"failed\", \"session:x10-a\": \"failed\"}, \"alphaFile\": true, \"betaFile\": true, \"sentinelInA\": true, \"sentinelInB\": true, \"aCarriesB\": false, \"bCarriesA\": false, \"childrenLeft\": 0, \"ok\": true, \"elapsedSeconds\": 0.53}\n",
+    "stderr": "",
+    "durationMs": 675.6
+  },
+  "summary": null,
+  "probe": {
+    "terminals": {
+      "session:x10-b": "failed",
+      "session:x10-a": "failed"
+    },
+    "alphaFile": true,
+    "betaFile": true,
+    "sentinelInA": true,
+    "sentinelInB": true,
+    "aCarriesB": false,
+    "bCarriesA": false,
+    "childrenLeft": 0,
+    "ok": true,
+    "elapsedSeconds": 0.53
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "--cell",
+    "X-10-two-sessions-parallel",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-10-two-sessions-parallel",
+    "--cell",
+    "X-10-two-sessions-parallel"
+  ],
+  "criteria": [
+    {
+      "id": "C1-both-settled",
+      "kind": "json",
+      "status": "pass",
+      "detail": "terminals = {'session:x10-b': 'failed', 'session:x10-a': 'failed'}, must be truthy"
+    },
+    {
+      "id": "C2-alpha-written",
+      "kind": "json",
+      "status": "pass",
+      "detail": "alphaFile = True, expected True"
+    },
+    {
+      "id": "C3-beta-written",
+      "kind": "json",
+      "status": "pass",
+      "detail": "betaFile = True, expected True"
+    },
+    {
+      "id": "C4-no-cross-talk",
+      "kind": "json",
+      "status": "pass",
+      "detail": "aCarriesB = False, expected False"
+    },
+    {
+      "id": "C5-no-cross-talk-back",
+      "kind": "json",
+      "status": "pass",
+      "detail": "bCarriesA = False, expected False"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.68
+}

@@ -1,0 +1,228 @@
+{
+  "caseId": "backpressure-limits",
+  "purpose": "Every advertised budget is a hard cap that some code acts on, and the caps that remain are layered: one frame, one connection's reliable lane, one connection's droppable lane, then the instance quotas. The file states the numbers, one worked example per cap, and — with the same care — the caps this build does NOT advertise because nothing enforces them (see `withdrawn`). A cap that is advertised and never consulted is worse than no cap: the client plans around a promise the server cannot keep.",
+  "contractRef": "contracts/ipc-v1.md §9; contracts/ipc.schema.json",
+  "rules": {
+    "B1": "Every advertised budget is a hard cap with its own error code, and the code has exactly one producer. A budget without a producer is withdrawn rather than advertised.",
+    "B2": "Frame bytes are capped before parsing and parse depth incrementally (see framing-limits.json).",
+    "B3": "A connection's reliable lane is bounded by frames (the lane's channel capacity). Overflow closes the connection with backpressure/durable_overflow; no durable frame is ever dropped.",
+    "B4": "A connection's droppable lane (display snapshots and diagnostics) is bounded by bytes. Overflow replaces or drops only its own entries; the reliable lane is never touched.",
+    "B5": "maxConnections, maxSessions, maxSubscriptionsPerSession and maxPendingApprovals each have their own code and never mean 'wait for someone'.",
+    "B6": "These are candidate budgets. ipc-v1.md §9.1, ipc.schema.json, hello-handshake.json and this file must carry identical numbers; `cargo run -p xtask -- check` compares the three of them and fails on any drift."
+  },
+  "limits": {
+    "maxFrameBytes": 16777216,
+    "maxParseDepth": 64,
+    "maxConnections": 6,
+    "maxSessions": 16,
+    "maxSubscriptionsPerSession": 4,
+    "maxPendingApprovals": 32,
+    "reliableQueueFrames": 4096,
+    "droppableBytes": 4194304,
+    "attachReplayEvents": 2000,
+    "attachReplayBytes": 33554432,
+    "maxDisplaySnapshotBytes": 1048576,
+    "retentionEvents": 10000,
+    "retentionSeconds": 604800,
+    "partialFrameTimeoutMs": 30000,
+    "helloTimeoutMs": 5000
+  },
+  "accountingScenarios": [
+    {
+      "caseId": "reliable-lane-overflow",
+      "ruleId": "B3",
+      "why": "One connection's durable backlog exceeds 4096 frames. The connection is cut; not one durable frame is dropped, because a dropped durable frame is a corrupted history with a slow reader as the alibi.",
+      "connections": [
+        {
+          "id": "c1",
+          "sessions": 1,
+          "enqueueDurableFrames": 5000
+        }
+      ],
+      "expect": {
+        "admitted": 1,
+        "closedConnections": [
+          {
+            "id": "c1",
+            "code": -32020,
+            "message": "backpressure",
+            "reason": "durable_overflow"
+          }
+        ],
+        "droppedDurable": 0,
+        "resync": "full_required"
+      }
+    },
+    {
+      "caseId": "droppable-lane-overflow",
+      "ruleId": "B4",
+      "why": "A client that reads slowly accumulates display snapshots. They are coalesced by revision and dropped when the lane is full; the durable events behind them stay in the store and the next attach replays them.",
+      "connections": [
+        {
+          "id": "c1",
+          "sessions": 1,
+          "enqueueDisplaySnapshots": 64,
+          "bytesPerSnapshot": 262144
+        }
+      ],
+      "expect": {
+        "admitted": 1,
+        "droppedDisplay": "superseded",
+        "droppedDurable": 0,
+        "closedConnections": []
+      }
+    },
+    {
+      "caseId": "connection-quota",
+      "ruleId": "B5",
+      "why": "The seventh connection is refused by name and closed, so the client can tell 'at capacity' from 'crashed'.",
+      "connections": [
+        {
+          "id": "c1"
+        },
+        {
+          "id": "c2"
+        },
+        {
+          "id": "c3"
+        },
+        {
+          "id": "c4"
+        },
+        {
+          "id": "c5"
+        },
+        {
+          "id": "c6"
+        },
+        {
+          "id": "c7"
+        }
+      ],
+      "expect": {
+        "admitted": 6,
+        "closedConnections": [
+          {
+            "id": "c7",
+            "code": -32022,
+            "message": "connection_quota_exceeded"
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "session-quota",
+      "ruleId": "B5",
+      "why": "The seventeenth session is refused by name. A silent LRU eviction of somebody's live session would look like a crash to that user.",
+      "sessions": 17,
+      "expect": {
+        "admitted": 16,
+        "refused": [
+          {
+            "code": -32023,
+            "message": "session_quota_exceeded"
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "subscription-quota",
+      "ruleId": "B5",
+      "why": "Four views per session are allowed; the fifth is refused rather than silently reusing another view's subscription id.",
+      "subscriptionsPerSession": 5,
+      "expect": {
+        "admitted": 4,
+        "refused": [
+          {
+            "code": -32025,
+            "message": "subscription_quota_exceeded"
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "pending-approvals",
+      "ruleId": "B5",
+      "why": "The thirty-third pending approval is refused and the turn fails closed: nobody can be asked, so nothing may be assumed to be allowed.",
+      "pendingApprovals": 33,
+      "expect": {
+        "admitted": 32,
+        "refused": [
+          {
+            "code": -32026,
+            "message": "approval_quota_exceeded"
+          }
+        ],
+        "turnOutcome": "fail_closed"
+      }
+    },
+    {
+      "caseId": "attach-replay-overrun",
+      "ruleId": "B6",
+      "why": "An attach whose replay would exceed 2000 events or 32 MiB is refused with attach_overrun instead of being served in pieces that make 'you missed nothing' unprovable.",
+      "replayEvents": 2500,
+      "expect": {
+        "admitted": 0,
+        "refused": [
+          {
+            "code": -32014,
+            "message": "attach_overrun"
+          }
+        ]
+      }
+    }
+  ],
+  "withdrawn": {
+    "reliableQueueBytes": {
+      "reason": "No consumer: the reliable lane is an mpsc channel and its capacity is counted in frames; nothing tracked bytes in it.",
+      "boundsInstead": "reliableQueueFrames (the channel capacity) × maxFrameBytes (the largest frame that may be enqueued)."
+    },
+    "controlReserveBytes": {
+      "reason": "No consumer: the control lane is a separate channel with a fixed capacity of 64 frames, and no byte budget was ever read.",
+      "boundsInstead": "The control lane being a distinct channel: a data flood fills the reliable lane and cannot take the control lane's room, which is the property the byte reserve was meant to express."
+    },
+    "globalOutboundBytes": {
+      "reason": "No consumer: there is no instance-wide byte account, and no admission check consults one.",
+      "boundsInstead": "maxConnections × the per-connection lanes. This is a stated worst case, not an enforced cap; the harness says so instead of advertising the account it does not keep."
+    },
+    "globalOutboundFrames": {
+      "reason": "No consumer: the global frame counter exists only as a diagnostic reading (`QueueStats`), never as a refusal.",
+      "boundsInstead": "maxConnections × reliableQueueFrames, again as a stated figure."
+    },
+    "globalMemoryBytes": {
+      "reason": "No consumer: nothing in this build measures process memory or refuses work on it.",
+      "boundsInstead": "The concrete bounds that do exist: maxFrameBytes per frame, the per-connection lanes, the exec capture ceiling (1 MiB per stream), the tool output ceiling, and the provider stream bounds (8 MiB per SSE line, 64 MiB per response)."
+    },
+    "maxConnectionSharePercent": {
+      "reason": "No consumer: it only fed a configuration invariant that nothing ran at startup.",
+      "boundsInstead": "Nothing — with no instance-wide account there is no share to compute. The invariant was withdrawn with its two operands."
+    },
+    "sessionWindowBytes": {
+      "reason": "No consumer: there is no per-session memory ledger.",
+      "boundsInstead": "The same concrete bounds as globalMemoryBytes; a session's memory is the events it reads and the frames it is sent, and both are bounded by the keys that remain."
+    },
+    "diagnosticFramesPerSecond": {
+      "reason": "No consumer: diagnostics are droppable but not rate-limited.",
+      "boundsInstead": "droppableBytes, which the diagnostic lane shares with display snapshots: a diagnostic storm can only cost the droppable lane."
+    },
+    "diagnosticBytesPerSecond": {
+      "reason": "No consumer, as above.",
+      "boundsInstead": "droppableBytes."
+    },
+    "maxUnconsumedInputs": {
+      "reason": "No consumer: there is no inbound queue to bound. The frame loop reads one frame, handles it and only then reads the next.",
+      "boundsInstead": "That structure: a client can send faster than the server handles only as far as the operating system's pipe buffer, and the server never queues a second request per connection."
+    },
+    "maxInflightRequests": {
+      "reason": "No consumer that can fire: the connection handles one request at a time, so the in-flight set never held more than one entry. The guard is kept as a structural assertion (MAX_INFLIGHT_PER_CONNECTION) rather than an advertised budget.",
+      "boundsInstead": "The single-threaded frame loop itself."
+    }
+  },
+  "assertions": [
+    "The limits object here equals the one in hello-handshake.json key by key, and both equal ipc-v1.md §9.1 and pet_rpc::Limits::default(); `xtask check` compares them.",
+    "Every key in `limits` has a reader outside crates/pet-rpc/src/limits.rs; `xtask check` fails on a key that does not.",
+    "Every key in `withdrawn` is absent from `limits`, from ipc.schema.json and from ipc-v1.md §9.1, and its error code is absent from the server's vocabulary.",
+    "No scenario reports a dropped durable frame; durable overflow always closes the connection.",
+    "Every scenario's expected refusal names a code the server really produces for that condition."
+  ]
+}

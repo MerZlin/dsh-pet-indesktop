@@ -1,0 +1,29 @@
+{
+  "providerId": "test-scripted",
+  "modelId": "test-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "turns": [
+    {
+      "toolCalls": [
+        {
+          "name": "test.sleep",
+          "arguments": {
+            "ms": 45000
+          }
+        }
+      ],
+      "finishReason": "tool_calls"
+    },
+    {
+      "text": "RESUME-OK-W2-c05e",
+      "finishReason": "stop"
+    },
+    {
+      "text": "ILLEGAL-EXTRA-REQUEST-9f2a",
+      "finishReason": "stop"
+    }
+  ]
+}

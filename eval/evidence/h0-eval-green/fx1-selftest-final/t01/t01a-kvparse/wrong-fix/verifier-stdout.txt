@@ -1,0 +1,24 @@
+t01  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t01\t01a-kvparse\wrong-fix\workspace
+  [PASS] protected-files    7 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] native-suite       7 case(s) ran, exit 0 (floor 7)
+  [PASS] fail-to-pass       2 case(s) pass, each one really ran
+  [PASS] pass-to-pass       5 case(s) pass, each one really ran
+  [FAIL] hidden-battery     test_hidden_a.py exited 1
+            test_continuation_joins_with_one_space (test_<hidden>.HiddenParserTests.test_continuation_joins_with_one_space) ... ERROR
+            test_escaped_quote_inside_value (test_<hidden>.HiddenParserTests.test_escaped_quote_inside_value) ... FAIL
+            test_quoted_equal_sign (test_<hidden>.HiddenParserTests.test_quoted_equal_sign) ... ok
+            test_quoted_hash_does_not_leak_into_following_records (test_<hidden>.HiddenParserTests.test_quoted_hash_does_not_leak_into_following_records) ... ok
+            test_quoted_value_keeps_padding (test_<hidden>.HiddenParserTests.test_quoted_value_keeps_padding) ... ok
+            test_repeated_key_keeps_first_position (test_<hidden>.HiddenParserTests.test_repeated_key_keeps_first_position) ... ok
+            test_trailing_text_after_quote_is_error (test_<hidden>.HiddenParserTests.test_trailing_text_after_quote_is_error) ... FAIL
+            test_unterminated_quote_is_error (test_<hidden>.HiddenParserTests.test_unterminated_quote_is_error) ... FAIL
+            
+            ======================================================================
+            ERROR: test_continuation_joins_with_one_space (test_<hidden>.HiddenParserTests.test_continuation_joins_with_one_space)
+            ----------------------------------------------------------------------
+  [PASS] api-golden         CLI output matches cli-sample.json byte for byte
+verdict: fail
+6 passed, 1 failed
+
+--- stderr ---

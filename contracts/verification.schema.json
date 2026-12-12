@@ -1,0 +1,285 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/verification.schema.json",
+  "title": "G1-2 VerificationResult",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "verificationId",
+    "schemaVersion",
+    "target",
+    "claim",
+    "verifier",
+    "evidence",
+    "environment",
+    "verdict",
+    "selfReportUsedAsEvidence",
+    "verifiedAt"
+  ],
+  "properties": {
+    "verificationId": {"$ref": "#/$defs/namespacedId"},
+    "schemaVersion": {"const": "g1-verification-v1"},
+    "target": {"$ref": "#/$defs/verificationTarget"},
+    "claim": {"$ref": "#/$defs/claim"},
+    "verifier": {"$ref": "#/$defs/verifier"},
+    "evidence": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/evidenceItem"},
+      "description": "At least one item. Independence and kind decide whether the verdict may be verified."
+    },
+    "environment": {"$ref": "#/$defs/environment"},
+    "verdict": {"$ref": "#/$defs/verdict"},
+    "reasonCodes": {"type": "array", "items": {"$ref": "#/$defs/reasonCode"}},
+    "manualRequired": {"$ref": "#/$defs/manualRequired"},
+    "selfReportUsedAsEvidence": {
+      "const": false,
+      "description": "A model self-report never counts as evidence. Setting this true is a contract violation, not a configuration."
+    },
+    "verifiedAt": {"$ref": "#/$defs/timestamp"},
+    "supersedes": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]},
+    "notes": {"type": "string", "maxLength": 4096}
+  },
+  "allOf": [
+    {
+      "if": {"required": ["verdict"], "properties": {"verdict": {"const": "manual_required"}}},
+      "then": {"required": ["manualRequired"]}
+    },
+    {
+      "if": {"required": ["manualRequired"]},
+      "then": {"properties": {"verdict": {"const": "manual_required"}}}
+    }
+  ],
+  "description": "Closes a task claim with independent file/test/environment evidence. A model self-report is never a verification result, and a claim that cannot be machine-verified is manual_required, never verified.",
+  "$defs": {
+    "namespacedId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}:[A-Za-z0-9][A-Za-z0-9._~-]{0,219}$",
+      "minLength": 3,
+      "maxLength": 256
+    },
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "format": "date-time", "minLength": 20, "maxLength": 40},
+    "verdict": {
+      "type": "string",
+      "enum": ["verified", "failed", "inconclusive", "manual_required"],
+      "description": "verified = an independent judgement passed the claim; failed = it judged and the work did not meet the criterion; inconclusive = the verifier ran and could not judge (no criterion, no runnable command, environment not reproducible, its own deadline or capture bound) — the turn terminal separates those two (`verification_failed` vs `verification_inconclusive`, D4.5-A8); manual_required = a human must judge, bound to the `manualRequired` block by rules V3/V4 — **admitted and annotated, produced by nothing in 4.5**: there is no human-verification entry, and a human rubric may not approve completion, so do not wire a producer for it."
+    },
+    "independence": {
+      "type": "string",
+      "enum": ["self", "same_process", "separate_process", "separate_host", "human"],
+      "description": "self and same_process are not independent verification. Only separate_process, separate_host and human may carry a verified verdict."
+    },
+    "verificationTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileId", "backendId", "sessionId", "branchId", "turnId"],
+      "properties": {
+        "profileId": {"$ref": "#/$defs/namespacedId"},
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {"$ref": "#/$defs/namespacedId"},
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "deliveryId": {"$ref": "#/$defs/namespacedId"}
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["claimId", "claimKind", "claimedBy", "claimedAt"],
+      "properties": {
+        "claimId": {"$ref": "#/$defs/namespacedId"},
+        "claimKind": {
+          "type": "string",
+          "enum": [
+            "task_completion",
+            "fix_verified",
+            "migration_verified",
+            "parity_verified",
+            "performance_budget",
+            "artifact_built"
+          ]
+        },
+        "claimedBy": {
+          "type": "string",
+          "enum": ["model", "user", "system", "scheduler"],
+          "description": "claimKind claimedBy=model is a proposal. It never becomes verified without independent evidence."
+        },
+        "claimedAt": {"$ref": "#/$defs/timestamp"},
+        "claimSummary": {"type": "string", "maxLength": 2048}
+      }
+    },
+    "verifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "verifierId", "independence", "implementationVersion"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "automated_test",
+            "file_probe",
+            "process_probe",
+            "environment_probe",
+            "human_attestation",
+            "composite"
+          ]
+        },
+        "verifierId": {"type": "string", "minLength": 1, "maxLength": 256},
+        "independence": {"$ref": "#/$defs/independence"},
+        "implementationVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+        "ranAt": {"$ref": "#/$defs/timestamp"},
+        "actorRef": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Who or what is being verified (for example the model turn id). Recorded so a verifier that is also the actor can be detected."
+        }
+      }
+    },
+    "evidenceItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidenceId", "kind", "independence", "capturedAt", "reference", "digest"],
+      "properties": {
+        "evidenceId": {"$ref": "#/$defs/namespacedId"},
+        "kind": {
+          "type": "string",
+          "enum": [
+            "command_output",
+            "exit_code",
+            "test_report",
+            "file_state",
+            "file_digest",
+            "process_state",
+            "environment_snapshot",
+            "human_attestation"
+          ],
+          "description": "There is deliberately no self_report kind. Model prose is not evidence of any kind."
+        },
+        "independence": {"$ref": "#/$defs/independence"},
+        "capturedAt": {"$ref": "#/$defs/timestamp"},
+        "reference": {"$ref": "#/$defs/evidenceReference"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "artifactRef": {"type": "string", "minLength": 1, "maxLength": 512},
+        "confirms": {
+          "type": "string",
+          "enum": ["present", "absent", "pass", "fail", "match", "mismatch"]
+        },
+        "summary": {"type": "string", "maxLength": 4096},
+        "exitCode": {
+          "oneOf": [{"type": "integer"}, {"type": "null"}],
+          "description": "Process exit status when the evidence came from a command. Required (and explicit, null if the process never exited) whenever kind is command_output or exit_code."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["kind"],
+            "properties": {"kind": {"enum": ["command_output", "exit_code"]}}
+          },
+          "then": {"required": ["exitCode"]}
+        }
+      ]
+    },
+    "evidenceReference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["refType"],
+      "properties": {
+        "refType": {"type": "string", "enum": ["command", "path", "uri", "attestation"]},
+        "command": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["argv"],
+          "properties": {
+            "argv": {"type": "array", "minItems": 1, "items": {"type": "string", "maxLength": 4096}},
+            "cwd": {"type": "string", "maxLength": 4096},
+            "shell": {"type": "string", "enum": ["argv", "bash", "powershell", "cmd"]}
+          }
+        },
+        "path": {"type": "string", "maxLength": 4096},
+        "uri": {"type": "string", "maxLength": 4096},
+        "attestation": {"type": "string", "maxLength": 4096}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["refType"], "properties": {"refType": {"const": "command"}}},
+          "then": {"required": ["command"]}
+        },
+        {
+          "if": {"required": ["refType"], "properties": {"refType": {"const": "path"}}},
+          "then": {"required": ["path"]}
+        },
+        {
+          "if": {"required": ["refType"], "properties": {"refType": {"const": "uri"}}},
+          "then": {"required": ["uri"]}
+        },
+        {
+          "if": {"required": ["refType"], "properties": {"refType": {"const": "attestation"}}},
+          "then": {"required": ["attestation"]}
+        }
+      ]
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["environmentRef", "os", "arch", "runtimeVersion", "workingDir"],
+      "properties": {
+        "environmentRef": {"type": "string", "minLength": 1, "maxLength": 256},
+        "os": {"type": "string", "minLength": 1, "maxLength": 64},
+        "osVersion": {"type": "string", "maxLength": 128},
+        "arch": {"type": "string", "minLength": 1, "maxLength": 64},
+        "runtimeVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+        "workingDir": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "recipeRef": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Reference to the environment recipe used to reproduce the run. A verification without a reproducible environment card is weak evidence and must say so."
+        },
+        "capturedAt": {"$ref": "#/$defs/timestamp"}
+      }
+    },
+    "manualRequired": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "requiredRole", "instructions"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": [
+            "no_machine_check_available",
+            "requires_physical_device",
+            "requires_human_judgment",
+            "requires_external_account",
+            "environment_not_reproducible",
+            "evidence_unreadable"
+          ]
+        },
+        "requiredRole": {"type": "string", "minLength": 1, "maxLength": 128},
+        "instructions": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "blockingEvidence": {"type": "array", "items": {"$ref": "#/$defs/namespacedId"}},
+        "acceptedArtifacts": {
+          "type": "array",
+          "items": {"type": "string", "maxLength": 128},
+          "description": "What the human must attach for the claim to be closed (for example screenshot, signed checklist, serial log)."
+        },
+        "expiresAt": {"$ref": "#/$defs/timestamp"}
+      }
+    },
+    "reasonCode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,95}$",
+          "minLength": 3,
+          "maxLength": 96
+        },
+        "detail": {"type": "string", "maxLength": 1024}
+      }
+    }
+  }
+}

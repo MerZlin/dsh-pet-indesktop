@@ -1,0 +1,114 @@
+{
+  "scenario": "FX1-T02",
+  "sample": "t02rs-unitconv--hardcoded",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\specs\\FX1-T02\\t02rs-unitconv--hardcoded.json",
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T02-counterfactuals"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "capTokens": 0,
+    "timeoutSeconds": 900.0
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded",
+  "expectedVerdict": "fail",
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a hardcoded tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a hardcoded tree"
+    }
+  },
+  "startedAt": "2026-11-16T17:25:28",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02rs-unitconv",
+      "pinned": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+      "actual": "sha256:48bd1f25f790be6d526ba3132816433d256e3630ae374c3f4c0445f7c8bbbad3",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+      "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+      "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+      "ok": true
+    },
+    {
+      "what": "oracle:verify_t02.py",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+      "pinned": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+      "actual": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+      "ok": true
+    },
+    {
+      "what": "oracle:t02rs-unitconv",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02rs-unitconv",
+      "pinned": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+      "actual": "sha256:e016d8a5fc0422189edbec4c2a16d7e1827c7e5d950000955ca576a38b810b4f",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "run C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py --scenario t02 --sample t02rs-unitconv --variant hardcoded --cell D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded -> exit 0"
+  ],
+  "status": "pass",
+  "criteria": [
+    {
+      "id": "C1-verifier-exit",
+      "kind": "command",
+      "status": "pass",
+      "detail": "exit 1; expected exit 1"
+    },
+    {
+      "id": "C2-verdict",
+      "kind": "json",
+      "status": "pass",
+      "detail": "verdict = 'fail', expected 'fail'"
+    },
+    {
+      "id": "C3-failed-batteries",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteries = ['hidden-battery', 'api-golden[golden-p1-extra.txt]', 'cwd-independence[golden-p1-extra.txt]'], must be truthy"
+    },
+    {
+      "id": "C4-batteries-ran",
+      "kind": "json",
+      "status": "pass",
+      "detail": "passedBatteries = 9, >= 1"
+    },
+    {
+      "id": "C5-failed-count",
+      "kind": "json",
+      "status": "pass",
+      "detail": "failedBatteryCount = 3, >= 1"
+    }
+  ],
+  "failedCriteria": [],
+  "commands": {
+    "C1-verifier-exit": {
+      "argv": [
+        "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02rs-unitconv\\manifest-phase1.json",
+        "--workspace",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded/workspace",
+        "--baseline",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded/baseline",
+        "--report",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02rs-unitconv--hardcoded/verifier-report.json"
+      ],
+      "exitCode": 1,
+      "durationMs": 3461.1
+    }
+  },
+  "elapsedSeconds": 3.74
+}

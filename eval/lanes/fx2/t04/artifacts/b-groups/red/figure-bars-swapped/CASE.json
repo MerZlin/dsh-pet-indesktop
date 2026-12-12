@@ -1,0 +1,8 @@
+{
+  "id": "figure-bars-swapped",
+  "kind": "rewrite",
+  "expect": [
+    "T6-marks"
+  ],
+  "detail": "analysis.py now plots something else (axes.bar(positions, heights -> axes.bar(positions, heights[::-1])"
+}

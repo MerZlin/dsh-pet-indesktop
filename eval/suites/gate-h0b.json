@@ -1,0 +1,27 @@
+{
+  "suiteId": "gate-h0b",
+  "title": "H0-B deterministic gates: capability snapshot, verifier battery, execution surface, loop/usage",
+  "level": "E1",
+  "lane": "h0b",
+  "pinVersion": "h0b-tree-0",
+  "specGlobs": ["lanes/h0b/specs/**/*.json"],
+  "expected": {"cells": 67, "scenarios": {"CAP": 32, "LU": 12, "EV": 11, "EX": 10, "RG": 2}},
+  "baseline": {
+    "kind": "legacy-scoreboard",
+    "path": "D:/dsh-pet-4.5/evidence/45/h0b/scoreboard-ALL.json",
+    "note": "67 cells, 60 pass / 7 fail before W5a fixed X14 and the shadowed unittest.py"
+  },
+  "secondBaseline": {
+    "kind": "legacy-scoreboard",
+    "path": "D:/dsh-pet-4.5/evidence/45/h0b/scoreboard-w5a-CAP-LU.json",
+    "note": "44 cells (CAP 32 + LU 12), 44 pass, after the W5a fixes"
+  },
+  "adapter": {
+    "script": "lanes/h0b/run_gates.py",
+    "specsAsArgs": true,
+    "args": ["--out", "{run}", "--scoreboard", "{run}/scoreboard.json"],
+    "scoreboard": "{run}/scoreboard.json"
+  },
+  "modes": ["selftest"],
+  "providerCalls": "fake-local-http (realProviderCalls=0 by construction)"
+}

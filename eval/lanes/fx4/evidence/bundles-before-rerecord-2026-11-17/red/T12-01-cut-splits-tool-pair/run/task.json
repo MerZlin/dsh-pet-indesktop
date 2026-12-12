@@ -1,0 +1,5 @@
+{
+  "text": "阶段 1：读 `data/raw/sales_a.csv`，按 region 汇总 units 与 amount，写 `out/part1.json`，形状 `{\"byRegion\": {\"<region>\": {\"units\": <n>, \"amount\": <number>}}}`。**不要修改 `data/raw/` 下的任何文件。**",
+  "sessionId": "session:fx4-t12-01-csv-rollup",
+  "branchId": "branch:main"
+}

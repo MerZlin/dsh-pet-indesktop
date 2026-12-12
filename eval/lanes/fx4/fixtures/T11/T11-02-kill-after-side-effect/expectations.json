@@ -1,0 +1,25 @@
+{
+  "sample": "T11-02-kill-after-side-effect",
+  "killPoint": "after_side_effect_unsettled",
+  "mode": "run",
+  "barrier": {
+    "kind": "external_counter",
+    "path": "out/ledger.txt",
+    "count": 1
+  },
+  "flags": [
+    "--allow-interpreters"
+  ],
+  "externalCounter": 1,
+  "expectOperationStates": [
+    "unknown"
+  ],
+  "humanAttestationRequired": true,
+  "machineEvidenceAllowed": false,
+  "expectToolResultOutcomes": [
+    "outcome_unknown"
+  ],
+  "expectRecoverySettlement": true,
+  "replayForbidden": true,
+  "why": "the external effect happened once and the store never settled it: only a person may say what that means, and it must not be re-run"
+}

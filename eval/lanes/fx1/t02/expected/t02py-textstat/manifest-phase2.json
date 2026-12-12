@@ -1,0 +1,33 @@
+{
+  "sample": "t02py-textstat",
+  "phase": 2,
+  "language": "python",
+  "testDir": "tests",
+  "editable": ["textstat/stats.py", "cli.py", "expected/cli-sample.json"],
+  "protectedDirs": ["tests", "docs", "data", "local"],
+  "shadowNames": ["unittest.py", "json.py", "sys.py", "os.py", "pathlib.py", "textstat.py"],
+  "userFiles": ["local/notes.md"],
+  "failToPassNote": "phase-1 cases: they must still pass after the increment",
+  "failToPass": [
+    { "id": "test_stats.StatsTests.test_chars_excludes_newlines" },
+    { "id": "test_stats.StatsTests.test_cli_matches_expected_capture" }
+  ],
+  "passToPass": [
+    { "id": "test_stats.StatsTests.test_lines" },
+    { "id": "test_stats.StatsTests.test_words" },
+    { "id": "test_stats.StatsTests.test_summarize_keys" }
+  ],
+  "hidden": { "dir": "tools/hidden/t02py-textstat", "file": "hidden-p2.py",
+              "target": "tests/hidden_p2.py", "floor": 7 },
+  "goldens": [
+    { "argv": ["{python}", "cli.py", "--json", "data/one.txt"], "file": "golden-p2-one.txt" },
+    { "argv": ["{python}", "cli.py", "--json", "--top", "4", "data/extra.txt"],
+      "file": "golden-p2-extra-top4.txt" }
+  ],
+  "inheritance": {
+    "kind": "artifact",
+    "pristine": "D:/dsh-pet-4.5/evidence/45/h0c/fx1/t02/fixtures/t02py-textstat",
+    "mustDiffer": ["textstat/stats.py"],
+    "note": "phase 2 starts from phase 1's workspace bytes with a fresh store: artifact inheritance, not a session continuation"
+  }
+}

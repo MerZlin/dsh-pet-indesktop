@@ -1,0 +1,3 @@
+{"cell": "CAP-H-100", "engine": "harness", "keys": {"tools": true, "write": false, "exec": false}, "visible": {"summary": "只读", "facts": {"tools": true, "write": false, "exec": false}, "disabled": ["write", "exec"], "workspace": "只读（不可写）"}, "declaration": {"envName": "PET_HARNESS_DISABLED_CAPABILITIES", "env": {"PET_HARNESS_DISABLED_CAPABILITIES": "{\"exec\": true, \"tools\": false, \"write\": true}"}, "decoded": {"PET_HARNESS_DISABLED_CAPABILITIES": {"exec": true, "tools": false, "write": true}}}, "legacy": {}}
+
+--- stderr ---

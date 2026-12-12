@@ -1,0 +1,5 @@
+{
+  "store": "harbour-road",
+  "floor_cents": 1,
+  "notes": "floor raised to 1 cent after the 2026-10 audit; do not lower it"
+}

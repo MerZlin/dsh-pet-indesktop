@@ -1,0 +1,119 @@
+name: eval
+
+# The evaluation gate (`AI-AGENT-BOOK-GENERAL-HARNESS-AND-CODING-AGENT-GUIDE.md` §7 row 17):
+# "CI 对未达可靠性阈值或护栏越界返回非零退出码". Two jobs, split by what they can honestly
+# do without a provider key:
+#
+#   analyzer     every push. Runs the evaluation code's own tests: the Pass@k / Pass^k
+#                estimators, the denominator rules, and the gate's three exit codes. This
+#                is deterministic and needs no model, so it must never be skipped.
+#   reliability  on demand. Judges a real `paired-result.json` (produced by the lane below)
+#                against thresholds this workflow states, and fails the run on a breach.
+#                It is not on push because a lane that spends model requests cannot be a
+#                merge condition — but the *gate* is the same code path either way, so a
+#                threshold that is wrong is wrong on every push too.
+#
+# Nothing here rewrites a threshold to make a run pass, and nothing re-runs a failure out of
+# the denominator: `eval.reliability` counts every judged run in the order it happened.
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      min_pass_k:
+        description: "floor Pass^k must reach (0..1)"
+        required: false
+        default: "0.80"
+      k:
+        description: "how many consecutive runs one claim is about"
+        required: false
+        default: "3"
+      result:
+        description: "path to the paired-result.json to judge"
+        required: false
+        default: "eval-out/paired-result.json"
+
+permissions:
+  contents: read
+
+jobs:
+  analyzer:
+    name: evaluation code and gate logic
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install the test runner this repository uses
+        run: python -m pip install --upgrade pytest
+
+      - name: Every evaluation module imports
+        run: |
+          python -c "import eval.reliability, eval.paired, eval.verify, eval.core; print('ok')"
+
+      - name: Reliability and gate tests
+        run: python -m pytest eval/tests -q
+
+      - name: The gate refuses to pass without a declared threshold
+        # A gate that defaults its own number is a gate that says "reliable enough" on the
+        # module's authority. Exit 2 is the only acceptable answer here; anything else is
+        # this workflow losing the property it exists to check.
+        run: |
+          python -c 'import json,pathlib,sys; d={"repeats":3,"runs":[{"chainId":"c1","repeat":i,"outcome":"passed"} for i in range(3)]}; pathlib.Path("no-threshold.json").write_text(json.dumps(d), encoding="utf-8")'
+          set +e
+          python -m eval.reliability --result no-threshold.json --k 3
+          code=$?
+          set -e
+          echo "exit ${code} for a gate with no threshold"
+          test "${code}" -eq 2
+
+  reliability:
+    name: reliability gate over a judged lane
+    # Only on demand: this job reads a result a real lane produced, and a lane spends model
+    # requests. See `eval/README.md` for the command that produces the file.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: The result to judge is present
+        # A missing file is exit 2, not a pass: "we did not measure" is not "it held".
+        run: |
+          test -f "${{ github.event.inputs.result }}" || {
+            echo "no result at ${{ github.event.inputs.result }}: run the lane first"
+            exit 2
+          }
+
+      - name: Reliability gate
+        run: |
+          python -m eval.reliability \
+            --result "${{ github.event.inputs.result }}" \
+            --k "${{ github.event.inputs.k }}" \
+            --min-pass-k "${{ github.event.inputs.min_pass_k }}" \
+            --min-chains 3 \
+            --max-error-rate 0.25 \
+            --max-infra-share 0.10 \
+            --out eval-out/reliability.json
+
+      - name: The report is part of the evidence, pass or fail
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reliability-report
+          path: eval-out/reliability.json
+          if-no-files-found: warn

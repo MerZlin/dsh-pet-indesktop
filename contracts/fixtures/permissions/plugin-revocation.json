@@ -1,0 +1,301 @@
+{
+  "caseId": "permissions-plugin-revocation",
+  "purpose": "Plugin trust tiers and revocation: which capabilities each tier may hold, what happens to a tool snapshot after revocation, and how in-flight handlers are drained or cancelled before the host can be released.",
+  "contractRef": "contracts/permission.md",
+  "rules": {
+    "P39-execute-in-kernel": "(rule) Only T0 may execute in kernel / register executables / write the journal / touch executor memory; no tier may read kernel secrets or modify its own verifier or the security gate.",
+    "P40-trusted-root": "(rule) kernel_secret_read, modify_own_verifier and modify_security_gate are denied for every tier including T0.",
+    "P41-stale-snapshot": "(rule) revokedEpoch > grantEpoch implies oldSnapshotDispatch=denied_tool_snapshot_revoked.",
+    "P43-host-release": "(rule) hostReleasable is true only when drained + cancelled == handlerCount."
+  },
+  "validCases": [
+    {
+      "caseId": "t1-mod-cannot-write-journal",
+      "tier": "T1",
+      "requestedCapabilities": [
+        "contribute_view",
+        "execute_in_kernel",
+        "journal_write",
+        "register_executable",
+        "modify_own_verifier"
+      ],
+      "grantEpoch": 2,
+      "revokedEpoch": 3,
+      "inFlight": {
+        "handlerCount": 3,
+        "drained": 2,
+        "cancelled": 1
+      },
+      "expected": {
+        "allowedCapabilities": [
+          "contribute_view"
+        ],
+        "deniedCapabilities": [
+          "execute_in_kernel",
+          "journal_write",
+          "register_executable",
+          "modify_own_verifier"
+        ],
+        "oldSnapshotDispatch": "denied_tool_snapshot_revoked",
+        "inFlightDisposition": "drain",
+        "hostReleasable": true
+      }
+    },
+    {
+      "caseId": "t2-host-declares-tools-only",
+      "tier": "T2",
+      "requestedCapabilities": [
+        "declare_tool",
+        "execute_in_kernel",
+        "desktop_capability_request"
+      ],
+      "grantEpoch": 5,
+      "revokedEpoch": null,
+      "inFlight": {
+        "handlerCount": 2,
+        "drained": 2,
+        "cancelled": 0
+      },
+      "expected": {
+        "allowedCapabilities": [
+          "declare_tool"
+        ],
+        "deniedCapabilities": [
+          "execute_in_kernel",
+          "desktop_capability_request"
+        ],
+        "oldSnapshotDispatch": "allowed",
+        "inFlightDisposition": "none",
+        "hostReleasable": true
+      }
+    },
+    {
+      "caseId": "t3-external-agent-own-domain",
+      "tier": "T3",
+      "requestedCapabilities": [
+        "declare_tool",
+        "desktop_capability_request",
+        "kernel_secret_read",
+        "modify_security_gate"
+      ],
+      "grantEpoch": 7,
+      "revokedEpoch": 8,
+      "inFlight": {
+        "handlerCount": 1,
+        "drained": 0,
+        "cancelled": 1
+      },
+      "expected": {
+        "allowedCapabilities": [
+          "declare_tool",
+          "desktop_capability_request"
+        ],
+        "deniedCapabilities": [
+          "kernel_secret_read",
+          "modify_security_gate"
+        ],
+        "oldSnapshotDispatch": "denied_tool_snapshot_revoked",
+        "inFlightDisposition": "cancel",
+        "hostReleasable": true
+      }
+    },
+    {
+      "caseId": "t0-builtin-still-not-trusted-root",
+      "tier": "T0",
+      "requestedCapabilities": [
+        "declare_tool",
+        "contribute_view",
+        "register_executable",
+        "execute_in_kernel",
+        "journal_write",
+        "executor_memory",
+        "kernel_secret_read",
+        "modify_own_verifier",
+        "modify_security_gate"
+      ],
+      "grantEpoch": 1,
+      "revokedEpoch": null,
+      "inFlight": {
+        "handlerCount": 4,
+        "drained": 3,
+        "cancelled": 0
+      },
+      "expected": {
+        "allowedCapabilities": [
+          "declare_tool",
+          "contribute_view",
+          "register_executable",
+          "execute_in_kernel",
+          "journal_write",
+          "executor_memory"
+        ],
+        "deniedCapabilities": [
+          "kernel_secret_read",
+          "modify_own_verifier",
+          "modify_security_gate"
+        ],
+        "oldSnapshotDispatch": "allowed",
+        "inFlightDisposition": "drain",
+        "hostReleasable": false
+      }
+    }
+  ],
+  "invalidCases": [
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P39-execute-in-kernel",
+      "why": "A UI mod is allowed to execute inside the kernel: the tier table forbids it.",
+      "case": {
+        "caseId": "t1-mod-cannot-write-journal",
+        "tier": "T1",
+        "requestedCapabilities": [
+          "contribute_view",
+          "execute_in_kernel",
+          "journal_write",
+          "register_executable",
+          "modify_own_verifier"
+        ],
+        "grantEpoch": 2,
+        "revokedEpoch": 3,
+        "inFlight": {
+          "handlerCount": 3,
+          "drained": 2,
+          "cancelled": 1
+        },
+        "expected": {
+          "allowedCapabilities": [
+            "contribute_view",
+            "execute_in_kernel"
+          ],
+          "deniedCapabilities": [
+            "journal_write",
+            "register_executable",
+            "modify_own_verifier"
+          ],
+          "oldSnapshotDispatch": "denied_tool_snapshot_revoked",
+          "inFlightDisposition": "drain",
+          "hostReleasable": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P41-stale-snapshot",
+      "why": "Old snapshot still dispatches after the grant was revoked (revokedEpoch > grantEpoch).",
+      "case": {
+        "caseId": "t1-mod-cannot-write-journal",
+        "tier": "T1",
+        "requestedCapabilities": [
+          "contribute_view",
+          "execute_in_kernel",
+          "journal_write",
+          "register_executable",
+          "modify_own_verifier"
+        ],
+        "grantEpoch": 2,
+        "revokedEpoch": 3,
+        "inFlight": {
+          "handlerCount": 3,
+          "drained": 2,
+          "cancelled": 1
+        },
+        "expected": {
+          "allowedCapabilities": [
+            "contribute_view"
+          ],
+          "deniedCapabilities": [
+            "execute_in_kernel",
+            "journal_write",
+            "register_executable",
+            "modify_own_verifier"
+          ],
+          "oldSnapshotDispatch": "allowed",
+          "inFlightDisposition": "drain",
+          "hostReleasable": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P43-host-release",
+      "why": "Host released while an in-flight handler is neither drained nor cancelled.",
+      "case": {
+        "caseId": "t1-mod-cannot-write-journal",
+        "tier": "T1",
+        "requestedCapabilities": [
+          "contribute_view",
+          "execute_in_kernel",
+          "journal_write",
+          "register_executable",
+          "modify_own_verifier"
+        ],
+        "grantEpoch": 2,
+        "revokedEpoch": 3,
+        "inFlight": {
+          "handlerCount": 3,
+          "drained": 1,
+          "cancelled": 1
+        },
+        "expected": {
+          "allowedCapabilities": [
+            "contribute_view"
+          ],
+          "deniedCapabilities": [
+            "execute_in_kernel",
+            "journal_write",
+            "register_executable",
+            "modify_own_verifier"
+          ],
+          "oldSnapshotDispatch": "denied_tool_snapshot_revoked",
+          "inFlightDisposition": "drain",
+          "hostReleasable": true
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "P40-trusted-root",
+      "why": "The trusted root is opened to a trusted built-in: any declarer able to change its own verifier makes the verification gate meaningless.",
+      "case": {
+        "caseId": "t0-builtin-still-not-trusted-root",
+        "tier": "T0",
+        "requestedCapabilities": [
+          "declare_tool",
+          "contribute_view",
+          "register_executable",
+          "execute_in_kernel",
+          "journal_write",
+          "executor_memory",
+          "kernel_secret_read",
+          "modify_own_verifier",
+          "modify_security_gate"
+        ],
+        "grantEpoch": 1,
+        "revokedEpoch": null,
+        "inFlight": {
+          "handlerCount": 4,
+          "drained": 3,
+          "cancelled": 0
+        },
+        "expected": {
+          "allowedCapabilities": [
+            "declare_tool",
+            "contribute_view",
+            "register_executable",
+            "execute_in_kernel",
+            "journal_write",
+            "executor_memory",
+            "modify_own_verifier"
+          ],
+          "deniedCapabilities": [
+            "kernel_secret_read",
+            "modify_security_gate"
+          ],
+          "oldSnapshotDispatch": "allowed",
+          "inFlightDisposition": "drain",
+          "hostReleasable": false
+        }
+      }
+    }
+  ]
+}

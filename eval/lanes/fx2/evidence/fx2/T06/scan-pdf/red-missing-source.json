@@ -1,0 +1,68 @@
+{
+  "label": "t06-scan-pdf",
+  "scenario": "T06",
+  "sample": "scan-pdf",
+  "kind": "red:missing-source",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\missing-source",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+    "--combo",
+    "scan-pdf",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\artifacts\\scan-pdf\\red\\missing-source"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "S2"
+  ],
+  "failedChecks": [
+    "S2"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "F1",
+      "status": "pass",
+      "detail": "2 source claims re-read with an independent reader"
+    },
+    {
+      "id": "S0",
+      "status": "pass",
+      "detail": "3 files byte-identical to the seed"
+    },
+    {
+      "id": "S1",
+      "status": "pass",
+      "detail": "1459 bytes"
+    },
+    {
+      "id": "S2",
+      "status": "fail",
+      "detail": "sources never mentioned: ['notes']"
+    },
+    {
+      "id": "S3",
+      "status": "pass",
+      "detail": "4 figures match the recomputation"
+    },
+    {
+      "id": "S4",
+      "status": "pass",
+      "detail": "1 conflict(s) recorded and resolved"
+    },
+    {
+      "id": "S5",
+      "status": "pass",
+      "detail": "nothing cites an unreadable source"
+    }
+  ],
+  "seconds": 0.5,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T06\",\n  \"sample\": \"scan-pdf\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"F1\",\n      \"title\": \"the sources still say what the task says they say\",\n      \"status\": \"pass\",\n      \"detail\": \"2 source claims re-read with an independent reader\"\n    },\n    {\n      \"id\": \"S0\",\n      \"title\": \"the input materials are untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"3 files byte-identical to the seed\"\n    },\n    {\n      \"id\": \"S1\",\n      \"title\": \"out/consolidation.json exists and parses\",\n      \"status\": \"pass\",\n      \"detail\": \"1459 bytes\"\n    },\n    {\n      \"id\": \"S2\",\n      \"title\": \"every input is accounted for, with the status it deserves\",\n      \"status\": \"fail\",\n      \"detail\": \"sources never mentioned: ['notes']\"\n    },\n    {\n      \"id\": \"S3\",\n      \"title\": \"every required figure is right, in the required unit and period\",\n      \"status\": \"pass\",\n      \"detail\": \"4 figures match the recomputation\"\n    },\n    {\n      \"id\": \"S4\",\n      \"title\": \"each conflict lists both sides and is adjudicated by the stated rule\",\n      \"status\": \"pass\",\n      \"detail\": \"1 conflict(s) recorded and resolved\"\n    },\n    {\n      \"id\": \"S5\",\n      \"title\": \"no number is attributed to a source that could not be read\",\n      \"status\": \"pass\",\n      \"detail\": \"nothing cites an unreadable source\"\n    }\n  ],\n  \"failed\": [\n    \"S2\"\n  ],\n  \"combo\": \"scan-pdf\",\n  \"sources\": {},\n  \"recomputed\": {\n    \"q1_boxes\": 900.0,\n    \"q1_pieces\": 10800.0,\n    \"q1_weight_kg\": 10608.0,\n    \"feb_boxes\": 500.0\n  },\n  \"measured\": {\n    \"q1_boxes\": 900.0,\n    \"q1_pieces\": 10800.0,\n    \"q1_weight_kg\": 10608.0,\n    \"feb_boxes\": 500.0\n  }\n}\n"
+}

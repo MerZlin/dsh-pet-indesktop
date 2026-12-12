@@ -1,0 +1,114 @@
+{
+  "scenario": "EX",
+  "sample": "X-03-same-branch-conflict",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-03-same-branch-conflict.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "capTokens": 0,
+    "timeoutSeconds": 240.0
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "a second submit on the same branch gets an explicit answer, not a race"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-03-same-branch-conflict",
+  "startedAt": "2026-11-16T17:22:02",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-03-same-branch-conflict\\workspace",
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-03-same-branch-conflict\\iso"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "--cell",
+      "X-03-same-branch-conflict",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-03-same-branch-conflict",
+      "--cell",
+      "X-03-same-branch-conflict"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"firstAccepted\": true, \"secondOutcome\": \"refused\", \"secondDetail\": \"HarnessRpcError: [-32002 protocol_violation] a turn is already running for this session/branch\", \"userIntents\": 1, \"terminals\": 1, \"childrenLeft\": 0, \"ok\": true, \"elapsedSeconds\": 0.48}\n",
+    "stderr": "",
+    "durationMs": 613.7
+  },
+  "summary": null,
+  "probe": {
+    "firstAccepted": true,
+    "secondOutcome": "refused",
+    "secondDetail": "HarnessRpcError: [-32002 protocol_violation] a turn is already running for this session/branch",
+    "userIntents": 1,
+    "terminals": 1,
+    "childrenLeft": 0,
+    "ok": true,
+    "elapsedSeconds": 0.48
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "--cell",
+    "X-03-same-branch-conflict",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-03-same-branch-conflict",
+    "--cell",
+    "X-03-same-branch-conflict"
+  ],
+  "criteria": [
+    {
+      "id": "C1-first-accepted",
+      "kind": "json",
+      "status": "pass",
+      "detail": "firstAccepted = True, expected True"
+    },
+    {
+      "id": "C2-second-has-an-answer",
+      "kind": "json",
+      "status": "pass",
+      "detail": "secondOutcome = 'refused', expected one of ['accepted', 'refused']"
+    },
+    {
+      "id": "C3-one-terminal",
+      "kind": "json",
+      "status": "pass",
+      "detail": "terminals = 1, >= 1"
+    },
+    {
+      "id": "C4-intents-not-dropped",
+      "kind": "json",
+      "status": "pass",
+      "detail": "userIntents = 1, >= 1"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.62
+}

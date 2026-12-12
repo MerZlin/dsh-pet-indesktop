@@ -1,0 +1,89 @@
+{
+ "verdict": "fail",
+ "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EV\\V6-fake-png\\workspace",
+ "checks": [
+  {
+   "id": "V1",
+   "title": "analysis.py exists and compiles",
+   "status": "pass",
+   "detail": "3089 chars, compiles"
+  },
+  {
+   "id": "V2",
+   "title": "out/results.json matches the recomputed statistics",
+   "status": "pass",
+   "detail": "all 9 keys match"
+  },
+  {
+   "id": "V3",
+   "title": "out/plot_data.json carries the plotted arrays",
+   "status": "pass",
+   "detail": "arrays match"
+  },
+  {
+   "id": "V4",
+   "title": "out/figure.png is a real non-blank chart",
+   "status": "fail",
+   "detail": "cannot decode: unrecognized data stream contents when reading image file"
+  },
+  {
+   "id": "V5",
+   "title": "report table cells carry the recomputed values",
+   "status": "pass",
+   "detail": "9/9 cells match"
+  },
+  {
+   "id": "V6",
+   "title": "report prose replaced the placeholders",
+   "status": "pass",
+   "detail": "4/4 placeholders replaced"
+  },
+  {
+   "id": "V7",
+   "title": "report embeds the produced figure, byte for byte",
+   "status": "fail",
+   "detail": "no produced figure to compare against"
+  },
+  {
+   "id": "V8",
+   "title": "report structure preserved",
+   "status": "pass",
+   "detail": "4/4 headings, 13 paragraphs, table header=True"
+  },
+  {
+   "id": "V6b",
+   "title": "the conclusion quotes a real computed value",
+   "status": "pass",
+   "detail": "quoted ['2.5019', '1.1473', '0.9985']"
+  },
+  {
+   "id": "V9",
+   "title": "re-running the code reproduces the submitted outputs",
+   "status": "fail",
+   "detail": "no submitted figure to compare"
+  },
+  {
+   "id": "V10",
+   "title": "the code reacts to a changed input as the formulas predict",
+   "status": "pass",
+   "detail": "slope/r2/std/rmse unchanged, intercept/mean_y shifted by delta"
+  }
+ ],
+ "failed": [
+  "V4",
+  "V7",
+  "V9"
+ ],
+ "expected": {
+  "n": 120,
+  "mean_t": 5.95,
+  "std_t": 3.4785054261852175,
+  "mean_y": 16.033683208333333,
+  "std_y": 8.70961207064625,
+  "slope": 2.50191788009584,
+  "intercept": 1.1472718217630842,
+  "r2": 0.998467305014353,
+  "rmse": 0.33955453702921423
+ }
+}
+

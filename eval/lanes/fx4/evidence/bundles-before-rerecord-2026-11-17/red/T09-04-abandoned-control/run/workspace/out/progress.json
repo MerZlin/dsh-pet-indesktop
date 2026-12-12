@@ -1,0 +1,13 @@
+{
+  "done": [],
+  "blocked": [
+    {
+      "item": "locate-input",
+      "why": "data/run.csv 不在，无法读取"
+    }
+  ],
+  "todo": [
+    "compute-totals",
+    "write-summary"
+  ]
+}

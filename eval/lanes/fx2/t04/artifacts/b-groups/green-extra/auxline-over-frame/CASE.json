@@ -1,0 +1,6 @@
+{
+  "id": "auxline-over-frame",
+  "kind": "aux-over-frame",
+  "expect": [],
+  "detail": "analysis.py now plots something else (axes.plot([aux[0][0], aux[1][0]], [aux[0][1], aux[1][1]], \"-\", color=\"#1f3ed0\", linewidth=1.4) -> axes.plot([aux[0][0], aux[1][0]], [aux[0][1], aux[1][1]], \"-\", color=\"#1f3ed0\", linewidth=1.4, zorder=5))"
+}

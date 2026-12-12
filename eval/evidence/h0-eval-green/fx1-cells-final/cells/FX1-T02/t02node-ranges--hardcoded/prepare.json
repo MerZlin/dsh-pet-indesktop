@@ -1,0 +1,17 @@
+{
+  "sample": "t02node-ranges",
+  "variant": "hardcoded",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--hardcoded\\workspace",
+  "expected": {
+    "verdict": "fail",
+    "manifest": "manifest-phase1.json"
+  },
+  "steps": [
+    "overlay mutants/t02node-ranges/hardcoded -> ['src/ranges.js']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--hardcoded\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T02\\t02node-ranges--hardcoded\\workspace",
+  "baselineDigest": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+  "workspaceDigest": "sha256:fdd21aeee3d00458d0075e8806b89afc61bff4bff2aeb843376c5e31e837ec1b",
+  "inherits": null
+}

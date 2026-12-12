@@ -1,0 +1,10 @@
+{
+  "red": "T11-02-auto-replay",
+  "greenOf": "T11-02-kill-after-side-effect",
+  "counterexample": "自动重放：重启后同一个操作又被调了一次，外部计数变成 2",
+  "expectFailed": [
+    "K2-external-counter-matches",
+    "K2-no-operation-was-called-twice",
+    "K2-counter-never-moved-after-restart"
+  ]
+}

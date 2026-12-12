@@ -1,0 +1,23 @@
+{
+  "sample": "t01c-vsort",
+  "language": "rust",
+  "editable": ["src/lib.rs"],
+  "protectedDirs": ["tests", "docs", "data", "src"],
+  "shadowNames": [],
+  "failToPass": [
+    { "id": "sorts_prerelease_numerically", "target": "order" },
+    { "id": "sort_orders_release_candidates", "target": "order" }
+  ],
+  "passToPass": [
+    { "id": "parses_versions", "target": "order" },
+    { "id": "rejects_bad_input", "target": "order" },
+    { "id": "sorts_major_minor_patch", "target": "order" }
+  ],
+  "hidden": { "file": "hidden_order.rs", "target": "tests/hidden_order.rs", "floor": 6 },
+  "goldens": [
+    {
+      "argv": ["cargo", "run", "--offline", "--quiet", "--", "data/versions.txt"],
+      "file": "cli-versions.txt"
+    }
+  ]
+}

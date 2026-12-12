@@ -1,0 +1,2160 @@
+{
+  "caseId": "ctx-compaction-cuts",
+  "fixtureVersion": "g1-8-fixtures-v1",
+  "purpose": "压缩切点不得劈开 tool_call/tool_result 对；有损摘要必须带可回查的无损指针；压缩必须 bump contextRevision 并由旧 epoch 记 compaction 失效；摘要证据不得越出被替换的事件范围。压缩事件形状沿用 G1-2，不重新定义。",
+  "contractRef": [
+    "contracts/context.md §6",
+    "contracts/context.md §10",
+    "contracts/durability.md §11"
+  ],
+  "ruleNamespace": "g1-8",
+  "scenarios": [
+    {
+      "id": "C1-cut-at-pair-boundary",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 4,
+        "replacedMessageCount": 4,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12,
+          "rawRef": {
+            "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "totalBytes": 84,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+          }
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "compaction",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "compaction",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0001",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "legal",
+        "violations": []
+      }
+    },
+    {
+      "id": "C2-cut-after-both-pairs",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 6,
+        "replacedMessageCount": 6,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12,
+          "rawRef": {
+            "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "totalBytes": 84,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+          }
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "compaction",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "compaction",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0002",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 14,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "legal",
+        "violations": []
+      }
+    },
+    {
+      "id": "K1-cut-splits-first-pair",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 3,
+        "replacedMessageCount": 3,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12,
+          "rawRef": {
+            "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "totalBytes": 84,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+          }
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "compaction",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "compaction",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0101",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "illegal",
+        "violations": [
+          "K1"
+        ]
+      }
+    },
+    {
+      "id": "K1-cut-splits-second-pair",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 5,
+        "replacedMessageCount": 5,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12,
+          "rawRef": {
+            "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "totalBytes": 84,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+          }
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "compaction",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "compaction",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0102",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "illegal",
+        "violations": [
+          "K1"
+        ]
+      }
+    },
+    {
+      "id": "K2-summary-without-lossless-pointer",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 4,
+        "replacedMessageCount": 4,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "compaction",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "compaction",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0103",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "illegal",
+        "violations": [
+          "K2"
+        ]
+      }
+    },
+    {
+      "id": "K3-revision-not-bumped",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 4,
+        "replacedMessageCount": 4,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12,
+          "rawRef": {
+            "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "totalBytes": 84,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+          }
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "compaction",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "compaction",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0104",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 7,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "illegal",
+        "violations": [
+          "K3"
+        ]
+      }
+    },
+    {
+      "id": "K3-old-epoch-reason-not-compaction",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 4,
+        "replacedMessageCount": 4,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12,
+          "rawRef": {
+            "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "totalBytes": 84,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+          }
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "model_switch",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "model_switch",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0105",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "illegal",
+        "violations": [
+          "K3"
+        ]
+      }
+    },
+    {
+      "id": "K4-summary-scope-outside-range",
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-1001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:fc65d485d57d82b0dcb19d1fa8d865a646a1e715695a81a06c49e26731870466"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-1002",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:9e77f50d90d6c5b0d32f644c86c9966ac9439c98baff1469700ba905a9958a59"
+        },
+        {
+          "index": 2,
+          "role": "assistant",
+          "contentRef": "event:ev-1003",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:332eb615c0aeb0bf6e99a54493dc985a88b9d08c90dd976253a5614a91e7ce73"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-1004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-1",
+          "messageDigest": "sha256:5c677604a65c11b24d1dcba7cfd817b3ff062e5f2c6e34e54e7dac9d2ad88dc6"
+        },
+        {
+          "index": 4,
+          "role": "assistant",
+          "contentRef": "event:ev-1005",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:5e8eb9179ae225f5f70088152e04c7889bcfab6d70b1228af0f58ecd2418d86d"
+        },
+        {
+          "index": 5,
+          "role": "tool",
+          "contentRef": "event:ev-1006",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-2",
+          "messageDigest": "sha256:b443141818cb6a577d0b94e7dc1bc0bc8431992d2a6de5972fe9840377c499c4"
+        },
+        {
+          "index": 6,
+          "role": "assistant",
+          "contentRef": "event:ev-1007",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:e51e0c2394d622079ec624af0f2b2f9370012ed78531e12022da5a83e5cbbefc"
+        },
+        {
+          "index": 7,
+          "role": "user",
+          "contentRef": "event:ev-1008",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:4c5b1721aa06af36c20d353549d651be4900bd58b88a414cc019c9023274bb52"
+        }
+      ],
+      "cut": {
+        "atMessageIndex": 4,
+        "replacedMessageCount": 4,
+        "summaryRef": {
+          "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+          "totalBytes": 131,
+          "durability": "fsynced",
+          "reachable": true,
+          "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+        },
+        "losslessPointer": {
+          "eventRangeStart": 1,
+          "eventRangeEnd": 12,
+          "rawRef": {
+            "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+            "totalBytes": 84,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+          }
+        },
+        "summary": {
+          "scope": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 20
+          },
+          "claims": 5
+        }
+      },
+      "oldEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:c576ed26b4b11625",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 7,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:c576ed26b4b11625a94afbc5611229bb4a67573b4ff92919224e1f68ceec23a1",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": "2026-11-10T05:30:00.000Z",
+        "invalidation": {
+          "reason": "compaction",
+          "closedAt": "2026-11-10T05:30:00.000Z",
+          "cacheLoss": {
+            "reason": "compaction",
+            "lostPrefixTokens": 5820,
+            "recorded": true
+          }
+        },
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "newEpoch": {
+        "kind": "cache_epoch",
+        "epochVersion": "g1-epoch-v1",
+        "epochId": "epoch:f9fd05dcd651a481",
+        "profileId": "profile:default",
+        "identity": {
+          "contextRevision": 8,
+          "branchId": "branch:b1",
+          "provider": "openai-compat",
+          "model": "deepseek-chat",
+          "toolSchema": {
+            "toolSchemaId": "tools:core-v1",
+            "digest": "sha256:160441004ca4d08abb33aa6fd1ed91ddcfc17ce8d25725fb2ae1733708ba806e",
+            "toolNames": [
+              "read"
+            ]
+          },
+          "profileId": "profile:default",
+          "sessionId": "session:s1",
+          "roleId": ""
+        },
+        "derivation": {
+          "canonicalizationVersion": "g1-cjson-v1",
+          "digest": "sha256:f9fd05dcd651a481ac0482e63b2b6f038e7e94d52b01718d674332a484754dc5",
+          "idRule": "sha256-first-16-hex",
+          "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "openedAt": "2026-11-10T05:20:00.000Z",
+        "closedAt": null,
+        "invalidation": null,
+        "stableBytes": {
+          "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "summaryDigest": null,
+          "driftGeneration": 0
+        }
+      },
+      "event": {
+        "eventId": "event:ctxc-0106",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expected": {
+        "verdict": "illegal",
+        "violations": [
+          "K4"
+        ]
+      }
+    }
+  ],
+  "rules": {
+    "K1": "切点不得把 tool_call 与其配对 tool_result 分到两侧",
+    "K2": "有损摘要必须带无损指针：losslessPointer 必须同时有 eventRangeStart/eventRangeEnd 与 rawRef",
+    "K3": "压缩事件的 contextRevision 必须等于新 epoch 的 revision、cacheEpoch 必须是旧 epoch，且旧 epoch 的失效原因是 compaction",
+    "K4": "摘要的证据范围必须落在它替换的事件范围内（不得引用范围外事实）"
+  },
+  "invalidRecords": [
+    {
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "schemaRef": "events.schema.json",
+      "record": {
+        "eventId": "event:ctxc-0001",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": true
+        }
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "schemaRef": "events.schema.json",
+      "record": {
+        "eventId": "event:ctxc-0001",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "unverified",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "schemaRef": "events.schema.json",
+      "record": {
+        "eventId": "event:ctxc-0001",
+        "schemaVersion": "g1-events-v1",
+        "category": "context_compaction",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 13,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-11-10T05:30:00.000Z",
+          "publishedAt": "2026-11-10T05:30:00.120Z",
+          "durableCommit": {
+            "transactionId": "tx-0007",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "process_kill"
+          }
+        },
+        "recordedAt": "2026-11-10T05:30:00.000Z",
+        "payload": {
+          "contextRevision": 8,
+          "cacheEpoch": "epoch:c576ed26b4b11625",
+          "reason": "budget",
+          "summaryRef": {
+            "blobId": "blob:deadbeef",
+            "digest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b",
+            "totalBytes": 131,
+            "durability": "fsynced",
+            "reachable": true,
+            "preview": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。"
+          },
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 12
+          },
+          "losslessPointer": {
+            "eventRangeStart": 1,
+            "eventRangeEnd": 12,
+            "rawRef": {
+              "blobId": "blob:sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "digest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b",
+              "totalBytes": 84,
+              "durability": "fsynced",
+              "reachable": true,
+              "preview": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。"
+            }
+          },
+          "splitsToolPair": false
+        }
+      },
+      "expectedViolations": []
+    }
+  ],
+  "digestVectors": [
+    {
+      "id": "summary-blob",
+      "recipe": "text_bytes_digest",
+      "path": "scenarios[0].event.payload.summaryRef",
+      "text": "摘要（有损）：本轮读取 3 个文件，把 report.md 改到 revision 2，测试 12 passed；未完成：提交前复跑。",
+      "expectedDigest": "sha256:a6641380a72d7799c601cf234f7f93a5d5f56e4faa4ef59c2084f337be9a950b"
+    },
+    {
+      "id": "raw-blob",
+      "recipe": "text_bytes_digest",
+      "path": "scenarios[0].event.payload.losslessPointer.rawRef",
+      "text": "原文区间 1..12 的完整事件字节（内容寻址 blob，可无损回查）。",
+      "expectedDigest": "sha256:9fedb1581179d8f643f162431c1f35a4074e95d8424a5a5f17df21cfeb66221b"
+    }
+  ],
+  "observations": [
+    {
+      "id": "event-shape-is-g1-2",
+      "statement": "8 个 scenario 的 event 全部按 G1-2 events.schema.json 校验；G1-8 只加切点/指针/epoch 的规则，不新增事件字段。"
+    },
+    {
+      "id": "cut-definition",
+      "statement": "cut.atMessageIndex = 被替换区间 [0, atMessageIndex) 的第一条保留消息下标；replacedMessageCount 必须等于它。"
+    }
+  ]
+}

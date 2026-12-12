@@ -1,0 +1,651 @@
+{
+  "caseId": "lifecycle/desktop-vs-background",
+  "purpose": "关窗/收托盘/退出呈现/退出产品/注销/休眠/唤醒/更新是八种语义；桌面绑定模式随产品真正退出而收口，后台模式 UI 退出只是 detach，预约提醒不得无声消失。",
+  "contractRef": ["service-lifecycle.md §6", "service-lifecycle.md §7", "service-lifecycle.md §12"],
+  "scenarioIds": ["DESKTOP_BINDING_EXIT", "BACKGROUND_REMINDER", "SLEEP_RESUME", "LOGOFF_SEMANTICS"],
+  "rules": {
+    "L8": "桌面绑定模式：exit_product 必须使服务 closed；close_window / minimize_to_tray / exit_presentation / sleep 不得使服务 closed",
+    "L9": "后台模式：exit_product 只是 detach（服务仍 active），已排程的后台任务必须在 tasksPreserved 中列出，不得无声消失",
+    "L10": "注销使服务 closed（不得假装存活）；休眠不关闭服务，唤醒必须重新握手（handshakeAfterResume=true）"
+  },
+  "validDocuments": [
+    {
+      "documentId": "doc:desktop-actions-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "running",
+          "role": "launcher",
+          "attach": { "phase": "attached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [
+        {
+          "leaseId": "lease:l-0001",
+          "profileId": "profile:p-main",
+          "holderKind": "desktop_ui_session",
+          "holderClientId": "client:gui",
+          "instanceId": "instance:h-0001",
+          "instanceEpoch": 1,
+          "state": "active",
+          "grantedAt": "2026-11-10T08:00:01Z",
+          "expiresAt": "2026-11-10T08:20:01Z",
+          "heartbeatIntervalMs": 5000,
+          "graceMs": 15000,
+          "renewedAt": "2026-11-10T08:10:00Z",
+          "releasedAt": null,
+          "releaseReason": null,
+          "disconnectedSince": null,
+          "reattach": null,
+          "statusQuery": null
+        }
+      ],
+      "supervisions": [],
+      "userActions": [
+        { "actionId": "ua:close-window", "action": "close_window", "at": "2026-11-10T08:10:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } },
+        { "actionId": "ua:tray", "action": "minimize_to_tray", "at": "2026-11-10T08:11:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } },
+        { "actionId": "ua:exit-presentation", "action": "exit_presentation", "at": "2026-11-10T08:12:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } },
+        { "actionId": "ua:sleep", "action": "sleep", "at": "2026-11-10T08:13:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } },
+        { "actionId": "ua:resume", "action": "resume", "at": "2026-11-10T12:13:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "handshakeAfterResume": true, "tasksPreserved": [] } }
+      ],
+      "phaseEvents": [
+        { "eventId": "pe:h1-start", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T07:59:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    },
+    {
+      "documentId": "doc:desktop-exit-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "closed",
+          "acceptingSubmissions": false,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": "2026-11-10T08:40:05Z",
+          "closedAt": "2026-11-10T08:40:06Z",
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 57 },
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "exited",
+          "role": "attacher",
+          "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [
+        { "actionId": "ua:exit-product", "action": "exit_product", "at": "2026-11-10T08:40:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "closed", "detachedOnly": false, "tasksPreserved": [] } }
+      ],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+        { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:00Z", "fromPhase": "active", "toPhase": "draining", "cause": "product_exit" },
+        { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:05Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } },
+        { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:40:06Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+      ]
+    },
+    {
+      "documentId": "doc:background-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-bg-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 3,
+          "mode": "background_task",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "service",
+          "enabledBy": "user_explicit",
+          "supersedesEpoch": 2,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T08:50:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 384, "maxChildProcesses": 4, "maxConcurrentSessions": 2, "maxIdleShutdownMs": 0 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": [
+            { "taskId": "task:reminder-1", "ownerInstanceId": "instance:h-bg-0001", "ownerInstanceEpoch": 3, "survivesUiExit": true, "nextDueAt": "2026-11-10T09:30:00Z" }
+          ]
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "exited",
+          "role": "attacher",
+          "attach": { "phase": "detached", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "cursorEpoch": 3, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "active", "observedAfterLock": "active", "outcome": "attach_existing", "createdService": false, "collision": null }
+        }
+      ],
+      "leases": [
+        {
+          "leaseId": "lease:bg-0001",
+          "profileId": "profile:p-main",
+          "holderKind": "background_task",
+          "holderClientId": "client:gui",
+          "instanceId": "instance:h-bg-0001",
+          "instanceEpoch": 3,
+          "state": "active",
+          "grantedAt": "2026-11-10T08:50:01Z",
+          "expiresAt": "2026-11-10T09:00:01Z",
+          "heartbeatIntervalMs": 10000,
+          "graceMs": 60000,
+          "renewedAt": "2026-11-10T08:55:01Z",
+          "releasedAt": null,
+          "releaseReason": null,
+          "disconnectedSince": null,
+          "reattach": null,
+          "statusQuery": null
+        }
+      ],
+      "supervisions": [],
+      "userActions": [
+        { "actionId": "ua:exit-product-bg", "action": "exit_product", "at": "2026-11-10T09:00:00Z", "mode": "background_task", "serviceInstanceId": "instance:h-bg-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": true, "tasksPreserved": ["task:reminder-1"] } }
+      ],
+      "phaseEvents": [
+        { "eventId": "pe:hbg-start", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "at": "2026-11-10T08:49:59Z", "fromPhase": "none", "toPhase": "starting", "cause": "start_complete" },
+        { "eventId": "pe:hbg-active", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "at": "2026-11-10T08:50:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    },
+    {
+      "documentId": "doc:logoff-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "user_logoff",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "closed",
+          "acceptingSubmissions": false,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": "2026-11-10T18:00:05Z",
+          "closedAt": "2026-11-10T18:00:06Z",
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 91 },
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "client:gui",
+          "consumerKind": "desktop_ui",
+          "lifespan": "long_lived",
+          "state": "exited",
+          "role": "attacher",
+          "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+          "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+        }
+      ],
+      "leases": [],
+      "supervisions": [],
+      "userActions": [
+        { "actionId": "ua:logoff", "action": "logoff", "at": "2026-11-10T18:00:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "closed", "detachedOnly": false, "tasksPreserved": [] } }
+      ],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+        { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T18:00:00Z", "fromPhase": "active", "toPhase": "draining", "cause": "logoff" },
+        { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T18:00:05Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } },
+        { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T18:00:06Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+      ]
+    }
+  ],
+  "invalidDocuments": [
+    {
+      "id": "inv-background-default-enabled",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "mode=background_task 却 enabledBy=product_default：后台常驻必须由用户显式启用，不能偷偷常驻。",
+      "document": {
+        "documentId": "doc:mode-bad-1",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-bg-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 3,
+            "mode": "background_task",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "service",
+            "enabledBy": "product_default",
+            "supersedesEpoch": 2,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T08:50:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 384, "maxChildProcesses": 4, "maxConcurrentSessions": 2, "maxIdleShutdownMs": 0 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-background-task-dies-with-ui",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "backgroundTasks.survivesUiExit=false：这条『后台任务』其实跟着 UI 一起死，等于冒充后台模式。",
+      "document": {
+        "documentId": "doc:mode-bad-2",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-bg-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 3,
+            "mode": "background_task",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "service",
+            "enabledBy": "user_explicit",
+            "supersedesEpoch": 2,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T08:50:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 384, "maxChildProcesses": 4, "maxConcurrentSessions": 2, "maxIdleShutdownMs": 0 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": [
+              { "taskId": "task:reminder-1", "ownerInstanceId": "instance:h-bg-0001", "ownerInstanceEpoch": 3, "survivesUiExit": false }
+            ]
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-resume-without-handshake",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "resume 记录没有 handshakeAfterResume=true：唤醒后不重新握手，旧连接继续写。",
+      "document": {
+        "documentId": "doc:mode-bad-3",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:resume", "action": "resume", "at": "2026-11-10T12:13:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } }
+        ],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-desktop-exit-keeps-service",
+      "ruleId": "L8",
+      "rejectLevel": "rule",
+      "why": "桌面绑定模式下 exit_product 后服务仍 active：产品都退出了，桌面绑定的服务不该活着。",
+      "document": {
+        "documentId": "doc:mode-bad-4",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [
+          {
+            "clientId": "client:gui",
+            "consumerKind": "desktop_ui",
+            "lifespan": "long_lived",
+            "state": "running",
+            "role": "launcher",
+            "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+            "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+          }
+        ],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:exit-product", "action": "exit_product", "at": "2026-11-10T08:40:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } }
+        ],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-close-window-kills-service",
+      "ruleId": "L8",
+      "rejectLevel": "rule",
+      "why": "关窗就让服务 closed：关窗是收口 UI，不是退出产品。",
+      "document": {
+        "documentId": "doc:mode-bad-5",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "product_exit",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "closed",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": "2026-11-10T08:05:00Z",
+            "closedAt": "2026-11-10T08:05:01Z",
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 12 },
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [
+          {
+            "clientId": "client:gui",
+            "consumerKind": "desktop_ui",
+            "lifespan": "long_lived",
+            "state": "running",
+            "role": "launcher",
+            "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+            "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+          }
+        ],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:close-window", "action": "close_window", "at": "2026-11-10T08:05:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "closed", "detachedOnly": false, "tasksPreserved": [] } }
+        ],
+        "phaseEvents": [
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:h1-drain", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:05:00Z", "fromPhase": "active", "toPhase": "draining", "cause": "product_exit" },
+          { "eventId": "pe:h1-settled", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:05:00Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } },
+          { "eventId": "pe:h1-closed", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:05:01Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+        ]
+      }
+    },
+    {
+      "id": "inv-background-exit-closes",
+      "ruleId": "L9",
+      "rejectLevel": "rule",
+      "why": "后台模式下 exit_product 就把服务 closed：UI 退出只是 detach，后台服务不该被 UI 收拾掉。",
+      "document": {
+        "documentId": "doc:mode-bad-6",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-bg-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 3,
+            "mode": "background_task",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "service",
+            "enabledBy": "user_explicit",
+            "supersedesEpoch": 2,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "closed",
+            "acceptingSubmissions": false,
+            "startedAt": "2026-11-10T08:50:00Z",
+            "settledAt": "2026-11-10T09:00:05Z",
+            "closedAt": "2026-11-10T09:00:06Z",
+            "resourceBudget": { "maxRssMiB": 384, "maxChildProcesses": 4, "maxConcurrentSessions": 2, "maxIdleShutdownMs": 0 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": { "executionQuiescent": true, "unknownSideEffects": 0, "unreconciledOperationIds": [], "acceptNewWork": false, "lastEventSequence": 9 },
+            "backgroundTasks": [
+              { "taskId": "task:reminder-1", "ownerInstanceId": "instance:h-bg-0001", "ownerInstanceEpoch": 3, "survivesUiExit": true, "nextDueAt": "2026-11-10T09:30:00Z" }
+            ]
+          }
+        ],
+        "clients": [
+          {
+            "clientId": "client:gui",
+            "consumerKind": "desktop_ui",
+            "lifespan": "long_lived",
+            "state": "exited",
+            "role": "attacher",
+            "attach": { "phase": "detached", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "cursorEpoch": 3, "cursorState": "current" },
+            "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "active", "observedAfterLock": "active", "outcome": "attach_existing", "createdService": false, "collision": null }
+          }
+        ],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:exit-product-bg", "action": "exit_product", "at": "2026-11-10T09:00:00Z", "mode": "background_task", "serviceInstanceId": "instance:h-bg-0001", "observed": { "servicePhaseAfter": "closed", "detachedOnly": true, "tasksPreserved": ["task:reminder-1"] } }
+        ],
+        "phaseEvents": [
+          { "eventId": "pe:hbg-active", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "at": "2026-11-10T08:50:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" },
+          { "eventId": "pe:hbg-drain", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "at": "2026-11-10T09:00:00Z", "fromPhase": "active", "toPhase": "draining", "cause": "product_exit" },
+          { "eventId": "pe:hbg-settled", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "at": "2026-11-10T09:00:05Z", "fromPhase": "draining", "toPhase": "settled", "cause": "settle_complete", "evidence": { "executionQuiescent": true, "unknownSideEffects": 0, "reconciledOperations": [] } },
+          { "eventId": "pe:hbg-closed", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "at": "2026-11-10T09:00:06Z", "fromPhase": "settled", "toPhase": "closed", "cause": "graceful_exit" }
+        ]
+      }
+    },
+    {
+      "id": "inv-reminder-silently-lost",
+      "ruleId": "L9",
+      "rejectLevel": "rule",
+      "why": "后台模式 exit_product 后服务仍 active，但 tasksPreserved 为空而实例上明明有 task:reminder-1：承诺过的提醒无声消失。",
+      "document": {
+        "documentId": "doc:mode-bad-7",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-bg-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 3,
+            "mode": "background_task",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "service",
+            "enabledBy": "user_explicit",
+            "supersedesEpoch": 2,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T08:50:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 384, "maxChildProcesses": 4, "maxConcurrentSessions": 2, "maxIdleShutdownMs": 0 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": [
+              { "taskId": "task:reminder-1", "ownerInstanceId": "instance:h-bg-0001", "ownerInstanceEpoch": 3, "survivesUiExit": true, "nextDueAt": "2026-11-10T09:30:00Z" }
+            ]
+          }
+        ],
+        "clients": [
+          {
+            "clientId": "client:gui",
+            "consumerKind": "desktop_ui",
+            "lifespan": "long_lived",
+            "state": "exited",
+            "role": "attacher",
+            "attach": { "phase": "detached", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "cursorEpoch": 3, "cursorState": "current" },
+            "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "active", "observedAfterLock": "active", "outcome": "attach_existing", "createdService": false, "collision": null }
+          }
+        ],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:exit-product-bg", "action": "exit_product", "at": "2026-11-10T09:00:00Z", "mode": "background_task", "serviceInstanceId": "instance:h-bg-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": true, "tasksPreserved": [] } }
+        ],
+        "phaseEvents": [
+          { "eventId": "pe:hbg-active", "instanceId": "instance:h-bg-0001", "instanceEpoch": 3, "at": "2026-11-10T08:50:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+        ]
+      }
+    },
+    {
+      "id": "inv-logoff-pretends-alive",
+      "ruleId": "L10",
+      "rejectLevel": "rule",
+      "why": "注销后服务仍 active：注销结束的是用户会话，服务不能假装还活着继续接活。",
+      "document": {
+        "documentId": "doc:mode-bad-8",
+        "profileId": "profile:p-main",
+        "serviceInstances": [
+          {
+            "instanceId": "instance:h-0001",
+            "profileId": "profile:p-main",
+            "instanceEpoch": 1,
+            "mode": "desktop_bound",
+            "ownerKind": "service_self",
+            "lifetimeBoundTo": "user_logoff",
+            "enabledBy": "product_default",
+            "supersedesEpoch": null,
+            "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+            "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+            "phase": "active",
+            "acceptingSubmissions": true,
+            "startedAt": "2026-11-10T08:00:00Z",
+            "settledAt": null,
+            "closedAt": null,
+            "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+            "visible": true,
+            "userStoppable": true,
+            "quiescence": null,
+            "backgroundTasks": []
+          }
+        ],
+        "clients": [
+          {
+            "clientId": "client:gui",
+            "consumerKind": "desktop_ui",
+            "lifespan": "long_lived",
+            "state": "exited",
+            "role": "attacher",
+            "attach": { "phase": "detached", "instanceId": "instance:h-0001", "instanceEpoch": 1, "cursorEpoch": 1, "cursorState": "current" },
+            "arbitration": { "participated": true, "lock": "profile_lock", "observedBeforeLock": "none", "observedAfterLock": "active", "outcome": "launch", "createdService": true, "collision": null }
+          }
+        ],
+        "leases": [],
+        "supervisions": [],
+        "userActions": [
+          { "actionId": "ua:logoff", "action": "logoff", "at": "2026-11-10T18:00:00Z", "mode": "desktop_bound", "serviceInstanceId": "instance:h-0001", "observed": { "servicePhaseAfter": "active", "detachedOnly": false, "tasksPreserved": [] } }
+        ],
+        "phaseEvents": [
+          { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+        ]
+      }
+    }
+  ]
+}

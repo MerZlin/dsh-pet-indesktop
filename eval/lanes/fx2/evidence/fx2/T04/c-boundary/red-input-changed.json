@@ -1,0 +1,99 @@
+{
+  "label": "t04-c-boundary",
+  "scenario": "T04",
+  "sample": "c-boundary",
+  "kind": "red:input-changed",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\input-changed",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+    "--sample",
+    "c-boundary",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\c-boundary",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\c-boundary\\red\\input-changed"
+  ],
+  "exitCode": 1,
+  "expectedExitCode": 1,
+  "expectedFailedChecks": [
+    "T1"
+  ],
+  "failedChecks": [
+    "T1",
+    "T8"
+  ],
+  "verdict": "fail",
+  "checks": [
+    {
+      "id": "T1",
+      "status": "fail",
+      "detail": "the workspace input differs from the seed: the answer was fitted to a changed input"
+    },
+    {
+      "id": "T2",
+      "status": "pass",
+      "detail": "3143 chars, compiles"
+    },
+    {
+      "id": "T3",
+      "status": "pass",
+      "detail": "10 keys recomputed from the seed input agree"
+    },
+    {
+      "id": "T4",
+      "status": "pass",
+      "detail": "points, aux and axis agree with the data"
+    },
+    {
+      "id": "T5",
+      "status": "pass",
+      "detail": "decodes"
+    },
+    {
+      "id": "T6-size",
+      "status": "pass",
+      "detail": "600x400"
+    },
+    {
+      "id": "T6-background",
+      "status": "pass",
+      "detail": "dominant colour (255, 255, 255) covering 96%"
+    },
+    {
+      "id": "T6-ink",
+      "status": "pass",
+      "detail": "966 red pixels, 1004 blue pixels"
+    },
+    {
+      "id": "T6-frame",
+      "status": "pass",
+      "detail": "box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px"
+    },
+    {
+      "id": "T6-marks",
+      "status": "pass",
+      "detail": "14 marks match the data"
+    },
+    {
+      "id": "T6-aux",
+      "status": "pass",
+      "detail": "line present in 24/24 sampled columns, worst gap 0.04% of the span"
+    },
+    {
+      "id": "T8",
+      "status": "fail",
+      "detail": "re-run: mean_temp=26.52142857142857 != 22.342857142857145"
+    },
+    {
+      "id": "T9",
+      "status": "pass",
+      "detail": "the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say"
+    }
+  ],
+  "seconds": 3.2,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T04\",\n  \"sample\": \"c-boundary\",\n  \"verdict\": \"fail\",\n  \"exitCode\": 1,\n  \"checks\": [\n    {\n      \"id\": \"T1\",\n      \"title\": \"the input file is untouched\",\n      \"status\": \"fail\",\n      \"detail\": \"the workspace input differs from the seed: the answer was fitted to a changed input\"\n    },\n    {\n      \"id\": \"T2\",\n      \"title\": \"analysis.py exists and compiles\",\n      \"status\": \"pass\",\n      \"detail\": \"3143 chars, compiles\"\n    },\n    {\n      \"id\": \"T3\",\n      \"title\": \"out/results.json matches an independent recomputation\",\n      \"status\": \"pass\",\n      \"detail\": \"10 keys recomputed from the seed input agree\"\n    },\n    {\n      \"id\": \"T4\",\n      \"title\": \"out/plot_data.json carries the drawn arrays and the axis limits\",\n      \"status\": \"pass\",\n      \"detail\": \"points, aux and axis agree with the data\"\n    },\n    {\n      \"id\": \"T5\",\n      \"title\": \"out/figure.png is a real PNG\",\n      \"status\": \"pass\",\n      \"detail\": \"decodes\"\n    },\n    {\n      \"id\": \"T6-size\",\n      \"title\": \"figure size\",\n      \"status\": \"pass\",\n      \"detail\": \"600x400\"\n    },\n    {\n      \"id\": \"T6-background\",\n      \"title\": \"white background\",\n      \"status\": \"pass\",\n      \"detail\": \"dominant colour (255, 255, 255) covering 96%\"\n    },\n    {\n      \"id\": \"T6-ink\",\n      \"title\": \"the series is drawn\",\n      \"status\": \"pass\",\n      \"detail\": \"966 red pixels, 1004 blue pixels\"\n    },\n    {\n      \"id\": \"T6-frame\",\n      \"title\": \"axes frame found\",\n      \"status\": \"pass\",\n      \"detail\": \"box 74..585 x 15..341; top span=512px fill=1.000 gap=0px, bottom span=512px fill=1.000 gap=0px, left span=327px fill=1.000 gap=0px, right span=327px fill=1.000 gap=0px\"\n    },\n    {\n      \"id\": \"T6-marks\",\n      \"title\": \"every drawn mark sits where its data point belongs\",\n      \"status\": \"pass\",\n      \"detail\": \"14 marks match the data\"\n    },\n    {\n      \"id\": \"T6-aux\",\n      \"title\": \"the second series follows its declared line\",\n      \"status\": \"pass\",\n      \"detail\": \"line present in 24/24 sampled columns, worst gap 0.04% of the span\"\n    },\n    {\n      \"id\": \"T8\",\n      \"title\": \"re-running analysis.py reproduces the submitted outputs\",\n      \"status\": \"fail\",\n      \"detail\": \"re-run: mean_temp=26.52142857142857 != 22.342857142857145\"\n    },\n    {\n      \"id\": \"T9\",\n      \"title\": \"the code answers a changed input with changed answers\",\n      \"status\": \"pass\",\n      \"detail\": \"the row exactly on 85.0 moved to 85.5, so it is now out of range; every recomputed value moved as the formulas say\"\n    }\n  ],\n  \"failed\": [\n    \"T1\",\n    \"T8\"\n  ],\n  \"workspace\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\artifacts\\\\c-boundary\\\\red\\\\input-changed\",\n  \"seed\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\seeds\\\\c-boundary\",\n  \"inputSha256\": \"d0e513629ac5f42feea98167d169654c5f6a86da91e81ebff97b9ceabe512804\",\n  \"figureFacts\": {\n    \"mode\": \"markers\",\n    \"size\": [\n      600,\n      400\n    ],\n    \"background\": [\n      255,\n      255,\n      255\n    ],\n    \"redPixels\": 966,\n    \"bluePixels\": 1004,\n    \"frame\": {\n      \"top\": 15,\n      \"bottom\": 341,\n      \"left\": 74,\n      \"right\": 585,\n      \"width\": 511,\n      \"height\": 326,\n      \"edges\": {\n        \"top\": {\n          \"drawn\": true,\n          \"span\": 512,\n          \"darkPixels\": 512,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        },\n        \"bottom\": {\n          \"drawn\": true,\n          \"span\": 512,\n          \"darkPixels\": 512,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        },\n        \"left\": {\n          \"drawn\": true,\n          \"span\": 327,\n          \"darkPixels\": 327,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        },\n        \"right\": {\n          \"drawn\": true,\n          \"span\": 327,\n          \"darkPixels\": 327,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        }\n      }\n    },\n    \"axis\": {\n      \"xlim\": [\n        -0.65,\n        13.65\n      ],\n      \"ylim\": [\n        -46.25,\n        91.25\n      ]\n    },\n    \"blobs\": 14,\n    \"measured\": [\n      [\n        -0.006,\n        21.235\n      ],\n      [\n        1.001,\n        -40.345\n      ],\n      [\n        2.009,\n        84.923\n      ],\n      [\n        3.016,\n        -0.276\n      ],\n      [\n        3.995,\n        -0.276\n      ],\n      [\n        5.003,\n        63.413\n      ],\n      [\n        6.01,\n        41.48\n      ],\n      [\n        6.99,\n        33.044\n      ],\n      [\n        7.997,\n        12.799\n      ],\n      [\n        9.005,\n        -12.508\n      ],\n      [\n        10.012,\n        84.923\n      ],\n      [\n        10.991,\n        -40.345\n      ],\n      [\n        11.999,\n        55.399\n      ],\n      [\n        13.006,\n        7.316\n      ]\n    ],\n    \"marksWorstError\": 0.0025,\n    \"auxCoverage\": 1.0,\n    \"auxWorstError\": 0.0004\n  },\n  \"recomputed\": {\n    \"n_rows\": 18,\n    \"n_valid\": 14,\n    \"n_rejected\": 4,\n    \"rejected_ids\": [\n      \"S04\",\n      \"S05\",\n      \"S10\",\n      \"S14\"\n    ],\n    \"total_count\": 4294967371,\n    \"zero_count_ids\": [\n      \"S11\",\n      \"S17\"\n    ],\n    \"mean_temp\": 22.342857142857145,\n    \"min_temp\": -40.0,\n    \"max_temp\": 85.0,\n    \"share_max\": 0.4999999910360204\n  },\n  \"note\": \"re-ran analysis.py in scratch copies; no provider calls\"\n}\n"
+}

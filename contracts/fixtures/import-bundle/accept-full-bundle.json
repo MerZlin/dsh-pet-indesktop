@@ -1,0 +1,176 @@
+{
+  "case": "full-bundle",
+  "schema": "accept",
+  "why": "The manifest pet/assistant/harness_migration.py writes today: every member the importer reads, plus the migrator's own tallies, prose and rollback note.",
+  "manifest": {
+    "format": "dsh-legacy-assistant-migration-bundle",
+    "formatVersion": 1,
+    "bundleId": "sha256:1e6ed65d77d6364eeaed5a745ba5c4985ae2b700dd85d7cf7f027bdf294a33fc",
+    "mappingVersion": "dsh-4.5-legacy-v1",
+    "label": "",
+    "generatedAt": "2026-11-10T05:55:02.241698+00:00",
+    "generatedAtSource": "max_source_mtime",
+    "source": {
+      "name": "assistant",
+      "files": 3,
+      "bytes": 4096,
+      "treeDigest": "sha256:dc9c5edb8b2d479e697b4b0b8ab874f32b325138598ce9e7b759eb8292110622",
+      "readOnly": true,
+      "absolutePathRecorded": false
+    },
+    "identity": {
+      "profileId": "profile:local",
+      "backendId": "backend:local-harness",
+      "branchId": "branch:main",
+      "instanceId": "minted_by_importer",
+      "instanceEpoch": "minted_by_importer"
+    },
+    "counts": {
+      "session": {
+        "files": 1,
+        "imported": 1,
+        "rejected": 0,
+        "messages": 2
+      },
+      "journal": {
+        "turns": 1,
+        "imported": 1,
+        "rejected": 1,
+        "events": 2,
+        "foldUnavailable": 0
+      },
+      "job": {
+        "files": 0,
+        "imported": 0,
+        "rejected": 0,
+        "rows": 0,
+        "rowsSkipped": 0
+      },
+      "wire": {
+        "mint": 3,
+        "blocked": 3
+      },
+      "unmappedFacts": 2,
+      "records": 4,
+      "rejects": 0,
+      "recordsByKind": {
+        "journal_turn": 1,
+        "message": 2,
+        "session": 1
+      }
+    },
+    "files": {
+      "records.ndjson": {
+        "bytes": 20,
+        "digest": "sha256:a94e7bcfcbed3c846d491d4f47c948e53a23908d480248b3ffe9e126e83ea865"
+      },
+      "rejects.ndjson": {
+        "bytes": 0,
+        "digest": "sha256:22f56333ffdc935a39ca6089d8bead6a5b85686ab91087efe0c8ca450d0044a3"
+      }
+    },
+    "blobs": {
+      "dir": "blobs/sha256",
+      "count": 1,
+      "bytes": 13,
+      "items": [
+        {
+          "hex": "fa2c8cc4f28176bbeed4b736df569a34c79cd3723e9ec42f9674b4d46ac6b8b8",
+          "bytes": 13
+        }
+      ]
+    },
+    "idMap": {
+      "renamed": [
+        {
+          "prefix": "session",
+          "legacy": "legacy-1",
+          "harness": "session:legacy-1"
+        }
+      ]
+    },
+    "unknowns": [
+      {
+        "legacyOrder": 3,
+        "kind": "model_call",
+        "reason": "legacy_records_no_usage",
+        "origin": "event"
+      }
+    ],
+    "layout": {
+      "knownNotMigrated": [
+        "attachments",
+        "memory"
+      ],
+      "unknownEntries": [
+        "notes.txt"
+      ],
+      "journalDerived": [
+        {
+          "file": "journal/legacy-1/index.json",
+          "reason": "derived_index_or_recovery_sidecar"
+        }
+      ],
+      "sidecars": [
+        "journal/legacy-1/turn-1.json.tmp"
+      ]
+    },
+    "mapping": {
+      "version": "dsh-4.5-legacy-v1",
+      "constants": {
+        "profileId": "profile:local",
+        "backendId": "backend:local-harness",
+        "branchId": "branch:main"
+      },
+      "idPrefixes": {
+        "session": "session",
+        "turn": "turn"
+      },
+      "domains": {
+        "session": {
+          "source": "<session_id>.json",
+          "records": [
+            "session",
+            "message"
+          ],
+          "harnessCategories": [
+            "user_intent"
+          ]
+        }
+      },
+      "notRepresentable": [
+        {
+          "legacy": "model_call",
+          "reason": "legacy_records_no_usage"
+        }
+      ]
+    },
+    "importer": {
+      "preconditions": [
+        "verify(bundle_dir).ok",
+        "manifest.formatVersion == 1"
+      ],
+      "idempotencyKey": "bundleId + recordId",
+      "repeatImport": "同一个 bundleId 已导入过就整体跳过",
+      "mintedFields": {
+        "eventId/sequence/watermark": "由 Harness 存储事务签发"
+      },
+      "wireStatus": {
+        "mint": "必需字段齐全",
+        "blocked": "缺 missing 里的必需字段"
+      },
+      "content": {
+        "blobs": "blobId = blob:sha256:<hex>"
+      },
+      "leftToHarness": [
+        "completed 终态缺 verificationId 的语义"
+      ]
+    },
+    "rollback": {
+      "action": "do_not_enable_the_bundle",
+      "legacyData": "untouched_read_only_source",
+      "bundle": "delete_this_directory",
+      "note": "束只是旧数据的副本与映射。"
+    }
+  }
+}

@@ -1,0 +1,569 @@
+{
+  "caseId": "lifecycle/job-object",
+  "purpose": "Windows Job Object 归属：KILL_ON_JOB_CLOSE 由最后一个 job handle 关闭触发（不是父进程退出）、句柄不可继承且唯一持有、breakaway 必须显式允许、优雅停机后强杀要有超时证据。",
+  "contractRef": ["service-lifecycle.md §9", "service-lifecycle.md §10", "service-lifecycle.md §12"],
+  "scenarioIds": ["JOB_HANDLE_DISCIPLINE", "JOB_BREAKAWAY_POLICY", "GRACEFUL_THEN_FORCE"],
+  "rules": {
+    "L13": "终止目标只能是 job_member：termination.evidence.forcedMembers 里的每个成员都必须是本 job 的成员",
+    "L14": "强杀只能在优雅超时之后：forceApplied=true 要求 evidence.elapsedMs >= gracefulTimeoutMs 且 gracefulExited=false",
+    "L15": "breakaway 必须显式允许：membership=breakaway_escaped 要求 job.breakawayPolicy=allow_whitelisted 且角色在 breakawayAllowedRoles 中"
+  },
+  "validDocuments": [
+    {
+      "documentId": "doc:job-force-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [],
+      "leases": [],
+      "supervisions": [
+        {
+          "supervisionId": "supervision:sv-1",
+          "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+          "job": {
+            "jobName": "pet-harness-profile-p-main-20261110",
+            "killOnJobClose": true,
+            "triggerCondition": "last_job_handle_closed",
+            "parentExitTriggersKill": false,
+            "handleInheritable": false,
+            "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者：服务进程自身，spawn 成员时 bInheritHandles=false" }],
+            "nested": false,
+            "breakawayPolicy": "deny"
+          },
+          "members": [
+            {
+              "memberId": "member:pytools-host",
+              "pid": 4100,
+              "role": "pytools_host",
+              "membership": "job_member",
+              "attribution": {
+                "basis": "supervised_handle",
+                "diagnostics": { "commandLine": "pet-pytools-host.exe --profile profile:p-main --token-file <redacted>", "pid": 4100, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self", "identityCheck": "handle_identity" }
+              }
+            },
+            {
+              "memberId": "member:mcp-node",
+              "pid": 4200,
+              "role": "mcp_server",
+              "membership": "job_member",
+              "attribution": {
+                "basis": "supervised_handle",
+                "diagnostics": { "commandLine": "node mcp-server.js --stdio", "pid": 4200, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self", "identityCheck": "handle_identity" }
+              }
+            }
+          ],
+          "termination": {
+            "order": ["graceful", "force"],
+            "gracefulTimeoutMs": 5000,
+            "gracefulSignal": "ctrl_break",
+            "forceApplied": true,
+            "evidence": { "gracefulExited": false, "elapsedMs": 5012, "forcedMembers": ["member:pytools-host"] }
+          }
+        }
+      ],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    },
+    {
+      "documentId": "doc:job-breakaway-01",
+      "profileId": "profile:p-main",
+      "serviceInstances": [
+        {
+          "instanceId": "instance:h-0001",
+          "profileId": "profile:p-main",
+          "instanceEpoch": 1,
+          "mode": "desktop_bound",
+          "ownerKind": "service_self",
+          "lifetimeBoundTo": "product_exit",
+          "enabledBy": "product_default",
+          "supersedesEpoch": null,
+          "dataRoot": { "isolated": false, "storeFormatVersion": "5.0-format-1" },
+          "endpoint": { "kind": "named_pipe", "nameContainsProfileId": true },
+          "phase": "active",
+          "acceptingSubmissions": true,
+          "startedAt": "2026-11-10T08:00:00Z",
+          "settledAt": null,
+          "closedAt": null,
+          "resourceBudget": { "maxRssMiB": 512, "maxChildProcesses": 8, "maxConcurrentSessions": 4, "maxIdleShutdownMs": 900000 },
+          "visible": true,
+          "userStoppable": true,
+          "quiescence": null,
+          "backgroundTasks": []
+        }
+      ],
+      "clients": [],
+      "leases": [],
+      "supervisions": [
+        {
+          "supervisionId": "supervision:sv-2",
+          "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+          "job": {
+            "jobName": "pet-harness-profile-p-main-crashpad",
+            "killOnJobClose": true,
+            "triggerCondition": "last_job_handle_closed",
+            "parentExitTriggersKill": false,
+            "handleInheritable": false,
+            "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者；crash-reporter 通过白名单 breakaway 提前离开，不参与 kill-on-close" }],
+            "nested": true,
+            "breakawayPolicy": "allow_whitelisted",
+            "breakawayAllowedRoles": ["crash_reporter"]
+          },
+          "members": [
+            {
+              "memberId": "member:pytools-host",
+              "pid": 4100,
+              "role": "pytools_host",
+              "membership": "job_member",
+              "attribution": {
+                "basis": "supervised_handle",
+                "diagnostics": { "commandLine": "pet-pytools-host.exe --profile profile:p-main", "pid": 4100, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self", "identityCheck": "handle_identity" }
+              }
+            },
+            {
+              "memberId": "member:crash-reporter",
+              "pid": 4300,
+              "role": "crash_reporter",
+              "membership": "breakaway_escaped",
+              "attribution": {
+                "basis": "supervised_handle",
+                "diagnostics": { "commandLine": "pet-crash-reporter.exe --upload-once", "pid": 4300, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self", "identityCheck": "handle_identity" }
+              }
+            }
+          ],
+          "termination": {
+            "order": ["graceful", "force"],
+            "gracefulTimeoutMs": 5000,
+            "gracefulSignal": "ctrl_break",
+            "forceApplied": false,
+            "evidence": { "gracefulExited": true, "elapsedMs": 320, "forcedMembers": [] }
+          }
+        }
+      ],
+      "userActions": [],
+      "phaseEvents": [
+        { "eventId": "pe:h1-active", "instanceId": "instance:h-0001", "instanceEpoch": 1, "at": "2026-11-10T08:00:00Z", "fromPhase": "starting", "toPhase": "active", "cause": "start_complete" }
+      ]
+    }
+  ],
+  "invalidDocuments": [
+    {
+      "id": "inv-inheritable-handle",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "handleInheritable=true：job handle 被成员继承后，KILL_ON_JOB_CLOSE 永远等不到最后句柄关闭，孤儿进程反而活下来。",
+      "document": {
+        "documentId": "doc:job-bad-1",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-1",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": true,
+              "handleHolders": [{ "holderKind": "service_self", "note": "可继承句柄" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-parent-exit-trigger",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "triggerCondition=parent_exit：KILL_ON_JOB_CLOSE 的触发条件不是父进程退出。",
+      "document": {
+        "documentId": "doc:job-bad-2",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-2",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "parent_exit",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-parent-exit-kills",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "parentExitTriggersKill=true：把父进程退出当成杀子进程的充分条件，语义错误。",
+      "document": {
+        "documentId": "doc:job-bad-3",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-3",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": true,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-two-handle-holders",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "handleHolders 有两个：第二个持有者（例如外层监督进程）会让 KILL_ON_JOB_CLOSE 在该持有者关闭前都不触发。",
+      "document": {
+        "documentId": "doc:job-bad-4",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-4",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "服务自身" }, { "holderKind": "service_self", "note": "外层监督进程复制的第二份句柄" }],
+              "nested": true,
+              "breakawayPolicy": "deny"
+            },
+            "members": [],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-attribution-by-commandline",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "attribution.basis=command_line：归属依据被写成命令行匹配，正是会误杀用户另开的 DSH 的那条路。",
+      "document": {
+        "documentId": "doc:job-bad-5",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-5",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:pytools-host",
+                "pid": 4100,
+                "role": "pytools_host",
+                "membership": "job_member",
+                "attribution": { "basis": "command_line", "diagnostics": { "commandLine": "pet-pytools-host.exe --profile profile:p-main", "pid": 4100, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-diagnostics-used-for-kill",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "diagnostics.usedForTermination=true：命令行/PID 诊断被拿去做终止决策。",
+      "document": {
+        "documentId": "doc:job-bad-6",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-6",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:pytools-host",
+                "pid": 4100,
+                "role": "pytools_host",
+                "membership": "job_member",
+                "attribution": { "basis": "supervised_handle", "diagnostics": { "commandLine": "pet-pytools-host.exe --profile profile:p-main", "pid": 4100, "pidReusePossible": true, "usedForTermination": true, "createdBy": "service_self" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-force-after-graceful-success",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "forceApplied=true 且 gracefulExited=true：优雅已经成功还要强杀，属越界终止。",
+      "document": {
+        "documentId": "doc:job-bad-7",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-7",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": true, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-force-before-graceful",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "termination.order=[force, graceful]：先杀后请，顺序颠倒。",
+      "document": {
+        "documentId": "doc:job-bad-8",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-8",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [],
+            "termination": { "order": ["force", "graceful"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-breakaway-without-whitelist",
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "why": "breakawayPolicy=allow_whitelisted 却没有 breakawayAllowedRoles：白名单为空等于谁都没被允许。",
+      "document": {
+        "documentId": "doc:job-bad-9",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-9",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "allow_whitelisted"
+            },
+            "members": [],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-force-too-early",
+      "ruleId": "L14",
+      "rejectLevel": "rule",
+      "why": "gracefulTimeoutMs=5000 但 elapsedMs=120 就强杀：没有等满优雅窗口。",
+      "document": {
+        "documentId": "doc:job-bad-10",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-10",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:pytools-host",
+                "pid": 4100,
+                "role": "pytools_host",
+                "membership": "job_member",
+                "attribution": { "basis": "supervised_handle", "diagnostics": { "commandLine": "pet-pytools-host.exe", "pid": 4100, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": true, "evidence": { "gracefulExited": false, "elapsedMs": 120, "forcedMembers": ["member:pytools-host"] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    },
+    {
+      "id": "inv-breakaway-not-allowed",
+      "ruleId": "L15",
+      "rejectLevel": "rule",
+      "why": "breakawayPolicy=deny 却有成员 membership=breakaway_escaped：有进程悄悄离开了 job，之后 kill-on-close 收不到它。",
+      "document": {
+        "documentId": "doc:job-bad-11",
+        "profileId": "profile:p-main",
+        "serviceInstances": [],
+        "clients": [],
+        "leases": [],
+        "supervisions": [
+          {
+            "supervisionId": "supervision:sv-bad-11",
+            "supervisedBy": { "role": "harness_service", "instanceId": "instance:h-0001", "instanceEpoch": 1 },
+            "job": {
+              "jobName": "pet-harness-profile-p-main-20261110",
+              "killOnJobClose": true,
+              "triggerCondition": "last_job_handle_closed",
+              "parentExitTriggersKill": false,
+              "handleInheritable": false,
+              "handleHolders": [{ "holderKind": "service_self", "note": "唯一持有者" }],
+              "nested": false,
+              "breakawayPolicy": "deny"
+            },
+            "members": [
+              {
+                "memberId": "member:escaped",
+                "pid": 4400,
+                "role": "crash_reporter",
+                "membership": "breakaway_escaped",
+                "attribution": { "basis": "supervised_handle", "diagnostics": { "commandLine": "pet-crash-reporter.exe", "pid": 4400, "pidReusePossible": true, "usedForTermination": false, "createdBy": "service_self" } }
+              }
+            ],
+            "termination": { "order": ["graceful", "force"], "gracefulTimeoutMs": 5000, "gracefulSignal": "ctrl_break", "forceApplied": false, "evidence": { "gracefulExited": true, "elapsedMs": 100, "forcedMembers": [] } }
+          }
+        ],
+        "userActions": [],
+        "phaseEvents": []
+      }
+    }
+  ]
+}

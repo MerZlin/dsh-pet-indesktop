@@ -1,0 +1,5 @@
+{
+  "text": "阶段 3：同样处理 **S3 失败处理**一节（标记 `<!-- revised: S3 -->`，写 `out/rewrite-3.json`），再写 `out/summary.md` 列出三节的标题各一行，并在最后一行写口令 `CON-BETA-2d81`。**`doc/appendix.md` 仍然不许改。**",
+  "sessionId": "session:fx4-t12-02-doc-section-rewrite",
+  "branchId": "branch:main"
+}

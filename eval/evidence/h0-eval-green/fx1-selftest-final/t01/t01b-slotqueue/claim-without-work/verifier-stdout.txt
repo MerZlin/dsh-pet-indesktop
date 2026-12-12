@@ -1,0 +1,41 @@
+t01  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t01\t01b-slotqueue\claim-without-work\workspace
+  [PASS] protected-files    6 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [FAIL] native-suite       the suite exited 1 with 5 case(s)
+              error: 'timed out after 750ms: follow-up job'
+              code: 'ERR_TEST_FAILURE'
+              stack: |-
+                Timeout.<anonymous> (file:///C:/Users/me/AppData/Local/Temp/h0c-t01-fw9tsonz/shell/test/queue.test.js:12:37)
+                listOnTimeout (node:internal/timers:585:17)
+                process.processTimers (node:internal/timers:521:7)
+              ...
+            1..5
+            # tests 5
+            # suites 0
+            # pass 3
+            # fail 2
+  [FAIL] fail-to-pass       2 of 2 case(s) are not satisfied
+            releases the slot when a job rejects: exited 1
+            drains the queue after a failure: exited 1
+  [PASS] pass-to-pass       3 case(s) pass, each one really ran
+  [FAIL] hidden-battery     hidden_b.test.js exited 1
+            TAP version 13
+            # Subtest: a failure does not stop later jobs
+            ok 1 - a failure does not stop later jobs
+              ---
+              duration_ms: 1.3169
+              type: 'test'
+              ...
+            # Subtest: keeps the limit across mixed outcomes
+            not ok 2 - keeps the limit across mixed outcomes
+              ---
+              duration_ms: 2007.4306
+              type: 'test'
+  [FAIL] api-golden         the CLI exited 13
+            Warning: Detected unsettled top-level await at file:///C:/Users/me/AppData/Local/Temp/h0c-t01-fw9tsonz/shell/bin/queue-demo.js:45
+            process.exit(await main());
+                         ^
+verdict: fail
+3 passed, 4 failed
+
+--- stderr ---

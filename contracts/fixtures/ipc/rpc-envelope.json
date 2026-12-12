@@ -1,0 +1,809 @@
+{
+  "caseId": "rpc-envelope",
+  "purpose": "One NDJSON line is one JSON-RPC 2.0 frame. This file fixes the envelope itself: what counts as a request, a success, an error, a notification; which method/result pairings are legal; and which sequencing obligations (in-flight ids, ordering of mutating answers, behaviour after a terminal error) the transport owes. Business outcomes never ride in error codes.",
+  "contractRef": "contracts/ipc-v1.md §3, §4, §12; contracts/ipc.schema.json",
+  "rules": {
+    "R1": "jsonrpc is exactly the string \"2.0\".",
+    "R2": "A response id must be an id that is (or was) in flight on this connection; a success response id is never null.",
+    "R3": "Exactly one of result/error; error.code is an integer from the reserved table; error.message is non-empty.",
+    "R4": "Status codes only. late/auditOnly/truncated/quiescent are result fields, never error codes.",
+    "R5": "Closed method catalog. Unknown method gets -32601 and the connection stays open.",
+    "R6": "params is always present and is an object (no positional arrays); the result kind must match the method being answered.",
+    "R7": "Answers to mutating methods on one connection appear in request arrival order; a retry never applies a mutation twice.",
+    "R8": "Responses, server.notice and approval frames are control-plane frames and are never queued behind data frames (see control-priority.json).",
+    "F10": "A client-sent response whose id was never in flight is audited, not executed; repeated violations close the connection.",
+    "F11": "A second request reusing an in-flight id gets -32600 and is not executed.",
+    "F13": "After a terminal error the server sends nothing more on that connection; the client must not reuse it."
+  },
+  "validFrames": [
+    {
+      "caseId": "ping-request",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-ping-1",
+        "method": "ping",
+        "params": { "nonce": "n-1" }
+      }
+    },
+    {
+      "caseId": "ping-result",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-ping-1",
+        "result": {
+          "kind": "ping",
+          "serverTime": "2026-02-01T10:00:00Z",
+          "instanceEpoch": 7,
+          "nonce": "n-1"
+        }
+      }
+    },
+    {
+      "caseId": "submit-request",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-submit-1",
+        "method": "session.submit",
+        "params": {
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1"
+          },
+          "submission": {
+            "submissionId": "submission:u1",
+            "payload": { "text": "regenerate the report" },
+            "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f"
+          }
+        }
+      }
+    },
+    {
+      "caseId": "submit-result-with-receipt",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-submit-1",
+        "result": {
+          "kind": "submit",
+          "receipt": {
+            "receiptId": "receipt:rct-u1",
+            "acceptedSequence": 11,
+            "acceptedAt": "2026-02-01T10:00:01Z",
+            "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+            "status": "accepted"
+          },
+          "duplicateOf": null
+        }
+      }
+    },
+    {
+      "caseId": "attach-request",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-attach-1",
+        "method": "session.attach",
+        "params": {
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1"
+          },
+          "cursor": {
+            "mode": "resume",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "sequence": 2
+          },
+          "subscription": {
+            "wantDisplay": true,
+            "streams": ["assistant_text"],
+            "wantDiagnostics": true
+          },
+          "guard": { "replayLimitEvents": 500, "replayLimitBytes": 8388608 }
+        }
+      }
+    },
+    {
+      "caseId": "event-durable-live",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "durable",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1",
+            "petId": 3,
+            "origin": "island"
+          },
+          "sequence": 1,
+          "delivery": "live",
+          "subscriptionId": "subscription:sub-1",
+          "envelope": {
+            "eventId": "event:e1-user-intent",
+            "schemaVersion": "g1-events-v1",
+            "category": "user_intent",
+            "identity": {
+              "profileId": "profile:p1",
+              "instanceId": "instance:i1",
+              "instanceEpoch": 7,
+              "backendId": "backend:local-harness",
+              "sessionId": "session:s1",
+              "branchId": "branch:b1",
+              "turnId": "turn:t1",
+              "petId": 3,
+              "origin": "island"
+            },
+            "sequence": 1,
+            "watermark": {
+              "stage": "published",
+              "durableAt": "2026-01-01T00:00:00Z",
+              "publishedAt": "2026-01-01T00:00:01Z",
+              "durableCommit": {
+                "transactionId": "tx-0101",
+                "storeKind": "sqlite-wal",
+                "synchronous": "FULL",
+                "fsyncScope": "power_loss"
+              }
+            },
+            "recordedAt": "2026-01-01T00:00:00Z",
+            "payload": {
+              "submissionId": "submission:u1",
+              "acceptanceReceiptRef": "receipt:rct-u1",
+              "intentKind": "user_message",
+              "sourceKind": "island",
+              "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+              "canonicalizationVersion": "g1-cjson-v1",
+              "contentRef": {
+                "blobId": "blob:sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+                "digest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+                "totalBytes": 52,
+                "durability": "fsynced",
+                "reachable": true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "caseId": "event-display-snapshot",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "display",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1"
+          },
+          "stream": "assistant_text",
+          "mode": "snapshot",
+          "revision": 4,
+          "coversFromRevision": 1,
+          "text": "The report is regenerated and the test suite passes.",
+          "textDigest": "sha256:1cd5d0db69cf85d83ebfb775563fda7081941518c3390ed63ad4b08c93b61966",
+          "complete": true,
+          "droppedSinceLast": 3
+        }
+      }
+    },
+    {
+      "caseId": "event-diagnostic-progress",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "diagnostic",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1"
+          },
+          "kind": "progress",
+          "level": "info",
+          "percent": 40,
+          "droppedSinceLast": 12,
+          "note": "phase=verify"
+        }
+      }
+    },
+    {
+      "caseId": "approval-request-notification",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "approval.request",
+        "params": {
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1",
+            "requestId": "request:r1"
+          },
+          "requestId": "approval:req-1",
+          "approvalRevision": 3,
+          "expiresAt": "2026-02-01T10:05:00Z",
+          "targetDigest": "sha256:86d71105e68dfc1538a4132a7135dc121bc269caaf332055c7f69508629f0646",
+          "summary": "write D:/work/report.md",
+          "options": ["allow", "deny"],
+          "notificationId": "notification:ntf-1",
+          "redelivered": false
+        }
+      }
+    },
+    {
+      "caseId": "server-notice-cursor-expired",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "server.notice",
+        "params": {
+          "kind": "cursor_expired",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1"
+          },
+          "subscriptionId": "subscription:sub-9",
+          "detail": "cursor 41 is older than the retention floor 900",
+          "resync": "full_required"
+        }
+      }
+    },
+    {
+      "caseId": "approval-result-audit-only",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-approval-1",
+        "result": {
+          "kind": "approval",
+          "requestId": "approval:req-2",
+          "resolved": true,
+          "late": true,
+          "turnEnded": true,
+          "auditOnly": true
+        }
+      }
+    },
+    {
+      "caseId": "cancel-result-never-quiescent",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-cancel-1",
+        "result": {
+          "kind": "cancel",
+          "turnId": "turn:t1",
+          "cancelRequested": true,
+          "ackSequence": 9,
+          "quiescent": false
+        }
+      }
+    },
+    {
+      "caseId": "error-parse-no-id",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "error": {
+          "code": -32700,
+          "message": "parse error",
+          "data": { "closeAfter": "true" }
+        }
+      }
+    },
+    {
+      "caseId": "error-unknown-method",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-x-1",
+        "error": {
+          "code": -32601,
+          "message": "method not found",
+          "data": { "method": "session.explode" }
+        }
+      }
+    },
+    {
+      "caseId": "fetch-request",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-fetch-1",
+        "method": "event.fetch",
+        "params": {
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1"
+          },
+          "fromSequence": 3,
+          "toSequence": null,
+          "limitEvents": 100,
+          "instance": { "instanceId": "instance:i1", "instanceEpoch": 7 }
+        }
+      }
+    },
+    {
+      "caseId": "fetch-result",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-fetch-1",
+        "result": {
+          "kind": "fetch",
+          "events": [],
+          "nextSequence": 3,
+          "highWatermark": 2,
+          "exhausted": true
+        }
+      }
+    }
+  ],
+  "invalidFrames": [
+    {
+      "caseId": "wrong-jsonrpc-version",
+      "rejectLevel": "schema",
+      "ruleId": "R1",
+      "why": "jsonrpc says 1.0. A tool that guesses the version instead of refusing is exactly the silent downgrade the contract forbids.",
+      "frame": {
+        "jsonrpc": "1.0",
+        "id": "c-bad-1",
+        "method": "ping",
+        "params": {}
+      }
+    },
+    {
+      "caseId": "request-id-null",
+      "rejectLevel": "schema",
+      "ruleId": "R2",
+      "why": "Null is reserved for an error response that has no id to echo. A request with a null id cannot be answered unambiguously.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "ping",
+        "params": {}
+      }
+    },
+    {
+      "caseId": "request-without-params",
+      "rejectLevel": "schema",
+      "ruleId": "R6",
+      "why": "params is required so that every request has an explicit, accounted payload; omission is not shorthand for an empty object.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-2",
+        "method": "ping"
+      }
+    },
+    {
+      "caseId": "batch-array-frame",
+      "rejectLevel": "schema",
+      "ruleId": "F3",
+      "why": "A JSON array of calls is a batch. Batching breaks the 1:1 frame-to-accounting mapping that per-frame limits and control-lane priority rely on.",
+      "frame": [
+        { "jsonrpc": "2.0", "id": "c-b1", "method": "ping", "params": {} },
+        { "jsonrpc": "2.0", "id": "c-b2", "method": "ping", "params": {} }
+      ]
+    },
+    {
+      "caseId": "unknown-method",
+      "rejectLevel": "schema",
+      "ruleId": "R5",
+      "why": "session.explode is not in the ipc/1 catalog. Schema closes the catalog so an unknown method cannot reach a dispatcher at all.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-3",
+        "method": "session.explode",
+        "params": {}
+      }
+    },
+    {
+      "caseId": "success-with-unknown-result-kind",
+      "rejectLevel": "schema",
+      "ruleId": "R6",
+      "why": "kind=pong is not an ipc/1 result. Undiscriminated results would let a method answer with any shape.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-4",
+        "result": { "kind": "pong" }
+      }
+    },
+    {
+      "caseId": "error-code-outside-table",
+      "rejectLevel": "schema",
+      "ruleId": "R3",
+      "why": "-32099 is not registered. An unregistered number is an undocumented behaviour change that clients cannot branch on.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-5",
+        "error": { "code": -32099, "message": "something went wrong" }
+      }
+    },
+    {
+      "caseId": "success-id-null",
+      "rejectLevel": "schema",
+      "ruleId": "R2",
+      "why": "A successful answer always corresponds to a real request id; null would make the answer unattributable.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": null,
+        "result": { "kind": "ping", "serverTime": "2026-02-01T10:00:00Z", "instanceEpoch": 7 }
+      }
+    },
+    {
+      "caseId": "result-and-error-together",
+      "rejectLevel": "schema",
+      "ruleId": "R3",
+      "why": "A frame that is both a success and a failure lets two readers disagree about what happened.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-6",
+        "result": { "kind": "ping", "serverTime": "2026-02-01T10:00:00Z", "instanceEpoch": 7 },
+        "error": { "code": -32603, "message": "internal error" }
+      }
+    },
+    {
+      "caseId": "display-missing-dropped-counter",
+      "rejectLevel": "schema",
+      "ruleId": "C6",
+      "why": "Every droppable frame states how many earlier droppable frames were coalesced away. Without the counter, loss is invisible to diagnostics.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "display",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1"
+          },
+          "stream": "assistant_text",
+          "mode": "snapshot",
+          "revision": 4,
+          "coversFromRevision": 1,
+          "text": "The report is regenerated and the test suite passes.",
+          "textDigest": "sha256:1cd5d0db69cf85d83ebfb775563fda7081941518c3390ed63ad4b08c93b61966",
+          "complete": true
+        }
+      }
+    },
+    {
+      "caseId": "diagnostic-carrying-assistant-text",
+      "rejectLevel": "schema",
+      "ruleId": "C6",
+      "why": "A diagnostic frame has no text field. If a droppable frame could carry answer text, dropping it would lose characters — the exact failure mode this contract forbids.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "diagnostic",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1"
+          },
+          "kind": "progress",
+          "text": "The report is regenerated",
+          "droppedSinceLast": 0
+        }
+      }
+    },
+    {
+      "caseId": "snapshot-with-nonzero-cover-floor",
+      "rejectLevel": "schema",
+      "ruleId": "C3",
+      "why": "mode=snapshot means the text is the whole stream, so it covers from revision 1 by definition. A snapshot claiming to cover only from revision 3 is a delta in disguise and cannot be applied without the missing prefix.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "display",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1"
+          },
+          "stream": "assistant_text",
+          "mode": "snapshot",
+          "revision": 3,
+          "coversFromRevision": 3,
+          "text": "the test suite ",
+          "textDigest": "sha256:2dab6d644281119425df5a6d911229d28cd6ebb61872a4803710dbd1c14f15f3",
+          "complete": false,
+          "droppedSinceLast": 0
+        }
+      }
+    },
+    {
+      "caseId": "attach-result-missing-resume-from",
+      "rejectLevel": "schema",
+      "ruleId": "A3",
+      "why": "resumeFrom is what makes the attach verifiable. Without it a client cannot tell a clean handover from a silent gap.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-attach-2",
+        "result": {
+          "kind": "attach",
+          "subscriptionId": "subscription:sub-2",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "highWatermark": 12,
+          "replay": { "fromSequence": 1, "toSequence": 12, "events": [], "truncated": null },
+          "displaySnapshot": null,
+          "bufferedBytes": 0
+        }
+      }
+    },
+    {
+      "caseId": "success-id-never-in-flight",
+      "rejectLevel": "rule",
+      "ruleId": "R2",
+      "why": "Schema-legal frame, but the id was never sent as a request on this connection. Accepting it would let a stale or injected answer be attributed to nothing.",
+      "context": { "requestIdsInFlight": ["c-ping-1"] },
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-ghost-7",
+        "result": { "kind": "ping", "serverTime": "2026-02-01T10:00:00Z", "instanceEpoch": 7 }
+      }
+    },
+    {
+      "caseId": "result-kind-mismatched-with-method",
+      "rejectLevel": "rule",
+      "ruleId": "R6",
+      "why": "The connection asked session.submit and got a ping result. Structure is fine; the pairing is not. A client that trusts kind alone would mark a receipt it never received.",
+      "context": { "requestIdsInFlight": ["c-submit-9"], "methodById": { "c-submit-9": "session.submit" } },
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-submit-9",
+        "result": { "kind": "ping", "serverTime": "2026-02-01T10:00:00Z", "instanceEpoch": 7 }
+      }
+    },
+    {
+      "caseId": "durable-sequence-disagrees-with-envelope",
+      "rejectLevel": "rule",
+      "ruleId": "C7",
+      "why": "Transport sequence 5 wraps an envelope whose sequence is 1. Ordering would be decided by a field that disagrees with the durable record — the duplication exists precisely so this comparison can be made.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "durable",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1",
+            "petId": 3,
+            "origin": "island"
+          },
+          "sequence": 5,
+          "delivery": "live",
+          "subscriptionId": "subscription:sub-1",
+          "envelope": {
+            "eventId": "event:e1-user-intent",
+            "schemaVersion": "g1-events-v1",
+            "category": "user_intent",
+            "identity": {
+              "profileId": "profile:p1",
+              "instanceId": "instance:i1",
+              "instanceEpoch": 7,
+              "backendId": "backend:local-harness",
+              "sessionId": "session:s1",
+              "branchId": "branch:b1",
+              "turnId": "turn:t1",
+              "petId": 3,
+              "origin": "island"
+            },
+            "sequence": 1,
+            "watermark": {
+              "stage": "durable",
+              "durableAt": "2026-01-01T00:00:00Z",
+              "publishedAt": null,
+              "durableCommit": {
+                "transactionId": "tx-0101",
+                "storeKind": "sqlite-wal",
+                "synchronous": "FULL",
+                "fsyncScope": "power_loss"
+              }
+            },
+            "recordedAt": "2026-01-01T00:00:00Z",
+            "payload": {
+              "submissionId": "submission:u1",
+              "acceptanceReceiptRef": "receipt:rct-u1",
+              "intentKind": "user_message",
+              "sourceKind": "island",
+              "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+              "canonicalizationVersion": "g1-cjson-v1",
+              "contentRef": {
+                "blobId": "blob:sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+                "digest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+                "totalBytes": 52,
+                "durability": "fsynced",
+                "reachable": true
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "caseId": "durable-identity-disagrees-with-envelope",
+      "rejectLevel": "rule",
+      "ruleId": "C7",
+      "why": "Frame epoch 8, envelope epoch 7. A subscriber that filters on the frame would accept an event minted by a previous server instance.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+          "class": "durable",
+          "identity": {
+            "profileId": "profile:p1",
+            "instanceId": "instance:i1",
+            "instanceEpoch": 8,
+            "backendId": "backend:local-harness",
+            "sessionId": "session:s1",
+            "branchId": "branch:b1",
+            "turnId": "turn:t1",
+            "petId": 3,
+            "origin": "island"
+          },
+          "sequence": 2,
+          "delivery": "live",
+          "subscriptionId": "subscription:sub-1",
+          "envelope": {
+            "eventId": "event:e2-model-message",
+            "schemaVersion": "g1-events-v1",
+            "category": "model_message",
+            "identity": {
+              "profileId": "profile:p1",
+              "instanceId": "instance:i1",
+              "instanceEpoch": 7,
+              "backendId": "backend:local-harness",
+              "sessionId": "session:s1",
+              "branchId": "branch:b1",
+              "turnId": "turn:t1",
+              "requestId": "request:r1"
+            },
+            "sequence": 2,
+            "watermark": {
+              "stage": "published",
+              "durableAt": "2026-01-01T00:00:03Z",
+              "publishedAt": "2026-01-01T00:00:03Z",
+              "durableCommit": {
+                "transactionId": "tx-0102",
+                "storeKind": "sqlite-wal",
+                "synchronous": "FULL",
+                "fsyncScope": "power_loss"
+              }
+            },
+            "recordedAt": "2026-01-01T00:00:03Z",
+            "payload": {
+              "requestId": "request:r1",
+              "providerId": "provider-a",
+              "modelId": "model-a-1",
+              "finishReason": "stop",
+              "blocks": [
+                { "kind": "text", "text": "The report is regenerated and the test suite passes.", "truncated": false }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "caseId": "late-flag-smuggled-into-error-code",
+      "rejectLevel": "rule",
+      "ruleId": "R4",
+      "why": "Structure is legal, but a settled turn answered with an ad-hoc error code turns an audited late answer into a failure the client will retry. Late answers are results with late=true.",
+      "context": { "requestIdsInFlight": ["c-approval-7"], "methodById": { "c-approval-7": "approval.respond" } },
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-approval-7",
+        "error": { "code": -32603, "message": "turn already ended" }
+      }
+    }
+  ],
+  "validSequences": [
+    {
+      "caseId": "hello-then-ping",
+      "frames": [
+        { "jsonrpc": "2.0", "id": "c-1", "method": "ping", "params": {} },
+        { "jsonrpc": "2.0", "id": "c-1", "result": { "kind": "ping", "serverTime": "2026-02-01T10:00:00Z", "instanceEpoch": 7 } }
+      ],
+      "why": "One request, one answer, same id, arrival order preserved."
+    }
+  ],
+  "invalidSequences": [
+    {
+      "caseId": "mutating-answers-out-of-order",
+      "rejectLevel": "rule",
+      "ruleId": "R7",
+      "why": "Two mutating requests were answered in reverse order. A client that correlates by arrival would bind the second receipt to the first submission.",
+      "frames": [
+        { "jsonrpc": "2.0", "id": "c-s1", "method": "session.submit", "params": { "identity": { "profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 7, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1" }, "submission": { "submissionId": "submission:u1", "payload": { "text": "a" } } } },
+        { "jsonrpc": "2.0", "id": "c-s2", "method": "session.submit", "params": { "identity": { "profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 7, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1" }, "submission": { "submissionId": "submission:u2", "payload": { "text": "b" } } } },
+        { "jsonrpc": "2.0", "id": "c-s2", "result": { "kind": "submit", "receipt": { "receiptId": "receipt:rct-u2", "acceptedSequence": 22, "acceptedAt": "2026-02-01T10:00:02Z", "payloadDigest": "sha256:8f00000000000000000000000000000000000000000000000000000000000001", "status": "accepted" } } },
+        { "jsonrpc": "2.0", "id": "c-s1", "result": { "kind": "submit", "receipt": { "receiptId": "receipt:rct-u1", "acceptedSequence": 21, "acceptedAt": "2026-02-01T10:00:01Z", "payloadDigest": "sha256:8f00000000000000000000000000000000000000000000000000000000000002", "status": "accepted" } } }
+      ]
+    },
+    {
+      "caseId": "duplicate-in-flight-id",
+      "rejectLevel": "rule",
+      "ruleId": "F11",
+      "why": "The same id is reused while still in flight. If the transport silently replaces the first pending call, its answer is orphaned and a mutation may run twice.",
+      "frames": [
+        { "jsonrpc": "2.0", "id": "c-dup", "method": "ping", "params": {} },
+        { "jsonrpc": "2.0", "id": "c-dup", "method": "ping", "params": {} }
+      ]
+    },
+    {
+      "caseId": "client-sends-response-with-unknown-id",
+      "rejectLevel": "rule",
+      "ruleId": "F10",
+      "why": "Clients do not answer requests that were never made. The frame must be audited and dropped; executing it would let a late answer drive server state.",
+      "frames": [
+        { "jsonrpc": "2.0", "id": "srv-never-1", "result": { "kind": "ping", "serverTime": "2026-02-01T10:00:00Z", "instanceEpoch": 7 } }
+      ]
+    },
+    {
+      "caseId": "frame-after-terminal-error",
+      "rejectLevel": "rule",
+      "ruleId": "F13",
+      "why": "After a terminal error the connection is closed. A frame arriving in the same buffer must not be dispatched: the peer has already been told the connection is over.",
+      "frames": [
+        { "jsonrpc": "2.0", "id": "c-t-1", "error": { "code": -32003, "message": "hello required" } },
+        { "jsonrpc": "2.0", "id": "c-t-2", "method": "session.submit", "params": { "identity": { "profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 7, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1" }, "submission": { "submissionId": "submission:u9", "payload": { "text": "late" } } } }
+      ]
+    }
+  ],
+  "assertions": [
+    "Every validFrames entry validates against ipc.schema.json.",
+    "Every validFrames durable frame's envelope validates against events.schema.json unchanged.",
+    "Every invalidFrames entry with rejectLevel=schema is rejected by ipc.schema.json.",
+    "Every invalidFrames entry with rejectLevel=rule passes ipc.schema.json and then fails the named rule.",
+    "validSequences satisfy the sequencing rules; invalidSequences fail exactly the named rule.",
+    "The result kind set used by validFrames is a subset of the schema resultUnion kinds."
+  ]
+}

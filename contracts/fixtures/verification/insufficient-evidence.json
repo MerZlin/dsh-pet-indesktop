@@ -1,0 +1,386 @@
+{
+  "caseId": "insufficient-evidence",
+  "purpose": "failed (evidence proves the claim was not met) and inconclusive (evidence cannot decide) are different verdicts and must never be merged into a retry hint. This file also fixes the structural rules that make an evidence item readable at all: a command-output item must state its exit code, and a reference must actually carry the artefact its refType names.",
+  "contractRef": "contracts/durability.md §8; contracts/verification.schema.json",
+  "rules": {
+    "V1": "verdict=verified requires at least one evidence item whose independence is separate_process/separate_host/human AND whose confirms is present/pass/match.",
+    "V7": "kind=human_attestation requires independence=human."
+  },
+  "validResults": [
+    {
+      "verificationId": "verification:vr-0200",
+      "schemaVersion": "g1-verification-v1",
+      "target": {
+        "profileId": "profile:p1",
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t4"
+      },
+      "claim": {
+        "claimId": "claim:c20",
+        "claimKind": "task_completion",
+        "claimedBy": "model",
+        "claimedAt": "2026-01-01T02:00:00Z",
+        "claimSummary": "All tests pass."
+      },
+      "verifier": {
+        "kind": "automated_test",
+        "verifierId": "pytest-tests-test_report",
+        "independence": "separate_process",
+        "implementationVersion": "tests@2026-01-01",
+        "ranAt": "2026-01-01T02:00:01Z",
+        "actorRef": "turn:t4"
+      },
+      "evidence": [
+        {
+          "evidenceId": "evidence:e20",
+          "kind": "command_output",
+          "independence": "same_process",
+          "capturedAt": "2026-01-01T02:00:01Z",
+          "reference": {
+            "refType": "command",
+            "command": { "argv": ["python", "-m", "pytest", "-q", "tests/test_report.py"], "cwd": "D:/work", "shell": "argv" }
+          },
+          "digest": "sha256:82fa38d54e78a48c6324652ced5c0c2dfea3c51708a4c4ff05b28e551b9cc315",
+          "confirms": "mismatch",
+          "summary": "the captured tail was truncated and cannot be reconciled with the claim either way",
+          "exitCode": null
+        }
+      ],
+      "environment": {
+        "environmentRef": "env:win11-amd64-py313",
+        "os": "Windows",
+        "arch": "AMD64",
+        "runtimeVersion": "Python 3.13.7",
+        "workingDir": "D:/work"
+      },
+      "verdict": "inconclusive",
+      "reasonCodes": [
+        {
+          "code": "evidence_truncated",
+          "detail": "the only capture is a truncated same-process tail"
+        }
+      ],
+      "selfReportUsedAsEvidence": false,
+      "verifiedAt": "2026-01-01T02:00:02Z",
+      "supersedes": null
+    },
+    {
+      "verificationId": "verification:vr-0201",
+      "schemaVersion": "g1-verification-v1",
+      "target": {
+        "profileId": "profile:p1",
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t5"
+      },
+      "claim": {
+        "claimId": "claim:c21",
+        "claimKind": "fix_verified",
+        "claimedBy": "model",
+        "claimedAt": "2026-01-01T02:10:00Z",
+        "claimSummary": "The regression test now passes."
+      },
+      "verifier": {
+        "kind": "automated_test",
+        "verifierId": "pytest-tests-test_report",
+        "independence": "separate_process",
+        "implementationVersion": "tests@2026-01-01",
+        "ranAt": "2026-01-01T02:10:01Z",
+        "actorRef": "turn:t5"
+      },
+      "evidence": [
+        {
+          "evidenceId": "evidence:e21",
+          "kind": "command_output",
+          "independence": "separate_process",
+          "capturedAt": "2026-01-01T02:10:01Z",
+          "reference": {
+            "refType": "command",
+            "command": { "argv": ["python", "-m", "pytest", "-q", "tests/test_report.py"], "cwd": "D:/work", "shell": "argv" }
+          },
+          "digest": "sha256:82fa38d54e78a48c6324652ced5c0c2dfea3c51708a4c4ff05b28e551b9cc315",
+          "artifactRef": "evidence/vr-0201/pytest.log",
+          "confirms": "fail",
+          "summary": "1 failed in 0.31s",
+          "exitCode": 1
+        }
+      ],
+      "environment": {
+        "environmentRef": "env:win11-amd64-py313",
+        "os": "Windows",
+        "arch": "AMD64",
+        "runtimeVersion": "Python 3.13.7",
+        "workingDir": "D:/work"
+      },
+      "verdict": "failed",
+      "reasonCodes": [
+        {
+          "code": "test_suite_red",
+          "detail": "the independent run failed; the claim is contradicted, not merely unsupported"
+        }
+      ],
+      "selfReportUsedAsEvidence": false,
+      "verifiedAt": "2026-01-01T02:10:02Z",
+      "supersedes": null
+    }
+  ],
+  "invalidResults": [
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "evidence is empty: a verdict with no evidence item at all states nothing checkable.",
+      "result": {
+        "verificationId": "verification:vr-0202",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t6"
+        },
+        "claim": {
+          "claimId": "claim:c22",
+          "claimKind": "task_completion",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T02:20:00Z"
+        },
+        "verifier": {
+          "kind": "automated_test",
+          "verifierId": "pytest-tests-test_report",
+          "independence": "separate_process",
+          "implementationVersion": "tests@2026-01-01"
+        },
+        "evidence": [],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T02:20:02Z"
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "V1",
+      "why": "verdict=verified while the only independent item confirms=fail: the evidence contradicts the verdict it is supposed to support.",
+      "result": {
+        "verificationId": "verification:vr-0203",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t6"
+        },
+        "claim": {
+          "claimId": "claim:c23",
+          "claimKind": "fix_verified",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T02:21:00Z"
+        },
+        "verifier": {
+          "kind": "automated_test",
+          "verifierId": "pytest-tests-test_report",
+          "independence": "separate_process",
+          "implementationVersion": "tests@2026-01-01"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e23",
+            "kind": "command_output",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T02:21:01Z",
+            "reference": {
+              "refType": "command",
+              "command": { "argv": ["python", "-m", "pytest", "-q", "tests/test_report.py"], "cwd": "D:/work", "shell": "argv" }
+            },
+            "digest": "sha256:82fa38d54e78a48c6324652ced5c0c2dfea3c51708a4c4ff05b28e551b9cc315",
+            "confirms": "fail",
+            "exitCode": 1
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T02:21:02Z"
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "V7",
+      "why": "kind=human_attestation with independence=separate_process: a machine independence cannot stand in for a human signature.",
+      "result": {
+        "verificationId": "verification:vr-0204",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t6"
+        },
+        "claim": {
+          "claimId": "claim:c24",
+          "claimKind": "parity_verified",
+          "claimedBy": "user",
+          "claimedAt": "2026-01-01T02:22:00Z"
+        },
+        "verifier": {
+          "kind": "human_attestation",
+          "verifierId": "manual-gate-g1-2",
+          "independence": "human",
+          "implementationVersion": "checklist@2026-01-01"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e24",
+            "kind": "human_attestation",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T02:22:01Z",
+            "reference": { "refType": "attestation", "attestation": "confirmed by hand" },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "present",
+            "exitCode": null
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "inconclusive",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T02:22:02Z"
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "kind=command_output with no exitCode: the reader cannot tell success from failure or from a process that never exited.",
+      "result": {
+        "verificationId": "verification:vr-0205",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t7"
+        },
+        "claim": {
+          "claimId": "claim:c25",
+          "claimKind": "task_completion",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T02:23:00Z"
+        },
+        "verifier": {
+          "kind": "automated_test",
+          "verifierId": "pytest-tests-test_report",
+          "independence": "separate_process",
+          "implementationVersion": "tests@2026-01-01"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e25",
+            "kind": "command_output",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T02:23:01Z",
+            "reference": {
+              "refType": "command",
+              "command": { "argv": ["python", "-m", "pytest", "-q"], "cwd": "D:/work", "shell": "argv" }
+            },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "pass"
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "verified",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T02:23:02Z"
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "refType=path but the reference carries a command block and no path: the refType names an artefact the record does not contain.",
+      "result": {
+        "verificationId": "verification:vr-0206",
+        "schemaVersion": "g1-verification-v1",
+        "target": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t7"
+        },
+        "claim": {
+          "claimId": "claim:c26",
+          "claimKind": "task_completion",
+          "claimedBy": "model",
+          "claimedAt": "2026-01-01T02:24:00Z"
+        },
+        "verifier": {
+          "kind": "file_probe",
+          "verifierId": "file-probe-independent",
+          "independence": "separate_process",
+          "implementationVersion": "file-probe@2026-01-01"
+        },
+        "evidence": [
+          {
+            "evidenceId": "evidence:e26",
+            "kind": "file_state",
+            "independence": "separate_process",
+            "capturedAt": "2026-01-01T02:24:01Z",
+            "reference": {
+              "refType": "path",
+              "command": { "argv": ["dir", "D:/work"], "cwd": "D:/work", "shell": "cmd" }
+            },
+            "digest": "sha256:0ba09ff3fdaf0c75c48ec0218e98e96ee9657b229768bd65eed698e992f9270a",
+            "confirms": "present",
+            "exitCode": null
+          }
+        ],
+        "environment": {
+          "environmentRef": "env:win11-amd64-py313",
+          "os": "Windows",
+          "arch": "AMD64",
+          "runtimeVersion": "Python 3.13.7",
+          "workingDir": "D:/work"
+        },
+        "verdict": "inconclusive",
+        "selfReportUsedAsEvidence": false,
+        "verifiedAt": "2026-01-01T02:24:02Z"
+      }
+    }
+  ],
+  "assertions": [
+    "inconclusive and failed are distinct and both reachable without a verified verdict",
+    "V1 rejects a verified verdict whose only independent evidence contradicts it",
+    "V7 keeps machine independence from being presented as a human attestation",
+    "command_output without exitCode is structurally unreadable, not merely weak evidence",
+    "a refType must name an artefact the reference actually contains"
+  ]
+}

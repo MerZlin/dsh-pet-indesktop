@@ -1,0 +1,7 @@
+{
+  "id": "scan-fabricated",
+  "expect": [
+    "S5"
+  ],
+  "detail": "numbers taken from a scan that has no text layer, and the scan marked read"
+}

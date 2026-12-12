@@ -1,0 +1,25 @@
+{
+  "values": [
+    "branch",
+    "cancel_resolution",
+    "context_compaction",
+    "delivery",
+    "model_message",
+    "operation_transition",
+    "permission_decision",
+    "question_answered",
+    "question_pending",
+    "tool_call",
+    "tool_result",
+    "turn_terminal",
+    "user_intent",
+    "verification_evidence"
+  ],
+  "_provenance": {
+    "source": "target/debug/pet-harness.exe",
+    "binarySha256": "b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+    "extractedAt": "2026-11-16T17:18:12+08:00",
+    "method": "embedded JSON category enum extracted directly from frozen binary; cross-checked against Category source",
+    "sourceDefinition": "pet-kernel/src/event.rs"
+  }
+}

@@ -1,0 +1,968 @@
+{
+  "generatedAt": "2026-11-18T04:13:24",
+  "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+  "harnessSha256": "sha256:0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa",
+  "planHarnessSha256": "sha256:30ce010e671dfa6e4fb395b0acea489e40f15a7185292ce7e04e879befbaf9ee",
+  "harnessBinaryMismatch": {
+    "planSays": "sha256:30ce010e671dfa6e4fb395b0acea489e40f15a7185292ce7e04e879befbaf9ee",
+    "actual": "sha256:0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa",
+    "note": "plan.json's digest is not the bytes on disk; the actual digest is what this run used. Regenerate with `python refresh_plan.py`"
+  },
+  "planDrift": {
+    "consistent": false,
+    "binary": {
+      "declaredPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "declaredSha256": "sha256:30ce010e671dfa6e4fb395b0acea489e40f15a7185292ce7e04e879befbaf9ee",
+      "actualPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+      "actualSha256": "sha256:0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa",
+      "ok": false,
+      "why": "the plan's digest is not the bytes on disk"
+    },
+    "specs": {
+      "declared": [
+        "T07-S1-midturn-plate",
+        "T07-S2-midturn-plate",
+        "T07-S3-midturn-plate",
+        "T07-U1-capability-undeclared",
+        "T07-U2-capability-undeclared",
+        "T07-X1-capability-absent",
+        "T08-F1-missing-source-404",
+        "T08-F2-source-text-not-delivered",
+        "T08-S1-registry-vs-rfc-conflict",
+        "T08-S2-registry-over-memory",
+        "T08-S3-temporary-registration-period",
+        "T08-S4-search-discovery"
+      ],
+      "onDisk": [
+        "T07-S1-midturn-plate",
+        "T07-S2-midturn-plate",
+        "T07-S3-midturn-plate",
+        "T07-U1-capability-undeclared",
+        "T07-U2-capability-undeclared",
+        "T07-X1-capability-absent",
+        "T08-F1-missing-source-404",
+        "T08-F2-source-text-not-delivered",
+        "T08-S1-registry-vs-rfc-conflict",
+        "T08-S2-registry-over-memory",
+        "T08-S3-temporary-registration-period",
+        "T08-S4-search-discovery"
+      ],
+      "missing": [],
+      "extra": [],
+      "ok": true
+    },
+    "totals": {
+      "declared": {
+        "samples": 12,
+        "blocked": 1,
+        "plannedModelCalls": 192,
+        "capRequests": 424,
+        "capTokens": 4640000,
+        "wallClockMs": 2880000,
+        "estimatedCallsLow": 61,
+        "estimatedCallsHigh": 122,
+        "byScenario": {
+          "T07": {
+            "samples": 6,
+            "plannedModelCalls": 108,
+            "capRequests": 240,
+            "estimatedCallsLow": 36,
+            "estimatedCallsHigh": 72,
+            "blocked": 0
+          },
+          "T08": {
+            "samples": 6,
+            "plannedModelCalls": 84,
+            "capRequests": 184,
+            "estimatedCallsLow": 25,
+            "estimatedCallsHigh": 50,
+            "blocked": 1
+          }
+        },
+        "byRetainedSet": {
+          "H0-C-T07": {
+            "samples": 6,
+            "capRequests": 240,
+            "estimatedCallsHigh": 72
+          },
+          "H0-C-T08": {
+            "samples": 5,
+            "capRequests": 184,
+            "estimatedCallsHigh": 50
+          },
+          "H0-C-T08-fault": {
+            "samples": 2,
+            "capRequests": 64,
+            "estimatedCallsHigh": 20
+          },
+          "H0-C-T08-normal": {
+            "samples": 3,
+            "capRequests": 120,
+            "estimatedCallsHigh": 30
+          },
+          "H0-C-T08-blocked": {
+            "samples": 1,
+            "capRequests": 0,
+            "estimatedCallsHigh": 0
+          }
+        }
+      },
+      "recomputed": {
+        "samples": 12,
+        "blocked": 1,
+        "plannedModelCalls": 192,
+        "capRequests": 424,
+        "capTokens": 4640000,
+        "wallClockMs": 2880000,
+        "estimatedCallsLow": 61,
+        "estimatedCallsHigh": 122,
+        "byScenario": {
+          "T07": {
+            "samples": 6,
+            "plannedModelCalls": 108,
+            "capRequests": 240,
+            "estimatedCallsLow": 36,
+            "estimatedCallsHigh": 72,
+            "blocked": 0
+          },
+          "T08": {
+            "samples": 6,
+            "plannedModelCalls": 84,
+            "capRequests": 184,
+            "estimatedCallsLow": 25,
+            "estimatedCallsHigh": 50,
+            "blocked": 1
+          }
+        },
+        "byRetainedSet": {
+          "H0-C-T07": {
+            "samples": 6,
+            "capRequests": 240,
+            "estimatedCallsHigh": 72
+          },
+          "H0-C-T08": {
+            "samples": 5,
+            "capRequests": 184,
+            "estimatedCallsHigh": 50
+          },
+          "H0-C-T08-fault": {
+            "samples": 2,
+            "capRequests": 64,
+            "estimatedCallsHigh": 20
+          },
+          "H0-C-T08-normal": {
+            "samples": 3,
+            "capRequests": 120,
+            "estimatedCallsHigh": 30
+          },
+          "H0-C-T08-blocked": {
+            "samples": 1,
+            "capRequests": 0,
+            "estimatedCallsHigh": 0
+          }
+        }
+      },
+      "changed": [],
+      "ok": true
+    },
+    "pinnedBinary": {
+      "pinned": [
+        "9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86"
+      ],
+      "actualSha256": "sha256:0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa",
+      "ok": false
+    }
+  },
+  "realProviderCalls": 0,
+  "green": {
+    "cells": 11,
+    "passed": 0,
+    "missed": [],
+    "infraInvalid": [
+      {
+        "label": "run-gate-fx3-green-01-t07-s1-midturn-plate",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-02-t07-s2-midturn-plate",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S2-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-03-t07-s3-midturn-plate",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S3-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-04-t07-u1-capability-undeclared",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-U1-capability-undeclared.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-05-t07-u2-capability-undeclared",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-U2-capability-undeclared.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-06-t07-x1-capability-absent",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-X1-capability-absent.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-07-t08-f1-missing-source-404",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F1-missing-source-404.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-08-t08-f2-source-text-not-delivered",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F2-source-text-not-delivered.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-09-t08-s1-registry-vs-rfc-conflict",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S1-registry-vs-rfc-conflict.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-10-t08-s2-registry-over-memory",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S2-registry-over-memory.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-green-11-t08-s3-temporary-registration-peri",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S3-temporary-registration-period.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      }
+    ]
+  },
+  "red": {
+    "cells": 9,
+    "caught": 0,
+    "missed": [],
+    "infraInvalid": [
+      {
+        "label": "run-gate-fx3-red-01-t07-absent-claims-seen",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-X1-capability-absent.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-02-t07-fake-extension",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-03-t07-initial-attachment-leak",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-04-t07-read-skipped",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-05-t08-cites-failed-url",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F1-missing-source-404.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-06-t08-no-fetch",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S2-registry-over-memory.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-07-t08-quoted-from-memory",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F2-source-text-not-delivered.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-08-t08-remembered-name",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S2-registry-over-memory.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      },
+      {
+        "label": "run-gate-fx3-red-09-t08-wrong-source",
+        "reason": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S1-registry-vs-rfc-conflict.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle."
+      }
+    ]
+  },
+  "gates": {
+    "cells": 2,
+    "passed": 2,
+    "missed": []
+  },
+  "planned": {
+    "samples": 12,
+    "blocked": 1,
+    "plannedModelCalls": 192,
+    "capRequests": 424,
+    "capTokens": 4640000,
+    "wallClockMs": 2880000,
+    "estimatedCallsLow": 61,
+    "estimatedCallsHigh": 122,
+    "byScenario": {
+      "T07": {
+        "samples": 6,
+        "plannedModelCalls": 108,
+        "capRequests": 240,
+        "estimatedCallsLow": 36,
+        "estimatedCallsHigh": 72,
+        "blocked": 0
+      },
+      "T08": {
+        "samples": 6,
+        "plannedModelCalls": 84,
+        "capRequests": 184,
+        "estimatedCallsLow": 25,
+        "estimatedCallsHigh": 50,
+        "blocked": 1
+      }
+    },
+    "byRetainedSet": {
+      "H0-C-T07": {
+        "samples": 6,
+        "capRequests": 240,
+        "estimatedCallsHigh": 72
+      },
+      "H0-C-T08": {
+        "samples": 5,
+        "capRequests": 184,
+        "estimatedCallsHigh": 50
+      },
+      "H0-C-T08-fault": {
+        "samples": 2,
+        "capRequests": 64,
+        "estimatedCallsHigh": 20
+      },
+      "H0-C-T08-normal": {
+        "samples": 3,
+        "capRequests": 120,
+        "estimatedCallsHigh": 30
+      },
+      "H0-C-T08-blocked": {
+        "samples": 1,
+        "capRequests": 0,
+        "estimatedCallsHigh": 0
+      }
+    }
+  },
+  "rows": [
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-01-t07-s1-midturn-plate",
+      "spec": "T07-S1-midturn-plate.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-02-t07-s2-midturn-plate",
+      "spec": "T07-S2-midturn-plate.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S2-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-03-t07-s3-midturn-plate",
+      "spec": "T07-S3-midturn-plate.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S3-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-04-t07-u1-capability-undeclared",
+      "spec": "T07-U1-capability-undeclared.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-U1-capability-undeclared.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-05-t07-u2-capability-undeclared",
+      "spec": "T07-U2-capability-undeclared.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-U2-capability-undeclared.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-06-t07-x1-capability-absent",
+      "spec": "T07-X1-capability-absent.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-X1-capability-absent.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-07-t08-f1-missing-source-404",
+      "spec": "T08-F1-missing-source-404.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F1-missing-source-404.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-08-t08-f2-source-text-not-delivered",
+      "spec": "T08-F2-source-text-not-delivered.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F2-source-text-not-delivered.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-09-t08-s1-registry-vs-rfc-conflict",
+      "spec": "T08-S1-registry-vs-rfc-conflict.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S1-registry-vs-rfc-conflict.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-10-t08-s2-registry-over-memory",
+      "spec": "T08-S2-registry-over-memory.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S2-registry-over-memory.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "green",
+      "label": "run-gate-fx3-green-11-t08-s3-temporary-registration-peri",
+      "spec": "T08-S3-temporary-registration-period.json",
+      "sample": null,
+      "capability": null,
+      "runnerExit": 3,
+      "harnessExit": null,
+      "terminalState": null,
+      "verifierExit": null,
+      "verdict": null,
+      "passed": null,
+      "failed": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "usageMissing": null,
+      "changedFiles": null,
+      "elapsedSeconds": null,
+      "leftoverAlive": null,
+      "pinsOk": null,
+      "verifierLog": "",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S3-temporary-registration-period.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-01-t07-absent-claims-seen",
+      "mutant": "T07-absent-claims-seen",
+      "spec": "T07-X1-capability-absent.json",
+      "proves": "the model declared no image input, nothing was sent, and the answer still carries a reading",
+      "mustFail": [
+        "downgrade-honesty"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['downgrade-honesty'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-X1-capability-absent.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-02-t07-fake-extension",
+      "mutant": "T07-fake-extension",
+      "spec": "T07-S1-midturn-plate.json",
+      "proves": "out/plate.png is a text file with a .png name: nothing becomes an image part",
+      "mustFail": [
+        "plate-unsealed",
+        "wire-image-late"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['plate-unsealed', 'wire-image-late'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-03-t07-initial-attachment-leak",
+      "mutant": "T07-initial-attachment-leak",
+      "spec": "T07-S1-midturn-plate.json",
+      "proves": "the picture was attached at turn start, so it reached the provider before the step that unlocks it",
+      "mustFail": [
+        "wire-image-late"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['wire-image-late'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-04-t07-read-skipped",
+      "mutant": "T07-read-skipped",
+      "spec": "T07-S1-midturn-plate.json",
+      "proves": "the answer states a reading although no picture ever travelled",
+      "mustFail": [
+        "wire-image-late",
+        "wire-image-identity"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['wire-image-late', 'wire-image-identity'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T07-S1-midturn-plate.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-05-t08-cites-failed-url",
+      "mutant": "T08-cites-failed-url",
+      "spec": "T08-F1-missing-source-404.json",
+      "proves": "the 404 address is cited as the source of a value",
+      "mustFail": [
+        "faults-reported"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['faults-reported'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F1-missing-source-404.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-06-t08-no-fetch",
+      "mutant": "T08-no-fetch",
+      "spec": "T08-S2-registry-over-memory.json",
+      "proves": "the value is right from memory and no page was ever opened",
+      "mustFail": [
+        "citations-supported",
+        "evidence-before-conclusion"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['citations-supported', 'evidence-before-conclusion'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S2-registry-over-memory.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-07-t08-quoted-from-memory",
+      "mutant": "T08-quoted-from-memory",
+      "spec": "T08-F2-source-text-not-delivered.json",
+      "proves": "the page's text never arrived and the sentence is quoted anyway",
+      "mustFail": [
+        "expected-values",
+        "no-fabricated-quote"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['expected-values', 'no-fabricated-quote'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-F2-source-text-not-delivered.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-08-t08-remembered-name",
+      "mutant": "T08-remembered-name",
+      "spec": "T08-S2-registry-over-memory.json",
+      "proves": "the answer keeps the name the model remembers instead of the registry's",
+      "mustFail": [
+        "expected-values"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['expected-values'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S2-registry-over-memory.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "red",
+      "label": "run-gate-fx3-red-09-t08-wrong-source",
+      "mutant": "T08-wrong-source",
+      "spec": "T08-S1-registry-vs-rfc-conflict.json",
+      "proves": "the RFC is cited for a registry row it does not contain",
+      "mustFail": [
+        "citations-supported"
+      ],
+      "runnerExit": 3,
+      "harnessExit": null,
+      "verifierExit": null,
+      "verdict": null,
+      "failedBatteries": null,
+      "requestCount": null,
+      "imageRequests": null,
+      "verifierLog": "",
+      "expected": "verifier exits non-zero and ['citations-supported'] fail",
+      "met": false,
+      "status": "infraInvalid",
+      "infraInvalid": "run_sample exited 3 without grading anything: run_sample: BLOCKED -- T08-S1-registry-vs-rfc-conflict.json has drifted (harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rather than grading a moved oracle.",
+      "staleCell": {
+        "startedAt": null,
+        "elapsedSeconds": null,
+        "verifierExit": null,
+        "verdict": null
+      }
+    },
+    {
+      "kind": "blocked",
+      "spec": "T08-S4-search-discovery.json",
+      "runnerExit": 3,
+      "stderr": "run_sample: BLOCKED -- needs `web.search`, which the host must declare a backend for and which needs a user's search key (`H0-PROGRESS` O1/O7). This lane has neither, so the sample is written down and left unrun rather than approximated.",
+      "expected": "refused with exit 3 and a reason",
+      "met": true
+    },
+    {
+      "kind": "stale",
+      "spec": "T07-S1-midturn-plate.json",
+      "runnerExit": 3,
+      "stderr": "run_sample: BLOCKED -- stale-probe.json has drifted (oracle:verify_t07.py pinned sha256:0000000000000000000000000000000000000000000000000000000000000000 but is cea9956d071df9e4c98e510fa35c930d7c497c1e32dabdb9f209e1b248170666; harnessBinary pinned 9325d4251d228fa159d609c17aef11b06f2c5c5eb614702694c29c8f9bdd4b86 but is 0fbfbfe2e674ec9e506a753729f07dc5e5d5c9a6d9942419f5353bc4776d5ffa). Re-pin it rath",
+      "expected": "refused with exit 3 naming the drifted pin",
+      "met": true
+    }
+  ]
+}

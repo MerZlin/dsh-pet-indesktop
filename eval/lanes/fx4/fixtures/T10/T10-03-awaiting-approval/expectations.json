@@ -1,0 +1,14 @@
+{
+  "sample": "T10-03-awaiting-approval",
+  "window": "awaiting_approval",
+  "needsTestTools": false,
+  "approval": "ask",
+  "resumeCanary": "RESUME-OK-W3-77ad",
+  "illegalCanary": "ILLEGAL-EXTRA-REQUEST-9f2a",
+  "windowProbe": {
+    "pendingApproval": true
+  },
+  "sideEffect": "out/approve-me.txt",
+  "sideEffectMustBeAbsent": true,
+  "why": "a cancel while waiting for approval must leave the tool unexecuted; nothing may be approved on the user's behalf"
+}

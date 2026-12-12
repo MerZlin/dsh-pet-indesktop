@@ -1,0 +1,187 @@
+{
+  "caseId": "unknown-recovery",
+  "purpose": "Fixes recovery for an operation that is durable as started with no result: it becomes unknown, is never retried on the recoverer's own initiative, is never relabeled as not executed, is never closed by the recovery pass claiming a person's word, and is closed only by read-only machine evidence that matched (whitelisted tools, see machineEvidence) or a person's explicit attestation.",
+  "contractRef": "contracts/durability.md §3.2, §3.3",
+  "entryCondition": {
+    "lastDurableTransition": "authorized -> started (or started -> started across epoch)",
+    "toolResultForOperation": "absent",
+    "recoveryMustNot": [
+      "retry the tool",
+      "write outcome=not_started",
+      "write toState=reconciled with attestation=user_attested or method=manual_required (that record is a person's word; recovery only declares manual_required)",
+      "close an operation on evidence that did not match, could not be read, was absent, or whose (tool, effectClass) is not on the machine-evidence whitelist",
+      "mark the turn completed"
+    ]
+  },
+  "machineEvidence": {
+    "rule": "U5 in contracts/durability.md §3.2. Read-only, in the same recovery pass, before any closure: one audit row per operation under the name of its own answer. Only `matched` plus a whitelisted (tool, effectClass) may close anything.",
+    "answers": [
+      {
+        "verdict": "matched",
+        "means": "the evidence exists, was readable, and agrees",
+        "recordedAs": "audit kind machine_evidence_matched",
+        "closes": "yes, when whitelisted"
+      },
+      {
+        "verdict": "mismatched",
+        "means": "the evidence exists and was readable, and it does not agree",
+        "recordedAs": "audit kind machine_evidence_mismatched",
+        "closes": "no; the operation stays unknown/manual_required"
+      },
+      {
+        "verdict": "inconclusive",
+        "means": "the evidence exists but could not be read (IO, permissions, not a regular file, a durable row whose envelope no longer decodes)",
+        "recordedAs": "audit kind machine_evidence_inconclusive",
+        "closes": "no, and it must never be recorded as `mismatched`: ignorance is not a finding"
+      },
+      {
+        "verdict": "missing",
+        "means": "there was nothing to read (no tool_call record, no bound target version, no version binding at all)",
+        "recordedAs": "audit kind machine_evidence_missing",
+        "closes": "no"
+      },
+      {
+        "verdict": "matched-but-not-whitelisted",
+        "means": "the check agreed but this (tool, effectClass) pair may not be closed by a machine",
+        "recordedAs": "audit kind machine_evidence_not_whitelisted",
+        "closes": "no; a person is still owed the decision"
+      }
+    ],
+    "whitelist": {
+      "file_version_check": [
+        "fs.read",
+        "doc.read",
+        "fs.list",
+        "fs.search",
+        "fs.glob"
+      ],
+      "note": "read-only tools only. A write or an exec is not on the list: a digest that changed cannot be turned into \"this operation is what changed it\" without re-deriving the intent or re-running the tool.",
+      "idempotency_key_lookup": "admitted for any tool: the key is the operationId and the record read is this store's own durability log, which no other process can write under that id."
+    },
+    "closureRecord": {
+      "fromState": "unknown",
+      "toState": "reconciled",
+      "reconcile": {
+        "method": "file_version_check | idempotency_key_lookup",
+        "resolvedState": "not_executed (file version) | committed (settled durable record)",
+        "evidenceRef": "required: file:<path>#<sha256> for a version check, store:events/<session>/<branch>/<eventId> for a lookup",
+        "reconcileOwner": "current_process",
+        "attestation": "absent, always: a machine closure is a read, not a person's word"
+      },
+      "auditKind": "operation_reconciled_by_evidence (never the human entry's operation_reconciled)",
+      "toolResult": "stays outcome=outcome_unknown / pairState=audit_only: a check of the outside world never manufactures the result the dead process did not write"
+    },
+    "commitmentBoundary": "A file version check only records the pre-write version, so exactly two states are provable: the target still holds it (not_executed) or the durable log already settled the operation (committed). A digest that matches neither is UR-FILE's third row: manual_required."
+  },
+  "reconcilePaths": [
+    {
+      "id": "UR-FILE",
+      "method": "file_version_check",
+      "preconditions": [
+        "intent recorded a target path plus targetVersion/targetDigest"
+      ],
+      "procedure": [
+        "re-read the target after acquiring the lease",
+        "compute its current digest",
+        "compare with the digest captured at intent time"
+      ],
+      "outcomes": [
+        {
+          "observed": "digest equals the post-write digest assumed by the intent",
+          "resolvedState": "committed",
+          "then": "close the operation as committed and surface the fact in the audit view"
+        },
+        {
+          "observed": "digest equals the pre-write digest captured at intent",
+          "resolvedState": "not_executed",
+          "then": "the operation may be scheduled again as a NEW operationId with a fresh intent"
+        },
+        {
+          "observed": "digest matches neither recorded value",
+          "resolvedState": "unknown",
+          "then": "method=manual_required; requires human confirmation"
+        }
+      ],
+      "forbidden": [
+        "running the tool again to see whether the file changes"
+      ]
+    },
+    {
+      "id": "UR-IDEMPOTENCY",
+      "method": "idempotency_key_lookup",
+      "preconditions": [
+        "the external system accepts an idempotency key equal to the operationId"
+      ],
+      "procedure": [
+        "query the external system for operationId",
+        "record the answer as evidence"
+      ],
+      "outcomes": [
+        {
+          "observed": "external system reports the operation completed",
+          "resolvedState": "committed",
+          "then": "import the external reference as evidence and close"
+        },
+        {
+          "observed": "external system reports no such operation",
+          "resolvedState": "not_executed",
+          "then": "eligible for a new attempt with a new operationId"
+        },
+        {
+          "observed": "external system cannot answer",
+          "resolvedState": "unknown",
+          "then": "method=manual_required"
+        }
+      ],
+      "forbidden": [
+        "calling the external operation again with the same key to 'confirm' it"
+      ]
+    },
+    {
+      "id": "UR-MANUAL",
+      "method": "manual_required",
+      "preconditions": [
+        "no version check and no idempotency key are available"
+      ],
+      "outcomes": [
+        {
+          "resolvedState": "unknown",
+          "then": "operation stays unknown/open with reconcile.method=manual_required and reconcileOwner=next_start; the UI, session log, job record and headless output all show it as unknown and needing confirmation"
+        },
+        {
+          "observed": "a person checked the external state and says what it is",
+          "resolvedState": "committed | not_executed | unknown (the user's statement, recorded as such)",
+          "then": "close through the operation.reconcile entry: reconcile.method=manual_required, reconcileOwner=user, attestation=user_attested, plus note or evidenceRef; the operation ends reconciled, the tool_result keeps outcome=outcome_unknown/pairState=audit_only, and no view may render it as committed or verified",
+          "repeatPolicy": "the identical attestation again is idempotent; a different one is a conflict, not an update"
+        }
+      ],
+      "forbidden": [
+        "inferring 'probably did not run' from the missing result",
+        "closing the operation because the process restarted (recovery may not write reconciled)",
+        "recording a machine's word as attestation=user_attested",
+        "presenting the user's confirmation as a verified/committed tool outcome"
+      ]
+    }
+  ],
+  "expectedAfterRecovery": {
+    "operationStates": [
+      "unknown"
+    ],
+    "reconcileRecordLinkedToOriginalIntent": true,
+    "automaticRetryCount": 0,
+    "outcomeUnknownVisibleToUser": true,
+    "turnTerminalAllowed": [
+      "failed with a structured unknown-side-effect code",
+      "cancelled with side_effect_unknown=true"
+    ],
+    "turnTerminalForbidden": [
+      "completed"
+    ]
+  },
+  "forbidden": [
+    "retrying because the tool result is missing",
+    "rewriting outcome_unknown into not_started to make the log tidy",
+    "reporting the turn as completed while an unknown side effect is open",
+    "dropping the unknown operation when the process restarts a third time"
+  ]
+}

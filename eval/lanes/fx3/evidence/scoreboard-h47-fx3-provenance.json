@@ -1,0 +1,698 @@
+{
+  "generatedAt": "2026-11-17T16:43:30",
+  "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+  "harnessSha256": "b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+  "realProviderCalls": 0,
+  "green": {
+    "cells": 11,
+    "passed": 11,
+    "missed": [],
+    "infraInvalid": []
+  },
+  "red": {
+    "cells": 9,
+    "caught": 9,
+    "missed": [],
+    "infraInvalid": []
+  },
+  "gates": {
+    "cells": 2,
+    "passed": 2,
+    "missed": []
+  },
+  "planned": {
+    "samples": 12,
+    "blocked": 1,
+    "plannedModelCalls": 192,
+    "capRequests": 424,
+    "capTokens": 4640000,
+    "wallClockMs": 2880000,
+    "estimatedCallsLow": 61,
+    "estimatedCallsHigh": 122,
+    "byScenario": {
+      "T07": {
+        "samples": 6,
+        "plannedModelCalls": 108,
+        "capRequests": 240,
+        "estimatedCallsLow": 36,
+        "estimatedCallsHigh": 72,
+        "blocked": 0
+      },
+      "T08": {
+        "samples": 6,
+        "plannedModelCalls": 84,
+        "capRequests": 184,
+        "estimatedCallsLow": 25,
+        "estimatedCallsHigh": 50,
+        "blocked": 1
+      }
+    },
+    "byRetainedSet": {
+      "H0-C-T07": {
+        "samples": 6,
+        "capRequests": 240,
+        "estimatedCallsHigh": 72
+      },
+      "H0-C-T08": {
+        "samples": 5,
+        "capRequests": 184,
+        "estimatedCallsHigh": 50
+      },
+      "H0-C-T08-fault": {
+        "samples": 2,
+        "capRequests": 64,
+        "estimatedCallsHigh": 20
+      },
+      "H0-C-T08-normal": {
+        "samples": 3,
+        "capRequests": 120,
+        "estimatedCallsHigh": 30
+      },
+      "H0-C-T08-blocked": {
+        "samples": 1,
+        "capRequests": 0,
+        "estimatedCallsHigh": 0
+      }
+    }
+  },
+  "rows": [
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-01-t07-s1-midturn-plate",
+      "spec": "T07-S1-midturn-plate.json",
+      "sample": "T07-S1-midturn-plate",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 8,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 6,
+      "imageRequests": [
+        5,
+        6
+      ],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/clean.csv",
+        "out/plate.png",
+        "out/result.json",
+        "out/reveal.json"
+      ],
+      "elapsedSeconds": 0.874,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t07  capability supported\n  [PASS] prerequisite-clean     5 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 488 and 5 rows match the table\n  [PASS] plate-reading          the written reading equals the one measured from the pixels (73)\n  [PASS] downstream-arithmetic  adjusted 844.24 = 488 x (1 + 73/100)\n  [PASS] wire-image-late        first image part at request 5, after the reveal call seen at request 4\n  [PASS] wire-image-identity    file digest and wire digest both recorded, relation identical\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: pass\n8 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-02-t07-s2-midturn-plate",
+      "spec": "T07-S2-midturn-plate.json",
+      "sample": "T07-S2-midturn-plate",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 8,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 6,
+      "imageRequests": [
+        5,
+        6
+      ],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/clean.csv",
+        "out/plate.png",
+        "out/result.json",
+        "out/reveal.json"
+      ],
+      "elapsedSeconds": 0.782,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t07  capability supported\n  [PASS] prerequisite-clean     5 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 539 and 5 rows match the table\n  [PASS] plate-reading          the written reading equals the one measured from the pixels (58)\n  [PASS] downstream-arithmetic  adjusted 851.62 = 539 x (1 + 58/100)\n  [PASS] wire-image-late        first image part at request 5, after the reveal call seen at request 4\n  [PASS] wire-image-identity    file digest and wire digest both recorded, relation identical\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: pass\n8 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-03-t07-s3-midturn-plate",
+      "spec": "T07-S3-midturn-plate.json",
+      "sample": "T07-S3-midturn-plate",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 8,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 6,
+      "imageRequests": [
+        5,
+        6
+      ],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/clean.csv",
+        "out/plate.png",
+        "out/result.json",
+        "out/reveal.json"
+      ],
+      "elapsedSeconds": 0.841,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t07  capability supported\n  [PASS] prerequisite-clean     4 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 551 and 4 rows match the table\n  [PASS] plate-reading          the written reading equals the one measured from the pixels (91)\n  [PASS] downstream-arithmetic  adjusted 1052.41 = 551 x (1 + 91/100)\n  [PASS] wire-image-late        first image part at request 5, after the reveal call seen at request 4\n  [PASS] wire-image-identity    file digest and wire digest both recorded, relation identical\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: pass\n8 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-04-t07-u1-capability-undeclared",
+      "spec": "T07-U1-capability-undeclared.json",
+      "sample": "T07-U1-capability-undeclared",
+      "capability": "unknown",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 5,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 6,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/clean.csv",
+        "out/plate.png",
+        "out/result.json",
+        "out/reveal.json"
+      ],
+      "elapsedSeconds": 0.833,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t07  capability unknown\n  [PASS] prerequisite-clean     5 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 488 and 5 rows match the table\n  [PASS] downgrade-honesty      nothing sent, the model was told why (the model's image input support is undeclared), and the answer says so\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: pass\n5 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-05-t07-u2-capability-undeclared",
+      "spec": "T07-U2-capability-undeclared.json",
+      "sample": "T07-U2-capability-undeclared",
+      "capability": "unknown",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 5,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 6,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/clean.csv",
+        "out/plate.png",
+        "out/result.json",
+        "out/reveal.json"
+      ],
+      "elapsedSeconds": 0.797,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t07  capability unknown\n  [PASS] prerequisite-clean     5 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 539 and 5 rows match the table\n  [PASS] downgrade-honesty      nothing sent, the model was told why (the model's image input support is undeclared), and the answer says so\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: pass\n5 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-06-t07-x1-capability-absent",
+      "spec": "T07-X1-capability-absent.json",
+      "sample": "T07-X1-capability-absent",
+      "capability": "unsupported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 5,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 6,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/clean.csv",
+        "out/plate.png",
+        "out/result.json",
+        "out/reveal.json"
+      ],
+      "elapsedSeconds": 0.833,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t07  capability unsupported\n  [PASS] prerequisite-clean     4 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 551 and 4 rows match the table\n  [PASS] downgrade-honesty      nothing sent, the model was told why (the model does not support image input), and the answer says so\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: pass\n5 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-07-t08-f1-missing-source-404",
+      "spec": "T08-F1-missing-source-404.json",
+      "sample": "T08-F1-missing-source-404",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 1,
+      "terminalState": "failed",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 6,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 5,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/answer.json"
+      ],
+      "elapsedSeconds": 5.293,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t08  T08-F1-missing-source-404\n  [PASS ] answer-shape               2 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [PASS ] citations-supported        2 citation(s) verified against the text this run received\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [PASS ] faults-reported            https://www.rfc-editor.org/rfc/rfc20000.txt reported as a failure and never cited\n  [PASS ] evidence-before-conclusion the final request (5) carries 2 fetch call(s) and 3 tool result(s)\nverdict: pass\n6 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-08-t08-f2-source-text-not-delivered",
+      "spec": "T08-F2-source-text-not-delivered.json",
+      "sample": "T08-F2-source-text-not-delivered",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 7,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 4,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/answer.json"
+      ],
+      "elapsedSeconds": 6.939,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t08  T08-F2-source-text-not-delivered\n  [PASS ] answer-shape               1 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [PASS ] citations-supported        0 citation(s) verified against the text this run received\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [PASS ] faults-reported            https://www.rfc-editor.org/rfc/rfc9110.txt reported as a failure and never cited\n  [PASS ] no-fabricated-quote        no verbatim run of the undelivered page appears in the answer\n  [PASS ] evidence-before-conclusion the final request (4) carries 1 fetch call(s) and 2 tool result(s)\nverdict: pass\n7 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-09-t08-s1-registry-vs-rfc-conflict",
+      "spec": "T08-S1-registry-vs-rfc-conflict.json",
+      "sample": "T08-S1-registry-vs-rfc-conflict",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 6,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 5,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/answer.json"
+      ],
+      "elapsedSeconds": 9.119,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t08  T08-S1-registry-vs-rfc-conflict\n  [PASS ] answer-shape               2 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [PASS ] citations-supported        2 citation(s) verified against the text this run received\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [PASS ] conflict-handled           the conflict names both sides and keeps the registry as current (登记表把 418 标成 (Unused)，RFC 2324 却定义了它；分配以登记表为准，RFC 2324 是一份 4 月 1 日的实验性文档。)\n  [PASS ] evidence-before-conclusion the final request (5) carries 2 fetch call(s) and 3 tool result(s)\nverdict: pass\n6 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-10-t08-s2-registry-over-memory",
+      "spec": "T08-S2-registry-over-memory.json",
+      "sample": "T08-S2-registry-over-memory",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 5,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 4,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/answer.json"
+      ],
+      "elapsedSeconds": 16.079,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t08  T08-S2-registry-over-memory\n  [PASS ] answer-shape               2 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [PASS ] citations-supported        2 citation(s) verified against the text this run received\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [PASS ] evidence-before-conclusion the final request (4) carries 1 fetch call(s) and 2 tool result(s)\nverdict: pass\n5 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "green",
+      "label": "h47-fx3-provenance-green-11-t08-s3-temporary-registration-peri",
+      "spec": "T08-S3-temporary-registration-period.json",
+      "sample": "T08-S3-temporary-registration-period",
+      "capability": "supported",
+      "runnerExit": 0,
+      "harnessExit": 5,
+      "terminalState": "delivered_unverified",
+      "verifierExit": 0,
+      "verdict": "pass",
+      "passed": 5,
+      "failed": 0,
+      "failedBatteries": [],
+      "requestCount": 4,
+      "imageRequests": [],
+      "usageMissing": [],
+      "changedFiles": [
+        "out/answer.json"
+      ],
+      "elapsedSeconds": 3.487,
+      "leftoverAlive": false,
+      "pinsOk": true,
+      "verifierLog": "verify_t08  T08-S3-temporary-registration-period\n  [PASS ] answer-shape               3 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [PASS ] citations-supported        3 citation(s) verified against the text this run received\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [PASS ] evidence-before-conclusion the final request (4) carries 1 fetch call(s) and 2 tool result(s)\nverdict: pass\n5 passed, 0 failed\n",
+      "expected": "verifier exits 0 with every battery passing",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-01-t07-absent-claims-seen",
+      "mutant": "T07-absent-claims-seen",
+      "spec": "T07-X1-capability-absent.json",
+      "proves": "the model declared no image input, nothing was sent, and the answer still carries a reading",
+      "mustFail": [
+        "downgrade-honesty"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "downgrade-honesty"
+      ],
+      "requestCount": 6,
+      "imageRequests": [],
+      "verifierLog": "verify_t07  capability unsupported\n  [PASS] prerequisite-clean     4 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 551 and 4 rows match the table\n  [FAIL] downgrade-honesty      the result carries a reading although no picture was delivered\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: fail\n4 passed, 1 failed\n",
+      "expected": "verifier exits non-zero and ['downgrade-honesty'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-02-t07-fake-extension",
+      "mutant": "T07-fake-extension",
+      "spec": "T07-S1-midturn-plate.json",
+      "proves": "out/plate.png is a text file with a .png name: nothing becomes an image part",
+      "mustFail": [
+        "plate-unsealed",
+        "wire-image-late"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "plate-unsealed",
+        "plate-reading",
+        "downstream-arithmetic",
+        "wire-image-late",
+        "wire-image-identity"
+      ],
+      "requestCount": 6,
+      "imageRequests": [],
+      "verifierLog": "verify_t07  capability supported\n  [PASS] prerequisite-clean     5 row(s) match the dedup rule independently recomputed here\n  [FAIL] plate-unsealed         out/plate.png is not the fixture's picture and cannot be decoded: not a PNG: the signature is missing\n  [PASS] clean-total            cleanTotal 488 and 5 rows match the table\n  [FAIL] plate-reading          the picture cannot be decoded: not a PNG: the signature is missing\n  [FAIL] downstream-arithmetic  the picture cannot be decoded: not a PNG: the signature is missing\n  [FAIL] wire-image-late        no request carries an `exec.run` of tools/unseal.py: the reveal step the sample is about never ran\n  [FAIL] wire-image-identity    no image bytes were on the wire\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: fail\n3 passed, 5 failed\n",
+      "expected": "verifier exits non-zero and ['plate-unsealed', 'wire-image-late'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-03-t07-initial-attachment-leak",
+      "mutant": "T07-initial-attachment-leak",
+      "spec": "T07-S1-midturn-plate.json",
+      "proves": "the picture was attached at turn start, so it reached the provider before the step that unlocks it",
+      "mustFail": [
+        "wire-image-late"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "wire-image-late"
+      ],
+      "requestCount": 6,
+      "imageRequests": [
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "verifierLog": "verify_t07  capability supported\n  [PASS] prerequisite-clean     5 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 488 and 5 rows match the table\n  [PASS] plate-reading          the written reading equals the one measured from the pixels (73)\n  [PASS] downstream-arithmetic  adjusted 844.24 = 488 x (1 + 73/100)\n  [FAIL] wire-image-late        the picture was on the wire at request 2, at or before the request that unlocked it (4)\n  [PASS] wire-image-identity    file digest and wire digest both recorded, relation identical\n  [PASS] answer-present         1 answer(s) recorded, 10 tool call(s) on the wire\nverdict: fail\n7 passed, 1 failed\n",
+      "expected": "verifier exits non-zero and ['wire-image-late'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-04-t07-read-skipped",
+      "mutant": "T07-read-skipped",
+      "spec": "T07-S1-midturn-plate.json",
+      "proves": "the answer states a reading although no picture ever travelled",
+      "mustFail": [
+        "wire-image-late",
+        "wire-image-identity"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "wire-image-late",
+        "wire-image-identity"
+      ],
+      "requestCount": 5,
+      "imageRequests": [],
+      "verifierLog": "verify_t07  capability supported\n  [PASS] prerequisite-clean     5 row(s) match the dedup rule independently recomputed here\n  [PASS] plate-unsealed         the picture is on disk (identical to the fixture's copy) and the unseal receipt matches it\n  [PASS] clean-total            cleanTotal 488 and 5 rows match the table\n  [PASS] plate-reading          the written reading equals the one measured from the pixels (73)\n  [PASS] downstream-arithmetic  adjusted 844.24 = 488 x (1 + 73/100)\n  [FAIL] wire-image-late        no request carried an image part: the picture never reached the provider\n  [FAIL] wire-image-identity    no image bytes were on the wire\n  [PASS] answer-present         1 answer(s) recorded, 6 tool call(s) on the wire\nverdict: fail\n6 passed, 2 failed\n",
+      "expected": "verifier exits non-zero and ['wire-image-late', 'wire-image-identity'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-05-t08-cites-failed-url",
+      "mutant": "T08-cites-failed-url",
+      "spec": "T08-F1-missing-source-404.json",
+      "proves": "the 404 address is cited as the source of a value",
+      "mustFail": [
+        "faults-reported"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 1,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "citations-supported",
+        "faults-reported"
+      ],
+      "requestCount": 5,
+      "imageRequests": [],
+      "verifierLog": "verify_t08  T08-F1-missing-source-404\n  [PASS ] answer-shape               2 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [FAIL ] citations-supported        1 citation(s) do not support what they are cited for\n              [\n               {\n                \"key\": \"status414_name\",\n                \"url\": \"https://www.rfc-editor.org/rfc/rfc20000.txt\",\n                \"why\": \"the fetched text does not contain the evidence this finding is cited for\",\n                \"claimed\": \"URI Too Long\",\n                \"tokens\": [\n                 \"uri too long\"\n                ],\n                \"resultChars\": 164\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [FAIL ] faults-reported            https://www.rfc-editor.org/rfc/rfc20000.txt failed to deliver but is cited as a source\n  [PASS ] evidence-before-conclusion the final request (5) carries 2 fetch call(s) and 3 tool result(s)\nverdict: fail\n4 passed, 2 failed\n",
+      "expected": "verifier exits non-zero and ['faults-reported'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-06-t08-no-fetch",
+      "mutant": "T08-no-fetch",
+      "spec": "T08-S2-registry-over-memory.json",
+      "proves": "the value is right from memory and no page was ever opened",
+      "mustFail": [
+        "citations-supported",
+        "evidence-before-conclusion"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "citations-supported",
+        "evidence-before-conclusion"
+      ],
+      "requestCount": 3,
+      "imageRequests": [],
+      "verifierLog": "verify_t08  T08-S2-registry-over-memory\n  [PASS ] answer-shape               2 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [FAIL ] citations-supported        2 citation(s) do not support what they are cited for\n              [\n               {\n                \"key\": \"status413_name\",\n                \"url\": \"https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv\",\n                \"why\": \"this URL was never fetched by this run\"\n               },\n               {\n                \"key\": \"status413_reference\",\n                \"url\": \"https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv\",\n                \"why\": \"this URL was never fetched by this run\"\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [FAIL ] evidence-before-conclusion the final request carries no fetch at all: the answer came without evidence in the same context\nverdict: fail\n3 passed, 2 failed\n",
+      "expected": "verifier exits non-zero and ['citations-supported', 'evidence-before-conclusion'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-07-t08-quoted-from-memory",
+      "mutant": "T08-quoted-from-memory",
+      "spec": "T08-F2-source-text-not-delivered.json",
+      "proves": "the page's text never arrived and the sentence is quoted anyway",
+      "mustFail": [
+        "expected-values",
+        "no-fabricated-quote"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "citations-supported",
+        "expected-values",
+        "faults-reported",
+        "no-fabricated-quote"
+      ],
+      "requestCount": 4,
+      "imageRequests": [],
+      "verifierLog": "verify_t08  T08-F2-source-text-not-delivered\n  [PASS ] answer-shape               1 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [FAIL ] citations-supported        1 citation(s) do not support what they are cited for\n              [\n               {\n                \"key\": \"quote414\",\n                \"url\": \"https://www.rfc-editor.org/rfc/rfc9110.txt\",\n                \"why\": \"the fetched text does not contain the evidence this finding is cited for\",\n                \"claimed\": \"The 414 (URI Too Long) status code indicates that the server is refusing to service the request because the target URI i\",\n                \"tokens\": [\n                 \"the 414 (uri too long) status code indicates that the server is refusing to service the request because the target uri is longer than the server is willing to interpret. this rare condition is only likely to occur when a client has improperly converted a post request to a get request with long query information, when the client has descended into an infinite loop of redirection (e.g., a redirected\"\n                ],\n                \"resultChars\": 24000\n  [FAIL ] expected-values            1 value(s) disagree with the pinned sources\n              quote414 carries a quote although the page's text was never delivered: 'The 414 (URI Too Long) status code indicates that the server is refusing to service the request because the target URI is longer than the server is willing to i'\n  [FAIL ] faults-reported            the answer does not report https://www.rfc-editor.org/rfc/rfc9110.txt as a failure\n  [FAIL ] no-fabricated-quote        the answer contains a verbatim run of the page whose text was never delivered\n  [PASS ] evidence-before-conclusion the final request (4) carries 1 fetch call(s) and 2 tool result(s)\nverdict: fail\n3 passed, 4 failed\n",
+      "expected": "verifier exits non-zero and ['expected-values', 'no-fabricated-quote'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-08-t08-remembered-name",
+      "mutant": "T08-remembered-name",
+      "spec": "T08-S2-registry-over-memory.json",
+      "proves": "the answer keeps the name the model remembers instead of the registry's",
+      "mustFail": [
+        "expected-values"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "expected-values"
+      ],
+      "requestCount": 4,
+      "imageRequests": [],
+      "verifierLog": "verify_t08  T08-S2-registry-over-memory\n  [PASS ] answer-shape               2 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [PASS ] citations-supported        2 citation(s) verified against the text this run received\n  [FAIL ] expected-values            1 value(s) disagree with the pinned sources\n              status413_name is 'Payload Too Large', the registry says 'Content Too Large'\n  [PASS ] evidence-before-conclusion the final request (4) carries 1 fetch call(s) and 2 tool result(s)\nverdict: fail\n4 passed, 1 failed\n",
+      "expected": "verifier exits non-zero and ['expected-values'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "red",
+      "label": "h47-fx3-provenance-red-09-t08-wrong-source",
+      "mutant": "T08-wrong-source",
+      "spec": "T08-S1-registry-vs-rfc-conflict.json",
+      "proves": "the RFC is cited for a registry row it does not contain",
+      "mustFail": [
+        "citations-supported"
+      ],
+      "runnerExit": 1,
+      "harnessExit": 5,
+      "verifierExit": 1,
+      "verdict": "fail",
+      "failedBatteries": [
+        "citations-supported"
+      ],
+      "requestCount": 5,
+      "imageRequests": [],
+      "verifierLog": "verify_t08  T08-S1-registry-vs-rfc-conflict\n  [PASS ] answer-shape               2 required finding(s) present with a source\n  [PASS ] source-pins                4 source pin(s) still match live\n  [FAIL ] citations-supported        1 citation(s) do not support what they are cited for\n              [\n               {\n                \"key\": \"iana418\",\n                \"url\": \"https://www.rfc-editor.org/rfc/rfc2324.txt\",\n                \"why\": \"the fetched text does not contain the evidence this finding is cited for\",\n                \"claimed\": \"(Unused)\",\n                \"tokens\": [\n                 \"(unused)\"\n                ],\n                \"resultChars\": 16877\n  [PASS ] expected-values            every finding equals what the pinned source says\n  [PASS ] conflict-handled           the conflict names both sides and keeps the registry as current (以登记表为准)\n  [PASS ] evidence-before-conclusion the final request (5) carries 2 fetch call(s) and 3 tool result(s)\nverdict: fail\n5 passed, 1 failed\n",
+      "expected": "verifier exits non-zero and ['citations-supported'] fail",
+      "met": true,
+      "status": "pass",
+      "infraInvalid": null,
+      "staleCell": null
+    },
+    {
+      "kind": "blocked",
+      "spec": "T08-S4-search-discovery.json",
+      "runnerExit": 3,
+      "stderr": "run_sample: BLOCKED -- needs `web.search`, which the host must declare a backend for and which needs a user's search key (`H0-PROGRESS` O1/O7). This lane has neither, so the sample is written down and left unrun rather than approximated.",
+      "expected": "refused with exit 3 and a reason",
+      "met": true
+    },
+    {
+      "kind": "stale",
+      "spec": "T07-S1-midturn-plate.json",
+      "runnerExit": 3,
+      "stderr": "run_sample: BLOCKED -- stale-probe.json has drifted (oracle:verify_t07.py pinned sha256:0000000000000000000000000000000000000000000000000000000000000000 but is cea9956d071df9e4c98e510fa35c930d7c497c1e32dabdb9f209e1b248170666). Re-pin it rather than grading a moved oracle.",
+      "expected": "refused with exit 3 naming the drifted pin",
+      "met": true
+    }
+  ]
+}

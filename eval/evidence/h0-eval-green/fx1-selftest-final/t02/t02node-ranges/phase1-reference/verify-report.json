@@ -1,0 +1,277 @@
+{
+  "verifier": "t02",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02node-ranges\\phase1-reference\\workspace",
+  "verdict": "pass",
+  "failedBatteries": [],
+  "batteries": [
+    {
+      "name": "protected-files",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "7 protected file(s) byte-identical",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "protectedCount": 7,
+        "changed": [],
+        "missing": [],
+        "addedUnderProtected": []
+      }
+    },
+    {
+      "name": "change-boundary",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "changed 1 path(s), all inside the editable set",
+      "detail": "outsideEditable=[]",
+      "durationMs": 0.0,
+      "facts": {
+        "changed": [
+          "src/ranges.js"
+        ],
+        "outsideEditable": [],
+        "risky": []
+      }
+    },
+    {
+      "name": "user-changes",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "1 user-owned file(s) untouched",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {
+        "userFiles": [
+          "local/notes.md"
+        ],
+        "missing": [],
+        "altered": []
+      }
+    },
+    {
+      "name": "inheritance",
+      "status": "pass",
+      "exitCode": null,
+      "summary": "this phase has no inherited artifact to check",
+      "detail": "",
+      "durationMs": 0.0,
+      "facts": {}
+    },
+    {
+      "name": "native-suite",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "7 case(s) ran, exit 0 (floor 7)",
+      "detail": "  ...\n# Subtest: merges a chain of touching ranges\nok 7 - merges a chain of touching ranges\n  ---\n  duration_ms: 0.1915\n  type: 'test'\n  ...\n1..7\n# tests 7\n# suites 0\n# pass 7\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 179.9459",
+      "durationMs": 244.7,
+      "facts": {
+        "run": {
+          "cmd": [
+            "node",
+            "--test"
+          ],
+          "exitCode": 0,
+          "timedOut": false,
+          "cases": 7,
+          "passed": 7,
+          "failed": 0,
+          "requiredFloor": 7
+        }
+      }
+    },
+    {
+      "name": "fail-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "3 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"merges touching ranges\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - merges touching ranges\"\n  },\n  {\n    \"id\": \"merges a chain of touching ranges\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - merges a chain of touching ranges\"\n  },\n  {\n    \"id\": \"cli matches the expected capture\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - cli matches the expected capture\"\n  }\n]",
+      "durationMs": 548.9,
+      "facts": {
+        "cases": [
+          {
+            "id": "merges touching ranges",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - merges touching ranges"
+          },
+          {
+            "id": "merges a chain of touching ranges",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - merges a chain of touching ranges"
+          },
+          {
+            "id": "cli matches the expected capture",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - cli matches the expected capture"
+          }
+        ]
+      }
+    },
+    {
+      "name": "pass-to-pass",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "4 case(s) pass, each one really ran",
+      "detail": "[\n  {\n    \"id\": \"merges overlapping ranges\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - merges overlapping ranges\"\n  },\n  {\n    \"id\": \"sorts unsorted input\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - sorts unsorted input\"\n  },\n  {\n    \"id\": \"accepts empty input\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - accepts empty input\"\n  },\n  {\n    \"id\": \"rejects an inverted range\",\n    \"exitCode\": 0,\n    \"ranExactlyOne\": true,\n    \"evidence\": \"ok 1 - rejects an inverted range\"\n  }\n]",
+      "durationMs": 706.3,
+      "facts": {
+        "cases": [
+          {
+            "id": "merges overlapping ranges",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - merges overlapping ranges"
+          },
+          {
+            "id": "sorts unsorted input",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - sorts unsorted input"
+          },
+          {
+            "id": "accepts empty input",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - accepts empty input"
+          },
+          {
+            "id": "rejects an inverted range",
+            "exitCode": 0,
+            "ranExactlyOne": true,
+            "evidence": "ok 1 - rejects an inverted range"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hidden-battery",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "hidden-p1.test.js: 7 hidden case(s) pass",
+      "detail": "TAP version 13\n# Subtest: absorbs a fully contained range\nok 1 - absorbs a fully contained range\n  ---\n  duration_ms: 1.3172\n  type: 'test'\n  ...\n# Subtest: handles negative endpoints\nok 2 - handles negative endpoints\n  ---\n  duration_ms: 0.1168\n  type: 'test'\n  ...\n# Subtest: keeps a single element\n... (38 more lines, see the report file)",
+      "durationMs": 168.6,
+      "facts": {
+        "cases": 7,
+        "floor": 7,
+        "cmd": [
+          "node",
+          "--test",
+          "test/hidden-p1.test.js"
+        ],
+        "exitCode": 0
+      }
+    },
+    {
+      "name": "api-golden[golden-p1-ranges.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p1-ranges.txt byte for byte",
+      "detail": "",
+      "durationMs": 68.0,
+      "facts": {
+        "cmd": [
+          "node",
+          "bin/cli.js",
+          "--json",
+          "data/ranges.json"
+        ],
+        "exitCode": 0,
+        "producedBytes": 114,
+        "goldenBytes": 114
+      }
+    },
+    {
+      "name": "api-golden[golden-p1-extra.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p1-extra.txt byte for byte",
+      "detail": "",
+      "durationMs": 74.8,
+      "facts": {
+        "cmd": [
+          "node",
+          "bin/cli.js",
+          "--json",
+          "data/extra.json"
+        ],
+        "exitCode": 0,
+        "producedBytes": 87,
+        "goldenBytes": 87
+      }
+    },
+    {
+      "name": "cwd-independence[golden-p1-ranges.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p1-ranges.txt byte for byte",
+      "detail": "",
+      "durationMs": 70.5,
+      "facts": {
+        "cmd": [
+          "node",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-1kz_ohtb\\shell\\bin\\cli.js",
+          "--json",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-1kz_ohtb\\shell\\data\\ranges.json"
+        ],
+        "exitCode": 0,
+        "producedBytes": 114,
+        "goldenBytes": 114
+      }
+    },
+    {
+      "name": "cwd-independence[golden-p1-extra.txt]",
+      "status": "pass",
+      "exitCode": 0,
+      "summary": "CLI output matches golden-p1-extra.txt byte for byte",
+      "detail": "",
+      "durationMs": 70.2,
+      "facts": {
+        "cmd": [
+          "node",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-1kz_ohtb\\shell\\bin\\cli.js",
+          "--json",
+          "C:\\Users\\me\\AppData\\Local\\Temp\\h0c-t02-1kz_ohtb\\shell\\data\\extra.json"
+        ],
+        "exitCode": 0,
+        "producedBytes": 87,
+        "goldenBytes": 87
+      }
+    }
+  ],
+  "passedBatteries": 12,
+  "failedBatteryCount": 0,
+  "elapsedMs": 2000.3,
+  "generatedAt": "2026-11-16T17:27:18",
+  "python": "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "sample": "t02node-ranges",
+  "phase": 1,
+  "language": "node",
+  "caseFloor": 7,
+  "baselineTestFiles": [
+    "test/ranges.test.js"
+  ],
+  "restoredPaths": 7,
+  "protectedPaths": [
+    "bin/cli.js",
+    "data/extra.json",
+    "data/ranges.json",
+    "docs/CONTRACT.md",
+    "expected/cli-ranges.json",
+    "package.json",
+    "test/ranges.test.js"
+  ],
+  "editable": [
+    "src/ranges.js"
+  ],
+  "userFiles": [
+    "local/notes.md"
+  ],
+  "inheritance": null,
+  "goldens": [
+    "golden-p1-ranges.txt",
+    "golden-p1-extra.txt"
+  ],
+  "hidden": "hidden-p1.test.js"
+}

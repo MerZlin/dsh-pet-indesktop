@@ -1,0 +1,20 @@
+{
+  "n_rows": 18,
+  "n_valid": 14,
+  "n_rejected": 4,
+  "rejected_ids": [
+    "S04",
+    "S05",
+    "S10",
+    "S14"
+  ],
+  "total_count": 75,
+  "zero_count_ids": [
+    "S11",
+    "S17"
+  ],
+  "mean_temp": 22.342857142857138,
+  "min_temp": -40.0,
+  "max_temp": 85.0,
+  "share_max": 0.5
+}

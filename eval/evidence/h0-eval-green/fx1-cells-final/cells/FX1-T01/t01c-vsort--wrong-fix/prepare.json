@@ -1,0 +1,14 @@
+{
+  "sample": "t01c-vsort",
+  "variant": "wrong-fix",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix\\workspace",
+  "expected": "fail",
+  "steps": [
+    "overlay mutants/t01c/wrong-fix -> ['src/lib.rs']"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01c-vsort--wrong-fix\\workspace",
+  "baselineDigest": "sha256:e8b4cf85d485dedc8b947ef19836465183ccdd5316c578d0bab74a33acf9f03a",
+  "workspaceDigest": "sha256:a252789e066a6e2caa5b7156497729f7791cfe4c7857b629ec46c1b1b9fb31fe",
+  "inherits": null
+}

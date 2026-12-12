@@ -1,0 +1,8 @@
+{
+  "records": {
+    "empty": "",
+    "listen": "8080",
+    "name": "gateway #1",
+    "region": "eu=west"
+  }
+}

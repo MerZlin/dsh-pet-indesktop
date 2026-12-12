@@ -1,0 +1,96 @@
+{
+  "laneId": "bfcl-v4",
+  "purpose": "the fixed C1 sample: 6 categories x 3 entries x 2 models = 36 cells, frozen before the first request",
+  "frozenAt": "2026-11-23",
+  "frozenFrom": {
+    "package": "bfcl-eval==2026.3.23",
+    "repositoryCommit": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+    "directory": "Lib/site-packages/bfcl_eval/data",
+    "format": "JSONL (one entry per line), not a JSON array",
+    "howRead": "first three `id` values in shipped line order, read by hand at C0 and written here"
+  },
+  "rule": "C1 must use these ids and no others. Re-deriving the sample after a run is how a denominator becomes a coincidence.",
+  "categories": [
+    {
+      "category": "simple_python",
+      "generalCategory": "non_live",
+      "dataFile": "BFCL_v4_simple_python.json",
+      "dataSha256": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+      "entriesInFile": 400,
+      "entryIds": ["simple_python_0", "simple_python_1", "simple_python_2"]
+    },
+    {
+      "category": "multiple",
+      "generalCategory": "non_live",
+      "dataFile": "BFCL_v4_multiple.json",
+      "dataSha256": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+      "entriesInFile": 200,
+      "entryIds": ["multiple_0", "multiple_1", "multiple_2"]
+    },
+    {
+      "category": "parallel",
+      "generalCategory": "non_live",
+      "dataFile": "BFCL_v4_parallel.json",
+      "dataSha256": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+      "entriesInFile": 200,
+      "entryIds": ["parallel_0", "parallel_1", "parallel_2"]
+    },
+    {
+      "category": "multi_turn_base",
+      "generalCategory": "multi_turn",
+      "dataFile": "BFCL_v4_multi_turn_base.json",
+      "dataSha256": "1a21a995d06fd6f20ba55de7bced30ef953ec35e998f502ec2ecf4d66ef1c43a",
+      "entriesInFile": 200,
+      "entryIds": ["multi_turn_base_0", "multi_turn_base_1", "multi_turn_base_2"]
+    },
+    {
+      "category": "multi_turn_miss_func",
+      "generalCategory": "multi_turn",
+      "dataFile": "BFCL_v4_multi_turn_miss_func.json",
+      "dataSha256": "87d28ce10e37d864b72de85d5732eef2a867b241d6c1c99b4ae682c9e3ea921c",
+      "entriesInFile": 200,
+      "entryIds": ["multi_turn_miss_func_0", "multi_turn_miss_func_1", "multi_turn_miss_func_2"]
+    },
+    {
+      "category": "memory_kv",
+      "generalCategory": "agentic",
+      "dataFile": "BFCL_v4_memory.json",
+      "dataSha256": "40fc21d4528af53c6b44204def89e81515d0101654229e2c2e82bbf5f047b14f",
+      "entriesInFile": 155,
+      "entriesInFileNote": "one file serves all three memory backends (kv, vector, rec_sum); 155 is the file's entry count, not a per-backend count",
+      "entryIds": ["memory_kv_0-customer-0", "memory_kv_1-customer-1", "memory_kv_2-customer-2"],
+      "idRewrite": "the file's ids read `memory_0-customer-0`; the loader rewrites `memory` to the category name, so `memory_kv` is requested with the ids above. Measured at C0: listing the file's raw ids makes the official loader return 15 of 18 entries and drop the memory cells silently.",
+      "prerequisiteIds": [
+        "memory_kv_prereq_0-customer-0",
+        "memory_kv_prereq_1-customer-1",
+        "memory_kv_prereq_2-customer-2",
+        "memory_kv_prereq_3-customer-3",
+        "memory_kv_prereq_4-customer-4",
+        "memory_kv_prereq_5-customer-5",
+        "memory_kv_prereq_6-customer-6",
+        "memory_kv_prereq_7-customer-7",
+        "memory_kv_prereq_8-customer-8",
+        "memory_kv_prereq_9-customer-9"
+      ],
+      "prerequisiteWhy": "each memory entry's `depends_on` names the customer scenario's prerequisite conversations; without them the memory is never written and the three cells measure a missing prerequisite rather than the model"
+    }
+  ],
+  "prerequisites": {
+    "billed": true,
+    "scored": false,
+    "perModelCalls": 10,
+    "source": "data/memory_prereq_conversation/memory_customer.json (10 entries, scenario customer)",
+    "inLedger": "each prerequisite call is recorded as an entry on the memory cell it serves with phase `prereq`; it is charged to the pool and never counted as a scored cell"
+  },
+  "arithmetic": {
+    "categories": 6,
+    "entriesPerCategory": 3,
+    "models": 2,
+    "cells": 36,
+    "check": "6 x 3 x 2 = 36"
+  },
+  "unknowns": [
+    "the entry ids were read and their binding to the official loader was verified with `get_involved_test_entries`, but no entry has been generated: nothing here says a given model can answer one",
+    "the memory_kv prerequisite chain is listed because the loader's `depends_on` names it; whether the memory write phase succeeds on this machine for all ten prerequisites is a C1 observation, not a C0 fact"
+  ]
+}

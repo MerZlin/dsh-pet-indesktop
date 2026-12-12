@@ -1,0 +1,12 @@
+t01  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-selftest-final\t01\t01a-kvparse\reference\workspace
+  [PASS] protected-files    7 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] native-suite       7 case(s) ran, exit 0 (floor 7)
+  [PASS] fail-to-pass       2 case(s) pass, each one really ran
+  [PASS] pass-to-pass       5 case(s) pass, each one really ran
+  [PASS] hidden-battery     test_hidden_a.py: 8 hidden case(s) pass
+  [PASS] api-golden         CLI output matches cli-sample.json byte for byte
+verdict: pass
+7 passed, 0 failed
+
+--- stderr ---

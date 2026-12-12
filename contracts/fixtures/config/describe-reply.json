@@ -1,0 +1,57 @@
+{
+  "approvalMode": "ask",
+  "budgets": {},
+  "capabilityDeclarationError": null,
+  "capabilityFacts": [],
+  "configRevision": 1,
+  "connectionsRevision": 0,
+  "deniedTools": [],
+  "digest": "sha256:b83414c7e9ef43d3f38b4bde10c56e9a6e79a58a6e053aa35ca8832e28823656",
+  "hostServices": {
+    "webSearchEngine": "none"
+  },
+  "interactive": true,
+  "interpreterGrant": "workspace",
+  "kind": "runtime.describe",
+  "limits": {
+    "maxFrameBytes": 16777216,
+    "maxPendingApprovals": 32,
+    "maxTurnRequests": 32,
+    "maxTurnTokens": null
+  },
+  "modelAgreesWithConfiguration": true,
+  "modelId": null,
+  "offeredTools": [
+    "doc.read",
+    "doc.replace",
+    "exec.run",
+    "fs.edit",
+    "fs.glob",
+    "fs.list",
+    "fs.read",
+    "fs.search",
+    "fs.write",
+    "plan.update",
+    "recall",
+    "skill.list",
+    "skill.read",
+    "skill.update",
+    "web.fetch"
+  ],
+  "permissionMode": "interactive",
+  "policyRevision": 2,
+  "preApprovedTools": [
+    "fs.read",
+    "fs.list",
+    "exec.run"
+  ],
+  "protocol": null,
+  "providerId": null,
+  "registryRevision": "registry:5700ab19b3c01bff251396131fe77b432a8a990d0f18f9c2284d6d7ea6ed460d",
+  "schemaVersion": "runtime-snapshot/v1",
+  "sessionId": null,
+  "uiAvailable": true,
+  "withheldTools": [],
+  "workspaceId": "ws-example",
+  "workspaceRoot": "<workspace>"
+}

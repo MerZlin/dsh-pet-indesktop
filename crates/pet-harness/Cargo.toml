@@ -1,0 +1,39 @@
+[package]
+name = "pet-harness"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "the pet-harness executable: serve, one-shot run, stdio bridge, test provider wiring"
+
+[dependencies]
+pet-kernel.workspace = true
+pet-store.workspace = true
+pet-permission.workspace = true
+pet-tools.workspace = true
+pet-providers.workspace = true
+pet-loop.workspace = true
+pet-context.workspace = true
+pet-rpc.workspace = true
+jsonschema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+# W39: PKCE needs a SHA-256 and a source of secure randomness. The token request itself lives in
+# `pet_tools::mcp::oauth` (one implementation of the token shape and of the credential-file
+# rules), so this crate needs neither an HTTP client nor a second copy of that code.
+sha2.workspace = true
+getrandom = "0.2.17"
+
+[dev-dependencies]
+pet-loop = { workspace = true, features = ["test-terminal-boundary"] }
+# Drive watchdog boundaries with virtual time and explicit handshakes.
+tokio = { workspace = true, features = ["test-util"] }
+# Fixtures only: a test that compares the copy two routes send needs a picture a decoder
+# decodes on both of them.
+image = { version = "0.25", default-features = false, features = ["png"] }
+rusqlite.workspace = true
+zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
+# F2 Task 3：多连接密钥的 loopback 证据只记 Authorization 的**指纹**（sha256），不把值留在
+# 任何被打印或落盘的地方。`sha2` 已经是本 crate 的运行时依赖，这里只是让 `tests/` 也能用。
+sha2.workspace = true

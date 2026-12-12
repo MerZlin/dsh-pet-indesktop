@@ -1,0 +1,94 @@
+{
+  "cancelPayload": [
+    "ackAt",
+    "cancelReason",
+    "cascadedChildTurns",
+    "executionQuiescent",
+    "finalizationAttemptsAfterCancel",
+    "forcedTermination",
+    "gracefulWindowMs",
+    "logicalResultSettled",
+    "modelCallsAfterCancel",
+    "partialFacts",
+    "partialResultsDigest",
+    "partialResultsRef",
+    "pendingApprovalIds",
+    "quiescenceAttested",
+    "quiescentAt",
+    "reconcileOwner",
+    "requestedAt",
+    "requestedBy",
+    "sideEffectUnknown",
+    "summaryKind",
+    "toolResolutions"
+  ],
+  "toolResolution": [
+    "effectClass",
+    "executionQuiescent",
+    "lateResultPolicy",
+    "leaseReleased",
+    "operationId",
+    "outcome",
+    "pairState",
+    "quiescentAt",
+    "reconcileRequired",
+    "sideEffectUnknown",
+    "syntheticResult",
+    "toolName",
+    "toolState"
+  ],
+  "resumePayload": [
+    "budgetCountersPreserved",
+    "cause",
+    "counters",
+    "decision",
+    "modelCallsOnRecovery",
+    "newSubmissionRequired",
+    "resumeAllowedModelCall",
+    "settlement",
+    "toolRerunsOnRecovery",
+    "turnId"
+  ],
+  "terminalPayload": [
+    "budgetSnapshotRef",
+    "finalization",
+    "loopExit",
+    "partialResultsRef",
+    "pendingItems",
+    "projectionDigest",
+    "quiescence",
+    "reasonCodes",
+    "terminalState",
+    "turnId",
+    "verificationId"
+  ],
+  "budgetMeasurement": [
+    "measured",
+    "modelCalls",
+    "notMetered",
+    "rounds",
+    "scope",
+    "toolExecutions",
+    "trigger",
+    "turnId"
+  ],
+  "toolOutcomeValues": [
+    "not_started",
+    "succeeded",
+    "failed",
+    "cancelled_quiescent",
+    "outcome_unknown"
+  ],
+  "pairStateValues": [
+    "paired",
+    "unpaired_synthetic",
+    "audit_only"
+  ],
+  "terminalStateValues": [
+    "completed",
+    "failed",
+    "cancelled",
+    "budget_exhausted",
+    "delivered_unverified"
+  ]
+}

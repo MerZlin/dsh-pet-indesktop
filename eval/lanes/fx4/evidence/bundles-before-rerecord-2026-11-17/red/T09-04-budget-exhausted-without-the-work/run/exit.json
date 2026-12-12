@@ -1,0 +1,8 @@
+{
+  "exitCode": 0,
+  "durationMs": 64000,
+  "argv": [
+    "pet-harness.exe",
+    "run"
+  ]
+}

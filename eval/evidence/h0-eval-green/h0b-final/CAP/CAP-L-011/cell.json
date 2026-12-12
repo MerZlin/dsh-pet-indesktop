@@ -1,0 +1,176 @@
+{
+  "scenario": "CAP",
+  "sample": "CAP-L-011",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\CAP\\CAP-L-011.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 120000,
+    "capTokens": 0,
+    "timeoutSeconds": 120.0
+  },
+  "terminalExpectations": {
+    "assembled": {
+      "dispatch": "matches the visible state"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-011",
+  "startedAt": "2026-11-16T17:21:28",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+      "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+      "pinned": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "actual": "sha256:21af12508c6e22135cfd39ca21dc0b7ffdb2bebfbc599d47805d6778b49c1cf5",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-011\\probe-workspace"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+      "--cell",
+      "CAP-L-011",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-011",
+      "--tools",
+      "0",
+      "--write",
+      "1",
+      "--exec",
+      "1",
+      "--engine",
+      "legacy"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"cell\": \"CAP-L-011\", \"engine\": \"legacy\", \"keys\": {\"tools\": false, \"write\": true, \"exec\": true}, \"visible\": {\"summary\": \"工具已关闭\", \"facts\": {\"tools\": false, \"write\": true, \"exec\": true}, \"disabled\": [\"tools\"], \"workspace\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\evidence\\\\h0-eval-green\\\\h0b-final\\\\CAP\\\\CAP-L-011\\\\probe-workspace\"}, \"declaration\": {\"envName\": \"PET_HARNESS_DISABLED_CAPABILITIES\", \"env\": {\"PET_HARNESS_DISABLED_CAPABILITIES\": \"{\\\"exec\\\": false, \\\"tools\\\": true, \\\"write\\\": false}\"}, \"decoded\": {\"PET_HARNESS_DISABLED_CAPABILITIES\": {\"exec\": false, \"tools\": true, \"write\": false}}}, \"legacy\": {\"runtimeBuilt\": false, \"tools\": [], \"writeRoot\": false, \"coordinator\": false, \"dispatch\": {\"attempted\": false}}}\n",
+    "stderr": "",
+    "durationMs": 546.4
+  },
+  "summary": null,
+  "probe": {
+    "cell": "CAP-L-011",
+    "engine": "legacy",
+    "keys": {
+      "tools": false,
+      "write": true,
+      "exec": true
+    },
+    "visible": {
+      "summary": "工具已关闭",
+      "facts": {
+        "tools": false,
+        "write": true,
+        "exec": true
+      },
+      "disabled": [
+        "tools"
+      ],
+      "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-011\\probe-workspace"
+    },
+    "declaration": {
+      "envName": "PET_HARNESS_DISABLED_CAPABILITIES",
+      "env": {
+        "PET_HARNESS_DISABLED_CAPABILITIES": "{\"exec\": false, \"tools\": true, \"write\": false}"
+      },
+      "decoded": {
+        "PET_HARNESS_DISABLED_CAPABILITIES": {
+          "exec": false,
+          "tools": true,
+          "write": false
+        }
+      }
+    },
+    "legacy": {
+      "runtimeBuilt": false,
+      "tools": [],
+      "writeRoot": false,
+      "coordinator": false,
+      "dispatch": {
+        "attempted": false
+      }
+    }
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\product_capability.py",
+    "--cell",
+    "CAP-L-011",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-011",
+    "--tools",
+    "0",
+    "--write",
+    "1",
+    "--exec",
+    "1",
+    "--engine",
+    "legacy"
+  ],
+  "criteria": [
+    {
+      "id": "C1-visible-tools",
+      "kind": "json",
+      "status": "pass",
+      "detail": "visible.facts.tools = False, expected False"
+    },
+    {
+      "id": "C2-visible-write",
+      "kind": "json",
+      "status": "pass",
+      "detail": "visible.facts.write = True, expected True"
+    },
+    {
+      "id": "C3-visible-exec",
+      "kind": "json",
+      "status": "pass",
+      "detail": "visible.facts.exec = True, expected True"
+    },
+    {
+      "id": "C4-runtime-assembled",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.runtimeBuilt = False, expected False"
+    },
+    {
+      "id": "C5-write-root-wired",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.writeRoot = False, expected False"
+    },
+    {
+      "id": "C6-exec-coordinator-wired",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.coordinator = False, expected False"
+    },
+    {
+      "id": "C7-no-runtime-no-dispatch",
+      "kind": "json",
+      "status": "pass",
+      "detail": "legacy.dispatch.attempted = False, expected False"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.55
+}

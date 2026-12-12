@@ -1,0 +1,34 @@
+{
+  "manifestId": "release45",
+  "title": "4.5 release eval manifest: every gate the release is judged by. `eval validate` covers all of them with zero requests; only the real-smoke-* suites spawn a turn, and only when asked to",
+  "specVersion": "eval-suite-1",
+  "suites": [
+    "gate-h0b",
+    "gate-fx1-cells",
+    "gate-fx1-selftest",
+    "gate-fx2",
+    "gate-fx3",
+    "gate-fx4",
+    "real-smoke-pass",
+    "real-smoke-budget",
+    "real-smoke-fail",
+    "real-autonomy-report",
+    "real-autonomy-edit"
+  ],
+  "expected": {
+    "cells": {
+      "gate-h0b": 67,
+      "gate-fx1-cells": 47,
+      "gate-fx2": 9,
+      "gate-fx4": 13
+    },
+    "specs": 150
+  },
+  "notCovered": [
+    "a real provider endpoint, beyond the six runs recorded in `D:/dsh-pet-4.5/evidence/45/REAL-MODEL-AUTONOMY-2026-11-21.md`: the branch that reaches a vendor is exercised there through `endpointMode: proxy`, and every earlier run in this tree used the scripted loopback endpoint (realProviderCalls: 0). It stays listed because one small batch on two models is a sample, not coverage",
+    "web.search (FX3 T08-S4): run against a **declared local** backend — a scripted SearXNG on loopback, granted by the declaration, no key. What is still unexercised: a real engine (tavily / bocha / a public SearXNG), reachable with `run_sample.py --search-endpoint <url>`, and a real model's own decision to search, which is the real-provider lane's question rather than a scripted turn's",
+    "panel / serve surfaces: H0-E, not a CLI suite; `eval run --surface` records the surface but drives none of them",
+    "T12 two-compactions-with-three-steps: reachability argued, never executed",
+    "manifest-level `expected.specs`: printed and reported, but no check compares it with the specs actually loaded (each suite's own `expected` is checked)"
+  ]
+}

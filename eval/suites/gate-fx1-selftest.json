@@ -1,0 +1,70 @@
+{
+ "suiteId": "gate-fx1-selftest",
+ "title": "H0-C FX1 counterexample batteries: 11 red must be red, 3 green must be green, per T01/T02/T03",
+ "level": "E1",
+ "lane": "fx1",
+ "pinVersion": "eval-tree-1",
+ "specGlobs": [
+  "lanes/fx1/scenario-specs/**/*.json"
+ ],
+ "expected": {
+  "cases": 46
+ },
+ "steps": [
+  {
+   "id": "t01",
+   "script": "lanes/fx1/run_selftest.py",
+   "args": [
+    "--scenario",
+    "t01",
+    "--out",
+    "{run}/t01"
+   ],
+   "counts": [
+    "cells"
+   ]
+  },
+  {
+   "id": "t02",
+   "script": "lanes/fx1/run_selftest.py",
+   "args": [
+    "--scenario",
+    "t02",
+    "--out",
+    "{run}/t02"
+   ],
+   "counts": [
+    "cells"
+   ]
+  },
+  {
+   "id": "t03",
+   "script": "lanes/fx1/run_selftest.py",
+   "args": [
+    "--scenario",
+    "t03",
+    "--out",
+    "{run}/t03"
+   ],
+   "counts": [
+    "cells"
+   ]
+  },
+  {
+   "id": "fixtures",
+   "script": "lanes/fx1/test_fixtures.py",
+   "args": []
+  },
+  {
+   "id": "grading",
+   "script": "lanes/fx1/test_grading.py",
+   "args": []
+  }
+ ],
+ "modes": [
+  "selftest"
+ ],
+ "providerCalls": "none",
+ "pinVersionNote": "FX1 pins with `fxlib.tree_digest`, which is the canonical algorithm: case-sensitive path order, build output excluded",
+ "casesNote": "46 = the 14 + 18 + 14 counterfactual rows the three scenario batteries grade (t01/t02/t03 print them as `cells`); the `fixtures` and `grading` steps are checks on the battery, not cases, so they declare no counts. eval/runner.py adds the declared keys up and compares with this number."
+}

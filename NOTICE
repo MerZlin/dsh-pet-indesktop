@@ -1,0 +1,48 @@
+pet-harness third-party notices
+================================
+
+Portions of this repository are a source-level port of Dim
+(https://github.com/arcships/dim), which is distributed under the MIT license.
+The ported material is listed below with its upstream path so the derivation can
+be checked line by line.
+
+Dim is Copyright (c) 2026 arcships.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+Ported material
+---------------
+
+Upstream snapshot examined: `D:/dsh-pet-4.5/research/upstream/dim`, a git clone
+of https://github.com/arcships/dim at HEAD
+`ee7cb5392f1e480e7f2aee5a793ad284c0ea6514` (2026-11-05), clean tree.
+
+| This repository | Upstream path | What was taken |
+| --- | --- | --- |
+| `crates/pet-providers/src/limits.rs` (`declared_limits`, `resolve_model_metadata`) | `crates/dim-app-server/src/model_catalog.rs` — `declared_limit_values` / `declared_limits` | The list of descriptor spellings that declare a model's two limits, in upstream's read order (`contextWindow`, `context_length`, `max_model_len`, `max_context_length`, `top_provider.max_completion_tokens`, …), and the rule that only positive integers are declarations. |
+| `crates/pet-providers/src/matching.rs` (`match_model_id`, `canonical`, `variants`, `numbers`, `similarity`) | `crates/dim-app-server/src/model_catalog.rs` — `match_models` / `canonical` / `variants` / `numbers` / `similarity` | The order in which a listed id is identified as the configured model (the id itself, then one spelling variant, then one near miss), the canonical spelling rules (case, `_`/`:`/whitespace, a `models/` prefix, a `vendor/` path taken by its tail), the rule that a near miss is only compared among entries carrying the same version numbers, the edit-distance similarity, and both thresholds (0.82 similarity, 0.08 lead over the runner-up) that keep an ambiguous or distant listing from being adopted. |
+| `crates/pet-kernel/src/ports.rs` (`ModelLimits`) | `crates/dim-agent-types/src/model.rs` — `ModelCapabilities` / `CatalogCapabilities` | The distinction between a declared capability (both limits required, no default) and a catalog value where a limit may be absent until a source declares it. |
+| `crates/pet-context/src/lib.rs` (`ContextBudget`, `BYTES_PER_TOKEN`) | `crates/dim-agent-capabilities/src/context_model.rs` — `window_facts`, `WindowFacts` | Deriving window facts from the declaration, letting the request's own ceiling narrow (never widen) it, and estimating prompt size as serialized bytes per token. |
+
+Not ported (out of scope for this change): Dim's plugin/rutis runtime, the
+parallel-tool and Goal subsystems, compaction strategies, and its provider
+transport stack. Where a number in this repository differs from upstream, it is
+this repository's own choice and is stated in `contracts/context.md`.

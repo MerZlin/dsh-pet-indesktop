@@ -1,0 +1,409 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/config.schema.json",
+  "title": "G2-1 configuration service replies (config.* / runtime.describe)",
+  "oneOf": [
+    {"$ref": "#/$defs/schemaReply"},
+    {"$ref": "#/$defs/getPresent"},
+    {"$ref": "#/$defs/getAbsent"},
+    {"$ref": "#/$defs/validateReply"},
+    {"$ref": "#/$defs/patchCommitted"},
+    {"$ref": "#/$defs/patchConflict"},
+    {"$ref": "#/$defs/runtimeDescribe"}
+  ],
+  "description": "The closed union of replies the configuration service returns. The branches are discriminated by `kind` (and, for config.get, also by `present`), so exactly one branch matches a well-formed reply. `config.patch` has two result shapes and deliberately no error shape for a lost compare-and-swap: losing the race is an answer the panel shows next to the user's draft, not a protocol failure.",
+  "$defs": {
+    "namespace": {
+      "type": "string",
+      "enum": ["harness.connections", "harness.execution"],
+      "description": "The two configuration namespaces this build serves. A document is one user's stated settings for one domain, not a turn fact: the authoritative record of what happened is still the store's event log."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Monotonic document revision. 0 means \"nothing saved yet\" and is also what `config.get` answers for an absent document, which is why `present` exists: a panel that gets `{}` back cannot tell \"never configured\" from \"configured blank\"."
+    },
+    "mutationId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9:._-]{2,127}$",
+      "minLength": 3,
+      "maxLength": 128,
+      "description": "The caller's identity for one save. A lost receipt is answered from the ledger by this id (`replayed: true`), so a retry must reuse it; a new id is a new save."
+    },
+    "execTier": {
+      "type": "string",
+      "enum": ["read-only", "workspace", "host-auto"],
+      "description": "The three execution tiers, spelled exactly as `pet_permission::ExecTier` spells them: `as_str` is the same strings, so the panel, the prompt and the permission layer say one word."
+    },
+    "approvalMode": {
+      "type": "string",
+      "enum": ["ask", "allow", "deny"],
+      "description": "The approval mode the operator *saved*. The mode a running process really applies is the launch fact, reported by `runtime.describe.permissionMode`; `runtime.describe.approvalMode` repeats this saved value so the two can be compared side by side."
+    },
+    "activation": {
+      "type": "string",
+      "enum": ["applied", "next_turn", "restart_required"],
+      "description": "When a committed save takes effect. A narrowing save is `applied` immediately (`revokeImmediate`), because a running turn that keeps a permission the user just revoked is the defect the service exists to prevent; a widening save waits for the next turn."
+    },
+    "configDocument": {
+      "type": "object",
+      "description": "One namespace's document. Deliberately open: the namespace decides its own keys (a connection catalogue and an execution policy share no fields), and the field catalogue a panel draws its controls from is `schemaReply.namespaces[].fields`, not this shape."
+    },
+    "validationError": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "code", "message"],
+      "properties": {
+        "path": {"type": "string", "maxLength": 256},
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Machine code (`missing`, `enum`, `type`, `unknown_key`, …). The panel groups by it; the message is what a human reads."
+        },
+        "message": {"type": "string", "minLength": 1, "maxLength": 1024}
+      }
+    },
+    "fieldDifference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "draft", "current"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 256},
+        "draft": true,
+        "current": true
+      },
+      "description": "One field where the caller's draft and the winning document disagree. The values are shown, not merged: a conflict is the user's decision."
+    },
+    "schemaField": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "title", "kind", "disclosure"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 256},
+        "title": {"type": "string", "minLength": 1, "maxLength": 128},
+        "kind": {
+          "type": "string",
+          "enum": ["string", "enum", "integer", "boolean", "list", "object"]
+        },
+        "disclosure": {
+          "type": "string",
+          "enum": ["primary", "advanced"],
+          "description": "`primary` belongs on the first screen; `advanced` is folded but searchable — the aliases below are what makes it findable."
+        },
+        "searchAliases": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        }
+      }
+    },
+    "schemaNamespace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "fields"],
+      "properties": {
+        "id": {"$ref": "#/$defs/namespace"},
+        "title": {"type": "string", "minLength": 1, "maxLength": 128},
+        "description": {"type": "string", "maxLength": 1024},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/schemaField"}}
+      }
+    },
+    "schemaReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "schemaVersion",
+        "migrationVersion",
+        "protocols",
+        "activationValues",
+        "execTiers",
+        "approvalModes",
+        "restartOnlyPaths",
+        "namespaces"
+      ],
+      "properties": {
+        "kind": {"const": "config.schema"},
+        "schemaVersion": {"const": "pet-config-v1"},
+        "migrationVersion": {"type": "string", "minLength": 1, "maxLength": 64},
+        "protocols": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 64},
+          "description": "The protocols this build can really encode, first item = the default. A protocol absent here cannot be saved *or* probed, which is why the product's probe table and this list must agree."
+        },
+        "activationValues": {"type": "array", "items": {"$ref": "#/$defs/activation"}},
+        "execTiers": {"type": "array", "items": {"$ref": "#/$defs/execTier"}},
+        "approvalModes": {"type": "array", "items": {"$ref": "#/$defs/approvalMode"}},
+        "restartOnlyPaths": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 256},
+          "description": "Fields whose change only takes effect after a restart. A save that touches one answers `restart_required` even when the process is idle."
+        },
+        "namespaces": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/schemaNamespace"}}
+      }
+    },
+    "getPresent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "namespace", "present", "revision", "document"],
+      "properties": {
+        "kind": {"const": "config.get"},
+        "namespace": {"$ref": "#/$defs/namespace"},
+        "present": {"const": true},
+        "revision": {"$ref": "#/$defs/revision", "minimum": 1},
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "minLength": 20,
+          "maxLength": 40,
+          "description": "When this revision was committed (server clock, UTC)."
+        },
+        "document": {"$ref": "#/$defs/configDocument"}
+      }
+    },
+    "getAbsent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "namespace", "present", "revision", "document"],
+      "properties": {
+        "kind": {"const": "config.get"},
+        "namespace": {"$ref": "#/$defs/namespace"},
+        "present": {"const": false},
+        "revision": {"const": 0},
+        "document": {
+          "type": "null",
+          "description": "Absent, not empty. `null` here is what lets a panel show \"还没配过\" instead of drawing a document of defaults nobody chose."
+        }
+      }
+    },
+    "validateReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "valid", "errors"],
+      "properties": {
+        "kind": {"const": "config.validate"},
+        "valid": {"type": "boolean"},
+        "errors": {"type": "array", "items": {"$ref": "#/$defs/validationError"}}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["valid"], "properties": {"valid": {"const": true}}},
+          "then": {
+            "properties": {
+              "errors": {
+                "type": "array",
+                "maxItems": 0,
+                "items": {"$ref": "#/$defs/validationError"}
+              }
+            }
+          }
+        },
+        {
+          "if": {"required": ["valid"], "properties": {"valid": {"const": false}}},
+          "then": {
+            "properties": {
+              "errors": {
+                "type": "array",
+                "minItems": 1,
+                "items": {"$ref": "#/$defs/validationError"}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "patchCommitted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "namespace",
+        "mutationId",
+        "revision",
+        "policyRevision",
+        "activation",
+        "replayed",
+        "revokeImmediate",
+        "document"
+      ],
+      "properties": {
+        "kind": {"const": "config.patch"},
+        "namespace": {"$ref": "#/$defs/namespace"},
+        "mutationId": {"$ref": "#/$defs/mutationId"},
+        "revision": {"$ref": "#/$defs/revision", "minimum": 1},
+        "policyRevision": {
+          "$ref": "#/$defs/revision",
+          "description": "The permission generation this save produced. It moves with the document revision, and an approval granted under an older one no longer authorizes a side effect."
+        },
+        "activation": {"$ref": "#/$defs/activation"},
+        "replayed": {
+          "type": "boolean",
+          "description": "True when this reply is the recorded outcome of an earlier save with the same mutationId. A panel must show it as \"the receipt came back\", never as a second write."
+        },
+        "revokeImmediate": {
+          "type": "boolean",
+          "description": "True when the save took something away and therefore applies to a turn that is already running."
+        },
+        "document": {"$ref": "#/$defs/configDocument"}
+      }
+    },
+    "patchConflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "namespace",
+        "currentRevision",
+        "differences",
+        "currentDocument",
+        "draft"
+      ],
+      "properties": {
+        "kind": {"const": "config.patch.conflict"},
+        "namespace": {"$ref": "#/$defs/namespace"},
+        "currentRevision": {"$ref": "#/$defs/revision"},
+        "differences": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/fieldDifference"},
+          "description": "Where the draft and the winner disagree. Empty is possible and meaningful: two writers saved the same value, so the loser's draft already holds — the revision still moved, and the loser must re-read before its next save."
+        },
+        "currentDocument": {"$ref": "#/$defs/configDocument"},
+        "draft": {
+          "$ref": "#/$defs/configDocument",
+          "description": "The caller's own candidate, echoed back. The server did not write it, and a panel keeps it on screen next to `currentDocument`."
+        }
+      }
+    },
+    "runtimeDescribe": {
+      "type": "object",
+      "required": [
+        "kind",
+        "schemaVersion",
+        "digest",
+        "configRevision",
+        "connectionsRevision",
+        "policyRevision",
+        "registryRevision",
+        "workspaceRoot",
+        "approvalMode",
+        "permissionMode",
+        "interactive",
+        "uiAvailable",
+        "interpreterGrant",
+        "offeredTools",
+        "withheldTools",
+        "deniedTools",
+        "preApprovedTools",
+        "capabilityFacts",
+        "limits",
+        "budgets",
+        "hostServices",
+        "modelAgreesWithConfiguration"
+      ],
+      "properties": {
+        "kind": {"const": "runtime.describe"},
+        "schemaVersion": {"type": "string", "minLength": 1, "maxLength": 64},
+        "digest": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "description": "Canonical digest of the snapshot. The same digest is what the loop records next to every model request it makes under this snapshot, so \"which snapshot was this request made under\" is a recorded fact rather than a re-derivation."
+        },
+        "configRevision": {"$ref": "#/$defs/revision"},
+        "connectionsRevision": {"$ref": "#/$defs/revision"},
+        "policyRevision": {"$ref": "#/$defs/revision"},
+        "registryRevision": {"type": "string", "minLength": 1, "maxLength": 256},
+        "providerId": {
+          "oneOf": [{"type": "string", "minLength": 1, "maxLength": 256}, {"type": "null"}]
+        },
+        "modelId": {
+          "oneOf": [{"type": "string", "minLength": 1, "maxLength": 256}, {"type": "null"}]
+        },
+        "protocol": {
+          "oneOf": [{"type": "string", "minLength": 1, "maxLength": 64}, {"type": "null"}]
+        },
+        "authMode": {
+          "oneOf": [{"type": "string", "enum": ["bearer", "none"]}, {"type": "null"}],
+          "description": "The mode this process's own provider was built with (`--auth-mode`), in the spelling the connection document uses. `null` is a launch that assembled no provider at all (a scripted turn): it sends no request, so it states no credential mode for a document to contradict."
+        },
+        "authModeAgreesWithConfiguration": {
+          "type": "boolean",
+          "description": "False when the saved `connections[].authMode` is not the mode this process really sends under. A provider resolves its credential mode once at launch and is never rebuilt, so a save that flips the field cannot change the header this process sends — this is the fact that lets a panel say \"重启后生效\" about a credential instead of repeating the save's activation word. The sibling of `modelAgreesWithConfiguration`."
+        },
+        "workspaceRoot": {
+          "type": "string",
+          "description": "The path tool arguments resolve against, in the spelling this process canonicalised it to. A settings client writes `execution.execTierByWorkspace[workspaceRoot]` with **this** string: it is the only key the policy lookup can match."
+        },
+        "workspaceId": {"type": "string"},
+        "approvalMode": {
+          "$ref": "#/$defs/approvalMode",
+          "description": "The saved preference. What this process really applies is `permissionMode`; the pair is what lets a panel say \"你的改动下次生效\" truthfully instead of showing a draft as if it were live."
+        },
+        "permissionMode": {
+          "type": "string",
+          "enum": ["interactive", "non_interactive", "auto", "yolo"],
+          "description": "The mode the dispatch really uses this turn. Four values, matching `PermissionMode`'s own serde representation: writing `noninteractive` here (as this declaration did until 2026-11-18) named a value no frame can carry, and left `auto` undeclared — so a non-interactive or auto turn's own `runtime.describe` reply failed this contract. The fixture only ever exercised `interactive`, which is why it went unnoticed."
+        },
+        "interactive": {"type": "boolean"},
+        "uiAvailable": {"type": "boolean"},
+        "interpreterGrant": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "description": "The execution tier in force, or `unstated` when nobody stated one (which is not \"read-only\"): a tier nobody chose keeps the pre-tier behaviour exactly."
+        },
+        "offeredTools": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 128},
+          "description": "Exactly the names the request's `tools` array resolves back to. No other list exists, so a tool the panel shows as offered is a tool the model really may call."
+        },
+        "withheldTools": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "reason"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1, "maxLength": 128},
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "description": "The layer-A rule code, not a paraphrase (`HG-U-EXEC`, `HG-U-<8 hex>` for a tool denied by name)."
+              }
+            }
+          }
+        },
+        "deniedTools": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "preApprovedTools": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 128}
+        },
+        "capabilityFacts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "state", "source"],
+            "properties": {
+              "name": {"type": "string", "minLength": 1, "maxLength": 64},
+              "state": {"type": "string", "enum": ["supported", "unsupported", "unknown"]},
+              "source": {"type": "string", "enum": ["user", "probe", "metadata", "absent"]}
+            }
+          }
+        },
+        "limits": {"type": "object"},
+        "budgets": {"type": "object"},
+        "hostServices": {"type": "object"},
+        "modelAgreesWithConfiguration": {
+          "type": "boolean",
+          "description": "False when the model this process is running is not the one the configuration names. The one fact that lets a panel say \"这个改动下一回合生效\" without guessing."
+        }
+      },
+      "description": "The snapshot every consumer of \"what may this turn do\" reads: the prompt's capability section, the request's tool array and the panel's status all project this one object. Open on purpose (`additionalProperties` is not closed) because the snapshot is the growing half: new facts may arrive, but a required key may not disappear without a contract change."
+    }
+  }
+}

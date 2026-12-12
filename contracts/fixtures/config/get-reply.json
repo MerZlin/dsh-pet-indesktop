@@ -1,0 +1,25 @@
+{
+  "kind": "config.get",
+  "namespace": "harness.execution",
+  "present": true,
+  "revision": 3,
+  "updatedAt": "2026-11-16T05:12:41.008Z",
+  "document": {
+    "workspace": {
+      "workspaceId": "ws-example",
+      "canonicalPath": "<workspace>"
+    },
+    "execTier": "workspace",
+    "execTierByWorkspace": {
+      "<workspace>": "host-auto"
+    },
+    "approvalMode": "ask",
+    "budgets": {
+      "maxRequests": 24,
+      "maxWallClockSeconds": 900
+    },
+    "disabledTools": [
+      "exec.run"
+    ]
+  }
+}

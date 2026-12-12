@@ -1,0 +1,702 @@
+{
+  "caseId": "submission-acceptance-vs-event",
+  "purpose": "Separates the two records that the earlier draft blurred: the G1-1 submission acceptance record (what the client is promised at accept-ack time) and the authoritative event (what is committed to the log). The acceptance record has its own lifecycle, accepted -> admitted, and survives the window in which the receipt is durable but the corresponding user_intent event is not yet committed. That window is a legal persistent state, not corruption and not a lost event.",
+  "contractRef": "contracts/durability.md §2.1、§2.3; contracts/identity.schema.json $defs.acceptanceReceipt",
+  "recordKinds": {
+    "submissionAcceptance": {
+      "owner": "Harness acceptance store (G1-1 authority); wire shape of receipt is fixed by identity.schema.json $defs.acceptanceReceipt and is NOT redefined here",
+      "dedupKey": "(profileId, backendId, sessionId, branchId, submissionId)",
+      "lifecycle": [
+        "accepted",
+        "admitted"
+      ],
+      "meaning": {
+        "accepted": "the receipt is persisted: dedup key + canonical payload digest (g1-cjson-v1) + acceptedSequence + acceptedAt. This is the only fact that must hold before an accept-ack is returned.",
+        "admitted": "the matching user_intent event is durable in the authoritative event log (watermark.stage=durable or later). Only then may the system behave as if the input is in the log."
+      },
+      "extraFields": {
+        "lifecycleState": "accepted | admitted (durability-layer state, not part of the G1-1 wire receipt)",
+        "admittedEventId": "the user_intent eventId this record was admitted as, or null while still accepted",
+        "admittedAt": "timestamp of admission, or null"
+      },
+      "dedupKeyField": "Every acceptance record carries its full dedup key explicitly as `dedupKey` {profileId, backendId, sessionId, branchId, submissionId}. It is never inferred from the paired event, because the event may be absent (A3) or wrong (A5)."
+    },
+    "event": {
+      "owner": "authoritative SQLite event log",
+      "lifecycle": [
+        "durable",
+        "published"
+      ],
+      "note": "An event has no accepted stage. See watermark-ladder.json."
+    }
+  },
+  "rules": {
+    "A1": "(rule) lifecycleState=admitted requires a corresponding durable user_intent event for the same (sessionId, branchId, submissionId) carrying the same payloadDigest. A receipt that claims admission while the log has no such event is the forbidden direction: 'the receipt says it is in the log, the log does not have it'.",
+    "A2": "(rule) The payloadDigest of the admitted event must equal the receipt's payloadDigest. A same-key-different-payload resend is a conflict and must not advance a second intent event.",
+    "A3": "(structural, positive) lifecycleState=accepted with no event is legal and must survive a crash. It is neither corruption nor a lost event; recovery replays from the receipt with the same key and payload digest.",
+    "A4": "(rule) Every user_intent event's acceptanceReceiptRef must resolve to an existing acceptance record. An event whose receipt does not exist means someone wrote the log while bypassing the acceptance semantics.",
+    "A5": "(rule) The paired event must sit in the same scope and name the same submission as the acceptance record: identity profileId/backendId/sessionId/branchId all equal to dedupKey, and payload.submissionId equals dedupKey.submissionId. An event filed under another session, branch or submissionId means the dedup key and the ledger have come apart.",
+    "A6": "(rule) The paired event must be category=user_intent. Another category is not this submission's admission record even when the scope matches."
+  },
+  "validPairings": [
+    {
+      "id": "PA1",
+      "description": "Receipt durable, event not yet committed: the client already got an accept-ack, the process died before the intent transaction. Recovery must replay from the receipt, not invent an event and not treat the receipt as stale.",
+      "acceptance": {
+        "lifecycleState": "accepted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": null,
+        "admittedAt": null,
+        "receipt": {
+          "receiptId": "receipt:r1",
+          "acceptedSequence": 41,
+          "acceptedAt": "2026-01-01T00:00:00Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": null,
+      "assertions": [
+        "no user_intent event exists for this submission; that absence is the representation of 'not yet durable'",
+        "the acceptance record is durable and is replayed, not discarded",
+        "no accept-ack may be retracted: the client keeps the receipt it already received",
+        "nothing in this state may be presented to subscribers as a turn or a message"
+      ]
+    },
+    {
+      "id": "PA2",
+      "description": "Receipt admitted: the intent event is durable (committed, not yet published). The system may now treat the input as being in the log.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-accept-admitted",
+        "admittedAt": "2026-01-01T00:00:02Z",
+        "receipt": {
+          "receiptId": "receipt:r2",
+          "acceptedSequence": 42,
+          "acceptedAt": "2026-01-01T00:00:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-accept-admitted",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 1,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-1001",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "submissionId": "submission:u1",
+          "acceptanceReceiptRef": "receipt:r2",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      },
+      "assertions": [
+        "admittedEventId equals the event's eventId",
+        "the event's payloadDigest equals the receipt's payloadDigest",
+        "the event is not visible to subscribers yet: publishedAt is null"
+      ]
+    },
+    {
+      "id": "PA3",
+      "description": "Receipt admitted and the event has since been published. Visibility of the event never implies anything about other submissions' receipts.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u2"
+        },
+        "admittedEventId": "event:e-accept-published",
+        "admittedAt": "2026-01-01T00:00:03Z",
+        "receipt": {
+          "receiptId": "receipt:r3",
+          "acceptedSequence": 43,
+          "acceptedAt": "2026-01-01T00:00:03Z",
+          "payloadDigest": "sha256:d157b03a76cc961f8879035883a1ab106c6ab11bce7cacfcdce07a6f65c59652",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-accept-published",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t2"
+        },
+        "sequence": 2,
+        "watermark": {
+          "stage": "published",
+          "durableAt": "2026-01-01T00:00:03Z",
+          "publishedAt": "2026-01-01T00:00:04Z",
+          "durableCommit": {
+            "transactionId": "tx-1002",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:03Z",
+        "payload": {
+          "submissionId": "submission:u2",
+          "acceptanceReceiptRef": "receipt:r3",
+          "intentKind": "user_message",
+          "sourceKind": "cli",
+          "payloadDigest": "sha256:d157b03a76cc961f8879035883a1ab106c6ab11bce7cacfcdce07a6f65c59652",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      },
+      "assertions": [
+        "acceptedAt (receipt clock) <= durableAt (event clock) <= publishedAt",
+        "the two clocks belong to two records; one never overwrites the other"
+      ]
+    },
+    {
+      "id": "PA4",
+      "description": "Same-key same-payload resend after admission: the original receipt is returned and no second intent event is produced.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-accept-admitted",
+        "admittedAt": "2026-01-01T00:00:02Z",
+        "receipt": {
+          "receiptId": "receipt:r2",
+          "acceptedSequence": 42,
+          "acceptedAt": "2026-01-01T00:00:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-accept-admitted",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1"
+        },
+        "sequence": 1,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-1001",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "submissionId": "submission:u1",
+          "acceptanceReceiptRef": "receipt:r2",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      },
+      "replay": {
+        "sameKeySamePayload": true,
+        "returnedReceiptId": "receipt:r2",
+        "additionalIntentEvents": 0,
+        "additionalSequenceAdvances": 0
+      },
+      "assertions": [
+        "the resend returns the original receipt (receipt:r2), not a new one",
+        "the event log gains no second user_intent for the same submission",
+        "acceptedSequence does not advance on a replay"
+      ]
+    }
+  ],
+  "invalidPairings": [
+    {
+      "rejectLevel": "rule",
+      "ruleId": "A1",
+      "why": "The receipt claims admission but the log has no matching event: this is the direction that must fail loudly. (The opposite, accepted-without-event, is PA1 and is legal.)",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-missing",
+        "admittedAt": "2026-01-01T00:00:02Z",
+        "receipt": {
+          "receiptId": "receipt:r9",
+          "acceptedSequence": 50,
+          "acceptedAt": "2026-01-01T00:00:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": null
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "A2",
+      "why": "Same key, different payload: the conflicting resend advanced a second intent event whose digest does not match the stored receipt.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-conflict-advanced",
+        "admittedAt": "2026-01-01T00:00:02Z",
+        "receipt": {
+          "receiptId": "receipt:r10",
+          "acceptedSequence": 51,
+          "acceptedAt": "2026-01-01T00:00:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-conflict-advanced",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t3"
+        },
+        "sequence": 3,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-1003",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "submissionId": "submission:u1",
+          "acceptanceReceiptRef": "receipt:r10",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:d157b03a76cc961f8879035883a1ab106c6ab11bce7cacfcdce07a6f65c59652",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "A4",
+      "why": "The intent event points at receipt:r404, which no acceptance record owns: the log was written without an accepted submission.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-dangling-receipt",
+        "admittedAt": "2026-01-01T00:00:02Z",
+        "receipt": {
+          "receiptId": "receipt:r2",
+          "acceptedSequence": 42,
+          "acceptedAt": "2026-01-01T00:00:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-dangling-receipt",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t4"
+        },
+        "sequence": 4,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:00:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-1004",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:00:02Z",
+        "payload": {
+          "submissionId": "submission:u1",
+          "acceptanceReceiptRef": "receipt:r404",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "schema",
+      "ruleId": "schema",
+      "why": "The receipt has no payloadDigest, so the dedup key cannot be bound to a payload at all (identity.schema.json $defs.acceptanceReceipt rejects this).",
+      "acceptance": {
+        "lifecycleState": "accepted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": null,
+        "admittedAt": null,
+        "receipt": {
+          "receiptId": "receipt:r11",
+          "acceptedSequence": 52,
+          "acceptedAt": "2026-01-01T00:00:01Z",
+          "status": "accepted"
+        }
+      },
+      "event": null
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "A5",
+      "why": "The receipt says session:s1 but the admitted event lives in session:s9. Scope drift means the dedup key no longer names the ledger row: the same submissionId in another session is a different submission.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-other-session",
+        "admittedAt": "2026-01-01T00:40:02Z",
+        "receipt": {
+          "receiptId": "receipt:r20",
+          "acceptedSequence": 60,
+          "acceptedAt": "2026-01-01T00:40:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-other-session",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s9",
+          "branchId": "branch:b1",
+          "turnId": "turn:t9"
+        },
+        "sequence": 1,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:40:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-3001",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:40:02Z",
+        "payload": {
+          "submissionId": "submission:u1",
+          "acceptanceReceiptRef": "receipt:r20",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "A5",
+      "why": "Same session but branch:b9 versus the receipt's branch:b1. A branch is part of the dedup key, so this event is not the admission of that receipt.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-other-branch",
+        "admittedAt": "2026-01-01T00:40:02Z",
+        "receipt": {
+          "receiptId": "receipt:r21",
+          "acceptedSequence": 61,
+          "acceptedAt": "2026-01-01T00:40:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-other-branch",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b9",
+          "turnId": "turn:t9"
+        },
+        "sequence": 1,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:40:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-3001",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:40:02Z",
+        "payload": {
+          "submissionId": "submission:u1",
+          "acceptanceReceiptRef": "receipt:r21",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "A5",
+      "why": "Same scope, but the event names submission:u9 while the receipt's dedup key says submission:u1. Digest and receipt ref match, so only the submission identity is wrong - exactly the case that a digest-only or eventId-only check misses.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-other-submission",
+        "admittedAt": "2026-01-01T00:40:02Z",
+        "receipt": {
+          "receiptId": "receipt:r22",
+          "acceptedSequence": 62,
+          "acceptedAt": "2026-01-01T00:40:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-other-submission",
+        "schemaVersion": "g1-events-v1",
+        "category": "user_intent",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t9"
+        },
+        "sequence": 5,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:40:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-3005",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:40:02Z",
+        "payload": {
+          "submissionId": "submission:u9",
+          "acceptanceReceiptRef": "receipt:r22",
+          "intentKind": "user_message",
+          "sourceKind": "ui",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "canonicalizationVersion": "g1-cjson-v1"
+        }
+      }
+    },
+    {
+      "rejectLevel": "rule",
+      "ruleId": "A6",
+      "why": "The paired record is a model_message, not a user_intent. Even with the right scope it cannot be the admission of a submission; a receipt pointing at it would make the intent unaccounted for while the log looks non-empty.",
+      "acceptance": {
+        "lifecycleState": "admitted",
+        "dedupKey": {
+          "profileId": "profile:p1",
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "submissionId": "submission:u1"
+        },
+        "admittedEventId": "event:e-wrong-category",
+        "admittedAt": "2026-01-01T00:40:02Z",
+        "receipt": {
+          "receiptId": "receipt:r23",
+          "acceptedSequence": 63,
+          "acceptedAt": "2026-01-01T00:40:01Z",
+          "payloadDigest": "sha256:fc4400f78267217f61ff47e943004861985ee86347c3b8f715bf75a68fce111f",
+          "status": "accepted"
+        }
+      },
+      "event": {
+        "eventId": "event:e-wrong-category",
+        "schemaVersion": "g1-events-v1",
+        "category": "model_message",
+        "identity": {
+          "profileId": "profile:p1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t9",
+          "requestId": "request:r9"
+        },
+        "sequence": 6,
+        "watermark": {
+          "stage": "durable",
+          "durableAt": "2026-01-01T00:40:02Z",
+          "publishedAt": null,
+          "durableCommit": {
+            "transactionId": "tx-3006",
+            "storeKind": "sqlite-wal",
+            "synchronous": "FULL",
+            "fsyncScope": "power_loss"
+          }
+        },
+        "recordedAt": "2026-01-01T00:40:02Z",
+        "payload": {
+          "requestId": "request:r9",
+          "providerId": "provider-a",
+          "modelId": "model-a-1",
+          "blocks": [
+            {
+              "kind": "text",
+              "text": "admitted as the wrong record kind",
+              "truncated": false
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "crashRecovery": {
+    "ackAndCommitAreSeparate": "Accept-ack is produced after the receipt commits. The intent event may commit before or after the ack; both are legal. What is forbidden is an ack whose receipt is not durable, or an event whose receipt does not exist.",
+    "C6_BEFORE_ACK": {
+      "state": "receipt durable, ack not yet delivered, event not yet durable",
+      "afterRecovery": [
+        "the receipt is found and the original receiptId is returned on resend",
+        "no second intent event is created",
+        "the client may never observe a different acceptedSequence for the same key"
+      ]
+    },
+    "C7_AFTER_ACK": {
+      "state": "receipt durable, ack delivered, event may or may not be durable",
+      "afterRecovery": [
+        "same-key resend returns the same receipt (idempotent), whether or not the event exists",
+        "recovery must not infer 'the client probably did not get it' and re-run the submission",
+        "if the event is absent, replay is driven by the receipt and produces exactly one admitted event"
+      ]
+    },
+    "forbidden": [
+      "treating accepted-without-event as a lost event and re-accepting a new submission",
+      "marking a receipt admitted to make the store look consistent while the event is missing",
+      "writing the intent event before the receipt is durable (the ack would then promise something not yet on disk)",
+      "letting an event watermark stand in for receipt durability: an event's presence never substitutes for the receipt, and an absent event never means the submission was rejected"
+    ]
+  }
+}

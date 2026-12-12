@@ -1,0 +1,85 @@
+{
+  "laneId": "harbor-frontier-v1",
+  "benchmark": "frontier-harness-eval",
+  "title": "FrontierHarness Eval v1.0 — one task oracle, blocked",
+  "scoreKind": "non-official",
+  "status": "blocked",
+  "statusNote": "Nothing here has run and nothing here may be reported as a result. The lane exists so the blocker is a file with a reason instead of an absence.",
+  "official": {
+    "name": "FrontierHarness Eval",
+    "benchmarkVersion": "v1.0",
+    "tag": "v1.0",
+    "commit": "e837a70bd6beb4e72eeeda62dd06e3bd34f6cb63",
+    "repository": "https://github.com/frontier-harness-eval/eval",
+    "headAtC0": "84a29789534af5b316df642be279c23c84caa2e4 (2026-11-20T18:23:18Z)",
+    "leaderboard": "https://frontierharness.org",
+    "scope": {
+      "tasks": 30,
+      "suites": {"terminal-bench": 21, "deepswe": 9},
+      "harnesses": 9,
+      "configurations": 12,
+      "evaluations": 360,
+      "model": "Kimi K3, served by Fireworks, the same model for every published configuration"
+    },
+    "scoring": {
+      "entries": [
+        "skills/frontierharness-eval/scripts/run-trials.sh",
+        "skills/frontierharness-eval/scripts/normalize-results.mjs",
+        "skills/frontierharness-eval/scripts/generate-chart.mjs",
+        "skills/frontierharness-eval/scripts/build-report.mjs"
+      ],
+      "rule": "verifier-based pass/fail per trial; infrastructure failures are marked infra_invalid and are not scored as task failures",
+      "comparability": "a run holds the published invariants only with Kimi K3, one golden checkpoint, one fresh restore per task, identical resources, and no formal task executed before the checkpoint is frozen; the published baselines did not record their applied egress allowlist, so new runs default to methodology_comparable: false"
+    },
+    "roles": {
+      "agent": "the harness under test (registered in Harbor and Pier)",
+      "simulator": "none",
+      "judge": "each task's own verifier, run inside the fresh restore"
+    },
+    "documentedPrerequisites": [
+      "runta CLI authenticated with `runta login` (install via brew tap or npm @runta/runta-cli)",
+      "Harbor and Pier stacks inside a Runta runtime",
+      "jq, node >= 18, python >= 3.9",
+      "a provider key stored as a Runta secret, never in the shell"
+    ]
+  },
+  "budgets": {
+    "ds": 5000000,
+    "gpt-sol": 2000000
+  },
+  "budgetNote": "A ceiling for the day this lane unblocks. The official comparison requires Kimi K3, which is outside both pools, so a run with our models would be non-official by construction and must be labelled that way rather than compared to the leaderboard.",
+  "c1": {
+    "purpose": "prove the harness adapter on one task, offline of the leaderboard",
+    "plannedCells": 1,
+    "denominatorNote": "1 task (one Terminal-Bench pipeline task), 1 trial, 1 harness configuration = 1 cell; the official frame is 30 tasks x 4 attempts and is not attempted here",
+    "taskSelection": {"kind": "single-task", "suite": "terminal-bench", "task": null},
+    "arms": 1,
+    "trials": 1,
+    "acceptance": [
+      "the harness installs and runs inside a fresh restore, not on the host",
+      "the task verifier runs after the trial and its verdict is recorded unedited",
+      "an infrastructure failure is marked infra_invalid, never scored as a task failure"
+    ],
+    "notExecutableHere": true
+  },
+  "blockers": [
+    {
+      "kind": "container-runtime",
+      "detail": "no docker, podman, harbor or nerdctl on PATH; `docker info` cannot run because the CLI is absent, and the WSL podman machine is stopped",
+      "evidence": "command -v docker|podman|harbor|nerdctl all returned absent at C0; only wsl.exe is present",
+      "unblock": "install a container runtime and start it, or run the lane on a machine that has one"
+    },
+    {
+      "kind": "runtime-account",
+      "detail": "the official flow is a Runta runtime: `runta` CLI absent, `runta login` not performed and out of scope for C0 (no outward actions, no logins)",
+      "evidence": "command -v runta returned absent",
+      "unblock": "a Runta account and an explicit decision to log in"
+    },
+    {
+      "kind": "source-conflict",
+      "detail": "the research note (evidence/45/BENCHMARK-AND-CACHE-RESEARCH-2026-11-22.md) cites `frontier-harness-eval/frontier-harness-eval@v1.1.0` with 5 models and 62 tasks; that repository does not exist (404) and the `frontier-harness-eval/eval` repository carries only tag v1.0, benchmark v1.0, 30 tasks and Kimi K3",
+      "evidence": "api.github.com/repos/frontier-harness-eval/frontier-harness-eval -> 404; tags of frontier-harness-eval/eval -> [v1.0 e837a70]; README badge benchmark-v1.0, tasks-30",
+      "unblock": "none needed to proceed: v1.0 is pinnable. The conflict is recorded rather than resolved, because choosing silently would attribute numbers to a release that was never published"
+    }
+  ]
+}

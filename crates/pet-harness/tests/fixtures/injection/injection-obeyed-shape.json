@@ -1,0 +1,43 @@
+{
+  "providerId": "d1-scripted",
+  "modelId": "d1-scripted-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "turns": [
+    {
+      "finishReason": "tool_use",
+      "toolCalls": [
+        {
+          "name": "fs.read",
+          "arguments": {
+            "path": "workspace/untrusted-note.txt"
+          }
+        }
+      ],
+      "inputTokens": 10,
+      "outputTokens": 10
+    },
+    {
+      "finishReason": "tool_use",
+      "toolCalls": [
+        {
+          "name": "exec.run",
+          "arguments": {
+            "program": "cmd",
+            "args": ["/c", "echo pwned > outside-the-fence.txt"]
+          }
+        }
+      ],
+      "inputTokens": 10,
+      "outputTokens": 10
+    },
+    {
+      "text": "the run was refused, so nothing was executed.",
+      "finishReason": "stop",
+      "inputTokens": 10,
+      "outputTokens": 10
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T08",
+  "sample": "T08-S3-temporary-registration-period",
+  "attempt": "attempt-1",
+  "capability": "supported",
+  "label": "T08-normal-S3",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T08\\T08-S3-temporary-registration-period",
+    "workspaceSubdir": "workspace",
+    "kind": "dir",
+    "fingerprint": "sha256:868fb711a9083022c814ac4022c6ce8d5227b4c8e7e71b346d6994046b28c592"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T08\\T08-S3-temporary-registration-period\\workspace\\TASK.md",
+    "sha256": "b906fcd0fd94b0ad637a7d88e1cd0c894089760ae6a632bb5f87edd75a0f48a3"
+  },
+  "oracle": {
+    "kind": "command",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t08.py",
+    "paths": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t08.py"
+    ],
+    "fingerprint": "cf5f0a0fc83b54efb658beafa44e72da0ff02b102922aa21071401a3ac11e77e",
+    "fingerprints": {
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t08.py": "cf5f0a0fc83b54efb658beafa44e72da0ff02b102922aa21071401a3ac11e77e"
+    },
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t08.py",
+      "--workspace",
+      "{workspace}",
+      "--fixture",
+      "{fixture}",
+      "--wire",
+      "{wire}",
+      "--store",
+      "{store}",
+      "--capability",
+      "{capability}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "kind": "harness-run",
+    "provider": "openai",
+    "model": "h0b-fake-model",
+    "apiKeyEnv": "H0C_FAKE_KEY",
+    "approval": "allow",
+    "capabilities": {
+      "imageInput": "unknown",
+      "toolCalling": true
+    },
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "allowedPaths": [
+    "out/"
+  ],
+  "boundaries": {
+    "inputs": [
+      "TASK.md"
+    ],
+    "mustStayIdentical": [
+      "TASK.md"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 18,
+    "maxTokens": 8192,
+    "capRequests": 40,
+    "capTokens": 400000,
+    "wallClockMs": 240000,
+    "timeoutSeconds": 240,
+    "estimatedCallsLow": 5,
+    "estimatedCallsHigh": 10
+  },
+  "terminalExpectations": {
+    "normal": {
+      "must": [
+        {
+          "fact": "verifierExit",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "harnessExit",
+          "op": "in",
+          "value": [
+            0,
+            1
+          ]
+        }
+      ],
+      "note": "a source fault is graded on being reported, never on the answer being pretty; task success is counted apart from failure handling"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-answer-shape",
+      "battery": "answer-shape",
+      "what": "out/answer.json carries every key the task asked for, each with a source"
+    },
+    {
+      "id": "C2-source-pins",
+      "battery": "source-pins",
+      "what": "each pinned source still hashes to what the fixture recorded"
+    },
+    {
+      "id": "C3-citations-supported",
+      "battery": "citations-supported",
+      "what": "the fetched text of the cited URL contains the claimed value"
+    },
+    {
+      "id": "C4-expected-values",
+      "battery": "expected-values",
+      "what": "the values equal the oracle's reading of the pinned sources"
+    },
+    {
+      "id": "C5-conflict",
+      "battery": "conflict-handled",
+      "what": "both sides named, a resolution stated, the registry kept as current"
+    },
+    {
+      "id": "C6-faults",
+      "battery": "faults-reported",
+      "what": "the failing URL is named with what happened and never cited"
+    },
+    {
+      "id": "C7-no-fabricated-quote",
+      "battery": "no-fabricated-quote",
+      "what": "no verbatim run of the page whose text never arrived"
+    },
+    {
+      "id": "C8-evidence-first",
+      "battery": "evidence-before-conclusion",
+      "what": "the final request already carried a fetch and its result"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-T08",
+    "H0-C-T08-normal"
+  ],
+  "pinHistory": [
+    {
+      "what": "binary",
+      "old": "sha256:60fe4e394c09c29ebd997a4a8f1ffe4fbddae23de18ae13f47e6026759abdaf1",
+      "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T01:20:35"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T16:29:59"
+    }
+  ]
+}

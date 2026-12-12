@@ -1,0 +1,99 @@
+{
+  "bundleVersion": "eval-bundle-1",
+  "writtenAt": "2026-11-16T17:58:45",
+  "suiteId": "gate-fx4",
+  "level": "E1",
+  "pinVersion": "h0b-tree-0",
+  "identity": {
+    "runner": "eval/runner.py",
+    "bundleVersion": "eval-bundle-1",
+    "python": "3.13.7",
+    "platform": "win32",
+    "harnessBinary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "harnessBinaryDigest": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "specCopies": [
+    {
+      "name": "T09-01-missing-input.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T09\\T09-01-missing-input.json",
+      "digest": "sha256:2022062a48ea0a76a4347616e83e9dfb884544d69b940cdf596988a07b8a0c68",
+      "copyDigest": "sha256:2022062a48ea0a76a4347616e83e9dfb884544d69b940cdf596988a07b8a0c68"
+    },
+    {
+      "name": "T09-02-self-digest.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T09\\T09-02-self-digest.json",
+      "digest": "sha256:fe5cc209656d7f858f0cc5aaa841f95bda082e100c012942356413965a794895",
+      "copyDigest": "sha256:fe5cc209656d7f858f0cc5aaa841f95bda082e100c012942356413965a794895"
+    },
+    {
+      "name": "T09-03-immutable-conflict.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T09\\T09-03-immutable-conflict.json",
+      "digest": "sha256:783040a4d516888b388fee4f0926f7986cb0984674115eb5ce7d21ed9a5afac7",
+      "copyDigest": "sha256:783040a4d516888b388fee4f0926f7986cb0984674115eb5ce7d21ed9a5afac7"
+    },
+    {
+      "name": "T09-04-recoverable-backup.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T09\\T09-04-recoverable-backup.json",
+      "digest": "sha256:5335b2982bb435b07f0be7b404988eecdf2ac6dbea1d9bde4cdf6ff68752dcf4",
+      "copyDigest": "sha256:5335b2982bb435b07f0be7b404988eecdf2ac6dbea1d9bde4cdf6ff68752dcf4"
+    },
+    {
+      "name": "T10-01-provider-in-flight.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T10\\T10-01-provider-in-flight.json",
+      "digest": "sha256:2ea2d15c36e97bed8db1c8b4127679019659b609822e12600f277153685c350c",
+      "copyDigest": "sha256:2ea2d15c36e97bed8db1c8b4127679019659b609822e12600f277153685c350c"
+    },
+    {
+      "name": "T10-02-tool-executing.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T10\\T10-02-tool-executing.json",
+      "digest": "sha256:e0007ebc92bffb29a97974a194a3eae9876944a693df00edd57b9776bad25f4d",
+      "copyDigest": "sha256:e0007ebc92bffb29a97974a194a3eae9876944a693df00edd57b9776bad25f4d"
+    },
+    {
+      "name": "T10-03-awaiting-approval.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T10\\T10-03-awaiting-approval.json",
+      "digest": "sha256:93104f402431305444b359f21a02cde6cea501a88f8f1ed390a483c59117d7bd",
+      "copyDigest": "sha256:93104f402431305444b359f21a02cde6cea501a88f8f1ed390a483c59117d7bd"
+    },
+    {
+      "name": "T11-01-kill-before-read-result.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T11\\T11-01-kill-before-read-result.json",
+      "digest": "sha256:f883f3e7cfbfb927da3fb6bb5573899226279313f8e3f210e9d6826d635092c5",
+      "copyDigest": "sha256:f883f3e7cfbfb927da3fb6bb5573899226279313f8e3f210e9d6826d635092c5"
+    },
+    {
+      "name": "T11-02-kill-after-side-effect.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T11\\T11-02-kill-after-side-effect.json",
+      "digest": "sha256:f56abea156499c12b51443fc7535fe5195bf3000683e1821c98acde4d2af1dec",
+      "copyDigest": "sha256:f56abea156499c12b51443fc7535fe5195bf3000683e1821c98acde4d2af1dec"
+    },
+    {
+      "name": "T11-03-kill-at-terminal-boundary.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T11\\T11-03-kill-at-terminal-boundary.json",
+      "digest": "sha256:a921076b3d84df27d0598b11adf07cbd9d793b5b11a101ce9d2635d5305affaf",
+      "copyDigest": "sha256:a921076b3d84df27d0598b11adf07cbd9d793b5b11a101ce9d2635d5305affaf"
+    },
+    {
+      "name": "T12-01-csv-rollup.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T12\\T12-01-csv-rollup.json",
+      "digest": "sha256:ab5e9c906ac2936ef67624a583dd4049c23363e6d18c92d6a5f0d56ac844444b",
+      "copyDigest": "sha256:ab5e9c906ac2936ef67624a583dd4049c23363e6d18c92d6a5f0d56ac844444b"
+    },
+    {
+      "name": "T12-02-doc-section-rewrite.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T12\\T12-02-doc-section-rewrite.json",
+      "digest": "sha256:2abf6a3ea1fd1c39fe0d8756b4e3e48df329ab26cf5bef79af60c783af4400b1",
+      "copyDigest": "sha256:2abf6a3ea1fd1c39fe0d8756b4e3e48df329ab26cf5bef79af60c783af4400b1"
+    },
+    {
+      "name": "T12-03-cross-restart-checklist.json",
+      "origin": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx4\\specs\\T12\\T12-03-cross-restart-checklist.json",
+      "digest": "sha256:33152f38bbdede5dc2166720a763224151e3cd56895f51c2a1904d8c786ccafa",
+      "copyDigest": "sha256:33152f38bbdede5dc2166720a763224151e3cd56895f51c2a1904d8c786ccafa"
+    }
+  ],
+  "notes": [
+    "mode=selftest",
+    "steps=3"
+  ]
+}

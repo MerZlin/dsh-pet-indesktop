@@ -1,0 +1,21 @@
+{
+  "kind": "config.validate",
+  "valid": false,
+  "errors": [
+    {
+      "path": "workspace",
+      "code": "missing",
+      "message": "choose a workspace"
+    },
+    {
+      "path": "execTier",
+      "code": "enum",
+      "message": "Workspace is not an execution tier; expected one of read-only, workspace, host-auto"
+    },
+    {
+      "path": "approvalMode",
+      "code": "enum",
+      "message": "maybe is not an approval mode; expected one of ask, allow, deny"
+    }
+  ]
+}

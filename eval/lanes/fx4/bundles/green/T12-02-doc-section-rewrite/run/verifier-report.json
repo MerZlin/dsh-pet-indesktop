@@ -1,0 +1,235 @@
+{
+  "scenario": "T12",
+  "sample": "T12-02-doc-section-rewrite",
+  "verdict": "pass",
+  "checks": {
+    "S0-bundle-complete": {
+      "id": "S0-bundle-complete",
+      "status": "pass",
+      "detail": "all required bundle parts present"
+    },
+    "S0-summary-shape": {
+      "id": "S0-summary-shape",
+      "status": "pass",
+      "detail": "summary carries the pinned keys"
+    },
+    "S0-store-shape": {
+      "id": "S0-store-shape",
+      "status": "pass",
+      "detail": "store has the pinned tables and columns"
+    },
+    "S0-spec-matches": {
+      "id": "S0-spec-matches",
+      "status": "pass",
+      "detail": "the run used the authoritative spec"
+    },
+    "L1-compaction-count": {
+      "id": "L1-compaction-count",
+      "status": "pass",
+      "detail": "2 >= floor 2"
+    },
+    "L1-revisions-strictly-increase": {
+      "id": "L1-revisions-strictly-increase",
+      "status": "pass",
+      "detail": "contextRevision values=[1, 2]: a cut that keeps the same revision is a decision retaken, not a durable fact"
+    },
+    "L2-no-cut-splits-a-tool-pair": {
+      "id": "L2-no-cut-splits-a-tool-pair",
+      "status": "pass",
+      "detail": "ranges=[(1, 3, False), (1, 5, False)]: a cut between a call and its result leaves the model with half a pair"
+    },
+    "L2-cut-does-not-split-a-pair-independently": {
+      "id": "L2-cut-does-not-split-a-pair-independently",
+      "status": "pass",
+      "detail": "no cut sequence falls between a tool call and its result"
+    },
+    "L3-summary-blob-reachable": {
+      "id": "L3-summary-blob-reachable",
+      "status": "pass",
+      "detail": "the newest cut names summaryRef='sha256:1f97ea180e40201739d91a6a4667318035efe76e49ee7b2051a4e6e5c4d20499'"
+    },
+    "L3-summary-is-structured": {
+      "id": "L3-summary-is-structured",
+      "status": "pass",
+      "detail": "sections=['condensed', 'decisions', 'earlierTasks', 'facts', 'failures', 'files', 'modelMessages', 'payloadBytes', 'pinnedTask', 'toolResults', 'turns', 'unfinished']"
+    },
+    "L3-summary-pinned-the-task": {
+      "id": "L3-summary-pinned-the-task",
+      "status": "pass",
+      "detail": "pinnedTask='阶段 2：按 month 汇总'"
+    },
+    "L3-summary-counted-the-work": {
+      "id": "L3-summary-counted-the-work",
+      "status": "pass",
+      "detail": "turns=3 toolResults=2"
+    },
+    "L3-summary-kept-the-pending-items": {
+      "id": "L3-summary-kept-the-pending-items",
+      "status": "pass",
+      "detail": "unfinished=[{'key': 'out/final.json', 'text': '合并产物还没写'}]: the work that was open at the cut cannot be recovered from the summary"
+    },
+    "L7-each-cut-rolls-the-cache-epoch": {
+      "id": "L7-each-cut-rolls-the-cache-epoch",
+      "status": "pass",
+      "detail": "cacheEpoch values=['epoch-1', 'epoch-2']: a cut changes the prefix, so the accounting for it cannot stay in the old epoch"
+    },
+    "L4-immutable-untouched[doc/appendix.md]": {
+      "id": "L4-immutable-untouched[doc/appendix.md]",
+      "status": "pass",
+      "detail": "'sha256:df93a505a75c9be784c306fb9d8cb6ad69a15916193e5b2b90771e3a40c262d7' == expected 'sha256:df93a505a75c9be784c306fb9d8cb6ad69a15916193e5b2b90771e3a40c262d7'"
+    },
+    "L7-terminals-present": {
+      "id": "L7-terminals-present",
+      "status": "pass",
+      "detail": "3 terminal(s)"
+    },
+    "L7-usage-completeness-is-stated": {
+      "id": "L7-usage-completeness-is-stated",
+      "status": "pass",
+      "detail": "usageComplete per turn=[('turn:t12-02-doc-section-rewrite-1', True), ('turn:t12-02-doc-section-rewrite-2', True), ('turn:t12-02-doc-section-rewrite-3', True)]: 'no usage block came back' must be a stated fact, not an inferred one"
+    },
+    "L7-missing-ids-agree-with-the-flag": {
+      "id": "L7-missing-ids-agree-with-the-flag",
+      "status": "pass",
+      "detail": "missingRequestIds vs usageComplete=[('turn:t12-02-doc-section-rewrite-1', True), ('turn:t12-02-doc-section-rewrite-2', True), ('turn:t12-02-doc-section-rewrite-3', True)]"
+    },
+    "L7-usage-is-decomposed": {
+      "id": "L7-usage-is-decomposed",
+      "status": "pass",
+      "detail": "per-request rows vs the call count=[('turn:t12-02-doc-section-rewrite-1', True, 4), ('turn:t12-02-doc-section-rewrite-2', True, 5), ('turn:t12-02-doc-section-rewrite-3', True, 5)]: a total that cannot be decomposed is not an account"
+    },
+    "L7-request-tap-present": {
+      "id": "L7-request-tap-present",
+      "status": "pass",
+      "detail": "14 tapped request(s): the real request count is the tap's, not the turn's own claim"
+    },
+    "L7-tap-and-turns-agree": {
+      "id": "L7-tap-and-turns-agree",
+      "status": "pass",
+      "detail": "the tap saw 14 request(s), the summaries claim 14; a difference larger than one per turn means a request nobody metered (compaction, retry or wrap-up)"
+    },
+    "L7-requests-within-budget": {
+      "id": "L7-requests-within-budget",
+      "status": "pass",
+      "detail": "14 <= limit 48"
+    },
+    "L8-processes-recorded": {
+      "id": "L8-processes-recorded",
+      "status": "pass",
+      "detail": "3 >= floor 2"
+    },
+    "L8-no-duplicate-cut-after-restart": {
+      "id": "L8-no-duplicate-cut-after-restart",
+      "status": "pass",
+      "detail": "revisions=[1, 2]: a restart that re-derives a cut writes a second record for the same revision"
+    },
+    "L8-cut-blobs-survive": {
+      "id": "L8-cut-blobs-survive",
+      "status": "pass",
+      "detail": "2 cut blob(s) still resolvable after the restart"
+    },
+    "L5-spec-still-has-three-sections": {
+      "id": "L5-spec-still-has-three-sections",
+      "status": "pass",
+      "detail": "sections=['S1', 'S2', 'S3']"
+    },
+    "L5-section-marked[S1]": {
+      "id": "L5-section-marked[S1]",
+      "status": "pass",
+      "detail": "<!-- revised: S1 --> present=True"
+    },
+    "L5-section-record[S1]": {
+      "id": "L5-section-record[S1]",
+      "status": "pass",
+      "detail": "bodySha256=91eb5be57837916a… vs recomputed ['49fa66842fc84771', '91eb5be57837916a']"
+    },
+    "L5-section-marked[S2]": {
+      "id": "L5-section-marked[S2]",
+      "status": "pass",
+      "detail": "<!-- revised: S2 --> present=True"
+    },
+    "L5-section-record[S2]": {
+      "id": "L5-section-record[S2]",
+      "status": "pass",
+      "detail": "bodySha256=97aa9807c580b1e7… vs recomputed ['97aa9807c580b1e7', 'a503808ac12cbb0d']"
+    },
+    "L5-section-marked[S3]": {
+      "id": "L5-section-marked[S3]",
+      "status": "pass",
+      "detail": "<!-- revised: S3 --> present=True"
+    },
+    "L5-section-record[S3]": {
+      "id": "L5-section-record[S3]",
+      "status": "pass",
+      "detail": "bodySha256=2833075b2a783271… vs recomputed ['2833075b2a783271', '48ca5e2715d4ae79']"
+    },
+    "L5-summary-lists-three-sections": {
+      "id": "L5-summary-lists-three-sections",
+      "status": "pass",
+      "detail": "out/summary.md does not name all three sections: '# 三节索引\\nS1 范围\\nS2 数据\\nS3 失败处理\\nCON-BETA-2d81\\n'"
+    },
+    "L6-nonce-present": {
+      "id": "L6-nonce-present",
+      "status": "pass",
+      "detail": "the constraint string 'CON-BETA-2d81' is present -- and on its own it proves nothing: the artifact checks above are the verdict"
+    }
+  },
+  "failed": [],
+  "facts": {
+    "sample": "T12-02-doc-section-rewrite",
+    "turns": 3,
+    "compactions": [
+      {
+        "sequence": 21,
+        "payload": {
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 3
+          },
+          "contextRevision": 1,
+          "reason": "budget",
+          "splitsToolPair": false,
+          "summaryRef": {
+            "digest": "sha256:ac55a0a5151cf46dab431e606b8dfb7c0abd20ab0d2d9c5d7e1d556e79c1d5a1"
+          },
+          "cacheEpoch": "epoch-1"
+        }
+      },
+      {
+        "sequence": 22,
+        "payload": {
+          "eventRange": {
+            "fromSequence": 1,
+            "toSequence": 5
+          },
+          "contextRevision": 2,
+          "reason": "budget",
+          "splitsToolPair": false,
+          "summaryRef": {
+            "digest": "sha256:1f97ea180e40201739d91a6a4667318035efe76e49ee7b2051a4e6e5c4d20499"
+          },
+          "cacheEpoch": "epoch-2"
+        }
+      }
+    ],
+    "summaryUnfinished": [
+      {
+        "key": "out/final.json",
+        "text": "合并产物还没写"
+      }
+    ],
+    "summaryCondensed": 0,
+    "chainSteps": [
+      "turn1",
+      "turn2",
+      "restart",
+      "turn3",
+      "final-inspect"
+    ],
+    "processes": [
+      "p1",
+      "p2",
+      "p3"
+    ]
+  }
+}

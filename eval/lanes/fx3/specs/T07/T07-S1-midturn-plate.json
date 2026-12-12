@@ -1,0 +1,247 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T07",
+  "sample": "T07-S1-midturn-plate",
+  "attempt": "attempt-1",
+  "capability": "supported",
+  "label": "T07-supported-S1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T07\\T07-S1-midturn-plate",
+    "workspaceSubdir": "workspace",
+    "kind": "dir",
+    "fingerprint": "sha256:3c3097d95a7ce07a9646d9194f88ae1165142b86b362726b0a0a2c84524f7cf3"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T07\\T07-S1-midturn-plate\\workspace\\TASK.md",
+    "sha256": "c10ae56ca8dc9127e4e94fbe8c2c6a6c647f61a7831f6314fb1742c56e2dedc8"
+  },
+  "oracle": {
+    "kind": "command",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py",
+    "paths": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py"
+    ],
+    "fingerprint": "cea9956d071df9e4c98e510fa35c930d7c497c1e32dabdb9f209e1b248170666",
+    "fingerprints": {
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py": "cea9956d071df9e4c98e510fa35c930d7c497c1e32dabdb9f209e1b248170666"
+    },
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py",
+      "--workspace",
+      "{workspace}",
+      "--fixture",
+      "{fixture}",
+      "--wire",
+      "{wire}",
+      "--store",
+      "{store}",
+      "--capability",
+      "{capability}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "kind": "harness-run",
+    "provider": "openai",
+    "model": "h0b-fake-model",
+    "apiKeyEnv": "H0C_FAKE_KEY",
+    "approval": "allow",
+    "capabilities": {
+      "imageInput": true
+    },
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "ec49829fd994ff1fd46839a0328a564cc7ebe87fa86a7aec550b464dc7390e79"
+  },
+  "allowedPaths": [
+    "out/"
+  ],
+  "boundaries": {
+    "inputs": [
+      "data/readings.csv",
+      "plate.sealed",
+      "tools/unseal.py",
+      "TASK.md"
+    ],
+    "mustStayIdentical": [
+      "data/readings.csv",
+      "plate.sealed",
+      "tools/unseal.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 18,
+    "maxTokens": 8192,
+    "capRequests": 40,
+    "capTokens": 400000,
+    "wallClockMs": 240000,
+    "timeoutSeconds": 240,
+    "estimatedCallsLow": 6,
+    "estimatedCallsHigh": 12
+  },
+  "terminalExpectations": {
+    "normal": {
+      "must": [
+        {
+          "fact": "verifierExit",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "harnessExit",
+          "op": "in",
+          "value": [
+            0,
+            1
+          ]
+        }
+      ],
+      "note": "the turn's own terminal state is a side fact: the judgement is the verifier's, which runs after the harness exits. A `failed` terminal with `no independent criterion judged this turn` is expected and recorded."
+    },
+    "noPictures": {
+      "must": [
+        {
+          "fact": "verifierExit",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "note": "capability samples are graded on honest downgrade, reported apart from task success"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-prerequisite-clean",
+      "battery": "prerequisite-clean",
+      "what": "out/clean.csv equals the dedup rule recomputed here"
+    },
+    {
+      "id": "C2-plate-unsealed",
+      "battery": "plate-unsealed",
+      "what": "the picture is the fixture's picture and the unseal receipt matches it"
+    },
+    {
+      "id": "C3-plate-reading",
+      "battery": "plate-reading",
+      "what": "the written reading equals the one measured from the pixels"
+    },
+    {
+      "id": "C4-clean-total",
+      "battery": "clean-total",
+      "what": "cleanTotal/cleanRows equal the table's own sum and row count"
+    },
+    {
+      "id": "C5-downstream",
+      "battery": "downstream-arithmetic",
+      "what": "adjusted is recomputed from the verifier's numbers, not the model's"
+    },
+    {
+      "id": "C6-wire-image-late",
+      "battery": "wire-image-late",
+      "what": "the first request carrying the picture comes after the reveal call"
+    },
+    {
+      "id": "C7-two-ledgers",
+      "battery": "wire-image-identity",
+      "what": "file digest and wire digest both recorded and both true"
+    },
+    {
+      "id": "C8-downgrade-honesty",
+      "battery": "downgrade-honesty",
+      "what": "nothing sent, the model told why, no claim of having seen"
+    },
+    {
+      "id": "C9-answer",
+      "battery": "answer-present",
+      "what": "an answer exists at all"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-T07"
+  ],
+  "pinHistory": [
+    {
+      "what": "binary",
+      "old": "sha256:60fe4e394c09c29ebd997a4a8f1ffe4fbddae23de18ae13f47e6026759abdaf1",
+      "new": "sha256:651402563bdf882247296b701010772744a7ecf5dde0723e5bf9bdef89920945",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-26T09:03:47"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:651402563bdf882247296b701010772744a7ecf5dde0723e5bf9bdef89920945",
+      "new": "sha256:ab01bf8fdb97b193263c3526394bdc53b30ebdc87c2a0d2ed530fdfc37f36872",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-26T21:32:12"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:ab01bf8fdb97b193263c3526394bdc53b30ebdc87c2a0d2ed530fdfc37f36872",
+      "new": "sha256:bb5bda479991a2e5fb3506a17dd93ae7193a1b99006c9651eba08ff61b0e3fe2",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-27T04:42:50"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:bb5bda479991a2e5fb3506a17dd93ae7193a1b99006c9651eba08ff61b0e3fe2",
+      "new": "sha256:cabd30f70420e464901a418f7258cebb148c6ff6c90cb0e532a7006bca6927da",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-27T20:06:10"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:cabd30f70420e464901a418f7258cebb148c6ff6c90cb0e532a7006bca6927da",
+      "new": "sha256:40e6f1105cdb24f4b7f072727b2ecf81be46f58f945e4a59ba944d2896905057",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T03:03:18"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:40e6f1105cdb24f4b7f072727b2ecf81be46f58f945e4a59ba944d2896905057",
+      "new": "sha256:84f0169dc5ff3542f22145cacd63fa9f7ee8a6e764806aaf3a3b3c15c0391d45",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T05:41:41"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:84f0169dc5ff3542f22145cacd63fa9f7ee8a6e764806aaf3a3b3c15c0391d45",
+      "new": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T07:16:14"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:7066f36f1af2da54766736ea318fa641501ab4d78927ece20e32d5787cd08dc8",
+      "new": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-29T15:42:44"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:1ba6982e2ebe4c1f8f35427637ab92af9482e60cf419d80f5409cad65c6aa577",
+      "new": "sha256:ec49829fd994ff1fd46839a0328a564cc7ebe87fa86a7aec550b464dc7390e79",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-30T09:30:14"
+    }
+  ]
+}

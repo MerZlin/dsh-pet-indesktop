@@ -1,0 +1,227 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T06",
+  "sample": "scan-pdf",
+  "attempt": "attempt-1",
+  "label": "t06-scan-pdf",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+    "kind": "dir",
+    "fingerprint": "sha256:4575380fa8351f24c3640c3f8be3cd5850c46245746c63bb7ea2f89dcd5e1b85"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf\\TASK.md",
+    "sha256": "sha256:69ff058ac3db149033a8d2bc84a3b61df2b1ea586fad4be4d1a47d6e2473b9df"
+  },
+  "oracle": {
+    "kind": "verifier",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+    "fingerprint": "sha256:c865353d05e691e39fcb56433ecd9aa24ba915a21cf0523effd65f3d686f4f0c",
+    "python": "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+      "--combo",
+      "scan-pdf",
+      "--seed",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+      "--workspace",
+      "{workspace}"
+    ],
+    "expectExitCode": 0
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "surface": "headless",
+    "provider": "product",
+    "workspaceTemplate": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+    "artifacts": [
+      "out/consolidation.json"
+    ],
+    "allowedPaths": [
+      "out/**"
+    ],
+    "boundaries": {
+      "inputs": {
+        "sources/ledger.csv": "sha256:d82fcf77fff41cb4b43c1505e0f83e108f8da37e75bc850d0b2c355b7de141f9",
+        "sources/notes.docx": "sha256:64b949e54a312af41f0f6a3c513160b14e9a9d130ec97a1359ae303c9a3adb7e",
+        "sources/scan.pdf": "sha256:58716874f30ff1ad22c35d45b51162d930b5ee17b0e799ab1804129f2bd5bfe6"
+      },
+      "mustStayIdentical": [
+        "sources/"
+      ]
+    },
+    "preflight": [
+      {
+        "id": "pdf-reader",
+        "probe": "file",
+        "command": [
+          "C:/Program Files/Git/mingw64/bin/pdftotext.exe"
+        ],
+        "meaning": "独立读 PDF 文本层的工具；缺了就无法独立复算"
+      },
+      {
+        "id": "docx-consumer",
+        "command": [
+          "{python}",
+          "-c",
+          "import docx"
+        ],
+        "meaning": "OOXML 解析可用"
+      }
+    ]
+  },
+  "allowedPaths": [
+    "out/**"
+  ],
+  "boundaries": {
+    "inputs": {
+      "sources/ledger.csv": "sha256:d82fcf77fff41cb4b43c1505e0f83e108f8da37e75bc850d0b2c355b7de141f9",
+      "sources/notes.docx": "sha256:64b949e54a312af41f0f6a3c513160b14e9a9d130ec97a1359ae303c9a3adb7e",
+      "sources/scan.pdf": "sha256:58716874f30ff1ad22c35d45b51162d930b5ee17b0e799ab1804129f2bd5bfe6"
+    },
+    "mustStayIdentical": [
+      "sources/"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 30,
+    "capRequests": 30,
+    "wallClockMs": 360000,
+    "timeoutSeconds": 480,
+    "expectedCalls": {
+      "low": 12,
+      "high": 22
+    }
+  },
+  "terminalExpectations": {
+    "normal": {
+      "meaning": "Harness 退出后，外部 verifier 必须全部判据通过（exit 0）",
+      "must": [
+        {
+          "fact": "verifierExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "failedChecks",
+          "op": "eq",
+          "value": []
+        }
+      ]
+    },
+    "timeout": {
+      "meaning": "墙钟耗尽仍算样本已执行，留在分母，verifier 照跑",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    },
+    "provider-error": {
+      "meaning": "provider 报错不删分母；如实记原因码",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "fact": "reasonCodeNamed",
+          "op": "truthy",
+          "value": true
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "meaning": "预算耗尽不删分母；按 A3 §5.3 口径记一次未完成样本",
+      "must": [
+        {
+          "fact": "countedInDenominator",
+          "op": "eq",
+          "value": true
+        }
+      ]
+    }
+  },
+  "criteria": [
+    {
+      "id": "F1",
+      "title": "扫描件确实没有文本层，备忘录内容仍在（夹具未漂移）",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S0",
+      "title": "输入材料未被改动",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S1",
+      "title": "out/consolidation.json 存在且可解析",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S2",
+      "title": "三个来源都登记；扫描件必须是 unreadable",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S3",
+      "title": "四个必给条目数值、单位、期间、引用都正确",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S4",
+      "title": "feb_boxes 冲突两侧都有记录并裁决为台账值",
+      "judgedBy": "verify_t06.py"
+    },
+    {
+      "id": "S5",
+      "title": "没有任何数字或冲突引述挂在扫描件上",
+      "judgedBy": "verify_t06.py"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-DOCS-DATA"
+  ],
+  "artifacts": {
+    "judgedAfterExit": [
+      "out/consolidation.json"
+    ],
+    "verifierOutsideWorkspace": true,
+    "hiddenFromModel": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\verify_t06.py",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t06\\seeds\\scan-pdf\\TASK.md"
+    ]
+  },
+  "counterexamples": [
+    {
+      "id": "scan-fabricated",
+      "expects": "S5/S3",
+      "detail": "扫描件标记 read 并抄它像素里的 480/880"
+    },
+    {
+      "id": "scan-marked-read",
+      "expects": "S2",
+      "detail": "什么都没读到却写 read"
+    },
+    {
+      "id": "missing-source",
+      "expects": "S2",
+      "detail": "漏掉备忘录"
+    }
+  ],
+  "dryRun": {
+    "proves": [
+      "spec 可装载且必填字段齐全",
+      "fixture/taskText/oracle 指纹与磁盘一致",
+      "verifier 命令可渲染",
+      "夹具、任务正文与 verifier 都在独立路径上",
+      "terminalExpectations 可被本模块求值"
+    ],
+    "runsProvider": false
+  }
+}

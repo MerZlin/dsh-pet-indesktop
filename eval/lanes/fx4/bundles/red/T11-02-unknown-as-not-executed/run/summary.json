@@ -1,0 +1,43 @@
+{
+  "turnId": "turn:t11-02-kill-after-side-effect-1",
+  "terminalState": "failed",
+  "reasonCodes": [],
+  "verificationId": null,
+  "answer": "",
+  "modelCalls": 2,
+  "toolExecutions": 0,
+  "images": [],
+  "partialResultsRef": null,
+  "pendingItems": [
+    "operation:fx4-exec"
+  ],
+  "rounds": 2,
+  "finalizationAttempts": 1,
+  "tokensMeasured": 800,
+  "tokensEstimated": 0,
+  "usageComplete": true,
+  "usageMissingRequests": [],
+  "requestUsage": [
+    {
+      "requestId": "req-0",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    },
+    {
+      "requestId": "req-1",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    }
+  ],
+  "finalizationRecords": [],
+  "cancelResolution": null,
+  "cancelResolutionEventId": null,
+  "eventsWritten": 5,
+  "executionQuiescent": true,
+  "sideEffectUnknown": false,
+  "terminalEventId": "event:t11-02-kill-after-side-effect-0006",
+  "terminalSequence": 6,
+  "exitCode": 1
+}

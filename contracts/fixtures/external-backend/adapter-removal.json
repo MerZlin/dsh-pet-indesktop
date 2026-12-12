@@ -1,0 +1,47 @@
+{
+  "caseId": "adapter-removal-keeps-local-chains-alive",
+  "purpose": "The DSH adapter is one removable ExternalAgentBackend. Removing it leaves the local chains fully usable, keeps the existing projection but marks it stale, and turns every external-chain call into an explicit unavailable rather than a hang or a silent fallback.",
+  "input": {
+    "backend": {
+      "backendId": "dsh:external",
+      "kind": "external-dsh",
+      "ownership": {"sessions": "dsh", "permissions": "dsh", "execution": "dsh", "history": "dsh"},
+      "lifecycle": "not-installed",
+      "presence": "removed",
+      "hardDependency": false,
+      "approvalAuthority": "own-domain-only"
+    },
+    "afterRemoval": [
+      {"op": "submit-local-turn", "chain": "local-command"},
+      {"op": "cancel-local-turn", "chain": "local-command"},
+      {"op": "dispatch-external-task", "chain": "external-dispatch"},
+      {"op": "answer-external-approval", "chain": "external-dispatch"},
+      {"op": "pet-control-request", "chain": "desktop-capability"},
+      {"op": "read-retained-projection", "chain": "external-dispatch"}
+    ],
+    "retainedProjectionRows": 12
+  },
+  "expected": {
+    "availability": {
+      "backendId": "dsh:external",
+      "presence": "removed",
+      "localChainsAffected": false,
+      "localSessionMutated": false,
+      "projectionRetained": true,
+      "projectionMarkedStale": true
+    },
+    "results": {
+      "submit-local-turn": {"outcome": "normal"},
+      "cancel-local-turn": {"outcome": "normal"},
+      "dispatch-external-task": {"outcome": "unavailable", "reason": "dispatch_adapter_absent"},
+      "answer-external-approval": {"outcome": "unavailable", "reason": "backend_unavailable"},
+      "pet-control-request": {"outcome": "unavailable", "reason": "desktop_action_capability_absent"},
+      "read-retained-projection": {"outcome": "read-only-hit", "rows": 12, "stale": true}
+    },
+    "localSessionStoreTouched": false,
+    "retainedRowsPromotedToAuthoritative": false,
+    "externalProfileDataDeletedByRemoval": false,
+    "silentFallbackToLocalHarness": false,
+    "claimsDshEquivalence": false
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "turnId": "turn:t12-02-doc-section-rewrite-1",
+  "terminalState": "completed",
+  "reasonCodes": [],
+  "verificationId": null,
+  "answer": "",
+  "modelCalls": 4,
+  "toolExecutions": 0,
+  "images": [],
+  "partialResultsRef": null,
+  "pendingItems": [],
+  "rounds": 2,
+  "finalizationAttempts": 1,
+  "tokensMeasured": 800,
+  "tokensEstimated": 0,
+  "tokensReserved": 0,
+  "usageReservedRequests": [],
+  "verificationStatus": "not_run",
+  "usageComplete": true,
+  "usageMissingRequests": [],
+  "requestUsage": [
+    {
+      "requestId": "req-0",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    },
+    {
+      "requestId": "req-1",
+      "inputTokens": 200,
+      "outputTokens": 60,
+      "cachedInputTokens": 0
+    }
+  ],
+  "finalizationRecords": [],
+  "cancelResolution": null,
+  "cancelResolutionEventId": null,
+  "eventsWritten": 8,
+  "executionQuiescent": true,
+  "sideEffectUnknown": false,
+  "terminalEventId": "event:t12-02-doc-section-rewrite-0006",
+  "terminalSequence": 6,
+  "exitCode": 0
+}

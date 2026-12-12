@@ -1,0 +1,68 @@
+{
+  "harness": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+  "harnessSha256": "sha256:651402563bdf882247296b701010772744a7ecf5dde0723e5bf9bdef89920945",
+  "harnessPresent": true,
+  "A_midturn_image": {
+    "exitCode": 5,
+    "requestCount": 3,
+    "imageRequests": [
+      4
+    ],
+    "toolCallNames": [
+      [
+        "exec_run"
+      ],
+      [
+        "exec_run"
+      ],
+      [
+        "fs_read"
+      ]
+    ],
+    "fileExistsAfter": true,
+    "stdoutTail": "ubmission-oneshot-1795661038054-33216-0-1795661038054-33216-1-3\",\n      \"requestKind\": \"answer\",\n      \"usage\": {\n        \"inputTokens\": 10,\n        \"outputTokens\": 10,\n        \"raw\": {\n          \"completion_tokens\": 10,\n          \"prompt_tokens\": 10,\n          \"total_tokens\": 20\n        },\n        \"source\": \"provider_reported\"\n      }\n    }\n  ],\n  \"rounds\": 3,\n  \"sideEffectUnknown\": false,\n  \"terminalEventId\": \"event:oneshot-submission-oneshot-1795661038054-33216-0-1795661038054-33216-1-25\",\n  \"terminalSequence\": 25,\n  \"terminalState\": \"delivered_unverified\",\n  \"tokensEstimated\": 0,\n  \"tokensMeasured\": 60,\n  \"tokensReserved\": 0,\n  \"toolExecutions\": 2,\n  \"turnId\": \"turn:oneshot-submission-oneshot-1795661038054-33216-0-1795661038054-33216-1\",\n  \"usageComplete\": true,\n  \"usageMissingRequests\": [],\n  \"usageReservedRequests\": [],\n  \"verificationId\": null,\n  \"verificationStatus\": \"not_run\"\n}\n",
+    "stderrTail": "pet-providers: GET /models: model \"h0c-fake-model\" → the endpoint's entry \"h0b-fake-model\" (one near miss (similarity 0.93, leading the runner-up by 0.93)), contextWindow 131072 maxOutputTokens 8192\npet-harness: model h0c-fake-model: contextWindow 131072 (declared by provider model metadata), maxOutputTokens 8192 (declared by provider model metadata)\npet-harness: model h0c-fake-model: capabilities imageInput supported toolCalling unknown thinking unknown (undeclared: tool_calling, thinking)\npet-harness: imageInput declared by --capabilities\n",
+    "rows": [
+      {
+        "n": 2,
+        "hasImage": false,
+        "messages": 3
+      },
+      {
+        "n": 3,
+        "hasImage": false,
+        "messages": 5
+      },
+      {
+        "n": 4,
+        "hasImage": true,
+        "messages": 7
+      }
+    ]
+  },
+  "B_web_fetch_local": {
+    "exitCode": 5,
+    "requestCount": 2,
+    "pageTextReachedModel": false,
+    "webFetchCalled": true,
+    "toolResultSnippet": "",
+    "stdoutTail": "e96100e4d2dcaa1dd06b18ad840341c83c\",\n        \"durability\": \"fsynced\",\n        \"preview\": \"{\\\"completion_tokens\\\":10,\\\"prompt_tokens\\\":10,\\\"total_tokens\\\":20}\",\n        \"reachable\": true,\n        \"totalBytes\": 61\n      },\n      \"recordedAt\": \"2026-11-26T02:44:01.008Z\",\n      \"requestId\": \"request:oneshot-submission-oneshot-1795661039563-4528-0-1795661039563-4528-1-2\",\n      \"requestKind\": \"answer\",\n      \"usage\": {\n        \"inputTokens\": 10,\n        \"outputTokens\": 10,\n        \"raw\": {\n          \"completion_tokens\": 10,\n          \"prompt_tokens\": 10,\n          \"total_tokens\": 20\n        },\n        \"source\": \"provider_reported\"\n      }\n    }\n  ],\n  \"rounds\": 2,\n  \"sideEffectUnknown\": false,\n  \"terminalEventId\": \"event:oneshot-submission-oneshot-1795661039563-4528-0-1795661039563-4528-1-15\",\n  \"terminalSequence\": 15,\n  \"terminalState\": \"delivered_unverified\",\n  \"tokensEstimated\": 0,\n  \"tokensMeasured\": 40,\n  \"tokensReserved\": 0,\n  \"toolExecutions\": 1,\n  \"turnId\": \"turn:oneshot-submission-oneshot-1795661039563-4528-0-1795661039563-4528-1\",\n  \"usageComplete\": true,\n  \"usageMissingRequests\": [],\n  \"usageReservedRequests\": [],\n  \"verificationId\": null,\n  \"verificationStatus\": \"not_run\"\n}\n",
+    "stderrTail": "pet-providers: GET /models: model \"h0c-fake-model\" → the endpoint's entry \"h0b-fake-model\" (one near miss (similarity 0.93, leading the runner-up by 0.93)), contextWindow 131072 maxOutputTokens 8192\npet-harness: model h0c-fake-model: contextWindow 131072 (declared by provider model metadata), maxOutputTokens 8192 (declared by provider model metadata)\npet-harness: model h0c-fake-model: capabilities imageInput unknown toolCalling unknown thinking unknown (undeclared: image_input, tool_calling, thinking)\n"
+  },
+  "C_declared_false": {
+    "capability": false,
+    "exitCode": 5,
+    "requestCount": 2,
+    "imageRequests": [],
+    "placeholder": "[image not sent: the model does not support image input] 1 image(s) a tool read during this turn were not transmitted. Do not claim to have seen them; the files are in the workspace and their bytes are unchanged:\\n- D:/dsh-pet-4.5/worktrees/harness-4.5/eval/la",
+    "carriesPath": true
+  },
+  "D_declared_unknown": {
+    "capability": "unknown",
+    "exitCode": 5,
+    "requestCount": 2,
+    "imageRequests": [],
+    "placeholder": "[image not sent: the model's image input support is undeclared] 1 image(s) a tool read during this turn were not transmitted. Do not claim to have seen them; the files are in the workspace and their bytes are unchanged:\\n- D:/dsh-pet-4.5/worktrees/harness-4.5/",
+    "carriesPath": true
+  }
+}

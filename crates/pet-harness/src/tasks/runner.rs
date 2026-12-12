@@ -1,0 +1,1076 @@
+//! The real child runner: a child is a **turn**, not a second loop.
+//!
+//! It reuses everything a turn already has — the same store, the same provider protocol, the same
+//! tool table builder, the same verifier — and adds exactly two things a parent needs:
+//!
+//! * **A budgeted provider.** Each model dispatch claims one request from the shared pool under
+//!   the child owner. Retries, redirects and summary requests use the same authority.
+//! * **A tool table with no `task.*` in it.** Depth one is structural: a child's registry is built
+//!   by the same factory the parent used, with no task control attached, so a child has no tool
+//!   for spawning even if the prompt asked for one. (The service refuses depth ≥ 1 as well; two
+//!   independent reasons are cheaper than one promise.)
+//!
+//! What is deliberately **not** here: an approval path of its own. The child inherits the parent's
+//! execution tier through the policy, which is what the design says ("child 继承父的执行档，不新开
+//! 授权路径"). A call that would need a human to answer is **delegated to the parent's own fanout**:
+//! `Harness` wires `tasks::TaskRunnerParts.approvals` to `ChildApprovalBroker`
+//! (`crates/pet-harness/src/lib.rs:1937-1996`), which rewrites the request identity to the parent
+//! turn and hands it to the same `Fanout` the parent's own turns use — the user answers once, in
+//! the parent's UI, and the child is told the same decision. Refusing is only the fallback: no live
+//! parent turn, parent already settled or cancelled, or no fanout attached replies
+//! `Deny / parent_approval_unavailable`. There is still no second place where approvals can be
+//! granted — the child never answers itself.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use pet_kernel::event::{TerminalState, Verdict};
+use pet_kernel::ports::Tool;
+use pet_kernel::ports::Verifier;
+use pet_kernel::ports::{
+    BoxFut, Provider, ProviderError, ProviderErrorClass, ProviderOutcome, ProviderRequest,
+    ProviderSink, ToolRegistry,
+};
+use pet_kernel::{CancelToken, DedupKey, Identity, IntentKind};
+use pet_loop::{ApprovalBroker, LoopConfig, TurnControl, TurnRequest, TurnRunner};
+use pet_permission::PolicyConfig;
+use pet_store::Store;
+
+use crate::tasks::budget::BudgetPool;
+use crate::tasks::model::{
+    ArtifactRef, ChildLimits, ResultKind, ToolClock, VerificationState, CANCEL_REASON_TOOL_TIME,
+};
+use crate::tasks::service::{ChildRunContext, ChildRunOutcome, ChildRunner, TaskService};
+
+/// One child tool, charged against the child's tool-time allowance.
+///
+/// Two things happen on every call, and both are needed:
+///
+/// * the elapsed time is charged after the call, so the *next* call sees a smaller allowance;
+/// * the call itself is bounded by the remaining allowance, because a tool that hangs never
+///   comes back to be charged. Charging only afterwards would let the hung call run forever.
+///
+/// A call that is cut short is reported as `outcome_unknown`, not as a clean failure: the tool
+/// *did* start, so "nothing happened" would be a claim nobody can back. The turn is cancelled
+/// with [`CANCEL_REASON_TOOL_TIME`], which is how the service tells "a bound ran out" (a
+/// failure the parent re-plans around) from "the user stopped it".
+struct BudgetedTool {
+    inner: Arc<dyn Tool>,
+    clock: Arc<ToolClock>,
+}
+
+impl BudgetedTool {
+    fn exhausted(
+        &self,
+        cancel: &CancelToken,
+        tool: &str,
+        started: bool,
+    ) -> pet_kernel::ports::ToolExecution {
+        self.clock.trip(tool);
+        cancel.cancel(
+            CANCEL_REASON_TOOL_TIME,
+            &pet_kernel::time::now_rfc3339_millis(),
+        );
+        let mut execution = pet_kernel::ports::ToolExecution::not_started(
+            pet_kernel::ErrorClass::Timeout,
+            self.clock.limit_report(),
+        );
+        if started {
+            execution.outcome = pet_kernel::event::Outcome::OutcomeUnknown;
+            execution.side_effect_started = true;
+            // Nobody proved this process tree stopped; the child's own cancellation is what
+            // stops it, and the deadline is the outer bound if even that fails.
+            execution.execution_quiescent = false;
+        }
+        execution
+    }
+}
+
+impl Tool for BudgetedTool {
+    fn descriptor(&self) -> pet_kernel::ports::ToolDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn before_delivery<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> BoxFut<'a, Result<Option<pet_kernel::ports::ToolCallDraft>, String>> {
+        self.inner.before_delivery(identity)
+    }
+
+    fn on_turn_end<'a>(&'a self, identity: &'a Identity) -> BoxFut<'a, Vec<String>> {
+        self.inner.on_turn_end(identity)
+    }
+
+    fn prepare(
+        &self,
+        arguments: &serde_json::Value,
+        ctx: &pet_kernel::ports::ToolContext,
+    ) -> Result<pet_kernel::ports::PreparedCall, pet_kernel::ports::ToolError> {
+        self.inner.prepare(arguments, ctx)
+    }
+
+    fn recheck(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        ctx: &pet_kernel::ports::ToolContext,
+    ) -> Result<pet_kernel::ports::RecheckOutcome, pet_kernel::ports::ToolError> {
+        self.inner.recheck(prepared, ctx)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        prepared: &'a pet_kernel::ports::PreparedCall,
+        ctx: pet_kernel::ports::ToolContext,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, pet_kernel::ports::ToolExecution> {
+        Box::pin(async move {
+            let name = self.inner.descriptor().name;
+            let remaining = self.clock.remaining();
+            if remaining.is_zero() {
+                // The allowance was already gone before this call: nothing started.
+                let execution = self.exhausted(&cancel, &name, false);
+                self.note(prepared, &execution, 0);
+                return execution;
+            }
+            let started = Instant::now();
+            let bounded =
+                tokio::time::timeout(remaining, self.inner.execute(prepared, ctx, cancel.clone()))
+                    .await;
+            let elapsed = started.elapsed();
+            self.clock.charge(elapsed);
+            let execution = match bounded {
+                Ok(execution) => {
+                    // A call that completed is progress, so the no-progress bound starts again.
+                    // The cumulative mode ignores this: a stated total is not refunded.
+                    self.clock.note_progress();
+                    execution
+                }
+                Err(_) => self.exhausted(&cancel, &name, true),
+            };
+            self.note(prepared, &execution, millis_of(elapsed));
+            execution
+        })
+    }
+}
+
+impl BudgetedTool {
+    /// Writes one line into the child's own tool log.
+    ///
+    /// Four facts, taken from what the kernel already established: the tool's name, the
+    /// `ToolTarget` its `prepare` produced (a normalised target — never the arguments, which are
+    /// the parent's authorisation scope rather than the child's biography), the outcome the call
+    /// reported, and how long it took. Nothing here is derived from the model's own words.
+    fn note(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        execution: &pet_kernel::ports::ToolExecution,
+        duration_ms: u64,
+    ) {
+        let _ = self.clock.record(crate::tasks::model::ToolCallRecord {
+            tool: prepared.tool_name.clone(),
+            target_kind: wire_name(&prepared.target.target_kind),
+            target: prepared
+                .target
+                .normalized_target
+                .clone()
+                .unwrap_or_default(),
+            outcome: wire_name(&execution.outcome),
+            error_class: execution
+                .error_class
+                .as_ref()
+                .map(wire_name)
+                .filter(|name| !name.is_empty()),
+            duration_ms,
+        });
+    }
+}
+
+/// The spelling a closed vocabulary already publishes (`snake_case` by serde), never a second
+/// one invented here: a reader comparing these words with the durable event stream must see the
+/// same strings.
+fn wire_name<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn millis_of(elapsed: std::time::Duration) -> u64 {
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Applies the tool clock to every tool in a table. Names and descriptors are unchanged, so
+/// the read-only filter and the model's own view of the table are unaffected.
+pub fn with_tool_clock(table: ToolRegistry, clock: Arc<ToolClock>) -> ToolRegistry {
+    let mut kept = ToolRegistry::new();
+    for name in table.names() {
+        if let Some(tool) = table.get(&name) {
+            kept.register(Arc::new(BudgetedTool {
+                inner: tool,
+                clock: Arc::clone(&clock),
+            }));
+        }
+    }
+    kept
+}
+
+/// Everything a child turn is built from. Refreshed whenever the parent's runner is rebuilt, so a
+/// child always speaks to the provider and the policy the parent is currently using.
+#[derive(Clone)]
+pub struct TaskRunnerParts {
+    pub live_policy: Option<Arc<dyn pet_loop::LivePolicy>>,
+    pub store: Store,
+    pub provider: Arc<dyn Provider>,
+    pub policy: PolicyConfig,
+    pub loop_config: LoopConfig,
+    pub verifier: Arc<dyn Verifier>,
+    pub approvals: Arc<dyn ApprovalBroker>,
+    /// Where the child's own frames go. `None` means "nobody is watching" and the child runs
+    /// with `NullDisplay`; the page supplies a narrow sink so an expanded subtask can show the
+    /// child's live action instead of only what a `task.read` happens to catch.
+    pub display: Option<Arc<dyn pet_loop::DisplaySink>>,
+    /// Builds the tool table for a workspace. Task tools are deliberately absent.
+    pub tools: Arc<dyn Fn(&Path) -> ToolRegistry + Send + Sync>,
+    /// The process's cross-turn context memory (CACHE Task 1), shared with the parent's turns so
+    /// a resumed child is compared against the request its own previous run made. `None` = a
+    /// child runner built without a harness, which is the same as a fresh process.
+    pub context_memory: Option<Arc<pet_loop::ContextMemory>>,
+}
+
+impl std::fmt::Debug for TaskRunnerParts {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TaskRunnerParts")
+            .field("provider", &self.provider.provider_id())
+            .field("model", &self.loop_config.model_id)
+            .finish()
+    }
+}
+
+/// A provider that spends the parent's budget before it spends the endpoint's tokens.
+struct BudgetedProvider {
+    inner: Arc<dyn Provider>,
+    pool: Arc<Mutex<BudgetPool>>,
+    task_id: String,
+}
+
+impl Provider for BudgetedProvider {
+    fn provider_id(&self) -> &str {
+        self.inner.provider_id()
+    }
+
+    fn default_model_id(&self) -> &str {
+        self.inner.default_model_id()
+    }
+
+    fn model_limits(&self) -> Option<pet_kernel::ports::ModelLimits> {
+        self.inner.model_limits()
+    }
+
+    fn model_capabilities(&self) -> Option<pet_kernel::ports::ModelCapabilities> {
+        self.inner.model_capabilities()
+    }
+
+    fn dispatch_accounting(&self) -> pet_kernel::ports::DispatchAccounting {
+        self.inner.dispatch_accounting()
+    }
+
+    fn stream<'a>(
+        &'a self,
+        request: ProviderRequest,
+        sink: &'a mut dyn ProviderSink,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, Result<ProviderOutcome, ProviderError>> {
+        Box::pin(async move {
+            let pool = Arc::clone(&self.pool);
+            let task_id = self.task_id.clone();
+            pet_kernel::ports::with_model_dispatch_authority(
+                self.inner.dispatch_accounting(),
+                cancel.clone(),
+                request.attempts_remaining,
+                move || {
+                    pool.lock()
+                        .expect("budget pool")
+                        .charge(&task_id)
+                        .map_err(|error| {
+                            Box::new(ProviderError::new(
+                                ProviderErrorClass::RequestRejected,
+                                format!("child budget: {}", error.message()),
+                            ))
+                        })
+                },
+                || self.inner.stream(request, sink, cancel),
+            )
+            .await
+        })
+    }
+}
+
+/// Everything a `read_only` child must not be offered: the direct file writers and the shell.
+///
+/// A `read_only` child shares the parent's files, so the promise "sharing the tree is safe" has to
+/// be structural: it is a tool table with no writer in it, not a sentence asking the child to
+/// behave. `exec.run` is in this list for the same reason a shell is in every such list — it can
+/// write anything the file tools could — and a child that genuinely needs to run a command belongs
+/// in `isolated_write`, where it runs inside its own copy.
+///
+/// `plan.update`, `skill.list`, `recall`, `web.*`, the read/search tools and any declared MCP tool
+/// stay: none of them can change the user's tree.
+pub const READ_ONLY_WITHHELD: &[&str] = &[
+    "fs.write",
+    "fs.edit",
+    "exec.run",
+    "doc.replace",
+    "skill.update",
+    "task.spawn",
+    "task.cancel",
+];
+
+/// Strips the writers from a table. Idempotent: applying it twice is the same table.
+pub fn read_only_table(table: ToolRegistry) -> ToolRegistry {
+    let mut kept = ToolRegistry::new();
+    for name in table.names() {
+        if READ_ONLY_WITHHELD.contains(&name.as_str()) {
+            continue;
+        }
+        if let Some(tool) = table.get(&name) {
+            kept.register(tool);
+        }
+    }
+    kept
+}
+
+/// The table one child is offered: the deployment's own table, minus the writers when the child
+/// shares the parent's files.
+pub fn child_tool_table(
+    factory: &Arc<dyn Fn(&Path) -> ToolRegistry + Send + Sync>,
+    workspace: &Path,
+    mode: crate::tasks::model::WorkspaceMode,
+) -> ToolRegistry {
+    let table = factory(workspace);
+    if mode.may_write() {
+        table
+    } else {
+        read_only_table(table)
+    }
+}
+
+/// The production child runner.
+pub struct TurnChildRunner {
+    parts: Arc<Mutex<Option<TaskRunnerParts>>>,
+}
+
+impl TurnChildRunner {
+    pub fn new(parts: Arc<Mutex<Option<TaskRunnerParts>>>) -> TurnChildRunner {
+        TurnChildRunner { parts }
+    }
+
+    /// The workspace these parts were built for (F3B C3): the same normalized root the policy
+    /// fences children to, so a rebuilt merge proposal looks at the tree the children ran in.
+    fn workspace_from_parts(&self) -> Option<PathBuf> {
+        let parts = self.current()?;
+        Some(PathBuf::from(parts.policy.workspace_root.clone()))
+    }
+
+    /// Installs (or refreshes) what child turns are built from. Called at open and on every runner
+    /// rebuild, so a configuration change reaches the next child instead of the one after it.
+    pub fn set_parts(&self, parts: TaskRunnerParts) {
+        *self.parts.lock().expect("task runner parts") = Some(parts);
+    }
+
+    fn current(&self) -> Option<TaskRunnerParts> {
+        self.parts.lock().expect("task runner parts").clone()
+    }
+}
+
+/// What one child was pinned with: the exact parts captured at spawn, plus — for a role child —
+/// the connection its provider was built from.
+///
+/// It owns the parts, so the future that runs the child cannot observe a later `set_parts`, and
+/// a role's provider was built from the **spawn-time** directory, so a later save cannot reach
+/// it either.
+pub struct TurnChildPlan {
+    parts: TaskRunnerParts,
+    connection_id: Option<String>,
+    protocol: Option<String>,
+}
+
+impl crate::tasks::service::ChildPlan for TurnChildPlan {
+    fn identity(&self) -> Option<crate::tasks::model::ChildIdentity> {
+        Some(crate::tasks::model::ChildIdentity {
+            provider: self.parts.provider.provider_id().to_string(),
+            model_id: self.parts.loop_config.model_id.clone(),
+            connection_id: self.connection_id.clone(),
+            protocol: self.protocol.clone(),
+        })
+    }
+
+    fn into_run(
+        self: Box<Self>,
+        ctx: ChildRunContext,
+        cancel: CancelToken,
+    ) -> BoxFut<'static, ChildRunOutcome> {
+        Box::pin(async move { run_child_parts(self.parts, ctx, cancel).await })
+    }
+}
+
+impl TurnChildRunner {
+    /// The plan for a spawn **without** a role: the parent's own parts, exactly as before.
+    fn parent_plan(&self) -> Option<Box<dyn crate::tasks::service::ChildPlan>> {
+        let parts = self.current()?;
+        Some(Box::new(TurnChildPlan {
+            parts,
+            connection_id: None,
+            protocol: None,
+        }))
+    }
+
+    /// The plan for a **resumed** child, built from its frozen execution snapshot.
+    ///
+    /// Same construction as [`TurnChildRunner::role_plan`] (one provider per target, the loop
+    /// config's model/capabilities from the resolved target); the only difference is where the
+    /// target comes from. The parent's parts are still used for the *budget* — the pool is shared
+    /// and the reservation is what bounds a child — but never for the model.
+    fn snapshot_plan(
+        &self,
+        snapshot: &crate::tasks::model::ExecSnapshot,
+        role_id: Option<&str>,
+    ) -> Result<Box<dyn crate::tasks::service::ChildPlan>, crate::tasks::TaskError> {
+        let refuse = |reason: String| crate::tasks::TaskError::NotResumable {
+            task_id: snapshot.model_id.clone(),
+            reason,
+        };
+        let Some(parent) = self.current() else {
+            return Err(refuse(
+                "this process has no provider configured for child tasks, so the snapshot cannot \
+                 be rebuilt"
+                    .to_string(),
+            ));
+        };
+        let target = crate::provider_factory::target_from_snapshot(snapshot)
+            .map_err(|error| refuse(error.to_string()))?;
+        let provider = crate::provider_factory::provider_for(&target)
+            .map_err(|error| refuse(error.to_string()))?;
+        let mut loop_config = parent.loop_config.clone();
+        loop_config.provider_id = provider.provider_id().to_string();
+        loop_config.model_id = target.model_id.clone();
+        // CACHE Task 1: the role is part of the request's cache identity, so a resume that
+        // dropped it would continue the work in a different cache domain than the work it
+        // continues.
+        loop_config.role_id = resumed_role_id(snapshot, role_id);
+        // The connection and endpoint are part of the cache identity, so a resume continues the
+        // domain the snapshot recorded rather than whatever this process dials today
+        // (CACHE review P2-1 `endpoint-identity-gap`).
+        loop_config.connection_id = target.connection_id.clone();
+        loop_config.endpoint = target.endpoint.clone();
+        loop_config.endpoint_digest = target.endpoint_digest.clone();
+        let mut parts = parent;
+        parts.provider = provider;
+        parts.loop_config = loop_config;
+        Ok(Box::new(TurnChildPlan {
+            parts,
+            connection_id: snapshot.connection_id.clone(),
+            protocol: Some(target.protocol.clone()),
+        }))
+    }
+
+    /// The plan for a spawn that named a role: a provider built from **this spawn's** directory
+    /// entry, and a loop config that names that model.
+    ///
+    /// Every piece comes from one resolution (`provider_factory::target_from_document`): protocol
+    /// and endpoint from the connection, model id from the reference, window/output and the three
+    /// capability states from the model's facts, and the key from the connection's own variable
+    /// name. Nothing is inherited from the parent's provider — a role that borrowed the parent's
+    /// endpoint or key would be the "same provider under a different name" this design refuses.
+    fn role_plan(
+        &self,
+        parent: &TaskRunnerParts,
+        facts: &crate::tasks::service::ChildSpawnFacts,
+    ) -> Result<Box<dyn crate::tasks::service::ChildPlan>, crate::tasks::TaskError> {
+        let Some(role_id) = facts.role_id.as_deref() else {
+            unreachable!("role_plan is only called for a role spawn");
+        };
+        let Some((connection_id, model_id)) = facts.role_model.as_ref() else {
+            return Err(crate::tasks::TaskError::RoleUnbuildable {
+                role_id: role_id.to_string(),
+                reason: "the role has no model reference".to_string(),
+            });
+        };
+        let target = crate::provider_factory::target_from_document(
+            &facts.connections,
+            connection_id,
+            model_id,
+        )
+        .map_err(|error| crate::tasks::TaskError::RoleUnbuildable {
+            role_id: role_id.to_string(),
+            reason: error.to_string(),
+        })?;
+        let provider = crate::provider_factory::provider_for(&target).map_err(|error| {
+            crate::tasks::TaskError::RoleUnbuildable {
+                role_id: role_id.to_string(),
+                reason: error.to_string(),
+            }
+        })?;
+        // The child's loop config keeps the parent's *budget* (the pool is shared, and the
+        // reservation is what bounds it) but takes the model, window and capabilities from the
+        // resolved target — one resolution, so the request body and the runtime facts agree.
+        let mut loop_config = parent.loop_config.clone();
+        loop_config.provider_id = provider.provider_id().to_string();
+        loop_config.model_id = target.model_id.clone();
+        // CACHE Task 1: the role is part of the request's cache identity, so it is stated
+        // here — where the role was resolved — and nowhere inferred later. A snapshot resume
+        // leaves it empty: the frozen snapshot records the target (provider, model, protocol,
+        // limits) and not the role name, so a resumed child states less than its first run did.
+        loop_config.role_id = role_id.to_string();
+        // Same rule as the model: the role answered by *this* endpoint is not the role answered
+        // by the parent's, so the identity names the one this resolution produced. A role that
+        // inherited the parent's endpoint here would book the parent's cache domain.
+        loop_config.connection_id = target.connection_id.clone();
+        loop_config.endpoint = target.endpoint.clone();
+        loop_config.endpoint_digest = target.endpoint_digest.clone();
+        let mut parts = parent.clone();
+        parts.provider = provider;
+        parts.loop_config = loop_config;
+        Ok(Box::new(TurnChildPlan {
+            parts,
+            connection_id: Some(target.connection_id.clone()),
+            protocol: Some(target.protocol.clone()),
+        }))
+    }
+}
+
+impl ChildRunner for TurnChildRunner {
+    fn workspace_root(&self) -> Option<PathBuf> {
+        self.workspace_from_parts()
+    }
+
+    /// Pin this spawn. One `current()` per spawn: the identity and the run therefore describe
+    /// the same provider, even if `set_parts` lands a moment later. A role spawn never reads the
+    /// parent's provider at all — it builds its own from the spawn snapshot.
+    fn pin(
+        &self,
+        facts: &crate::tasks::service::ChildSpawnFacts,
+    ) -> Result<Option<Box<dyn crate::tasks::service::ChildPlan>>, crate::tasks::TaskError> {
+        // A resume carries the execution target it ran with. Everything — provider, endpoint,
+        // protocol, limits, capabilities — is rebuilt from that snapshot, so today's directory
+        // and today's parent model cannot replace the brain of a child that already worked.
+        if let Some(snapshot) = &facts.snapshot {
+            return self
+                .snapshot_plan(snapshot, facts.role_id.as_deref())
+                .map(Some);
+        }
+        if facts.role_model.is_none() {
+            return Ok(self.parent_plan());
+        }
+        let Some(parent) = self.current() else {
+            return Err(crate::tasks::TaskError::RoleUnbuildable {
+                role_id: facts.role_id.clone().unwrap_or_default(),
+                reason: "this process has no provider configured for child tasks yet".to_string(),
+            });
+        };
+        self.role_plan(&parent, facts).map(Some)
+    }
+
+    fn run(&self, ctx: ChildRunContext, cancel: CancelToken) -> BoxFut<'_, ChildRunOutcome> {
+        // Delegates to the pinned plan so there is exactly **one** implementation of "what a
+        // child runs as" — a second copy would be the drift this seam exists to prevent.
+        match self.parent_plan() {
+            Some(plan) => plan.into_run(ctx, cancel),
+            None => Box::pin(async move {
+                ChildRunOutcome::failed(
+                    "this process has no provider configured for child tasks yet, so the child \
+                     was not started (the parent's own tools still work)",
+                )
+            }),
+        }
+    }
+}
+
+/// The body of a child turn, over the parts it was pinned with.
+async fn run_child_parts(
+    parts: TaskRunnerParts,
+    ctx: ChildRunContext,
+    cancel: CancelToken,
+) -> ChildRunOutcome {
+    if cancel.is_cancelled() {
+        return ChildRunOutcome::cancelled("cancelled before the child started");
+    }
+    let provider: Arc<dyn Provider> = Arc::new(BudgetedProvider {
+        inner: Arc::clone(&parts.provider),
+        pool: Arc::clone(&ctx.pool),
+        task_id: ctx.task_id.clone(),
+    });
+    let tools = with_tool_clock(
+        child_tool_table(&parts.tools, &ctx.workspace_root, ctx.workspace_mode),
+        Arc::clone(&ctx.limits.tool),
+    );
+    let runner = TurnRunner::new(
+        parts.store.clone(),
+        provider,
+        tools,
+        parts.policy.clone(),
+        Arc::clone(&parts.verifier),
+        child_loop_config(&parts.loop_config, &ctx.limits),
+    );
+    let runner = match parts.live_policy.as_ref() {
+        Some(source) => runner.with_live_policy(Arc::clone(source)),
+        None => runner,
+    };
+    // A child's session is its own key in the shared memory, so a resumed child's first request
+    // is compared against the request its previous run made — the pair a hit is measured across.
+    let runner = match parts.context_memory.as_ref() {
+        Some(memory) => runner.with_context_memory(Arc::clone(memory)),
+        None => runner,
+    };
+
+    // A child's ids are namespaced by its **run**, not only by its task (F3 Task 4): a resume
+    // continues the same child session, but it is a new turn, and the store keys a submission on
+    // `(identity, submission id)`. Two runs that reused one id would be the same submission with
+    // a different payload, which the dedup table refuses as a conflict — so a resumed child
+    // could never take a new prompt through the real runner. Run 0 keeps the ids it always had
+    // (`namespaced_child_id` on the task alone), so nothing durable moves for a first run.
+    let run_leaf = if ctx.run_index == 0 {
+        ctx.task_id.clone()
+    } else {
+        format!("{}--run{}", ctx.task_id, ctx.run_index)
+    };
+    let identity = Identity::new(
+        parts.store.profile_id(),
+        &format!("instance:{}", parts.store.instance_epoch()),
+        parts.store.instance_epoch(),
+        "backend:child",
+        &ctx.child_session_id,
+        &ctx.child_branch_id,
+    )
+    .with_turn(&crate::tasks::model::namespaced_child_id(
+        "turn",
+        &ctx.child_session_id,
+        &run_leaf,
+    ));
+    let submission_id =
+        crate::tasks::model::namespaced_child_id("submission", &ctx.child_session_id, &run_leaf);
+    let payload = serde_json::json!({
+        "text": ctx.instruction,
+        "taskId": ctx.task_id,
+        "parentTurnId": ctx.parent_turn_id,
+        "workspaceMode": ctx.workspace_mode.as_str(),
+    });
+    let dedup = DedupKey::from_identity(&identity, &submission_id);
+    let receipt = match parts.store.accept_submission(
+        &dedup,
+        &payload,
+        &pet_store::derive_receipt_id(&dedup),
+        None,
+    ) {
+        Ok(pet_kernel::ports::AcceptOutcome::New(receipt))
+        | Ok(pet_kernel::ports::AcceptOutcome::Duplicate(receipt)) => receipt,
+        Ok(pet_kernel::ports::AcceptOutcome::Conflict { .. }) => {
+            return ChildRunOutcome::failed(
+                "the child's submission id already holds another payload",
+            );
+        }
+        Err(error) => {
+            return ChildRunOutcome::failed(format!(
+                "the child's submission could not be accepted: {error}"
+            ));
+        }
+    };
+    let payload_digest = match pet_kernel::canonical::payload_digest(&payload) {
+        Ok(digest) => digest,
+        Err(error) => {
+            return ChildRunOutcome::failed(format!(
+                "the child's payload has no canonical digest: {error}"
+            ));
+        }
+    };
+    let request = TurnRequest {
+        identity: identity.clone(),
+        submission_id,
+        receipt,
+        payload_digest,
+        intent_kind: IntentKind::UserMessage,
+        source_kind: None,
+        host_system: Some(child_system_section(&ctx)),
+        content: ctx.instruction.clone(),
+        verification: None,
+        attachments: Vec::new(),
+    };
+    let control = TurnControl {
+        cancel: cancel.clone(),
+        display: parts
+            .display
+            .clone()
+            .unwrap_or_else(|| Arc::new(pet_loop::NullDisplay)),
+        approvals: Arc::clone(&parts.approvals),
+        steering: Arc::new(pet_loop::SharedSteering::new()),
+    };
+    pet_loop::InterruptedUsage::bind_current(&identity);
+    let report = match runner.run_turn(request, control).await {
+        Ok(report) => report,
+        Err(error) => return ChildRunOutcome::failed(format!("the child turn failed: {error}")),
+    };
+
+    // A tool-time overrun is decided **first**, before the turn's own vocabulary is read:
+    // the wrapper cancelled the token to stop the runaway call, so the loop's word for
+    // what happened is `cancelled` — but what actually happened is that a bound ran out,
+    // which is a failure the parent has to re-plan around, with the dimension named.
+    if ctx.limits.tool.tripped() {
+        return ChildRunOutcome::failed(ctx.limits.tool.limit_report());
+    }
+
+    // The child's terminal state is not the parent's vocabulary: `child_result_shape` is
+    // the one place the two are reconciled, and it returns the verification state with the
+    // kind because a parent that reads "committed" alone would treat a proposal as
+    // accepted work.
+    let unjudged = report
+        .reason_codes
+        .iter()
+        .any(|code| code.code == "verification_inconclusive");
+    let delivered = !report.answer.trim().is_empty();
+    let (kind, verification_state) = child_result_shape(
+        report.terminal_state,
+        unjudged,
+        delivered,
+        report.verification_verdict,
+    );
+    let changed_paths = if ctx.workspace_mode.may_write() {
+        TaskService::changes_of(&ctx, &ctx.workspace_root)
+    } else {
+        Vec::new()
+    };
+    let artifact_refs: Vec<ArtifactRef> = changed_paths
+        .iter()
+        .filter_map(|change| {
+            let after = change.after_sha.as_ref()?;
+            let bytes = std::fs::metadata(ctx.workspace_root.join(&change.path))
+                .map(|meta| meta.len())
+                .unwrap_or(0);
+            Some(ArtifactRef {
+                path: change.path.clone(),
+                sha256: after.clone(),
+                bytes,
+            })
+        })
+        .collect();
+    let answer = report.answer.trim().to_string();
+    // A child that did not commit says why in the one line the parent pays for: a
+    // reason-code list is cheaper than a transcript, and "failed" alone tells a parent
+    // nothing it can act on.
+    let reasons: Vec<String> = report
+        .reason_codes
+        .iter()
+        .map(|code| match &code.detail {
+            Some(detail) => format!("{} ({detail})", code.code),
+            None => code.code.clone(),
+        })
+        .collect();
+    let summary = if kind != ResultKind::Committed && !reasons.is_empty() {
+        format!("child ended as `{}`: {}", kind.as_str(), reasons.join(", "))
+    } else if answer.is_empty() {
+        format!(
+            "child finished with terminal state `{}` and no text answer; {} request(s) \
+                     used, {} path(s) changed",
+            kind.as_str(),
+            report.model_calls,
+            changed_paths.len()
+        )
+    } else {
+        answer
+    };
+    let summary = if verification_state == VerificationState::Inconclusive
+        && kind == ResultKind::Committed
+    {
+        format!(
+            "{summary} (delivered, not independently judged: nothing verified this child's work, so its result is a proposal — verify it before you rely on it)"
+        )
+    } else {
+        summary
+    };
+    ChildRunOutcome {
+        kind,
+        summary,
+        changed_paths,
+        artifact_refs,
+        verification_state,
+    }
+}
+
+/// What a child's finished turn means to its parent.
+///
+/// A child's terminal state is not the parent's vocabulary, so this is the one place the two are
+/// reconciled. Both halves come back together on purpose: a parent that read "committed" without
+/// reading the verification state would treat a proposal as accepted work.
+///
+/// * `completed` → a committed result carrying the child's own verdict as
+///   [`VerificationState::ChildSelfReported`], which is recorded and never promoted to parent
+///   acceptance.
+/// * `delivered_unverified` (W30-N07's fifth state) → a committed result that is **explicitly**
+///   [`VerificationState::Unverified`]. The child delivered an answer and nothing judged it, so
+///   this is neither a child failure — that would throw away real work — nor a verification pass,
+///   which is a claim the child has nothing to back.
+/// * `failed` after the loop's own "delivered, nothing judged" ending (A8, reason code
+///   `verification_inconclusive`) → committed with the unjudged state recorded, which is the
+///   mapping W9-UX established one layer up.
+/// * every other ending keeps its own name: a cancel is a cancel, budget exhaustion is a failure
+///   the parent has to re-plan around, and a real failure stays a failure.
+pub fn child_result_shape(
+    terminal: TerminalState,
+    unjudged: bool,
+    delivered: bool,
+    verdict: Option<Verdict>,
+) -> (ResultKind, VerificationState) {
+    let kind = match terminal {
+        TerminalState::Completed => ResultKind::Committed,
+        TerminalState::DeliveredUnverified => ResultKind::Committed,
+        TerminalState::Cancelled => ResultKind::Cancelled,
+        // Budget exhaustion is its own thing rather than a generic failure: the parent needs to
+        // know whether to re-plan or to stop.
+        TerminalState::BudgetExhausted => ResultKind::Failed,
+        TerminalState::Failed if unjudged && delivered => ResultKind::Committed,
+        TerminalState::Failed => ResultKind::Failed,
+    };
+    let verification = match (terminal, verdict) {
+        // No judgment was asked for at all, so the committed result is unverified — not a pass,
+        // and not a failure either.
+        (TerminalState::DeliveredUnverified, _) => VerificationState::Unverified,
+        _ if unjudged && delivered && verdict.is_none() => VerificationState::Inconclusive,
+        (_, Some(Verdict::Verified)) => VerificationState::ChildSelfReported,
+        (_, Some(Verdict::Failed)) => VerificationState::Failed,
+        (_, Some(Verdict::Inconclusive)) => VerificationState::Inconclusive,
+        // A verdict only the user can give. A child cannot manufacture one, so this is "nobody has
+        // decided yet", not a pass.
+        (_, Some(Verdict::ManualRequired) | None) => VerificationState::Unverified,
+    };
+    (kind, verification)
+}
+
+/// The role a resumed child runs as: the snapshot's own record first, the row's role view second,
+/// nothing third.
+///
+/// The snapshot is what the child **ran as**; the task row's `TaskIdentity` is what the row still
+/// knows. A row written before the snapshot carried a role has neither fact in the snapshot, and
+/// the task row is then the honest source — a row that names no role gives an empty one, which is
+/// the pre-school behaviour ("this child ran as no configured role") rather than a guess read off
+/// today's directory.
+pub fn resumed_role_id(
+    snapshot: &crate::tasks::model::ExecSnapshot,
+    task_role_id: Option<&str>,
+) -> String {
+    match snapshot
+        .role_id
+        .as_deref()
+        .filter(|role| !role.is_empty())
+        .or_else(|| task_role_id.filter(|role| !role.is_empty()))
+    {
+        Some(role) => role.to_string(),
+        None => String::new(),
+    }
+}
+
+/// The child's loop configuration: the parent's, with the turn's own wall clock narrowed to the
+/// child's bound — or with **no** total wall clock when neither side stated one.
+///
+/// Three cases, and the third is the one that used to be wrong:
+///
+/// 1. the child has a stated bound: enforce it, narrowed by a parent wall clock the user stated;
+/// 2. the parent stated one and the child did not: inherit it (a child cannot outlive the budget
+///    the user set for the turn that owns it);
+/// 3. neither stated one: the loop must not fall back to its own 30-minute default. The child is
+///    governed by its progress/stall ceilings and the shared request pool instead. `resource_budget`
+///    is the existing switch for exactly that reading, so no second budget source is introduced.
+///
+/// The service's outer timer reads the child's own decision (`ChildLimits::wall_clock`); a total
+/// inherited from the parent is enforced by the loop, which is where the parent's configuration
+/// is known. Neither path invents a default when neither side stated one.
+pub fn child_loop_config(parent: &LoopConfig, limits: &ChildLimits) -> LoopConfig {
+    let mut config = parent.clone();
+    // The parent's **effective** total, not its raw number: `wall_clock_limit_ms` already
+    // answers "did anyone state one", so a parent turn that runs without a stated wall clock
+    // does not hand its own build default down as if it were a statement.
+    let parent_total = parent.wall_clock_limit_ms();
+    match limits.wall_clock() {
+        Some(child_bound) => {
+            let child_ms = u64::try_from(child_bound.as_millis()).unwrap_or(u64::MAX);
+            config.budget.max_wall_clock_ms =
+                parent_total.map_or(child_ms, |wall| wall.min(child_ms));
+            config.wall_clock_explicit = true;
+        }
+        None => {
+            if let Some(parent_wall) = parent_total {
+                // The child stated nothing, but the turn that owns it is bounded by a number
+                // somebody stated. It still owns the child: inheriting that number is not a
+                // default total.
+                config.budget.max_wall_clock_ms = parent_wall;
+                config.wall_clock_explicit = true;
+            } else {
+                // No stated total anywhere. `resource_budget` makes `wall_clock_limit_ms()`
+                // return `None`; the request limit is still enforced through the shared pool by
+                // `BudgetedProvider`, so nothing about the parent's request budget is lost.
+                config.resource_budget = true;
+                config.wall_clock_explicit = false;
+            }
+        }
+    }
+    // Every child turn runs behind `BudgetedProvider`, which charges the pool before the
+    // request leaves: a refusal from it is not a request the endpoint saw.
+    config.provider_refuses_before_dispatch = true;
+    config
+}
+
+/// The system section a child gets. Short on purpose: the child is told what it is and what it
+/// may not do, and nothing about the parent's private reasoning.
+pub fn child_system_section(ctx: &ChildRunContext) -> String {
+    let mut text = String::from(
+        "You are a child task of a larger turn. Do the one job you were given and stop. \
+         Your result is reported back as a summary plus references; the parent re-reads files \
+         itself, so say plainly what you changed and what you could not do.",
+    );
+    match ctx.workspace_mode {
+        crate::tasks::model::WorkspaceMode::ReadOnly => text.push_str(
+            " You are in read-only mode: your workspace is shared with the parent, and your tool table has no writer in it at all — no file write, no edit, no shell. Do not \
+             write, edit or delete anything. Answer with findings and references; if the job needs changes, say what you would change and let the parent (or an isolated-write task) do it.",
+        ),
+        crate::tasks::model::WorkspaceMode::IsolatedWrite => text.push_str(
+            " You are in an isolated copy of the workspace: write there freely. Nothing you \
+             write reaches the user's files until the parent merges it, and the parent may \
+             reject your version if it conflicts with another child.",
+        ),
+    }
+    if !ctx.allowed_paths.is_empty() {
+        text.push_str(&format!(
+            " Stay inside these paths: {}.",
+            ctx.allowed_paths.join(", ")
+        ));
+    }
+    // F3 Task 1: the batch brief. A child of a batch is one part of one job, and it cannot see
+    // its siblings or the parent's conversation — so the shared goal, the constraints and what
+    // counts as done are stated here, plus the rule that gaps go back to the parent instead of
+    // to the end user (a child has no channel to the user; asking would be a silent hang).
+    if let Some(brief) = &ctx.brief {
+        text.push_str(
+            " You are one of several children working toward **one shared goal**; this is the shared brief:",
+        );
+        if !brief.goal.trim().is_empty() {
+            text.push_str(&format!(" Goal: {}.", brief.goal.trim()));
+        }
+        if !brief.constraints.is_empty() {
+            text.push_str(&format!(" Constraints: {}.", brief.constraints.join("; ")));
+        }
+        if !brief.acceptance.is_empty() {
+            text.push_str(&format!(" Acceptance: {}.", brief.acceptance.join("; ")));
+        }
+        text.push_str(
+            " Your part is the one job you were given; stay inside it. You do not see the other children's work and you do not see the user or their conversation. If something you need is missing, ambiguous, or outside your part, do not ask the user and do not guess: say plainly what is missing in your result and let the parent decide.",
+        );
+    }
+    // The bounds are stated to the child because a bound it cannot see is one it will run into
+    // blindly. "No stated total" is not "do anything": it means progress is the clock, and one
+    // silent tool call still has a bound.
+    let wall = if ctx.limits.wall_clock_is_unlimited() {
+        "no fixed wall-clock limit (keep making progress; the parent may stop you at any time)"
+            .to_string()
+    } else {
+        format!("{} of wall clock", human_duration(ctx.limits.wall_clock_ms))
+    };
+    let tool = if ctx.limits.tool_time_is_unlimited() {
+        format!(
+            "no fixed total inside tools (one call that makes no progress for {} is stopped)",
+            human_duration(ctx.limits.tool_idle_ms())
+        )
+    } else {
+        format!(
+            "{} of time inside tools in total",
+            human_duration(ctx.limits.tool_time_ms())
+        )
+    };
+    text.push_str(&format!(
+        " You may spend at most {} model request(s), {wall}, and {tool}. You cannot delegate \
+         further: you have no tool for creating other tasks.",
+        ctx.granted_requests,
+    ));
+    text
+}
+
+/// Milliseconds as the shortest phrase a person reads without converting: `950 ms`, `45 s`,
+/// `10 min`.
+fn human_duration(millis: u64) -> String {
+    if millis < 1_000 {
+        format!("{millis} ms")
+    } else if millis < 60_000 {
+        format!("{} s", millis / 1_000)
+    } else {
+        format!("{} min", millis / 60_000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tasks::model::ExecSnapshot;
+
+    fn snapshot(role_id: Option<&str>) -> ExecSnapshot {
+        ExecSnapshot {
+            provider: "openai-compat".to_string(),
+            role_id: role_id.map(str::to_string),
+            connection_id: Some("conn:work".to_string()),
+            model_id: "work-model".to_string(),
+            protocol: Some("openai_chat".to_string()),
+            base_url: Some("http://127.0.0.1:1/v1".to_string()),
+            context_window: Some(131_072),
+            max_output_tokens: Some(8_192),
+            output_derived: false,
+            auth_mode: None,
+            facts: serde_json::Value::Null,
+        }
+    }
+
+    /// CACHE Task 1, item 2: the role is part of the cache identity, so a resume has to run as
+    /// the role the first run ran as. The snapshot is what the child **ran as** and the task row
+    /// is what the row still knows; the first wins, the second answers for a row older than the
+    /// snapshot field, and neither present means "no role", which is the pre-school behaviour.
+    #[test]
+    fn a_resumed_child_runs_as_the_role_it_ran_as() {
+        assert_eq!(
+            resumed_role_id(&snapshot(Some("executor")), Some("reviewer")),
+            "executor",
+            "the snapshot is the fact; the row cannot override what really ran"
+        );
+        assert_eq!(
+            resumed_role_id(&snapshot(None), Some("executor")),
+            "executor",
+            "a row written before the snapshot carried a role still proves it"
+        );
+        assert_eq!(
+            resumed_role_id(&snapshot(None), None),
+            "",
+            "nothing proves a role, so none is claimed"
+        );
+        assert_eq!(
+            resumed_role_id(&snapshot(Some("")), Some("executor")),
+            "executor",
+            "an empty snapshot role is no role, not a blank one that wins"
+        );
+        assert_eq!(
+            resumed_role_id(&snapshot(Some("executor")), Some("")),
+            "executor"
+        );
+    }
+
+    /// The snapshot's role survives the round trip a restart relies on, and a snapshot written
+    /// before the field existed reads back as **unknown**, never as "no role was configured".
+    #[test]
+    fn an_execution_snapshot_keeps_its_role_across_the_row() {
+        let written = serde_json::to_value(snapshot(Some("executor"))).expect("snapshot JSON");
+        assert_eq!(written["roleId"], serde_json::json!("executor"));
+        let read: ExecSnapshot = serde_json::from_value(written).expect("readable");
+        assert_eq!(read.role_id.as_deref(), Some("executor"));
+
+        let mut older = serde_json::to_value(snapshot(None)).expect("snapshot JSON");
+        older.as_object_mut().expect("object").remove("roleId");
+        let read: ExecSnapshot = serde_json::from_value(older).expect("an older row reads");
+        assert_eq!(read.role_id, None);
+        assert!(read.is_executable(), "it is still a runnable snapshot");
+    }
+}

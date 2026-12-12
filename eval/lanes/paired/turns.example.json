@@ -1,0 +1,10 @@
+{
+  "notes": "Scripted 臂的替身答案：shape 与 eval/lanes/fx4/runners/tap_endpoint.py 的 turn 一致（text / chunkChars / toolCalls / finishReason / inputTokens / outputTokens / omitUsage / delayMs / status / errorBody / fail）。一次 one-shot turn 只花一个请求，所以通常一个 turn 就够；真实 chain 必须自带自己的答案，这里的 `text` 只是让 manifest 能被 schema 检查。",
+  "turns": [
+    {
+      "text": "example answer",
+      "chunkChars": 64,
+      "finishReason": "stop"
+    }
+  ]
+}

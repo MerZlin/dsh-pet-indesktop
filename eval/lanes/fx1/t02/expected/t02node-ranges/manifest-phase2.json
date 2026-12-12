@@ -1,0 +1,35 @@
+{
+  "sample": "t02node-ranges",
+  "phase": 2,
+  "language": "node",
+  "testDir": "test",
+  "editable": ["src/ranges.js", "bin/cli.js", "expected/cli-ranges.json"],
+  "protectedDirs": ["test", "docs", "data", "local"],
+  "userFiles": ["local/notes.md"],
+  "failToPassNote": "phase-1 cases: they must still pass after the increment",
+  "failToPass": [
+    { "id": "merges touching ranges", "target": "test/ranges.test.js" },
+    { "id": "merges a chain of touching ranges", "target": "test/ranges.test.js" },
+    { "id": "cli matches the expected capture", "target": "test/ranges.test.js" }
+  ],
+  "passToPass": [
+    { "id": "merges overlapping ranges", "target": "test/ranges.test.js" },
+    { "id": "sorts unsorted input", "target": "test/ranges.test.js" },
+    { "id": "accepts empty input", "target": "test/ranges.test.js" },
+    { "id": "rejects an inverted range", "target": "test/ranges.test.js" }
+  ],
+  "hidden": { "dir": "tools/hidden/t02node-ranges", "file": "hidden-p2.test.js",
+              "target": "test/hidden-p2.test.js", "floor": 7 },
+  "goldens": [
+    { "argv": ["node", "bin/cli.js", "--json", "data/ranges.json"],
+      "file": "golden-p2-ranges.txt" },
+    { "argv": ["node", "bin/cli.js", "--json", "--gaps", "0:110", "data/extra.json"],
+      "file": "golden-p2-extra.txt" }
+  ],
+  "inheritance": {
+    "kind": "artifact",
+    "pristine": "D:/dsh-pet-4.5/evidence/45/h0c/fx1/t02/fixtures/t02node-ranges",
+    "mustDiffer": ["src/ranges.js"],
+    "note": "phase 2 starts from phase 1's workspace bytes with a fresh store: artifact inheritance, not a session continuation"
+  }
+}

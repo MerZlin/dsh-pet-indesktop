@@ -1,0 +1,131 @@
+{
+  "scenario": "EX",
+  "sample": "X-02-pipe-independent-connections",
+  "attempt": "attempt-1",
+  "specPath": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\specs\\EX\\X-02-pipe-independent-connections.json",
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "cost": {
+    "plannedModelCalls": 0,
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "capTokens": 0,
+    "timeoutSeconds": 240.0
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "two clients on one pipe, one session each: no event may cross"
+    }
+  },
+  "cellDir": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-02-pipe-independent-connections",
+  "startedAt": "2026-11-16T17:22:02",
+  "pins": [
+    {
+      "what": "fixture",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    },
+    {
+      "what": "oracle",
+      "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "pinned": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "actual": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd",
+      "ok": true
+    }
+  ],
+  "prepare": [
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-02-pipe-independent-connections\\workspace",
+    "mkdir D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-02-pipe-independent-connections\\iso"
+  ],
+  "status": "pass",
+  "run": {
+    "argv": [
+      "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+      "--cell",
+      "X-02-pipe-independent-connections",
+      "--cell-dir",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-02-pipe-independent-connections",
+      "--cell",
+      "X-02-pipe-independent-connections"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "stdout": "{\"aSeesItsOwnFile\": true, \"bEventsInAClient\": false, \"aEventsInBClient\": false, \"bSeesItsOwnFile\": true, \"aCategories\": [\"turn_terminal\"], \"bCategories\": [\"turn_terminal\"], \"childrenLeft\": 0, \"ok\": true, \"elapsedSeconds\": 0.55}\n",
+    "stderr": "",
+    "durationMs": 700.0
+  },
+  "summary": null,
+  "probe": {
+    "aSeesItsOwnFile": true,
+    "bEventsInAClient": false,
+    "aEventsInBClient": false,
+    "bSeesItsOwnFile": true,
+    "aCategories": [
+      "turn_terminal"
+    ],
+    "bCategories": [
+      "turn_terminal"
+    ],
+    "childrenLeft": 0,
+    "ok": true,
+    "elapsedSeconds": 0.55
+  },
+  "wire": null,
+  "wireRequestCount": null,
+  "workspaceBefore": null,
+  "workspaceAfter": null,
+  "argv": [
+    "C:\\Users\\me\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "--cell",
+    "X-02-pipe-independent-connections",
+    "--cell-dir",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\EX\\X-02-pipe-independent-connections",
+    "--cell",
+    "X-02-pipe-independent-connections"
+  ],
+  "criteria": [
+    {
+      "id": "C1-a-sees-its-own",
+      "kind": "json",
+      "status": "pass",
+      "detail": "aSeesItsOwnFile = True, expected True"
+    },
+    {
+      "id": "C2-b-sees-its-own",
+      "kind": "json",
+      "status": "pass",
+      "detail": "bSeesItsOwnFile = True, expected True"
+    },
+    {
+      "id": "C3-b-events-not-in-a",
+      "kind": "json",
+      "status": "pass",
+      "detail": "bEventsInAClient = False, expected False"
+    },
+    {
+      "id": "C4-a-events-not-in-b",
+      "kind": "json",
+      "status": "pass",
+      "detail": "aEventsInBClient = False, expected False"
+    },
+    {
+      "id": "C5-a-terminal-last",
+      "kind": "json",
+      "status": "pass",
+      "detail": "aCategories = ['turn_terminal'], must contain 'turn_terminal'"
+    },
+    {
+      "id": "C6-b-terminal-last",
+      "kind": "json",
+      "status": "pass",
+      "detail": "bCategories = ['turn_terminal'], must contain 'turn_terminal'"
+    }
+  ],
+  "failedCriteria": [],
+  "elapsedSeconds": 0.71
+}

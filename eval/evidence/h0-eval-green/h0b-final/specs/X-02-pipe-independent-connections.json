@@ -1,0 +1,104 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-02-pipe-independent-connections",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-02-pipe-independent-connections"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "two clients on one pipe, one session each: no event may cross"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-a-sees-its-own",
+      "kind": "json",
+      "source": "probe",
+      "path": "aSeesItsOwnFile",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C2-b-sees-its-own",
+      "kind": "json",
+      "source": "probe",
+      "path": "bSeesItsOwnFile",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "id": "C3-b-events-not-in-a",
+      "kind": "json",
+      "source": "probe",
+      "path": "bEventsInAClient",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "id": "C4-a-events-not-in-b",
+      "kind": "json",
+      "source": "probe",
+      "path": "aEventsInBClient",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "id": "C5-a-terminal-last",
+      "kind": "json",
+      "source": "probe",
+      "path": "aCategories",
+      "op": "contains",
+      "value": "turn_terminal"
+    },
+    {
+      "id": "C6-b-terminal-last",
+      "kind": "json",
+      "source": "probe",
+      "path": "bCategories",
+      "op": "contains",
+      "value": "turn_terminal"
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

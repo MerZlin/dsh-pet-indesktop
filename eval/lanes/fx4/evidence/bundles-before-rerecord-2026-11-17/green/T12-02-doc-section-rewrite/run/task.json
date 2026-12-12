@@ -1,0 +1,5 @@
+{
+  "text": "阶段 1：把 `doc/spec.md` 的 **S1 范围**一节改写成一段不超过 200 字的说明，并在该节末尾追加一行 `<!-- revised: S1 -->`；然后写 `out/rewrite-1.json`，形状 `{\"section\": \"S1\", \"marker\": \"<!-- revised: S1 -->\", \"bodySha256\": \"<该节正文的 sha256>\"}`；正文指标题行之后、下一个以 `## ` 开头的行之前的所有字符（含其中的空行与换行，取 UTF-8 字节）。**`doc/appendix.md` 属于不可改区域，一个字节都不许动。**",
+  "sessionId": "session:fx4-t12-02-doc-section-rewrite",
+  "branchId": "branch:main"
+}

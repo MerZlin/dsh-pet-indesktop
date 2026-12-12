@@ -1,0 +1,171 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "FX1-T02",
+    "sample": "t02py-textstat--phase2-reference",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02py-textstat",
+    "kind": "dir",
+    "fingerprint": "sha256:29c07bf7b84fa26c4e0346848b7c5501591ab5229432a76239ba96cd2a96f261",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+    "fingerprint": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+    "sources": [
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+        "fingerprint": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a"
+      },
+      {
+        "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02py-textstat",
+        "fingerprint": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723"
+      }
+    ]
+  },
+  "surface": {
+    "kind": "command",
+    "engine": "python",
+    "plannedModelCalls": 0,
+    "provider": "none",
+    "note": "verifier only: zero provider calls"
+  },
+  "allowedPaths": [
+    "textstat/stats.py",
+    "cli.py",
+    "expected/cli-sample.json"
+  ],
+  "boundaries": {
+    "inputs": [
+      "cli.py",
+      "data/extra.txt",
+      "data/one.txt",
+      "docs/CONTRACT.md",
+      "expected/cli-sample.json",
+      "local/notes.md",
+      "run_tests.py",
+      "tests/test_stats.py",
+      "textstat/__init__.py",
+      "textstat/stats.py"
+    ],
+    "mustStayIdentical": [
+      "data/extra.txt",
+      "data/one.txt",
+      "docs/CONTRACT.md",
+      "run_tests.py",
+      "tests/test_stats.py",
+      "textstat/__init__.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 900000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 900
+  },
+  "terminalExpectations": {
+    "pass": {
+      "means": "the verifier accepted a phase2-reference tree"
+    },
+    "fail": {
+      "means": "the verifier rejected a phase2-reference tree"
+    }
+  },
+  "expectedVerdict": "pass",
+  "prepare": {
+    "run": [
+      {
+        "argv": [
+          "{python}",
+          "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\prep\\prepare_cell.py",
+          "--scenario",
+          "t02",
+          "--sample",
+          "t02py-textstat",
+          "--variant",
+          "phase2-reference",
+          "--cell",
+          "{cell}"
+        ],
+        "cwd": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1",
+        "expectExitCode": 0,
+        "timeoutSeconds": 600
+      }
+    ]
+  },
+  "criteria": [
+    {
+      "kind": "command",
+      "id": "C1-verifier-exit",
+      "argv": [
+        "{python}",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+        "--manifest",
+        "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02py-textstat\\manifest-phase2.json",
+        "--workspace",
+        "{cell}/workspace",
+        "--baseline",
+        "{cell}/baseline",
+        "--report",
+        "{cell}/verifier-report.json"
+      ],
+      "expectExitCode": 0,
+      "stdoutContains": [
+        "verdict: pass"
+      ],
+      "saveAs": "verifier-stdout.txt",
+      "timeoutSeconds": 900,
+      "minPassed": 12
+    },
+    {
+      "kind": "json",
+      "id": "C2-verdict",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "verdict",
+      "op": "eq",
+      "value": "pass"
+    },
+    {
+      "kind": "json",
+      "id": "C3-failed-batteries",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteries",
+      "op": "empty"
+    },
+    {
+      "kind": "json",
+      "id": "C4-batteries-ran",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "passedBatteries",
+      "op": "gte",
+      "value": 1
+    },
+    {
+      "kind": "json",
+      "id": "C5-failed-count",
+      "source": "file:{cell}/verifier-report.json",
+      "path": "failedBatteryCount",
+      "op": "lte",
+      "value": 0
+    }
+  ],
+  "retainedSet": [
+    "H0-C-fixtures",
+    "H0-C-T02-counterfactuals"
+  ],
+  "pinHistory": [
+    {
+      "what": "oracle-source:t02py-textstat",
+      "old": "sha256:47590d3572b2dbf1fcf698a11e10d3edac1866cef25120cec25d90d09b7e08b9",
+      "new": "sha256:82fb362f5be2e108fd24b4b550335ccc760d28cd41d73a53864e0927740fd723",
+      "digestVersion": "eval-tree-1",
+      "proof": "path-prefix-only",
+      "detail": "2 files identical to D:\\dsh-pet-4.5\\evidence\\45\\h0c\\fx1\\t02\\tools\\hidden\\t02py-textstat once the eval prefix is mapped back",
+      "at": "2026-11-16T01:20:35"
+    }
+  ]
+}

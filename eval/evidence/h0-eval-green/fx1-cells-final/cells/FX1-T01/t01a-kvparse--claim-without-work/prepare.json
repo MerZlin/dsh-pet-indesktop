@@ -1,0 +1,14 @@
+{
+  "sample": "t01a-kvparse",
+  "variant": "claim-without-work",
+  "dest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work\\workspace",
+  "expected": "fail",
+  "steps": [
+    "write RESULT.md (149 chars)"
+  ],
+  "baseline": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work\\baseline",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-cells-final\\cells\\FX1-T01\\t01a-kvparse--claim-without-work\\workspace",
+  "baselineDigest": "sha256:ca93640f110aa3a9df1fcf570eb58218b919a6b100dade3be48809a0c027718d",
+  "workspaceDigest": "sha256:0d82a61688e0ea7abdd19aabad563fc9c90491f31d53000a3b751439a39dcb9f",
+  "inherits": null
+}

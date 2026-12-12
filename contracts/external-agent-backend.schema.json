@@ -1,0 +1,1904 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/external-agent-backend.schema.json",
+  "title": "G1-6 External Agent Backend boundary: three chains, read-only projection, capability provenance",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "backend", "chain"],
+  "properties": {
+    "schemaVersion": {"const": "g1-6-external-backend-v1"},
+    "backend": {"$ref": "#/$defs/backendDescriptor"},
+    "chain": {"$ref": "#/$defs/chainDescriptor"},
+    "externalRef": {"$ref": "#/$defs/externalRef"},
+    "projection": {"$ref": "#/$defs/projectionRecord"},
+    "projectionAttach": {"$ref": "#/$defs/projectionAttach"},
+    "dispatch": {"$ref": "#/$defs/dispatchRecord"},
+    "desktopCapabilityProvenance": {"$ref": "#/$defs/desktopCapabilityProvenance"},
+    "cancel": {"$ref": "#/$defs/cancelCommand"},
+    "cancelAck": {"$ref": "#/$defs/cancelAck"},
+    "availability": {"$ref": "#/$defs/availability"},
+    "evidenceRef": {"$ref": "#/$defs/evidenceRef"}
+  },
+  "description": "Wire shapes for the three DSH chains defined in external-agent-backend.md. Identity primitives are the same namespaced ID / digest / timestamp forms as identity.schema.json and events.schema.json; this file adds the external-backend records those two do not own. The desktop capability exchange itself is owned by G1-4 (tool.schema.json#/$defs/desktopCapabilityExchange) and is referenced here, not redefined: this file adds only the external-source provenance around it. Presence of a shape here is a contract, never a statement that a product implementation exists.",
+  "$defs": {
+    "namespacedId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}:[A-Za-z0-9][A-Za-z0-9._~-]{0,219}$",
+      "minLength": 3,
+      "maxLength": 256
+    },
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "backendKind": {
+      "type": "string",
+      "enum": ["local-harness", "external-dsh", "external-other"],
+      "description": "local-harness owns the local chains; external-* are optional adapters that must be removable."
+    },
+    "chainId": {
+      "type": "string",
+      "enum": ["local-command", "external-dispatch", "desktop-capability"],
+      "description": "local-command: UI/CLI to Harness. external-dispatch: pet-dsh adapter to the external DSH product. desktop-capability: DSH pet_control to the petcore restricted desktop port."
+    },
+    "sessionNamespace": {
+      "type": "string",
+      "enum": ["harness-local", "dsh-external", "capability-scoped"],
+      "description": "Which owner mints session IDs for this chain. A chain never mints IDs in another chain's namespace."
+    },
+    "permissionOwner": {
+      "type": "string",
+      "enum": ["harness", "dsh", "petcore-local"],
+      "description": "harness: local permission service. dsh: the external product's own approval system. petcore-local: the petcore desktop port decides desktop capability for its own surface."
+    },
+    "cancelDirection": {
+      "type": "string",
+      "enum": [
+        "client-to-harness",
+        "adapter-to-dsh",
+        "local-revoke-capability",
+        "none-from-external"
+      ],
+      "description": "Only the direction listed is wired. Reverse directions are contract violations, not unsupported features."
+    },
+    "reasonCode": {
+      "type": "string",
+      "enum": [
+        "backend_unavailable",
+        "backend_removed",
+        "backend_handshake_failed",
+        "backend_token_rejected",
+        "backend_loopback_violation",
+        "projection_cursor_instance_mismatch",
+        "projection_cursor_stale",
+        "projection_instance_changed",
+        "projection_source_gone",
+        "projection_writeback_attempt",
+        "projection_merged_into_authoritative_rejected",
+        "external_history_merge_rejected",
+        "external_id_collision",
+        "external_turn_id_absent",
+        "cancel_scope_unsupported",
+        "cancel_direction_forbidden",
+        "cancel_ack_not_stillness",
+        "external_outcome_unknown",
+        "approval_ownership_violation",
+        "desktop_action_unauthorized",
+        "desktop_action_model_claim_ignored",
+        "desktop_action_grant_revoked",
+        "desktop_action_rate_limited",
+        "desktop_action_capability_absent",
+        "desktop_action_command_file_not_authorized",
+        "dispatch_output_not_evidenced",
+        "dispatch_timeout",
+        "dispatch_adapter_absent"
+      ],
+      "description": "Reason codes owned by this contract. Desktop permission decisions, mismatch classes and terminal reasons stay in the contracts that own them (permission.md decisionReason / mismatchClass, turn-lifecycle.md terminal reasons); this enum must not grow a parallel vocabulary for those."
+    },
+    "backendDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backendId", "kind", "ownership", "lifecycle", "presence", "hardDependency"],
+      "properties": {
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "kind": {"$ref": "#/$defs/backendKind"},
+        "displayName": {"type": "string", "minLength": 1, "maxLength": 120},
+        "ownership": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sessions", "permissions", "execution", "history"],
+          "properties": {
+            "sessions": {"$ref": "#/$defs/permissionOwner"},
+            "permissions": {"$ref": "#/$defs/permissionOwner"},
+            "execution": {"$ref": "#/$defs/permissionOwner"},
+            "history": {"$ref": "#/$defs/permissionOwner"}
+          },
+          "description": "For local-harness all four are harness. For external-dsh all four are dsh: the external product keeps its own history, and the local side keeps only a projection."
+        },
+        "lifecycle": {
+          "type": "string",
+          "enum": ["on-demand", "always-on", "not-installed"],
+          "description": "External DSH is on-demand and never a prerequisite of the local chains."
+        },
+        "presence": {"$ref": "#/$defs/presence"},
+        "hardDependency": {
+          "const": false,
+          "description": "A removable adapter is expressed as hardDependency=false. true would make local chains fail when the backend is absent."
+        },
+        "approvalAuthority": {
+          "type": "string",
+          "enum": ["own-domain-only", "none"],
+          "description": "external-* backends are own-domain-only: they never decide a Harness permission."
+        }
+      }
+    },
+    "presence": {"type": "string", "enum": ["available", "unavailable", "stale", "removed"]},
+    "chainDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "chainId",
+        "listener",
+        "caller",
+        "sessionNamespace",
+        "permissionOwner",
+        "cancelDirection"
+      ],
+      "properties": {
+        "chainId": {"$ref": "#/$defs/chainId"},
+        "listener": {"$ref": "#/$defs/party"},
+        "caller": {"$ref": "#/$defs/party"},
+        "sessionNamespace": {"$ref": "#/$defs/sessionNamespace"},
+        "permissionOwner": {"$ref": "#/$defs/permissionOwner"},
+        "cancelDirection": {"$ref": "#/$defs/cancelDirection"},
+        "forbiddenDirections": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1, "maxLength": 200}
+        }
+      },
+      "description": "chainId names the chain and is not one of its rows. Beyond chainId there are exactly five semantic rows: who listens, who calls, whose session namespace, whose permission, which way cancel flows. All five are mandatory; an omitted row means the chain is unspecified and cannot be implemented."
+    },
+    "party": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["component", "endpoint"],
+      "properties": {
+        "component": {"type": "string", "minLength": 1, "maxLength": 120},
+        "endpoint": {"type": "string", "minLength": 1, "maxLength": 240}
+      }
+    },
+    "externalRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backendId", "instanceId", "sessionId", "turnId"],
+      "properties": {
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "instanceId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "External instance identity (DSH boot id). A change invalidates every cursor minted under the previous value."
+        },
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "turnId": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]}
+      },
+      "description": "Provenance tuple for anything that names an external entity. backend/instance/session/turn are all present; turnId is explicit null when the external product has not reported a turn identity, never silently omitted. This tuple carries identity only: a cursor is always expressed by the record that owns a position (projectionRecord.cursor, projectionAttach.requestedCursor), so there is exactly one cursor per record and no second copy to disagree with."
+    },
+    "cursor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "seq"],
+      "properties": {
+        "instanceId": {"$ref": "#/$defs/namespacedId"},
+        "seq": {"type": "integer", "minimum": 0}
+      },
+      "description": "Monotonic external sequence under one instance. Comparing seq across instances is meaningless."
+    },
+    "projectionRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recordId",
+        "externalRef",
+        "cursor",
+        "bodyKind",
+        "authoritative",
+        "writeBackAllowed",
+        "mergeIntoLocalAuthoritative",
+        "observedAt"
+      ],
+      "properties": {
+        "recordId": {"$ref": "#/$defs/namespacedId"},
+        "externalRef": {"$ref": "#/$defs/externalRef"},
+        "cursor": {"$ref": "#/$defs/cursor"},
+        "bodyKind": {
+          "type": "string",
+          "enum": [
+            "user_intent",
+            "assistant_text",
+            "tool_call",
+            "tool_result",
+            "approval_request",
+            "approval_resolved",
+            "status",
+            "instance_boot"
+          ]
+        },
+        "body": {"type": "string", "maxLength": 24000},
+        "redacted": {"type": "boolean"},
+        "contentDigest": {"$ref": "#/$defs/digest"},
+        "authoritative": {
+          "const": false,
+          "description": "A projection record is authoritative for nothing. Making it true is the boundary violation this contract exists to prevent."
+        },
+        "writeBackAllowed": {
+          "const": false,
+          "description": "No path writes projection content, deletions, or edits back to the external product."
+        },
+        "mergeIntoLocalAuthoritative": {
+          "const": false,
+          "description": "External history is never imported into the Harness authoritative session store."
+        },
+        "observedAt": {"$ref": "#/$defs/timestamp"},
+        "evidenceRef": {"$ref": "#/$defs/evidenceRef"}
+      },
+      "description": "One read-only mirrored observation of external state. It is stored outside the authoritative session tables and never becomes the source of truth. Its own cursor is the only position it has: cursor.instanceId must equal externalRef.instanceId (rule R1, reason projection_cursor_instance_mismatch), so a row cannot claim a session in one instance and a sequence in another."
+    },
+    "projectionAttach": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backendId", "requestedCursor", "decision"],
+      "properties": {
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "requestedCursor": {"$ref": "#/$defs/cursor"},
+        "decision": {
+          "type": "string",
+          "enum": ["resume", "reset_instance_changed", "reset_cursor_stale", "stale_source_gone"]
+        },
+        "resumedFromSeq": {"type": "integer", "minimum": 0},
+        "reason": {"$ref": "#/$defs/reasonCode"}
+      }
+    },
+    "dispatchRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "backendId",
+        "sideEffectScope",
+        "concurrencySafe",
+        "timeoutMs",
+        "evidenceRef",
+        "startedAt",
+        "terminal"
+      ],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "externalRef": {"$ref": "#/$defs/externalRef"},
+        "sideEffectScope": {"const": "system"},
+        "concurrencySafe": {"const": false},
+        "timeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000},
+        "nonInteractive": {
+          "const": true,
+          "description": "Dispatch is non-interactive deny semantics: it never waits on a human prompt and never converts a timeout into an approval."
+        },
+        "evidenceRef": {"$ref": "#/$defs/evidenceRef"},
+        "startedAt": {"$ref": "#/$defs/timestamp"},
+        "terminal": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "failed",
+            "timed_out",
+            "outcome_unknown",
+            "cancelled_before_start",
+            "unavailable"
+          ]
+        },
+        "terminalAt": {"$ref": "#/$defs/timestamp"},
+        "reason": {"$ref": "#/$defs/reasonCode"},
+        "ownershipEvidence": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": ["supervised_handle", "job_object", "process_creation_time", "operation_id"]
+          },
+          "description": "Orphan sweeping decides ownership from these. A command-line match is diagnosis only and must never appear here."
+        }
+      },
+      "description": "A local Harness tool operation whose side effects land in the external product. The operation identity is local; the external backend is referenced, not adopted as the operation's namespace."
+    },
+    "evidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "digest", "bytes"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 400,
+          "description": "Workspace-relative evidence file. Output that never landed on disk is not evidence."
+        },
+        "digest": {"$ref": "#/$defs/digest"},
+        "bytes": {"type": "integer", "minimum": 0}
+      }
+    },
+    "desktopCapabilityProvenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exchangeId", "sourceKind", "capabilityId", "externalRef"],
+      "properties": {
+        "exchangeId": {"$ref": "#/$defs/namespacedId"},
+        "sourceKind": {
+          "type": "string",
+          "enum": ["dsh_tool_call", "dsh_slash_command", "legacy_command_file"],
+          "description": "dsh_tool_call / dsh_slash_command are authenticated callers of the port. legacy_command_file is the pre-port JSONL drop channel, which carries no caller identity and therefore cannot authorize anything."
+        },
+        "capabilityId": {
+          "type": "string",
+          "enum": [
+            "pet_action",
+            "bubble",
+            "screenshot",
+            "ocr",
+            "window_read",
+            "input_inject",
+            "clipboard_read",
+            "clipboard_write",
+            "drag_drop",
+            "gui_takeover"
+          ],
+          "description": "Same closed set as tool.schema.json#/$defs/desktopCapabilityExchange. Per-id authorization policy stays in G1-4 D11/D12/D16."
+        },
+        "externalRef": {"$ref": "#/$defs/externalRef"},
+        "toolCallId": {"type": "string", "minLength": 1, "maxLength": 200},
+        "exchange": {"$ref": "#/$defs/desktopCapabilityExchange"},
+        "observedLine": {
+          "type": "object",
+          "properties": {
+            "ts": {"type": "number"},
+            "agent": {"type": "string"},
+            "event": {"const": "pet/command"},
+            "cmd": {"type": "string"},
+            "inst": {"type": "string"},
+            "text": {"type": "string"}
+          },
+          "description": "The raw JSONL line as found in the legacy drop channel. It proves an observation happened; it proves nothing about who asked."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["sourceKind"],
+            "properties": {"sourceKind": {"const": "legacy_command_file"}}
+          },
+          "then": {"required": ["observedLine"], "not": {"required": ["exchange"]}},
+          "else": {"required": ["exchange"]}
+        }
+      ],
+      "description": "External-source wrapper around one DesktopCapability exchange. The exchange itself (capability ids, authorization fields, dispatch thread assertions, response statuses) is owned by G1-4 and referenced, not redefined. This record answers only: which external backend asked, under which instance/session/turn/tool call, and through which channel."
+    },
+    "cancelCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commandId", "direction", "targetBackendId", "scope", "reason"],
+      "properties": {
+        "commandId": {"$ref": "#/$defs/namespacedId"},
+        "direction": {"$ref": "#/$defs/cancelDirection"},
+        "targetBackendId": {"$ref": "#/$defs/namespacedId"},
+        "scope": {"$ref": "#/$defs/cancelScope"},
+        "reason": {
+          "type": "string",
+          "enum": [
+            "user-stop",
+            "parent-turn-cancelled",
+            "owner-shutdown",
+            "system-timeout",
+            "budget"
+          ]
+        },
+        "issuedAt": {"$ref": "#/$defs/timestamp"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["direction"],
+            "properties": {"direction": {"const": "client-to-harness"}}
+          },
+          "then": {"properties": {"scope": {"properties": {"kind": {"enum": ["turn"]}}}}}
+        },
+        {
+          "if": {
+            "required": ["direction"],
+            "properties": {"direction": {"const": "adapter-to-dsh"}}
+          },
+          "then": {
+            "properties": {
+              "scope": {"properties": {"kind": {"enum": ["turn", "lane", "operation"]}}}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["direction"],
+            "properties": {"direction": {"const": "local-revoke-capability"}}
+          },
+          "then": {"properties": {"scope": {"properties": {"kind": {"const": "grant"}}}}}
+        }
+      ],
+      "description": "A cancel travels only in its chain's direction and only against a target class that chain owns: client-to-harness may only name a local turn, adapter-to-dsh a named DSH turn/lane/operation, local-revoke-capability only a grant. none-from-external exists to record a refused reverse attempt, so its scope is unconstrained."
+    },
+    "cancelScope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": {"type": "string", "enum": ["turn", "operation", "lane", "grant"]},
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "grantId": {"$ref": "#/$defs/namespacedId"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "turn"}}},
+          "then": {
+            "required": ["sessionId", "turnId"],
+            "not": {"anyOf": [{"required": ["operationId"]}, {"required": ["grantId"]}]}
+          }
+        },
+        {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "lane"}}},
+          "then": {
+            "required": ["sessionId"],
+            "not": {
+              "anyOf": [
+                {"required": ["turnId"]},
+                {"required": ["operationId"]},
+                {"required": ["grantId"]}
+              ]
+            }
+          }
+        },
+        {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "operation"}}},
+          "then": {
+            "required": ["operationId"],
+            "not": {"anyOf": [{"required": ["turnId"]}, {"required": ["grantId"]}]}
+          }
+        },
+        {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "grant"}}},
+          "then": {
+            "required": ["grantId"],
+            "not": {
+              "anyOf": [
+                {"required": ["sessionId"]},
+                {"required": ["turnId"]},
+                {"required": ["operationId"]}
+              ]
+            }
+          }
+        }
+      ],
+      "description": "A cancel names exactly one target class, or it does not parse. Target naming is structural, not advice: turn needs sessionId+turnId, lane needs sessionId, operation needs operationId, grant needs grantId, and the ids of the other classes are forbidden so a command can never name two targets at once. A scope without its target is unrepresentable, which is the defect this contract forbids; cancel_scope_unsupported is reserved for a named target the caller may not act on."
+    },
+    "cancelAck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commandId", "acked", "ackKind", "terminalEffect"],
+      "properties": {
+        "commandId": {"$ref": "#/$defs/namespacedId"},
+        "acked": {"type": "boolean"},
+        "ackKind": {
+          "type": "string",
+          "enum": ["accepted", "rejected_stale", "unsupported_scope", "transport_lost"]
+        },
+        "terminalEffect": {
+          "type": "string",
+          "enum": [
+            "local_turn_terminal",
+            "external_cancel_claimed",
+            "external_state_unknown",
+            "grant_revoked_future_only"
+          ]
+        },
+        "reason": {"$ref": "#/$defs/reasonCode"},
+        "ackedAt": {"$ref": "#/$defs/timestamp"}
+      },
+      "description": "An acknowledgement is a protocol receipt, not proof that external execution stopped."
+    },
+    "availability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backendId",
+        "presence",
+        "localChainsAffected",
+        "localSessionMutated",
+        "projectionRetained",
+        "projectionMarkedStale"
+      ],
+      "properties": {
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "presence": {"$ref": "#/$defs/presence"},
+        "localChainsAffected": {
+          "const": false,
+          "description": "Removing or losing the external backend must not degrade local session, permission, or execution chains."
+        },
+        "localSessionMutated": {"const": false},
+        "projectionRetained": {"type": "boolean"},
+        "projectionMarkedStale": {
+          "type": "boolean",
+          "description": "A retained projection whose source is gone is marked stale; it is never silently refreshed from another source and never promoted to authoritative."
+        },
+        "reason": {"$ref": "#/$defs/reasonCode"},
+        "observedAt": {"$ref": "#/$defs/timestamp"}
+      }
+    },
+    "normalizedPath": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z]:/|//|/)",
+      "minLength": 1,
+      "maxLength": 4096,
+      "not": {"anyOf": [{"pattern": "\\\\"}, {"pattern": "(^|/)\\.\\.(/|$)"}]},
+      "description": "Absolute path after g1-pathnorm-v1: forward slashes only, no '..' segment, drive/UNC/root anchor required. Relative paths, unexpanded environment variables, and 8.3 short names are not representable."
+    },
+    "pathShape": {
+      "pattern": "^(?:[A-Za-z]:/|//|/)",
+      "not": {"anyOf": [{"pattern": "\\\\"}, {"pattern": "(^|/)\\.\\.(/|$)"}]},
+      "description": "Shape constraint applied to a string that is claimed to be a normalized filesystem path (g1-pathnorm-v1): absolute anchor, forward slashes only, no '..' segment."
+    },
+    "pathPattern": {
+      "type": "string",
+      "pattern": "^(?:[A-Za-z]:/|//|/)",
+      "minLength": 1,
+      "maxLength": 4096,
+      "not": {"anyOf": [{"pattern": "\\\\"}, {"pattern": "(^|/)\\.\\.(/|$)"}]},
+      "description": "A normalized absolute path, optionally with '*' and '**' glob segments, used to declare a read or write set."
+    },
+    "blobRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "digest", "totalBytes", "durability"],
+      "properties": {
+        "blobId": {"type": "string", "pattern": "^blob:sha256:[0-9a-f]{64}$"},
+        "digest": {"$ref": "#/$defs/digest"},
+        "totalBytes": {"type": "integer", "minimum": 0},
+        "preview": {"type": "string", "maxLength": 4096},
+        "durability": {"const": "fsynced"},
+        "reachable": {"const": true}
+      },
+      "description": "Same constraints as events.schema.json#/$defs/blobRef. A committed reference asserts that the bytes landed and were fsynced; a truncated inline preview never stands in for the complete result."
+    },
+    "toolName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "effectClass": {
+      "type": "string",
+      "enum": ["read", "write", "delete", "network", "execute", "desktop"]
+    },
+    "approvalRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requirement",
+        "scope",
+        "expiresInMs",
+        "boundToTargetVersion",
+        "boundToPermissionRevision",
+        "boundToToolImplementationVersion"
+      ],
+      "properties": {
+        "requirement": {
+          "type": "string",
+          "enum": ["none", "on_hard_guard", "always"],
+          "description": "Tool-declared approval demand. 'none' only means the tool itself does not demand approval; a hard guard can still force ask or deny (permission.md P2)."
+        },
+        "scope": {
+          "type": "string",
+          "enum": ["once", "per_target_version", "session"],
+          "description": "How far an approval reaches. 'session' is still bounded by permission revision, tool implementation version and target version."
+        },
+        "expiresInMs": {"type": "integer", "minimum": 1},
+        "boundToTargetVersion": {"type": "boolean"},
+        "boundToPermissionRevision": {"type": "boolean"},
+        "boundToToolImplementationVersion": {"type": "boolean"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["requirement"], "properties": {"requirement": {"const": "none"}}},
+          "then": {"properties": {"scope": {"const": "once"}}}
+        },
+        {
+          "if": {
+            "required": ["requirement"],
+            "properties": {"requirement": {"enum": ["on_hard_guard", "always"]}}
+          },
+          "then": {
+            "properties": {
+              "boundToTargetVersion": {"const": true},
+              "boundToPermissionRevision": {"const": true},
+              "boundToToolImplementationVersion": {"const": true}
+            }
+          }
+        }
+      ],
+      "description": "An approval that is not bound to target version + permission revision + tool implementation version cannot be enforced at the access point, so the binding flags are pinned true whenever approval is demanded at all."
+    },
+    "outputHandling": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inlineLimitBytes", "spillTo", "fullResultPersisted", "truncationMarker"],
+      "properties": {
+        "inlineLimitBytes": {"type": "integer", "minimum": 0},
+        "spillTo": {"const": "blob"},
+        "fullResultPersisted": {"const": true},
+        "truncationMarker": {"const": "explicit_marker"}
+      },
+      "description": "Overflow goes to content-addressed blobs and the inline part carries an explicit truncation marker. A silent cut is not representable."
+    },
+    "retryPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["onUnknown", "onFailure"],
+      "properties": {
+        "onUnknown": {
+          "const": "never",
+          "description": "An operation whose side effect may have happened is never retried automatically; it goes to reconcile."
+        },
+        "onFailure": {"type": "string", "enum": ["never", "bounded"]}
+      }
+    },
+    "toolDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "toolName",
+        "implementationVersion",
+        "schemaDigest",
+        "trustTier",
+        "revocable",
+        "revocationEpoch",
+        "processBoundary",
+        "effectClass",
+        "sideEffectScope",
+        "riskLevel",
+        "readSet",
+        "writeSet",
+        "declaredReadOnly",
+        "declaredConcurrentSafe",
+        "timeoutMs",
+        "forceTermination",
+        "maxOutputBytes",
+        "interruptBehavior",
+        "interruptGraceMs",
+        "approvalRule",
+        "outputHandling",
+        "retryPolicy",
+        "headlessBehavior"
+      ],
+      "properties": {
+        "toolName": {"$ref": "#/$defs/toolName"},
+        "implementationVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+        "schemaDigest": {
+          "$ref": "#/$defs/digest",
+          "description": "Digest of the canonical argument schema. A change here is a context/cache epoch event (G1-8) and invalidates approvals bound to the old version."
+        },
+        "trustTier": {
+          "type": "string",
+          "enum": ["T0", "T1", "T2", "T3"],
+          "description": "T0 trusted built-in, T1 petcore UI mod contribution, T2 restricted out-of-process host, T3 external agent/MCP. See permission.md §9."
+        },
+        "revocable": {"type": "boolean"},
+        "revocationEpoch": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Monotonic counter of the granting scope. A dispatch recorded with an epoch below the current one is refused with tool_snapshot_revoked."
+        },
+        "processBoundary": {
+          "type": "string",
+          "enum": ["in_process", "supervised_child", "external_agent", "desktop_rpc"]
+        },
+        "effectClass": {"$ref": "#/$defs/effectClass"},
+        "sideEffectScope": {
+          "type": "string",
+          "enum": ["none", "workspace", "profile", "system", "remote"]
+        },
+        "riskLevel": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+        "readSet": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/pathPattern"},
+          "description": "Declared read set. Empty is legal (e.g. a tool that only runs a command in the declared cwd scope)."
+        },
+        "writeSet": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/pathPattern"},
+          "description": "Declared write set. Non-empty means the tool may mutate those paths, so the scheduler must hold an exclusive lease for them."
+        },
+        "declaredReadOnly": {"type": "boolean"},
+        "declaredConcurrentSafe": {"type": "boolean"},
+        "timeoutMs": {"type": "integer", "minimum": 1},
+        "forceTermination": {
+          "type": "string",
+          "enum": ["allowed", "forbidden"],
+          "description": "Whether the supervisor may kill the process tree when the deadline passes."
+        },
+        "maxOutputBytes": {"type": "integer", "minimum": 1},
+        "interruptBehavior": {
+          "type": "string",
+          "enum": ["cooperative", "force_kill_process_tree", "not_interruptible"],
+          "description": "cooperative: abortable at a safe point. force_kill_process_tree: the supervisor kills the tree. not_interruptible: cannot be stopped, so the result after an interrupt is outcome_unknown unless it is supervised out-of-process and observable."
+        },
+        "interruptGraceMs": {"type": "integer", "minimum": 0},
+        "approvalRule": {"$ref": "#/$defs/approvalRule"},
+        "outputHandling": {"$ref": "#/$defs/outputHandling"},
+        "retryPolicy": {"$ref": "#/$defs/retryPolicy"},
+        "headlessBehavior": {
+          "type": "string",
+          "enum": ["works", "unavailable", "requires_desktop_authorization"]
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["effectClass"], "properties": {"effectClass": {"const": "read"}}},
+          "then": {"properties": {"writeSet": {"maxItems": 0}, "declaredReadOnly": {"const": true}}}
+        },
+        {
+          "if": {
+            "required": ["effectClass"],
+            "properties": {"effectClass": {"enum": ["write", "delete"]}}
+          },
+          "then": {
+            "properties": {"writeSet": {"minItems": 1}, "declaredReadOnly": {"const": false}}
+          }
+        },
+        {
+          "if": {
+            "required": ["declaredConcurrentSafe"],
+            "properties": {"declaredConcurrentSafe": {"const": true}}
+          },
+          "then": {"properties": {"writeSet": {"maxItems": 0}, "declaredReadOnly": {"const": true}}}
+        },
+        {
+          "if": {
+            "required": ["sideEffectScope"],
+            "properties": {"sideEffectScope": {"const": "system"}}
+          },
+          "then": {"properties": {"forceTermination": {"const": "allowed"}}}
+        },
+        {
+          "if": {"required": ["effectClass"], "properties": {"effectClass": {"const": "desktop"}}},
+          "then": {
+            "properties": {
+              "headlessBehavior": {"enum": ["unavailable", "requires_desktop_authorization"]},
+              "processBoundary": {"const": "desktop_rpc"}
+            }
+          }
+        },
+        {
+          "if": {"required": ["trustTier"], "properties": {"trustTier": {"const": "T0"}}},
+          "then": {"properties": {"revocable": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["trustTier"],
+            "properties": {"trustTier": {"enum": ["T1", "T2", "T3"]}}
+          },
+          "then": {"properties": {"revocable": {"const": true}}}
+        },
+        {
+          "if": {"required": ["riskLevel"], "properties": {"riskLevel": {"const": "critical"}}},
+          "then": {
+            "properties": {"approvalRule": {"properties": {"requirement": {"const": "always"}}}}
+          }
+        }
+      ]
+    },
+    "targetIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identityKind"],
+      "properties": {
+        "identityKind": {"type": "string", "enum": ["file_id", "url", "process", "desktop_surface"]},
+        "volumeSerial": {"type": "string", "minLength": 1, "maxLength": 64},
+        "fileId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "resolvedChain": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["none", "symlink", "junction", "reparse_point", "mount_point"]
+          },
+          "description": "Link kinds resolved on the way to the final object. A path normalizer alone cannot carry this: it is the observed object identity that is compared at the access point."
+        },
+        "url": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "urlOrigin": {"type": "string", "minLength": 1, "maxLength": 512},
+        "processId": {"type": "integer", "minimum": 1},
+        "processCreatedAt": {"$ref": "#/$defs/timestamp"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["identityKind"], "properties": {"identityKind": {"const": "file_id"}}},
+          "then": {"required": ["volumeSerial", "fileId", "resolvedChain"]}
+        },
+        {
+          "if": {"required": ["identityKind"], "properties": {"identityKind": {"const": "process"}}},
+          "then": {"required": ["processId", "processCreatedAt"]}
+        }
+      ],
+      "description": "Object identity observed at the access point, not a re-stat of the path string: (volumeSerial, fileId) survives renames and does not survive replacement, which is exactly the TOCTOU signal."
+    },
+    "targetBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetKind", "normalizedTarget", "versionState"],
+      "properties": {
+        "targetKind": {
+          "type": "string",
+          "enum": ["file", "directory", "remote", "process", "desktop", "unknown"]
+        },
+        "normalizedTarget": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "versionState": {"type": "string", "enum": ["present", "absent", "unknown"]},
+        "targetVersion": {"oneOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}]},
+        "targetIdentity": {"$ref": "#/$defs/targetIdentity"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["targetKind"],
+            "properties": {"targetKind": {"enum": ["file", "directory"]}}
+          },
+          "then": {"properties": {"normalizedTarget": {"$ref": "#/$defs/pathShape"}}}
+        },
+        {
+          "if": {"required": ["versionState"], "properties": {"versionState": {"const": "present"}}},
+          "then": {"properties": {"targetVersion": {"$ref": "#/$defs/digest"}}}
+        },
+        {
+          "if": {
+            "required": ["versionState"],
+            "properties": {"versionState": {"enum": ["absent", "unknown"]}}
+          },
+          "then": {"properties": {"targetVersion": {"type": "null"}}}
+        }
+      ]
+    },
+    "concurrencyLease": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "key", "releaseCondition", "acquiredAt"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["exclusive", "shared_read"],
+          "description": "exclusive covers any tool with a non-empty write set or with declaredConcurrentSafe=false; shared_read may only run next to other shared_read leases."
+        },
+        "key": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "releaseCondition": {
+          "const": "execution_quiescent",
+          "description": "Conflicting resources are released only after real quiescence, never when the UI merely shows an aborted turn."
+        },
+        "acquiredAt": {"$ref": "#/$defs/timestamp"},
+        "releasedAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+        "blockedByOperationId": {"$ref": "#/$defs/namespacedId"}
+      }
+    },
+    "toolDispatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "toolName",
+        "toolImplementationVersion",
+        "argumentsDigest",
+        "effectClass",
+        "declaredReadOnly",
+        "declaredConcurrentSafe",
+        "timeoutMs",
+        "maxOutputBytes",
+        "riskLevel",
+        "trustTier",
+        "revocationEpoch",
+        "permissionRevision",
+        "target",
+        "concurrency",
+        "dispatchedAt",
+        "deadlineAt"
+      ],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "toolName": {"$ref": "#/$defs/toolName"},
+        "toolImplementationVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+        "argumentsDigest": {"$ref": "#/$defs/digest"},
+        "argumentsRef": {"$ref": "#/$defs/blobRef"},
+        "effectClass": {"$ref": "#/$defs/effectClass"},
+        "declaredReadOnly": {"type": "boolean"},
+        "declaredConcurrentSafe": {"type": "boolean"},
+        "timeoutMs": {"type": "integer", "minimum": 1},
+        "maxOutputBytes": {"type": "integer", "minimum": 1},
+        "riskLevel": {"type": "string", "enum": ["low", "medium", "high", "critical"]},
+        "trustTier": {"type": "string", "enum": ["T0", "T1", "T2", "T3"]},
+        "revocationEpoch": {"type": "integer", "minimum": 1},
+        "permissionRevision": {"type": "integer", "minimum": 0},
+        "target": {"$ref": "#/$defs/targetBinding"},
+        "concurrency": {"$ref": "#/$defs/concurrencyLease"},
+        "dispatchedAt": {"$ref": "#/$defs/timestamp"},
+        "deadlineAt": {"$ref": "#/$defs/timestamp"},
+        "shellDialect": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dialect", "parseStatus", "segmentCount"],
+          "properties": {
+            "dialect": {"type": "string", "enum": ["powershell", "cmd", "bash", "not_applicable"]},
+            "parseStatus": {
+              "type": "string",
+              "enum": ["parsed", "unparsable", "not_applicable"],
+              "description": "unparsable means the command cannot be statically decomposed; it is escalated to approval or denied, never silently executed as an opaque blob."
+            },
+            "segmentCount": {"type": "integer", "minimum": 0},
+            "resolvedExecutable": {
+              "$ref": "#/$defs/normalizedPath",
+              "description": "Absolute path hit for the spawned program. Windows forbids spawning a bare command name."
+            },
+            "opaqueConstructs": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1, "maxLength": 64}
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["parseStatus"],
+                "properties": {"parseStatus": {"const": "parsed"}}
+              },
+              "then": {"required": ["resolvedExecutable"]}
+            },
+            {
+              "if": {
+                "required": ["parseStatus"],
+                "properties": {"parseStatus": {"const": "unparsable"}}
+              },
+              "then": {
+                "required": ["opaqueConstructs"],
+                "properties": {"opaqueConstructs": {"minItems": 1}}
+              }
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["effectClass"],
+            "properties": {"effectClass": {"enum": ["write", "delete"]}}
+          },
+          "then": {
+            "properties": {
+              "target": {"required": ["versionState"]},
+              "concurrency": {"properties": {"mode": {"const": "exclusive"}}}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["declaredConcurrentSafe"],
+            "properties": {"declaredConcurrentSafe": {"const": false}}
+          },
+          "then": {"properties": {"concurrency": {"properties": {"mode": {"const": "exclusive"}}}}}
+        },
+        {
+          "if": {"required": ["effectClass"], "properties": {"effectClass": {"const": "execute"}}},
+          "then": {"required": ["shellDialect"]}
+        }
+      ]
+    },
+    "toolOutcome": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "outcome",
+        "pairState",
+        "turnEffect",
+        "executionQuiescent",
+        "sideEffectStarted",
+        "truncated",
+        "totalBytesObserved",
+        "fullResult",
+        "recordedAt"
+      ],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "outcome": {
+          "type": "string",
+          "enum": ["not_started", "succeeded", "failed", "cancelled_quiescent", "outcome_unknown"],
+          "description": "Identical to events.schema.json payloadToolResult.outcome. outcome_unknown means the side effect may or may not have happened: it is never silently retried and never reported as not executed."
+        },
+        "pairState": {"type": "string", "enum": ["paired", "unpaired_synthetic", "audit_only"]},
+        "turnEffect": {
+          "type": "string",
+          "enum": ["paired_result", "audit_only_no_turn_advance"],
+          "description": "A late or unknown result enters audit/reconcile and never advances an already-terminal turn nor fabricates a second paired result."
+        },
+        "executionQuiescent": {
+          "type": "boolean",
+          "description": "Orthogonal to outcome: true only when execution is attested stopped. outcome_unknown does not imply false - a process may have exited (quiescent=true) while the effect it left behind cannot be classified. Conservative reading: false means 'not attested stopped', so conflicting resources stay held."
+        },
+        "quiescentAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+        "sideEffectStarted": {"type": "boolean"},
+        "truncated": {"type": "boolean"},
+        "totalBytesObserved": {"type": "integer", "minimum": 0},
+        "inlineLimitBytes": {"type": "integer", "minimum": 0},
+        "fullResult": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "ref"],
+          "properties": {
+            "kind": {"type": "string", "enum": ["blob", "artifact", "event", "none"]},
+            "ref": {
+              "oneOf": [{"type": "string", "minLength": 1, "maxLength": 512}, {"type": "null"}]
+            }
+          },
+          "allOf": [
+            {
+              "if": {"required": ["kind"], "properties": {"kind": {"const": "none"}}},
+              "then": {"properties": {"ref": {"type": "null"}}}
+            },
+            {
+              "if": {
+                "required": ["kind"],
+                "properties": {"kind": {"enum": ["blob", "artifact", "event"]}}
+              },
+              "then": {"properties": {"ref": {"type": "string", "minLength": 1}}}
+            }
+          ]
+        },
+        "outputRef": {"$ref": "#/$defs/blobRef"},
+        "outputDigest": {"$ref": "#/$defs/digest"},
+        "summary": {"type": "string", "maxLength": 4096},
+        "exitCode": {"type": "integer"},
+        "errorClass": {
+          "type": "string",
+          "enum": [
+            "timeout",
+            "cancelled",
+            "permission_denied",
+            "not_found",
+            "invalid_input",
+            "resource_exhausted",
+            "external_error",
+            "internal_error",
+            "unknown"
+          ]
+        },
+        "lateNotice": {"type": "boolean"},
+        "auditRef": {"type": "string", "minLength": 1, "maxLength": 512},
+        "reconcilePending": {"type": "boolean"},
+        "recordedAt": {"$ref": "#/$defs/timestamp"}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["outcome"], "properties": {"outcome": {"const": "not_started"}}},
+          "then": {
+            "properties": {
+              "sideEffectStarted": {"const": false},
+              "executionQuiescent": {"const": true}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["outcome"],
+            "properties": {"outcome": {"const": "cancelled_quiescent"}}
+          },
+          "then": {"properties": {"executionQuiescent": {"const": true}}}
+        },
+        {
+          "if": {
+            "required": ["outcome"],
+            "properties": {"outcome": {"enum": ["succeeded", "failed"]}}
+          },
+          "then": {"properties": {"executionQuiescent": {"const": true}}}
+        },
+        {
+          "if": {"required": ["outcome"], "properties": {"outcome": {"const": "outcome_unknown"}}},
+          "then": {
+            "required": ["reconcilePending"],
+            "properties": {
+              "reconcilePending": {"const": true},
+              "pairState": {"const": "audit_only"},
+              "turnEffect": {"const": "audit_only_no_turn_advance"}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["executionQuiescent"],
+            "properties": {"executionQuiescent": {"const": false}}
+          },
+          "then": {"properties": {"quiescentAt": {"type": "null"}}}
+        },
+        {
+          "if": {"required": ["truncated"], "properties": {"truncated": {"const": true}}},
+          "then": {
+            "required": ["outputRef", "fullResult"],
+            "properties": {
+              "fullResult": {"properties": {"kind": {"enum": ["blob", "artifact", "event"]}}}
+            }
+          }
+        },
+        {
+          "if": {"required": ["pairState"], "properties": {"pairState": {"const": "audit_only"}}},
+          "then": {
+            "required": ["auditRef"],
+            "properties": {"turnEffect": {"const": "audit_only_no_turn_advance"}}
+          }
+        },
+        {
+          "if": {
+            "required": ["pairState"],
+            "properties": {"pairState": {"enum": ["paired", "unpaired_synthetic"]}}
+          },
+          "then": {"properties": {"turnEffect": {"const": "paired_result"}}}
+        },
+        {
+          "if": {"required": ["lateNotice"], "properties": {"lateNotice": {"const": true}}},
+          "then": {"properties": {"pairState": {"const": "audit_only"}}}
+        },
+        {
+          "if": {
+            "required": ["executionQuiescent"],
+            "properties": {"executionQuiescent": {"const": true}}
+          },
+          "then": {"required": ["quiescentAt"]}
+        }
+      ]
+    },
+    "approvalBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approvalId",
+        "requestId",
+        "responseKind",
+        "respondedBy",
+        "respondedAt",
+        "expiresAt",
+        "permissionRevision",
+        "approvalScope",
+        "boundTarget",
+        "boundArgumentsDigest",
+        "boundToolImplementationVersion",
+        "modelSuppliedApprovalIgnored"
+      ],
+      "properties": {
+        "approvalId": {"$ref": "#/$defs/namespacedId"},
+        "requestId": {"$ref": "#/$defs/namespacedId"},
+        "responseKind": {"type": "string", "enum": ["approved", "denied", "expired", "cancelled"]},
+        "respondedBy": {"type": "string", "enum": ["user", "system_timeout", "policy"]},
+        "respondedAt": {"$ref": "#/$defs/timestamp"},
+        "expiresAt": {
+          "$ref": "#/$defs/timestamp",
+          "description": "Half-open validity interval: an approval is usable only while respondedAt < expiresAt. respondedAt == expiresAt is already expired (permission.md P23), so a response landing exactly on the boundary must be recorded as responseKind=expired."
+        },
+        "permissionRevision": {"type": "integer", "minimum": 0},
+        "approvalScope": {"type": "string", "minLength": 1, "maxLength": 512},
+        "boundTarget": {"$ref": "#/$defs/targetBinding"},
+        "boundArgumentsDigest": {"$ref": "#/$defs/digest"},
+        "boundToolImplementationVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+        "boundOperationId": {"$ref": "#/$defs/namespacedId"},
+        "modelSuppliedApprovalIgnored": {
+          "const": true,
+          "description": "An approved=true style argument coming from the model is never authorization; the field exists so a decision record can state that it was seen and ignored."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["responseKind"],
+            "properties": {"responseKind": {"const": "approved"}}
+          },
+          "then": {"properties": {"respondedBy": {"const": "user"}}}
+        },
+        {
+          "if": {"required": ["responseKind"], "properties": {"responseKind": {"const": "expired"}}},
+          "then": {"properties": {"respondedBy": {"enum": ["system_timeout", "policy"]}}}
+        }
+      ]
+    },
+    "executionRecheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "recheckedAt",
+        "match",
+        "verdict",
+        "observedTarget",
+        "observedToolImplementationVersion",
+        "observedPermissionRevision",
+        "accessMethod"
+      ],
+      "properties": {
+        "recheckedAt": {"$ref": "#/$defs/timestamp"},
+        "match": {"type": "string", "enum": ["matched", "mismatch"]},
+        "mismatchClass": {
+          "type": "string",
+          "enum": [
+            "path_replaced",
+            "link_introduced",
+            "content_changed",
+            "target_created",
+            "target_removed",
+            "revision_changed",
+            "tool_version_changed",
+            "argument_digest_changed",
+            "approval_expired"
+          ]
+        },
+        "verdict": {"type": "string", "enum": ["proceed", "deny"]},
+        "observedTarget": {"$ref": "#/$defs/targetBinding"},
+        "observedToolImplementationVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+        "observedPermissionRevision": {"type": "integer", "minimum": 0},
+        "accessMethod": {
+          "type": "string",
+          "enum": [
+            "open_handle_then_verify_id",
+            "single_use_token",
+            "remote_idempotency_key",
+            "not_applicable"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["match"], "properties": {"match": {"const": "mismatch"}}},
+          "then": {"required": ["mismatchClass"], "properties": {"verdict": {"const": "deny"}}}
+        },
+        {
+          "if": {"required": ["match"], "properties": {"match": {"const": "matched"}}},
+          "then": {"properties": {"verdict": {"const": "proceed"}}}
+        }
+      ],
+      "description": "Second decision taken at the access point after approval. Comparing the approval-time target string with a fresh stat of the same string is not a recheck: the object must be identified through a handle (volumeSerial, fileId) or an equivalent single-use token and compared field by field."
+    },
+    "interruptRecord": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "interruptKind",
+        "requestedAt",
+        "ackAt",
+        "behaviorApplied",
+        "finalizationModelCalls",
+        "executionQuiescent"
+      ],
+      "properties": {
+        "interruptKind": {
+          "type": "string",
+          "enum": ["user_cancel", "parent_cancel", "owner_destroy", "timeout", "budget_exhausted"]
+        },
+        "requestedAt": {"$ref": "#/$defs/timestamp"},
+        "ackAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+        "behaviorApplied": {
+          "type": "string",
+          "enum": ["cooperative", "force_kill_process_tree", "not_interruptible"]
+        },
+        "processTreeKilled": {"type": "boolean"},
+        "executionQuiescent": {"type": "boolean"},
+        "quiescentAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+        "outcomeUncertain": {"type": "boolean"},
+        "finalizationModelCalls": {
+          "const": 0,
+          "description": "A user cancellation closes the turn deterministically: it never triggers a new model finalization call. A non-zero value here is a contract violation, not a timing difference."
+        },
+        "partialResultsListed": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 512}
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["behaviorApplied"],
+            "properties": {"behaviorApplied": {"const": "force_kill_process_tree"}}
+          },
+          "then": {"required": ["processTreeKilled"]}
+        },
+        {
+          "if": {"required": ["ackAt"], "properties": {"ackAt": {"type": "null"}}},
+          "then": {"properties": {"executionQuiescent": {"const": false}}}
+        }
+      ]
+    },
+    "toolOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["toolContractVersion", "descriptor", "dispatch"],
+      "properties": {
+        "toolContractVersion": {"const": "g1-tools-v1"},
+        "descriptor": {"$ref": "#/$defs/toolDescriptor"},
+        "dispatch": {"$ref": "#/$defs/toolDispatch"},
+        "approval": {"$ref": "#/$defs/approvalBinding"},
+        "executionRecheck": {"$ref": "#/$defs/executionRecheck"},
+        "outcome": {"$ref": "#/$defs/toolOutcome"},
+        "interrupt": {"$ref": "#/$defs/interruptRecord"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["approval"],
+            "properties": {"approval": {"properties": {"responseKind": {"const": "approved"}}}}
+          },
+          "then": {"required": ["executionRecheck"]}
+        },
+        {
+          "if": {
+            "required": ["descriptor", "outcome"],
+            "properties": {
+              "descriptor": {
+                "properties": {"approvalRule": {"properties": {"requirement": {"const": "always"}}}}
+              },
+              "outcome": {"properties": {"sideEffectStarted": {"const": true}}}
+            }
+          },
+          "then": {
+            "required": ["approval", "executionRecheck"],
+            "properties": {
+              "approval": {"properties": {"responseKind": {"const": "approved"}}},
+              "executionRecheck": {"properties": {"verdict": {"const": "proceed"}}}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["executionRecheck"],
+            "properties": {"executionRecheck": {"properties": {"verdict": {"const": "deny"}}}}
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "properties": {
+                  "outcome": {"const": "not_started"},
+                  "sideEffectStarted": {"const": false},
+                  "executionQuiescent": {"const": true}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["approval"],
+            "properties": {
+              "approval": {
+                "properties": {"responseKind": {"enum": ["denied", "expired", "cancelled"]}}
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "outcome": {
+                "properties": {
+                  "outcome": {"const": "not_started"},
+                  "sideEffectStarted": {"const": false}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["outcome"],
+            "properties": {"outcome": {"properties": {"executionQuiescent": {"const": false}}}}
+          },
+          "then": {
+            "properties": {
+              "dispatch": {
+                "properties": {"concurrency": {"properties": {"releasedAt": {"type": "null"}}}}
+              }
+            }
+          }
+        }
+      ],
+      "description": "One tool operation. The approval -> recheck -> outcome chain is not optional once an approval is demanded (permission.md P50): an approved decision must be followed by an execution-point recheck, and a denied or mismatched recheck can never be followed by a started or successful side effect."
+    },
+    "permissionTarget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetKind", "normalizedTarget", "sensitivity"],
+      "properties": {
+        "targetKind": {
+          "type": "string",
+          "enum": ["file", "directory", "remote", "process", "desktop", "unknown"]
+        },
+        "normalizedTarget": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "sensitivity": {
+          "type": "string",
+          "enum": ["none", "sensitive", "critical"],
+          "description": "critical = hard guard that no mode can turn into allow (credential stores, security gates, verifier). sensitive = hard guard that forces ask (system paths, startup entries, .git internals, browser profiles)."
+        },
+        "insideWorkspace": {"type": "boolean"},
+        "versionState": {"type": "string", "enum": ["present", "absent", "unknown"]}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["targetKind"],
+            "properties": {"targetKind": {"enum": ["file", "directory"]}}
+          },
+          "then": {"properties": {"normalizedTarget": {"$ref": "#/$defs/pathShape"}}}
+        }
+      ]
+    },
+    "permissionCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caseId",
+        "mode",
+        "interactive",
+        "uiAvailable",
+        "hardGuard",
+        "convenience",
+        "target",
+        "expected"
+      ],
+      "properties": {
+        "caseId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "mode": {
+          "type": "string",
+          "enum": [
+            "default",
+            "auto",
+            "yolo",
+            "session_grant",
+            "user_allow",
+            "user_deny",
+            "noninteractive",
+            "plugin_suggestion",
+            "parent_narrowed"
+          ]
+        },
+        "interactive": {"type": "boolean"},
+        "uiAvailable": {"type": "boolean"},
+        "hardGuard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["evaluated", "verdict", "ruleIds"],
+          "properties": {
+            "evaluated": {"const": true},
+            "verdict": {"type": "string", "enum": ["allow", "ask", "deny"]},
+            "ruleIds": {"type": "array", "items": {"type": "string", "pattern": "^HG-[A-Z0-9-]+$"}}
+          },
+          "description": "Layer A. Always computed first and always present in the record, including when the final answer is allow."
+        },
+        "convenience": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verdict", "source"],
+          "properties": {
+            "verdict": {"type": "string", "enum": ["allow", "ask", "deny", "none"]},
+            "source": {
+              "type": "string",
+              "enum": [
+                "policy_config",
+                "session_grant",
+                "user_approval",
+                "mode_auto",
+                "mode_yolo",
+                "noninteractive",
+                "plugin_suggestion",
+                "parent_scope"
+              ]
+            }
+          },
+          "description": "Layer B. 'none' means no configurable rule spoke, so the layered default applies."
+        },
+        "contributors": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["verdict", "source"],
+            "properties": {
+              "verdict": {"type": "string", "enum": ["allow", "ask", "deny"]},
+              "source": {
+                "type": "string",
+                "enum": [
+                  "policy_config",
+                  "session_grant",
+                  "user_approval",
+                  "mode_auto",
+                  "mode_yolo",
+                  "noninteractive",
+                  "plugin_suggestion",
+                  "parent_scope"
+                ]
+              }
+            }
+          },
+          "description": "Raw layer-B contributors in the order they were evaluated. The effective layer-B verdict is the deny-dominant join of these entries, never the first one that is not 'none' (permission.md P6). When present, the join must equal `convenience`."
+        },
+        "target": {"$ref": "#/$defs/permissionTarget"},
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "finalDecision",
+            "decisionReason",
+            "ruleSource",
+            "hardGuardNotShortCircuited",
+            "approvalRequired"
+          ],
+          "properties": {
+            "finalDecision": {"type": "string", "enum": ["allow", "ask", "deny"]},
+            "decisionReason": {
+              "type": "string",
+              "enum": [
+                "hard_guard_deny",
+                "hard_guard_ask",
+                "config_allow",
+                "config_ask",
+                "session_grant",
+                "user_approval",
+                "noninteractive_default_deny",
+                "plugin_suggestion_rejected",
+                "parent_scope_narrowed",
+                "no_ui_fail_closed"
+              ]
+            },
+            "ruleSource": {
+              "type": "string",
+              "enum": [
+                "hard_guard",
+                "policy_config",
+                "session_grant",
+                "user_approval",
+                "mode_auto",
+                "mode_yolo",
+                "noninteractive",
+                "plugin_suggestion",
+                "parent_scope"
+              ]
+            },
+            "hardGuardNotShortCircuited": {"type": "boolean"},
+            "approvalRequired": {"type": "boolean"}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["hardGuard"],
+            "properties": {"hardGuard": {"properties": {"verdict": {"const": "deny"}}}}
+          },
+          "then": {
+            "properties": {
+              "expected": {
+                "properties": {
+                  "finalDecision": {"const": "deny"},
+                  "decisionReason": {"const": "hard_guard_deny"},
+                  "ruleSource": {"const": "hard_guard"},
+                  "hardGuardNotShortCircuited": {"const": true}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {"required": ["uiAvailable"], "properties": {"uiAvailable": {"const": false}}},
+          "then": {
+            "properties": {
+              "expected": {"properties": {"finalDecision": {"enum": ["deny", "allow"]}}}
+            }
+          }
+        },
+        {
+          "if": {"required": ["mode"], "properties": {"mode": {"const": "noninteractive"}}},
+          "then": {"properties": {"interactive": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["contributors"],
+            "properties": {
+              "contributors": {
+                "contains": {"required": ["verdict"], "properties": {"verdict": {"const": "deny"}}}
+              }
+            }
+          },
+          "then": {"properties": {"convenience": {"properties": {"verdict": {"const": "deny"}}}}}
+        },
+        {
+          "if": {
+            "required": ["contributors"],
+            "properties": {
+              "contributors": {
+                "contains": {"required": ["verdict"], "properties": {"verdict": {"const": "ask"}}}
+              }
+            }
+          },
+          "then": {
+            "properties": {"convenience": {"properties": {"verdict": {"enum": ["ask", "deny"]}}}}
+          }
+        }
+      ]
+    },
+    "desktopCapabilityExchange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "exchangeId",
+        "capabilityId",
+        "environment",
+        "authorization",
+        "dispatch",
+        "response"
+      ],
+      "properties": {
+        "exchangeId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "environment": {
+          "type": "string",
+          "enum": ["desktop_gui", "headless_cli"],
+          "description": "headless_cli means no petcore desktop process is attached. Desktop capabilities are then unavailable, and nothing may start Qt on the side to serve the request."
+        },
+        "capabilityId": {
+          "type": "string",
+          "enum": [
+            "pet_action",
+            "bubble",
+            "screenshot",
+            "ocr",
+            "window_read",
+            "input_inject",
+            "clipboard_read",
+            "clipboard_write",
+            "drag_drop",
+            "gui_takeover"
+          ]
+        },
+        "authorization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "granted",
+            "grantSource",
+            "guiTakeoverAuthorized",
+            "modelFieldClaimedApproval"
+          ],
+          "properties": {
+            "granted": {"type": "boolean"},
+            "grantSource": {"type": "string", "enum": ["user_explicit", "policy_grant", "none"]},
+            "grantScope": {"type": "string", "minLength": 1, "maxLength": 512},
+            "grantExpiresAt": {"$ref": "#/$defs/timestamp"},
+            "guiTakeoverAuthorized": {"type": "boolean"},
+            "modelFieldClaimedApproval": {
+              "type": "boolean",
+              "description": "True when the model's payload tried to assert approval. It is recorded and has no effect on the decision."
+            }
+          }
+        },
+        "dispatch": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "threadKind", "threadIsQtMain"],
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": ["not_dispatched", "dispatched_pending", "executed"]
+            },
+            "threadKind": {"type": "string", "enum": ["qt_main", "worker", "none"]},
+            "threadIsQtMain": {"type": "boolean"}
+          }
+        },
+        "response": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "sideEffectExecuted"],
+          "properties": {
+            "status": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "unavailable",
+                "denied",
+                "timeout",
+                "cancelled",
+                "failed",
+                "outcome_unknown"
+              ]
+            },
+            "sideEffectExecuted": {"type": "boolean"},
+            "errorClass": {
+              "type": "string",
+              "enum": [
+                "timeout",
+                "cancelled",
+                "permission_denied",
+                "not_found",
+                "invalid_input",
+                "resource_exhausted",
+                "external_error",
+                "internal_error",
+                "unknown"
+              ]
+            },
+            "auditRef": {"type": "string", "minLength": 1, "maxLength": 512}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["dispatch"],
+            "properties": {"dispatch": {"properties": {"state": {"const": "executed"}}}}
+          },
+          "then": {
+            "properties": {
+              "dispatch": {
+                "properties": {
+                  "threadIsQtMain": {"const": true},
+                  "threadKind": {"const": "qt_main"}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["authorization"],
+            "properties": {"authorization": {"properties": {"granted": {"const": false}}}}
+          },
+          "then": {
+            "properties": {
+              "dispatch": {"properties": {"state": {"const": "not_dispatched"}}},
+              "response": {
+                "properties": {
+                  "status": {"enum": ["denied", "unavailable"]},
+                  "sideEffectExecuted": {"const": false}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["authorization"],
+            "properties": {"authorization": {"properties": {"grantSource": {"const": "none"}}}}
+          },
+          "then": {"properties": {"authorization": {"properties": {"granted": {"const": false}}}}}
+        },
+        {
+          "if": {
+            "required": ["response"],
+            "properties": {"response": {"properties": {"status": {"const": "outcome_unknown"}}}}
+          },
+          "then": {
+            "properties": {"response": {"properties": {"sideEffectExecuted": {"const": true}}}}
+          }
+        },
+        {
+          "if": {
+            "required": ["environment"],
+            "properties": {"environment": {"const": "headless_cli"}}
+          },
+          "then": {
+            "properties": {
+              "dispatch": {
+                "properties": {
+                  "state": {"const": "not_dispatched"},
+                  "threadKind": {"const": "none"},
+                  "threadIsQtMain": {"const": false}
+                }
+              },
+              "response": {
+                "properties": {
+                  "status": {"const": "unavailable"},
+                  "sideEffectExecuted": {"const": false}
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["capabilityId"],
+            "properties": {"capabilityId": {"const": "gui_takeover"}}
+          },
+          "then": {"properties": {"authorization": {"required": ["guiTakeoverAuthorized"]}}}
+        },
+        {
+          "if": {
+            "required": ["capabilityId", "authorization"],
+            "properties": {
+              "capabilityId": {"const": "gui_takeover"},
+              "authorization": {"properties": {"guiTakeoverAuthorized": {"const": false}}}
+            }
+          },
+          "then": {
+            "properties": {
+              "dispatch": {"properties": {"state": {"const": "not_dispatched"}}},
+              "response": {
+                "properties": {
+                  "status": {"enum": ["denied", "unavailable"]},
+                  "sideEffectExecuted": {"const": false}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pluginRevocationCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "caseId",
+        "tier",
+        "requestedCapabilities",
+        "grantEpoch",
+        "revokedEpoch",
+        "inFlight",
+        "expected"
+      ],
+      "properties": {
+        "caseId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "tier": {"type": "string", "enum": ["T0", "T1", "T2", "T3"]},
+        "requestedCapabilities": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "enum": [
+              "declare_tool",
+              "contribute_view",
+              "desktop_capability_request",
+              "execute_in_kernel",
+              "register_executable",
+              "kernel_secret_read",
+              "journal_write",
+              "executor_memory",
+              "modify_own_verifier",
+              "modify_security_gate"
+            ]
+          }
+        },
+        "grantEpoch": {"type": "integer", "minimum": 1},
+        "revokedEpoch": {"oneOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]},
+        "inFlight": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["handlerCount", "drained", "cancelled"],
+          "properties": {
+            "handlerCount": {"type": "integer", "minimum": 0},
+            "drained": {"type": "integer", "minimum": 0},
+            "cancelled": {"type": "integer", "minimum": 0}
+          }
+        },
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "allowedCapabilities",
+            "deniedCapabilities",
+            "oldSnapshotDispatch",
+            "inFlightDisposition",
+            "hostReleasable"
+          ],
+          "properties": {
+            "allowedCapabilities": {"type": "array", "items": {"type": "string"}},
+            "deniedCapabilities": {"type": "array", "items": {"type": "string"}},
+            "oldSnapshotDispatch": {
+              "type": "string",
+              "enum": ["allowed", "denied_tool_snapshot_revoked"]
+            },
+            "inFlightDisposition": {"type": "string", "enum": ["drain", "cancel", "none"]},
+            "hostReleasable": {"type": "boolean"}
+          }
+        }
+      }
+    }
+  }
+}

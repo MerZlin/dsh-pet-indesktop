@@ -1,0 +1,708 @@
+{
+  "caseId": "hello-handshake",
+  "purpose": "The first frame on every connection is a version+identity handshake, and an incompatible peer is told so explicitly instead of being downgraded. This file fixes the handshake payload, the negotiation outcome table (including every refusal), and the limits the server advertises — the numbers here are the single source that ipc-v1.md and backpressure-limits.json must agree with.",
+  "contractRef": "contracts/ipc-v1.md §5; contracts/ipc.schema.json",
+  "rules": {
+    "H1": "The first client frame is a hello request; anything else is -32003 hello_required followed by close.",
+    "H2": "Exactly one hello per connection; a second is -32004 hello_already_done and closes.",
+    "H3": "Negotiate the highest mutually supported version; no overlap is -32001 version_mismatch with both ranges, never a silent downgrade and never version sniffing.",
+    "H4": "A required feature the server does not implement is -32005 feature_unsupported + close; featuresRejected.wasRequired=true can therefore never appear in a successful handshake.",
+    "H5": "A successful handshake returns instanceId, instanceEpoch, profileId, endpointId, endpointMode and limits.",
+    "H6": "The handshake completes within helloTimeoutMs; otherwise the connection closes with no session.",
+    "H7": "No method other than hello is accepted before a successful handshake.",
+    "H8": "expectInstance mismatch is -32051 instance_mismatch; an epoch-only mismatch is -32012 epoch_changed. Neither silently re-attaches.",
+    "H9": "minProtocolVersion must be <= protocolVersion and both must match the ipc/<major> form.",
+    "H10": "Features are negotiated capabilities, never authorizations (authorization is G1-4).",
+    "H11": "The advertised limits are authoritative for that connection and are enforced regardless of client claims.",
+    "H12": "The hello result carries no secret; instanceId is an identifier, not a credential."
+  },
+  "serverProfile": {
+    "protocolVersion": "ipc/1",
+    "minProtocolVersion": "ipc/1",
+    "maxProtocolVersion": "ipc/1",
+    "instanceId": "instance:i1",
+    "instanceEpoch": 7,
+    "profileId": "profile:p1",
+    "endpointId": "endpoint:e1",
+    "endpointMode": "windows-named-pipe",
+    "implementedFeatures": [
+      "durable-stream",
+      "display-supersede",
+      "event-fetch",
+      "approval-two-hop",
+      "lease",
+      "diagnostics",
+      "attach-atomic"
+    ],
+    "helloTimeoutMs": 5000
+  },
+  "limits": {
+    "maxFrameBytes": 16777216,
+    "maxParseDepth": 64,
+    "maxConnections": 6,
+    "maxSessions": 16,
+    "maxSubscriptionsPerSession": 4,
+    "maxPendingApprovals": 32,
+    "reliableQueueFrames": 4096,
+    "droppableBytes": 4194304,
+    "attachReplayEvents": 2000,
+    "attachReplayBytes": 33554432,
+    "maxDisplaySnapshotBytes": 1048576,
+    "retentionEvents": 10000,
+    "retentionSeconds": 604800,
+    "partialFrameTimeoutMs": 30000,
+    "helloTimeoutMs": 5000
+  },
+  "validFrames": [
+    {
+      "caseId": "hello-request-resume",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-hello-1",
+        "method": "hello",
+        "params": {
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "clientKind": "gui",
+          "clientVersion": "harness-gui/5.0.0",
+          "features": [
+            {
+              "name": "durable-stream",
+              "required": true
+            },
+            {
+              "name": "display-supersede",
+              "required": false
+            },
+            {
+              "name": "event-fetch",
+              "required": true
+            }
+          ],
+          "expectInstance": {
+            "instanceId": "instance:i1",
+            "instanceEpoch": 7
+          },
+          "endpointToken": null,
+          "transport": "windows-named-pipe"
+        }
+      }
+    },
+    {
+      "caseId": "hello-result-success",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-hello-1",
+        "result": {
+          "kind": "hello",
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "maxProtocolVersion": "ipc/1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "profileId": "profile:p1",
+          "endpointId": "endpoint:e1",
+          "endpointMode": "windows-named-pipe",
+          "featuresAccepted": [
+            "durable-stream",
+            "event-fetch"
+          ],
+          "featuresRejected": [],
+          "limits": {
+            "maxFrameBytes": 16777216,
+            "maxParseDepth": 64,
+            "maxConnections": 6,
+            "maxSessions": 16,
+            "maxSubscriptionsPerSession": 4,
+            "maxPendingApprovals": 32,
+            "reliableQueueFrames": 4096,
+            "droppableBytes": 4194304,
+            "attachReplayEvents": 2000,
+            "attachReplayBytes": 33554432,
+            "maxDisplaySnapshotBytes": 1048576,
+            "retentionEvents": 10000,
+            "retentionSeconds": 604800,
+            "partialFrameTimeoutMs": 30000,
+            "helloTimeoutMs": 5000
+          },
+          "serverStartedAt": "2026-02-01T09:59:58Z",
+          "storeRoot": "D:/harness/store",
+          "workspaceRoot": "D:/workspace/report",
+          "workspaceId": "ws:9b1f",
+          "backendId": "backend:local-harness",
+          "connectionId": "conn:default",
+          "serverPid": 4242
+        }
+      }
+    },
+    {
+      "caseId": "hello-request-first-attach-no-expectation",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-hello-2",
+        "method": "hello",
+        "params": {
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "clientKind": "cli",
+          "clientVersion": "harness-cli/5.0.0",
+          "features": [
+            {
+              "name": "lease",
+              "required": true
+            }
+          ],
+          "expectInstance": null,
+          "endpointToken": "b7c4f0a3d9e14c1fa0b2c3d4e5f60718",
+          "transport": "unix-socket"
+        }
+      }
+    },
+    {
+      "caseId": "hello-result-unsupported-optional-feature",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-hello-3",
+        "result": {
+          "kind": "hello",
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "maxProtocolVersion": "ipc/1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "profileId": "profile:p1",
+          "endpointId": "endpoint:e1",
+          "endpointMode": "unix-socket",
+          "featuresAccepted": [
+            "durable-stream"
+          ],
+          "featuresRejected": [
+            {
+              "name": "lease",
+              "reason": "not_implemented",
+              "wasRequired": false
+            }
+          ],
+          "limits": {
+            "maxFrameBytes": 16777216,
+            "maxParseDepth": 64,
+            "maxConnections": 6,
+            "maxSessions": 16,
+            "maxSubscriptionsPerSession": 4,
+            "maxPendingApprovals": 32,
+            "reliableQueueFrames": 4096,
+            "droppableBytes": 4194304,
+            "attachReplayEvents": 2000,
+            "attachReplayBytes": 33554432,
+            "maxDisplaySnapshotBytes": 1048576,
+            "retentionEvents": 10000,
+            "retentionSeconds": 604800,
+            "partialFrameTimeoutMs": 30000,
+            "helloTimeoutMs": 5000
+          },
+          "storeRoot": "D:/harness/store",
+          "workspaceRoot": "D:/workspace/report",
+          "workspaceId": "ws:9b1f",
+          "backendId": "backend:local-harness",
+          "connectionId": null,
+          "serverPid": 4242
+        }
+      }
+    },
+    {
+      "caseId": "error-version-mismatch",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-hello-4",
+        "error": {
+          "code": -32001,
+          "message": "version_mismatch",
+          "data": {
+            "serverProtocolVersion": "ipc/2",
+            "serverMinProtocolVersion": "ipc/2",
+            "clientProtocolVersion": "ipc/1",
+            "clientMinProtocolVersion": "ipc/1",
+            "remedy": "explicit_failure"
+          }
+        }
+      }
+    }
+  ],
+  "invalidFrames": [
+    {
+      "caseId": "version-pattern-wrong",
+      "rejectLevel": "schema",
+      "ruleId": "H9",
+      "why": "\"1\" is not ipc/<major>. Accepting free-form version strings is how sniffing starts.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-h1",
+        "method": "hello",
+        "params": {
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "1",
+          "clientKind": "gui",
+          "clientVersion": "harness-gui/5.0.0",
+          "features": [],
+          "transport": "windows-named-pipe"
+        }
+      }
+    },
+    {
+      "caseId": "transport-tcp",
+      "rejectLevel": "schema",
+      "ruleId": "E3",
+      "why": "The contract does not open TCP by default, so it has no shape for it either. A peer that thinks it is on TCP is not a peer of this server.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-h2",
+        "method": "hello",
+        "params": {
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "clientKind": "gui",
+          "clientVersion": "harness-gui/5.0.0",
+          "features": [],
+          "transport": "tcp"
+        }
+      }
+    },
+    {
+      "caseId": "unknown-feature-name",
+      "rejectLevel": "schema",
+      "ruleId": "H4",
+      "why": "The feature list is closed for ipc/1. An unknown name can only be a version skew, and guessing what it meant is precisely the silent degradation the contract forbids.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-h3",
+        "method": "hello",
+        "params": {
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "clientKind": "gui",
+          "clientVersion": "harness-gui/5.0.0",
+          "features": [
+            {
+              "name": "teleport",
+              "required": false
+            }
+          ],
+          "transport": "windows-named-pipe"
+        }
+      }
+    },
+    {
+      "caseId": "hello-result-missing-limits",
+      "rejectLevel": "schema",
+      "ruleId": "H5",
+      "why": "A handshake that does not state the budgets leaves the client guessing what the server will accept.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-h4",
+        "result": {
+          "kind": "hello",
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "maxProtocolVersion": "ipc/1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "profileId": "profile:p1",
+          "endpointId": "endpoint:e1",
+          "endpointMode": "windows-named-pipe",
+          "featuresAccepted": [],
+          "featuresRejected": []
+        }
+      }
+    },
+    {
+      "caseId": "hello-result-missing-one-limit",
+      "rejectLevel": "schema",
+      "ruleId": "H11",
+      "why": "sessionWindowBytes is missing. A limits object with a hole is worse than no limits: the missing dimension silently becomes unbounded.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-h5",
+        "result": {
+          "kind": "hello",
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "maxProtocolVersion": "ipc/1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "profileId": "profile:p1",
+          "endpointId": "endpoint:e1",
+          "endpointMode": "windows-named-pipe",
+          "featuresAccepted": [],
+          "featuresRejected": [],
+          "limits": {
+            "maxFrameBytes": 16777216,
+            "maxParseDepth": 64,
+            "maxConnections": 6,
+            "maxSessions": 16,
+            "maxSubscriptionsPerSession": 4,
+            "maxPendingApprovals": 32,
+            "reliableQueueFrames": 4096,
+            "droppableBytes": 4194304,
+            "attachReplayEvents": 2000,
+            "attachReplayBytes": 33554432,
+            "maxDisplaySnapshotBytes": 1048576,
+            "retentionEvents": 10000,
+            "retentionSeconds": 604800,
+            "partialFrameTimeoutMs": 30000,
+            "helloTimeoutMs": 5000
+          }
+        }
+      }
+    },
+    {
+      "caseId": "hello-result-required-feature-rejected",
+      "rejectLevel": "rule",
+      "ruleId": "H4",
+      "why": "Structure is fine, but a successful handshake lists a required feature as rejected. The client asked to fail rather than degrade, and the server agreed to neither.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-h6",
+        "result": {
+          "kind": "hello",
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/1",
+          "maxProtocolVersion": "ipc/1",
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7,
+          "profileId": "profile:p1",
+          "endpointId": "endpoint:e1",
+          "endpointMode": "windows-named-pipe",
+          "featuresAccepted": [
+            "durable-stream"
+          ],
+          "featuresRejected": [
+            {
+              "name": "attach-atomic",
+              "reason": "not_implemented",
+              "wasRequired": true
+            }
+          ],
+          "limits": {
+            "maxFrameBytes": 16777216,
+            "maxParseDepth": 64,
+            "maxConnections": 6,
+            "maxSessions": 16,
+            "maxSubscriptionsPerSession": 4,
+            "maxPendingApprovals": 32,
+            "reliableQueueFrames": 4096,
+            "droppableBytes": 4194304,
+            "attachReplayEvents": 2000,
+            "attachReplayBytes": 33554432,
+            "maxDisplaySnapshotBytes": 1048576,
+            "retentionEvents": 10000,
+            "retentionSeconds": 604800,
+            "partialFrameTimeoutMs": 30000,
+            "helloTimeoutMs": 5000
+          }
+        }
+      }
+    },
+    {
+      "caseId": "min-above-version",
+      "rejectLevel": "rule",
+      "ruleId": "H9",
+      "why": "protocolVersion ipc/1 with minProtocolVersion ipc/2 is an empty range. Structure passes; the range is impossible and must be refused as invalid params, not negotiated.",
+      "frame": {
+        "jsonrpc": "2.0",
+        "id": "c-bad-h7",
+        "method": "hello",
+        "params": {
+          "protocolVersion": "ipc/1",
+          "minProtocolVersion": "ipc/2",
+          "clientKind": "gui",
+          "clientVersion": "harness-gui/5.0.0",
+          "features": [],
+          "transport": "windows-named-pipe"
+        }
+      }
+    }
+  ],
+  "handshakeScenarios": [
+    {
+      "caseId": "compatible-handshake",
+      "ruleId": "H3",
+      "why": "Both sides speak ipc/1; the optional feature list is honoured and nothing is rejected as required.",
+      "client": {
+        "protocolVersion": "ipc/1",
+        "minProtocolVersion": "ipc/1",
+        "clientKind": "gui",
+        "clientVersion": "harness-gui/5.0.0",
+        "features": [
+          {
+            "name": "durable-stream",
+            "required": true
+          },
+          {
+            "name": "display-supersede",
+            "required": false
+          }
+        ],
+        "expectInstance": {
+          "instanceId": "instance:i1",
+          "instanceEpoch": 7
+        },
+        "transport": "windows-named-pipe"
+      },
+      "server": {
+        "implementedFeatures": [
+          "durable-stream",
+          "event-fetch"
+        ]
+      },
+      "expect": {
+        "outcome": "success",
+        "featuresAcceptedContains": [
+          "durable-stream"
+        ],
+        "closeAfter": false
+      }
+    },
+    {
+      "caseId": "no-overlap-version",
+      "ruleId": "H3",
+      "why": "Client speaks ipc/0 only, server speaks ipc/2 only. There is no overlap, so the only honest answer is version_mismatch with both ranges.",
+      "client": {
+        "protocolVersion": "ipc/0",
+        "minProtocolVersion": "ipc/0",
+        "clientKind": "cli",
+        "clientVersion": "harness-cli/4.5.0",
+        "features": [],
+        "expectInstance": null,
+        "transport": "windows-named-pipe"
+      },
+      "server": {
+        "protocolVersion": "ipc/2",
+        "minProtocolVersion": "ipc/2",
+        "maxProtocolVersion": "ipc/2",
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32001,
+        "message": "version_mismatch",
+        "dataKeys": [
+          "serverProtocolVersion",
+          "serverMinProtocolVersion",
+          "clientProtocolVersion",
+          "clientMinProtocolVersion"
+        ],
+        "closeAfter": true
+      }
+    },
+    {
+      "caseId": "required-feature-missing",
+      "ruleId": "H4",
+      "why": "The client refuses to run without attach-atomic; the server does not implement it. Success with a rejection entry would be a downgrade the client explicitly forbade.",
+      "client": {
+        "protocolVersion": "ipc/1",
+        "minProtocolVersion": "ipc/1",
+        "clientKind": "headless",
+        "clientVersion": "harness-headless/5.0.0",
+        "features": [
+          {
+            "name": "attach-atomic",
+            "required": true
+          }
+        ],
+        "expectInstance": null,
+        "transport": "unix-socket"
+      },
+      "server": {
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32005,
+        "message": "feature_unsupported",
+        "closeAfter": true
+      }
+    },
+    {
+      "caseId": "optional-feature-missing",
+      "ruleId": "H4",
+      "why": "lease was optional, so the handshake succeeds and states which optional feature is missing and why.",
+      "client": {
+        "protocolVersion": "ipc/1",
+        "minProtocolVersion": "ipc/1",
+        "clientKind": "plugin",
+        "clientVersion": "plugin/1.0.0",
+        "features": [
+          {
+            "name": "durable-stream",
+            "required": true
+          },
+          {
+            "name": "lease",
+            "required": false
+          }
+        ],
+        "expectInstance": null,
+        "transport": "windows-named-pipe"
+      },
+      "server": {
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "expect": {
+        "outcome": "success",
+        "featuresAcceptedContains": [
+          "durable-stream"
+        ],
+        "featuresRejectedContains": [
+          {
+            "name": "lease",
+            "wasRequired": false
+          }
+        ],
+        "closeAfter": false
+      }
+    },
+    {
+      "caseId": "second-hello",
+      "ruleId": "H2",
+      "why": "A second handshake would let one connection re-bind its identity and limits mid-flight.",
+      "client": {
+        "protocolVersion": "ipc/1",
+        "minProtocolVersion": "ipc/1",
+        "clientKind": "gui",
+        "clientVersion": "harness-gui/5.0.0",
+        "features": [],
+        "expectInstance": null,
+        "transport": "windows-named-pipe"
+      },
+      "server": {
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "prelude": "hello_already_done",
+      "expect": {
+        "outcome": "error",
+        "code": -32004,
+        "message": "hello_already_done",
+        "closeAfter": true
+      }
+    },
+    {
+      "caseId": "method-before-hello",
+      "ruleId": "H1",
+      "why": "A request that arrives before the handshake has no negotiated limits and no verified instance; it must be refused rather than executed optimistically.",
+      "firstFrame": {
+        "jsonrpc": "2.0",
+        "id": "c-eager-1",
+        "method": "ping",
+        "params": {}
+      },
+      "client": {
+        "protocolVersion": "ipc/1",
+        "minProtocolVersion": "ipc/1",
+        "clientKind": "cli",
+        "clientVersion": "harness-cli/5.0.0",
+        "features": [],
+        "expectInstance": null,
+        "transport": "windows-named-pipe"
+      },
+      "server": {
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32003,
+        "message": "hello_required",
+        "closeAfter": true
+      }
+    },
+    {
+      "caseId": "instance-id-mismatch",
+      "ruleId": "H8",
+      "why": "The client expected instance:i2 but reached instance:i1. Continuing would attach a projection to the wrong authority.",
+      "client": {
+        "protocolVersion": "ipc/1",
+        "minProtocolVersion": "ipc/1",
+        "clientKind": "cli",
+        "clientVersion": "harness-cli/5.0.0",
+        "features": [],
+        "expectInstance": {
+          "instanceId": "instance:i2",
+          "instanceEpoch": 7
+        },
+        "transport": "windows-named-pipe"
+      },
+      "server": {
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32051,
+        "message": "instance_mismatch",
+        "closeAfter": true
+      }
+    },
+    {
+      "caseId": "epoch-only-mismatch",
+      "ruleId": "H8",
+      "why": "Same instance name, older epoch: the server restarted. Sequence numbers from the old epoch do not continue into the new one, so this is epoch_changed rather than a normal attach.",
+      "client": {
+        "protocolVersion": "ipc/1",
+        "minProtocolVersion": "ipc/1",
+        "clientKind": "cli",
+        "clientVersion": "harness-cli/5.0.0",
+        "features": [],
+        "expectInstance": {
+          "instanceId": "instance:i1",
+          "instanceEpoch": 6
+        },
+        "transport": "windows-named-pipe"
+      },
+      "server": {
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32012,
+        "message": "epoch_changed",
+        "closeAfter": true
+      }
+    },
+    {
+      "caseId": "hello-timeout-no-frames",
+      "ruleId": "H6",
+      "why": "A connection that says nothing is not a session. After helloTimeoutMs it is closed with no response, and no resources stay pinned.",
+      "clientFrames": [],
+      "server": {
+        "implementedFeatures": [
+          "durable-stream"
+        ]
+      },
+      "expect": {
+        "outcome": "close_without_response",
+        "closeReason": "hello_timeout",
+        "elapsedMsGreaterThan": 5000
+      }
+    }
+  ],
+  "assertions": [
+    "Every validFrames entry validates against ipc.schema.json.",
+    "Every invalidFrames rejectLevel=schema entry is rejected by ipc.schema.json.",
+    "Every invalidFrames rejectLevel=rule entry passes the schema and then fails the named rule.",
+    "The reference handshake implementation produces exactly the outcome, error code and closeAfter flag of every handshakeScenarios entry.",
+    "serverProfile.protocolVersion equals the schema protocolVersion pattern form ipc/<major>.",
+    "limits here, in ipc-v1.md and in backpressure-limits.json carry identical numbers key by key."
+  ]
+}

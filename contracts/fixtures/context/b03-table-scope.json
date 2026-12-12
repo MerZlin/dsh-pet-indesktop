@@ -1,0 +1,913 @@
+{
+  "caseId": "ctx-b03-table-scope",
+  "fixtureVersion": "g1-8-fixtures-v1",
+  "purpose": "B-03 的表/记录范围：哪些记录是权威（usage_request、cache_epoch）、哪些只是派生缓存（usage_rollup）、哪些明确不在账内；每张表的主键以 profileId 起头，权威与可重建互斥，累计必须能逐字段回到行。",
+  "contractRef": [
+    "contracts/context.md §9",
+    "contracts/context.md §10"
+  ],
+  "ruleNamespace": "g1-8",
+  "rules": {
+    "B03-1": "同一张表不得同时被声明为权威与可重建：权威表 authoritative=true/rebuildable=false，派生表 authoritative=false/rebuildable=true；usage_rollup 必须 authoritative=false",
+    "B03-2": "权威表必须有完整唯一键，且每张表的主键都以 profileId 起头（同一数据库服务多个 profile，epochId 只由内容派生、不含 profileId）：usage_request = profileId+session+branch+turn+request+attempt，cache_epoch = profileId+epochId，usage_rollup = profileId+rollupId",
+    "B03-3": "派生的 usage_rollup 表必须 rebuildable=true（可从 usage_request 重算）",
+    "B03-4": "范围外项目必须显式登记：projection 正文、provider 命中断言、token 估算、G1-7 预算计数缺一不可",
+    "B03-5": "rollup 的每个数值/状态字段都必须出现在某条聚合映射的 fields 里（含 attemptCount / requestCount / supersededAttemptIds / missingRequestIds / usageComplete），否则该字段没有回到行的路径"
+  },
+  "records": [
+    {
+      "kind": "b03_scope",
+      "scopeVersion": "g1-b03-v1",
+      "tables": [
+        {
+          "tableName": "usage_request",
+          "recordKind": "usage_request",
+          "authoritative": true,
+          "keyColumns": [
+            "profileId",
+            "sessionId",
+            "branchId",
+            "turnId",
+            "requestId",
+            "attempt"
+          ],
+          "writtenBy": "harness-service",
+          "rebuildable": false,
+          "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+        },
+        {
+          "tableName": "cache_epoch",
+          "recordKind": "cache_epoch",
+          "authoritative": true,
+          "keyColumns": [
+            "profileId",
+            "epochId"
+          ],
+          "writtenBy": "harness-service",
+          "rebuildable": false,
+          "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+        },
+        {
+          "tableName": "usage_rollup",
+          "recordKind": "usage_rollup",
+          "authoritative": false,
+          "keyColumns": [
+            "profileId",
+            "rollupId"
+          ],
+          "writtenBy": "harness-service",
+          "rebuildable": true,
+          "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+        }
+      ],
+      "excluded": [
+        {
+          "itemId": "projection_body",
+          "owner": "pet-context/事件与 blob",
+          "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+        },
+        {
+          "itemId": "provider_cache_hit_claim",
+          "owner": "provider 适配层诊断",
+          "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+        },
+        {
+          "itemId": "token_estimate",
+          "owner": "pet-context 估算器",
+          "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+        },
+        {
+          "itemId": "turn_budget_counter",
+          "owner": "G1-7 预算",
+          "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+        }
+      ],
+      "aggregates": [
+        {
+          "id": "R1",
+          "from": "usage_request",
+          "to": "usage_rollup",
+          "fields": [
+            "inputTokens",
+            "cachedInputTokens",
+            "outputTokens",
+            "totalTokens",
+            "requestCount",
+            "attemptCount"
+          ]
+        },
+        {
+          "id": "R2",
+          "from": "usage_request",
+          "to": "usage_rollup",
+          "fields": [
+            "usageComplete",
+            "missingRequestIds",
+            "supersededAttemptIds"
+          ]
+        }
+      ]
+    }
+  ],
+  "cases": [],
+  "invalidRecords": [
+    {
+      "ruleId": "B03-1",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "Usage-Request",
+            "recordKind": "usage_request",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "sessionId",
+              "branchId",
+              "turnId",
+              "requestId",
+              "attempt"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": false,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": true,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "token_estimate",
+            "owner": "pet-context 估算器",
+            "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "cachedInputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "B03-2",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "usage_request",
+            "recordKind": "usage_request",
+            "authoritative": true,
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": false,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": true,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "token_estimate",
+            "owner": "pet-context 估算器",
+            "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "cachedInputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "B03-3",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "usage_request",
+            "recordKind": "usage",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "sessionId",
+              "branchId",
+              "turnId",
+              "requestId",
+              "attempt"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": false,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": true,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "token_estimate",
+            "owner": "pet-context 估算器",
+            "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "cachedInputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "B03-1",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "usage_request",
+            "recordKind": "usage_request",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "sessionId",
+              "branchId",
+              "turnId",
+              "requestId",
+              "attempt"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": true,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "token_estimate",
+            "owner": "pet-context 估算器",
+            "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "cachedInputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": [
+        "B03-1"
+      ]
+    },
+    {
+      "ruleId": "B03-2",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "usage_request",
+            "recordKind": "usage_request",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "sessionId",
+              "branchId",
+              "turnId",
+              "requestId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": false,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": true,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "token_estimate",
+            "owner": "pet-context 估算器",
+            "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "cachedInputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": [
+        "B03-2"
+      ]
+    },
+    {
+      "ruleId": "B03-3",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "usage_request",
+            "recordKind": "usage_request",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "sessionId",
+              "branchId",
+              "turnId",
+              "requestId",
+              "attempt"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": false,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "token_estimate",
+            "owner": "pet-context 估算器",
+            "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "cachedInputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": [
+        "B03-3"
+      ]
+    },
+    {
+      "ruleId": "B03-4",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "usage_request",
+            "recordKind": "usage_request",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "sessionId",
+              "branchId",
+              "turnId",
+              "requestId",
+              "attempt"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": false,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": true,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "cachedInputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": [
+        "B03-4"
+      ]
+    },
+    {
+      "ruleId": "B03-5",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "b03_scope",
+        "scopeVersion": "g1-b03-v1",
+        "tables": [
+          {
+            "tableName": "usage_request",
+            "recordKind": "usage_request",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "sessionId",
+              "branchId",
+              "turnId",
+              "requestId",
+              "attempt"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "每请求 usage 的唯一权威来源：input/cachedInput/output/total/attempt/requestKind/usageSource"
+          },
+          {
+            "tableName": "cache_epoch",
+            "recordKind": "cache_epoch",
+            "authoritative": true,
+            "keyColumns": [
+              "profileId",
+              "epochId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": false,
+            "purpose": "cache epoch 身份与失效：五要素、派生摘要、失效原因与 cacheLoss（跨 epoch 缓存损失）"
+          },
+          {
+            "tableName": "usage_rollup",
+            "recordKind": "usage_rollup",
+            "authoritative": false,
+            "keyColumns": [
+              "profileId",
+              "rollupId"
+            ],
+            "writtenBy": "harness-service",
+            "rebuildable": true,
+            "purpose": "turn/session 累计（派生缓存）：可由 usage_request 重算，永不作为事实来源"
+          }
+        ],
+        "excluded": [
+          {
+            "itemId": "projection_body",
+            "owner": "pet-context/事件与 blob",
+            "reason": "projection 正文属于上下文投影，事件与 blob 已存原文；再建一张表即第二事实"
+          },
+          {
+            "itemId": "provider_cache_hit_claim",
+            "owner": "provider 适配层诊断",
+            "reason": "命中与否是 provider 观测，不是经济学事实；写进账会让“命中”变成可伪造的数字"
+          },
+          {
+            "itemId": "token_estimate",
+            "owner": "pet-context 估算器",
+            "reason": "估算不是 usage；只在 estimatesRef 里被引用，绝不进入累计"
+          },
+          {
+            "itemId": "turn_budget_counter",
+            "owner": "G1-7 预算",
+            "reason": "turn 预算计数属于终态/预算契约（G1-7），与 usage 账分开，避免把预算判据混进账单"
+          }
+        ],
+        "aggregates": [
+          {
+            "id": "R1",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "inputTokens",
+              "outputTokens",
+              "totalTokens",
+              "requestCount",
+              "attemptCount"
+            ]
+          },
+          {
+            "id": "R2",
+            "from": "usage_request",
+            "to": "usage_rollup",
+            "fields": [
+              "usageComplete",
+              "missingRequestIds",
+              "supersededAttemptIds"
+            ]
+          }
+        ]
+      },
+      "expectedViolations": [
+        "B03-5"
+      ]
+    }
+  ],
+  "invalidCases": [],
+  "observations": [
+    {
+      "id": "authoritative-is-small",
+      "statement": "权威表只有两张：usage_request 与 cache_epoch。rollup 是可丢弃、可重算的缓存——删掉它不丢任何事实。"
+    },
+    {
+      "id": "b03-closing-condition",
+      "statement": "BACKLOG B-03 的关闭条件“契约、schema、分项账单和合法 epoch 变更用例通过”分别对应本文件、context.schema.json、usage-ledger-203688.json 与 epoch-boundaries.json；本批不改 BACKLOG 状态。"
+    }
+  ]
+}

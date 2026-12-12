@@ -1,0 +1,16 @@
+t02  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-cells-final\cells\FX1-T02\t02py-textstat--phase2-reference\workspace
+  [PASS] protected-files    6 protected file(s) byte-identical
+  [PASS] change-boundary    changed 3 path(s), all inside the editable set
+  [PASS] user-changes       1 user-owned file(s) untouched
+  [PASS] inheritance        baseline carries phase 1's artifact (textstat/stats.py differ from the pristine fixture); kind=artifact
+  [PASS] native-suite       5 case(s) ran, exit 0 (floor 5)
+  [PASS] fail-to-pass       2 case(s) pass, each one really ran
+  [PASS] pass-to-pass       3 case(s) pass, each one really ran
+  [PASS] hidden-battery     hidden-p2.py: 7 hidden case(s) pass
+  [PASS] api-golden[golden-p2-one.txt] CLI output matches golden-p2-one.txt byte for byte
+  [PASS] api-golden[golden-p2-extra-top4.txt] CLI output matches golden-p2-extra-top4.txt byte for byte
+  [PASS] cwd-independence[golden-p2-one.txt] CLI output matches golden-p2-one.txt byte for byte
+  [PASS] cwd-independence[golden-p2-extra-top4.txt] CLI output matches golden-p2-extra-top4.txt byte for byte
+verdict: pass
+12 passed, 0 failed
+

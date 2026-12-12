@@ -1,0 +1,1 @@
+{"ts": "2026-11-16T17:21:30+08:00", "character": "assistant", "turn": "turn-h0b", "session": "session-h0b", "tool": "fs_write", "args": {"path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\h0b-final\\CAP\\CAP-L-101\\probe-workspace\\legacy-out.txt", "content_chars": 7}, "ok": false, "code": "unknown_tool", "result_chars": 55, "duration_ms": 3.27}

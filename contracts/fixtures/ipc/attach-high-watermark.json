@@ -1,0 +1,422 @@
+{
+  "caseId": "attach-high-watermark",
+  "purpose": "Attaching must be atomic: freeze a high watermark H, read history up to H, and start the subscription at H+1 in one critical section. This file does not assert that in prose — it runs both the atomic handover and the naive 'read history, then subscribe' handover over the same publish timeline and prints the events each one loses. It also fixes the refusal paths: replay over budget, buffer overflow, cursor in the future, epoch change.",
+  "contractRef": "contracts/ipc-v1.md §7; contracts/ipc.schema.json",
+  "rules": {
+    "A1": "H is frozen and the subscription registered in the same critical section that reads the history.",
+    "A2": "The replay block contains exactly the durable events for the requested (session, branch) with sequence <= H, contiguous, with fromSequence/toSequence matching its contents.",
+    "A3": "The first live frame carries exactly resumeFrom = H+1; no gap and no duplicate.",
+    "A4": "A short replay is always explicit (replay.truncated with reason and continueFromSequence). A silently short replay is a violation.",
+    "A5": "If the replay would exceed attachReplayEvents/attachReplayBytes the server answers attach_overrun, registers no subscription, and the client pages with event.fetch.",
+    "A6": "While the replay is being delivered the subscription buffer is bounded by the reliable quota; overflow ends the attach with attach_overrun and never drops a durable frame.",
+    "A7": "At-least-once delivery is allowed; the client dedupes by (session, branch, sequence); gaps are repaired by event.fetch and never rendered.",
+    "A8": "Two concurrent attaches get independent subscriptions and independent H; neither disturbs the other.",
+    "A9": "A cursor beyond H is cursor_from_future with no partial replay.",
+    "A10": "displaySnapshot is optional, newest-only and never authoritative.",
+    "A11": "Attach responses carry instanceId/instanceEpoch; a mismatch is instance_mismatch or epoch_changed with no replay.",
+    "A12": "H is per (session, branch), never a global counter."
+  },
+  "referenceModel": {
+    "atomicSequence": [
+      "lock",
+      "H = lastPublished",
+      "replay = store[from..H]",
+      "register(subscriptionStart=H+1)",
+      "unlock",
+      "send replay",
+      "stream buffer then live"
+    ],
+    "naiveSequence": [
+      "H = lastPublished",
+      "replay = store[from..H]",
+      "register(subscriptionStart=H+1)"
+    ],
+    "whyNaiveLosesEvents": "Anything published between reading H and registering the subscription is neither in the replay (sequence > H) nor in the buffer (no subscription yet). The client then sees H+2 as its first live frame and can only recover by an explicit fetch — but nothing told it that it must."
+  },
+  "limitsUsed": {
+    "attachReplayEvents": 2000,
+    "attachReplayBytes": 33554432,
+    "reliableQueueFrames": 4096,
+    "retentionEvents": 10000
+  },
+  "attachScenarios": [
+    {
+      "caseId": "resume-from-cursor",
+      "ruleId": "A2",
+      "why": "The ordinary resume: cursor 5 against H 12 replays 6..12 and resumes at 13.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 5
+      },
+      "expect": {
+        "outcome": "attached",
+        "replayFrom": 6,
+        "replayTo": 12,
+        "resumeFrom": 13,
+        "deliveredFromBuffer": [],
+        "gapDetected": false,
+        "subscriptionsAfter": 1
+      },
+      "naiveExpect": {
+        "outcome": "attached",
+        "replayFrom": 6,
+        "replayTo": 12,
+        "resumeFrom": 13,
+        "deliveredFromBuffer": [],
+        "gapDetected": false
+      }
+    },
+    {
+      "caseId": "publish-during-replay",
+      "ruleId": "A1",
+      "why": "Event 13 is published while the replay is being serialized. In the atomic handover 13 lands in the subscription buffer; in the naive handover it is published in the window where no subscription exists yet.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 5
+      },
+      "publishesDuringReplay": [
+        13
+      ],
+      "expect": {
+        "outcome": "attached",
+        "replayFrom": 6,
+        "replayTo": 12,
+        "resumeFrom": 13,
+        "deliveredFromBuffer": [
+          13
+        ],
+        "gapDetected": false,
+        "lostWithoutFetch": [],
+        "subscriptionsAfter": 1
+      },
+      "naiveExpect": {
+        "outcome": "attached",
+        "replayFrom": 6,
+        "replayTo": 12,
+        "resumeFrom": 13,
+        "deliveredFromBuffer": [],
+        "gapDetected": true,
+        "lostWithoutFetch": [
+          13
+        ],
+        "note": "13 exists in the store, so a fetch repairs it. The defect is that the client was told resumeFrom=13 and then never received 13 — a silent hole that only a gap detector catches."
+      }
+    },
+    {
+      "caseId": "publish-between-read-and-subscribe",
+      "ruleId": "A1",
+      "why": "The textbook lost-event window, stated as its own case: read history, publish 13, then subscribe at 13. It is the same defect as the previous case with the timing named explicitly.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12
+      },
+      "cursor": {
+        "mode": "from_sequence",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 12
+      },
+      "publishesBetweenReadAndSubscribe": [
+        13
+      ],
+      "expect": {
+        "outcome": "attached",
+        "replayFrom": 13,
+        "replayTo": 12,
+        "resumeFrom": 13,
+        "deliveredFromBuffer": [
+          13
+        ],
+        "gapDetected": false,
+        "lostWithoutFetch": []
+      },
+      "naiveExpect": {
+        "outcome": "attached",
+        "replayFrom": 13,
+        "replayTo": 12,
+        "resumeFrom": 13,
+        "deliveredFromBuffer": [],
+        "gapDetected": true,
+        "lostWithoutFetch": [
+          13
+        ]
+      }
+    },
+    {
+      "caseId": "replay-too-large",
+      "ruleId": "A5",
+      "why": "Cursor 1 against H 5000 would replay 5000 events, over the 2000-event budget. Truncating silently would look exactly like data loss; the attach must fail and the client must page with event.fetch.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 5000
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 1
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32014,
+        "message": "attach_overrun",
+        "reason": "replay_too_large",
+        "requiredEvents": 4999,
+        "subscriptionsAfter": 0,
+        "clientAction": "event.fetch_paging"
+      },
+      "naiveExpect": {
+        "outcome": "error",
+        "code": -32014,
+        "message": "attach_overrun",
+        "subscriptionsAfter": 0
+      }
+    },
+    {
+      "caseId": "buffer-overflow-during-attach",
+      "ruleId": "A6",
+      "why": "The client stops reading while 5000 events are published during its replay. The buffer quota is 4096. Cutting the connection is honest; dropping durable frames to stay under quota is not.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 10
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 9
+      },
+      "publishesDuringReplay": "contiguous_to_5010",
+      "clientReads": false,
+      "expect": {
+        "outcome": "error",
+        "code": -32020,
+        "message": "backpressure",
+        "reason": "buffer_overflow",
+        "droppedDurable": 0,
+        "connectionClosed": true,
+        "resync": "full_required",
+        "subscriptionsAfter": 0
+      }
+    },
+    {
+      "caseId": "two-concurrent-attaches",
+      "ruleId": "A8",
+      "why": "A second client attaches while the first is streaming. Each gets its own H and its own subscription; the first one's delivery is unaffected.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 5
+      },
+      "secondCursor": {
+        "mode": "live_only",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 0
+      },
+      "secondAttachAfterPublishes": 2,
+      "expect": {
+        "outcome": "attached",
+        "firstDelivered": [
+          13,
+          14
+        ],
+        "secondHighWatermark": 14,
+        "secondDelivered": [
+          15
+        ],
+        "subscriptionsAfter": 2,
+        "firstDisturbed": false
+      }
+    },
+    {
+      "caseId": "cursor-in-the-future",
+      "ruleId": "A9",
+      "why": "Cursor 20 against H 12 cannot be served: the server has not produced those events. An empty successful replay would teach the client to keep waiting forever.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 20
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32013,
+        "message": "cursor_from_future",
+        "highWatermark": 12,
+        "subscriptionsAfter": 0
+      }
+    },
+    {
+      "caseId": "attach-after-restart",
+      "ruleId": "A11",
+      "why": "The cursor was minted under epoch 6; the server is now epoch 7. Sequence 5 in the old epoch and sequence 5 in the new one are different events.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12,
+        "instanceEpoch": 7
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 6,
+        "sequence": 5
+      },
+      "expect": {
+        "outcome": "error",
+        "code": -32012,
+        "message": "epoch_changed",
+        "resync": "full_required",
+        "subscriptionsAfter": 0
+      }
+    },
+    {
+      "caseId": "branch-scoped-high-watermark",
+      "ruleId": "A12",
+      "why": "Branch b1 is at sequence 12 and branch b2 at 3. A single global H would replay 9 invented events for b2.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b2",
+        "highWatermark": 3,
+        "otherBranchHighWatermark": 12
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 1
+      },
+      "expect": {
+        "outcome": "attached",
+        "highWatermark": 3,
+        "replayFrom": 2,
+        "replayTo": 3,
+        "resumeFrom": 4
+      }
+    },
+    {
+      "caseId": "duplicate-live-frame",
+      "ruleId": "A7",
+      "why": "The last replay event is re-delivered live. Dedupe by (session, branch, sequence) makes this harmless; applying it twice would duplicate text and turn pairs into triples.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 5
+      },
+      "redeliverLastReplay": true,
+      "expect": {
+        "outcome": "attached",
+        "replayFrom": 6,
+        "replayTo": 12,
+        "resumeFrom": 13,
+        "duplicatesIgnored": 1,
+        "gapDetected": false
+      }
+    },
+    {
+      "caseId": "live-gap-repaired-by-fetch",
+      "ruleId": "A7",
+      "why": "A dropped live frame is a gap, not a new baseline. The client stops projecting, fetches 9 from the durable store, and only then continues.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 8
+      },
+      "cursor": {
+        "mode": "resume",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 7
+      },
+      "liveDelivery": [
+        9,
+        10
+      ],
+      "expect": {
+        "outcome": "attached",
+        "gapDetected": true,
+        "gapAt": 9,
+        "repairedVia": "event.fetch",
+        "appliedAfterRepair": [
+          9,
+          10
+        ],
+        "renderedWithHole": false
+      },
+      "droppedLive": [
+        9
+      ]
+    },
+    {
+      "caseId": "display-snapshot-is-not-authoritative",
+      "ruleId": "A10",
+      "why": "The attach response carries a display snapshot for convenience. If the snapshot were authoritative, a server that dropped the last delta could hand a client a wrong final answer with no way to notice.",
+      "store": {
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "highWatermark": 12
+      },
+      "cursor": {
+        "mode": "live_only",
+        "instanceId": "instance:i1",
+        "instanceEpoch": 7,
+        "sequence": 0
+      },
+      "displaySnapshot": {
+        "stream": "assistant_text",
+        "revision": 4,
+        "coversFromRevision": 1,
+        "text": "The report is regenerated and the test suite passes.",
+        "textDigest": "sha256:1cd5d0db69cf85d83ebfb775563fda7081941518c3390ed63ad4b08c93b61966",
+        "complete": true
+      },
+      "expect": {
+        "outcome": "attached",
+        "snapshotIsAuthoritative": false,
+        "finalTextSource": "durable_model_message"
+      }
+    }
+  ],
+  "assertions": [
+    "For every scenario the atomic reference model produces the declared expect block.",
+    "For every scenario that declares naiveExpect, the naive two-step model produces it, and the difference in lostWithoutFetch between the two models is non-empty exactly where the rule claims atomicity matters.",
+    "No scenario ever reports a dropped durable frame; overflow is always expressed as a close plus resync.",
+    "Replay ranges are contiguous and end at H in every attached outcome.",
+    "resumeFrom equals H+1 in every attached outcome."
+  ]
+}

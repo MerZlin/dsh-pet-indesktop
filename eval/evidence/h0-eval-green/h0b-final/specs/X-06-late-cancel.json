@@ -1,0 +1,94 @@
+{
+  "specVersion": "h0b-1",
+  "ids": {
+    "scenario": "EX",
+    "sample": "X-06-late-cancel",
+    "attempt": "attempt-1"
+  },
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "kind": "dir",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "oracle": {
+    "kind": "dir",
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "fingerprint": "sha256:22b6d5ee6cbc0729c3cd5bf7b9dd3f60c5420eac14a0ab48bbd4109d1b02e7fd"
+  },
+  "surface": {
+    "kind": "probe",
+    "engine": "ipc",
+    "probe": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\h0b\\probes\\ipc_probe.py",
+    "plannedModelCalls": 0,
+    "args": [
+      "--cell",
+      "X-06-late-cancel"
+    ]
+  },
+  "allowedPaths": [],
+  "boundaries": {
+    "inputs": [],
+    "mustStayIdentical": []
+  },
+  "budgets": {
+    "maxRequests": 0,
+    "maxWallClockMs": 240000,
+    "tokens": 0,
+    "capTokens": 0,
+    "timeoutSeconds": 240
+  },
+  "terminalExpectations": {
+    "probed": {
+      "asserts": "a cancel after the terminal must not rewrite or duplicate the terminal"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-terminal-before-cancel",
+      "kind": "json",
+      "source": "probe",
+      "path": "terminal",
+      "op": "in",
+      "value": [
+        "completed",
+        "failed"
+      ]
+    },
+    {
+      "id": "C2-cancel-absorbed-or-refused",
+      "kind": "json",
+      "source": "probe",
+      "path": "cancelAfterTerminal",
+      "op": "in",
+      "value": [
+        "accepted",
+        "refused"
+      ]
+    },
+    {
+      "id": "C3-terminal-still-last",
+      "kind": "json",
+      "source": "probe",
+      "path": "terminalAfterCancel",
+      "op": "eq",
+      "value": "turn_terminal"
+    },
+    {
+      "id": "C4-still-one-terminal",
+      "kind": "json",
+      "source": "probe",
+      "path": "terminals",
+      "op": "eq",
+      "value": 1
+    }
+  ],
+  "retainedSet": [
+    "H0-B-core"
+  ],
+  "prepare": {
+    "mkdir": [
+      "cell:workspace",
+      "cell:iso"
+    ]
+  }
+}

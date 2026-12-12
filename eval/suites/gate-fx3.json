@@ -1,0 +1,34 @@
+{
+  "suiteId": "gate-fx3",
+  "title": "H0-C FX3 (T07–T08): 12 green samples, 11 counterexamples, 2 gates",
+  "level": "E1",
+  "lane": "fx3",
+  "pinVersion": "fx3-tree-0",
+  "specGlobs": [
+    "lanes/fx3/specs/**/*.json"
+  ],
+  "expected": {
+    "cases": 25
+  },
+  "casesNote": "25 = 12 green samples run and graded + 11 counterexamples that must be caught + a planted blocked spec refused + the flipped-pin spec refused. Nothing in this suite is exempt any more: `T08-S4` used to be declared blocked here because `web.search` needed a host-declared backend and a user's key; it now declares a local scripted SearXNG (`fixturegen/t08.py`, `lib/search_backend.py`), which needs no key because the declaration itself grants the endpoint. The blocked gate plants its own spec, so the refusal path stays pinned without an exemption in the tree. The sum is compared with the counts the lane prints (see `counts`), so a matrix that quietly ran fewer samples cannot still add up.",
+  "steps": [
+    {
+      "id": "selftest",
+      "script": "lanes/fx3/selftest.py",
+      "args": [
+        "--label-prefix",
+        "{runLabel}-"
+      ],
+      "counts": [
+        "greenCells",
+        "redCells",
+        "gateCells"
+      ]
+    }
+  ],
+  "modes": [
+    "selftest"
+  ],
+  "providerCalls": "fake (scripted endpoint)",
+  "blocked": []
+}

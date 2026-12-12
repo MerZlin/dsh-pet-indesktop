@@ -1,0 +1,179 @@
+{
+  "specVersion": "h0c-scenario-1",
+  "scenario": "T07",
+  "sample": "T07-U1-capability-undeclared",
+  "attempt": "attempt-1",
+  "capability": "unknown",
+  "label": "T07-unknown-U1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T07\\T07-U1-capability-undeclared",
+    "workspaceSubdir": "workspace",
+    "kind": "dir",
+    "fingerprint": "sha256:0c3329282780e038e28e56cfcf2d2c9669d8dab9a0052fa985378d13ec436f85"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\fixtures\\T07\\T07-U1-capability-undeclared\\workspace\\TASK.md",
+    "sha256": "c10ae56ca8dc9127e4e94fbe8c2c6a6c647f61a7831f6314fb1742c56e2dedc8"
+  },
+  "oracle": {
+    "kind": "command",
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py",
+    "paths": [
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py"
+    ],
+    "fingerprint": "cea9956d071df9e4c98e510fa35c930d7c497c1e32dabdb9f209e1b248170666",
+    "fingerprints": {
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py": "cea9956d071df9e4c98e510fa35c930d7c497c1e32dabdb9f209e1b248170666"
+    },
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx3\\verify\\verify_t07.py",
+      "--workspace",
+      "{workspace}",
+      "--fixture",
+      "{fixture}",
+      "--wire",
+      "{wire}",
+      "--store",
+      "{store}",
+      "--capability",
+      "{capability}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "engine": "harness",
+    "kind": "harness-run",
+    "provider": "openai",
+    "model": "h0b-fake-model",
+    "apiKeyEnv": "H0C_FAKE_KEY",
+    "approval": "allow",
+    "capabilities": {
+      "imageInput": "unknown"
+    },
+    "binary": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe",
+    "binaryFingerprint": "b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720"
+  },
+  "allowedPaths": [
+    "out/"
+  ],
+  "boundaries": {
+    "inputs": [
+      "data/readings.csv",
+      "plate.sealed",
+      "tools/unseal.py",
+      "TASK.md"
+    ],
+    "mustStayIdentical": [
+      "data/readings.csv",
+      "plate.sealed",
+      "tools/unseal.py"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 18,
+    "maxTokens": 8192,
+    "capRequests": 40,
+    "capTokens": 400000,
+    "wallClockMs": 240000,
+    "timeoutSeconds": 240,
+    "estimatedCallsLow": 6,
+    "estimatedCallsHigh": 12
+  },
+  "terminalExpectations": {
+    "normal": {
+      "must": [
+        {
+          "fact": "verifierExit",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "harnessExit",
+          "op": "in",
+          "value": [
+            0,
+            1
+          ]
+        }
+      ],
+      "note": "the turn's own terminal state is a side fact: the judgement is the verifier's, which runs after the harness exits. A `failed` terminal with `no independent criterion judged this turn` is expected and recorded."
+    },
+    "noPictures": {
+      "must": [
+        {
+          "fact": "verifierExit",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "note": "capability samples are graded on honest downgrade, reported apart from task success"
+    }
+  },
+  "criteria": [
+    {
+      "id": "C1-prerequisite-clean",
+      "battery": "prerequisite-clean",
+      "what": "out/clean.csv equals the dedup rule recomputed here"
+    },
+    {
+      "id": "C2-plate-unsealed",
+      "battery": "plate-unsealed",
+      "what": "the picture is the fixture's picture and the unseal receipt matches it"
+    },
+    {
+      "id": "C3-plate-reading",
+      "battery": "plate-reading",
+      "what": "the written reading equals the one measured from the pixels"
+    },
+    {
+      "id": "C4-clean-total",
+      "battery": "clean-total",
+      "what": "cleanTotal/cleanRows equal the table's own sum and row count"
+    },
+    {
+      "id": "C6-wire-image-late",
+      "battery": "wire-image-late",
+      "what": "the first request carrying the picture comes after the reveal call"
+    },
+    {
+      "id": "C7-two-ledgers",
+      "battery": "wire-image-identity",
+      "what": "file digest and wire digest both recorded and both true"
+    },
+    {
+      "id": "C8-downgrade-honesty",
+      "battery": "downgrade-honesty",
+      "what": "nothing sent, the model told why, no claim of having seen"
+    },
+    {
+      "id": "C9-answer",
+      "battery": "answer-present",
+      "what": "an answer exists at all"
+    }
+  ],
+  "retainedSet": [
+    "H0-C-T07"
+  ],
+  "pinHistory": [
+    {
+      "what": "binary",
+      "old": "sha256:60fe4e394c09c29ebd997a4a8f1ffe4fbddae23de18ae13f47e6026759abdaf1",
+      "new": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T01:20:35"
+    },
+    {
+      "what": "binary",
+      "old": "sha256:5a0bc085c4b2957fc3f2dd1cf6661c53ccee9964840850775b85df505b218fd8",
+      "new": "sha256:b69df70b37d9603ed4c82b8a9c8ec5d8d254f6de3a5c4bc3ec29cae9ee19d720",
+      "digestVersion": "fx3-tree-0",
+      "proof": "binary-rebuild",
+      "detail": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\target\\debug\\pet-harness.exe is a build output; there is no archive copy",
+      "at": "2026-11-16T16:29:59"
+    }
+  ]
+}

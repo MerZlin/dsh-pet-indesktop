@@ -1,0 +1,750 @@
+{
+  "contracts": {
+    "config": {
+      "canonicalSha256": "8c79fdbe25bdabbf3065cfc99c72dd7b3bc678cb6fed727b2aaa4fdf653c57e2",
+      "schemaFile": "config.schema.json"
+    },
+    "context": {
+      "canonicalSha256": "d0c6ca1de15c500a7974af1c5265e61b6bd49b8cf43c8e0d8a13835db622151f",
+      "schemaFile": "context.schema.json"
+    },
+    "events": {
+      "canonicalSha256": "97dbc776ec57970f6865ab002db2cd7d255cb3d1ca9c8ae945498b129e61882e",
+      "schemaFile": "events.schema.json"
+    },
+    "external-agent-backend": {
+      "canonicalSha256": "e4f11987324d7edf09205681f2d7322af882f60bd2e9303463091fd974d30433",
+      "schemaFile": "external-agent-backend.schema.json"
+    },
+    "identity": {
+      "canonicalSha256": "16719d0f7933053e272b99ed7c63126dd5b78d570fa1c13519dbedd6e537c374",
+      "schemaFile": "identity.schema.json"
+    },
+    "import-bundle": {
+      "canonicalSha256": "a4c142be5a50dfdb7aaef0354132615470a2c56f6bf3b9bcfc09d9a6f1d09686",
+      "schemaFile": "import-bundle.schema.json"
+    },
+    "ipc": {
+      "canonicalSha256": "71a35486ccd7a96d266ca5b7f842c45a75e17d1fee20055856a5b735c2bfca39",
+      "schemaFile": "ipc.schema.json"
+    },
+    "service-lifecycle": {
+      "canonicalSha256": "c1a1e54d6093e0d71e4704ebd1453f956459bf883a3ee4a90243697c9c91e924",
+      "schemaFile": "service-lifecycle.schema.json"
+    },
+    "tool": {
+      "canonicalSha256": "c36c47d8f0a9fabe8e1c91b4fb9d7ebbe01b632ea37845bf650799f13137bf08",
+      "schemaFile": "tool.schema.json"
+    },
+    "turn-lifecycle": {
+      "canonicalSha256": "bcefe4d9286428d96e32fb9b19d0c249d60d632d123477a3bf7f8f9400b11bf7",
+      "schemaFile": "turn-lifecycle.schema.json"
+    },
+    "verification": {
+      "canonicalSha256": "20f8f000dfa77f335d0d8882641a3fea55d731528f02d1b584d16263e7a4ebe8",
+      "schemaFile": "verification.schema.json"
+    }
+  },
+  "frozenAt": "2026-11-13",
+  "frozenBy": "G1-10 (schema single source + CI)",
+  "frozenFrom": "evidence/g1/schema-ci/baseline/pristine/ (byte copies of the accepted G1-1..G1-8 contract files)",
+  "note": "Canonical JSON digests of the accepted contract semantics at the moment G1-10 adopted them into pet-types. `xtask check` fails when the declaration or the committed schema no longer matches: a semantic change to an accepted contract needs explicit approval and a recorded reason, not a quiet regeneration.",
+  "revisions": [
+    {
+      "approvedBy": "R2 history/API gap (session.list, blob.read)",
+      "contract": "ipc",
+      "date": "2026-11-10",
+      "newSha256": "32d9ff36db0086ecf0e07e963838f0c6f5ae5bb30ac685dfde47c19eff40cbe3",
+      "previousSha256": "662c6b227231ef093346d0edd044ba7c953d5a72ae63f2f4fbca3722e8deec76",
+      "reason": "ipc/1 had no way to discover existing sessions and no way to read the content a user_intent.contentRef points at, so a restart or a lost index left history unreachable. Added two additive methods: session.list (bounded, keyset-paginated session/branch enumeration scoped to one profile+backend) and blob.read (reads only content addresses already referenced by an event of that profile; hash verified, size bounded, UTF-8 boundary respected). No existing field, enum value, limit or error code changed, so older clients keep working; the method catalog and result union grew, which is why the frozen digest moved."
+    },
+    {
+      "approvedBy": "operator mandate: usage/cache observability and budget honesty",
+      "contract": "events",
+      "date": "2026-11-12",
+      "newSha256": "38f1c64c8a2791f6d1f6a3fb716aec8bf7709d687c0f723ba3d237c777ff2301",
+      "previousSha256": "fc36461575008f47102c57ecba6d1ef4499b4c5bcff916c8759fe6501bc2accf",
+      "reason": "The per-request usage row had no home in the durable log: payloadModelMessage carried the message but nothing about what it cost, so a turn total could not be decomposed per request (contracts/context.md §8.3). Added an optional `usage` block (usageSource, accountingBasis, epochId, requestKind, token fields, cache comparison, labelled estimate). Additive only: no existing field, enum value or required key changed, so previously valid events stay valid."
+    },
+    {
+      "approvedBy": "operator mandate: usage/cache observability and budget honesty",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-12",
+      "newSha256": "6109f360a87eeb27fdab019f08f11fb3598561cef756f84a94cbbe44df3e90d3",
+      "previousSha256": "0c0b23e6ab749f6119298170e32f5ca587556e4d470f2dfefa155acdf29b3285",
+      "reason": "finalizationPayload.metering forced a lie: `usageRecorded` was the constant true and `cachedInputTokens` a non-nullable integer, so an attempt that received no usage object had to claim a measured zero over an unobserved cache. usageRecorded is now a boolean, cachedInputTokens nullable, and usageSource/missing/reasoningTokens were added with an if/then that ties usageRecorded=false to provider_missing + a reason. dimTokens.breakdown gained optional estimatedTokens/missingUsageRequests and a nullable cachedInputTokens so a metered token budget can state how much of it was estimated. Relaxations plus optional fields: every previously valid record is still valid."
+    },
+    {
+      "approvedBy": "operator mandate: usage/cache observability and budget honesty",
+      "contract": "context",
+      "date": "2026-11-12",
+      "newSha256": "c2ed30fd3ba5d3fa4e8bad7cbd1e503b31b867b1038ad1cbcd33998ca625de36",
+      "previousSha256": "aa97f87a291aa861fa55d540db3112ba659c142219f56df960aa0afa5c5b0e12",
+      "reason": "usageRequest.cachedInputTokens and usageRollup.cachedInputTokens required an integer, which left no way to say 'the provider did not report cache detail' without writing a fabricated 0 and thereby a 0 % hit rate (L3/L8). Both are now nullable with the meaning spelled out; every previously valid record is still valid."
+    },
+    {
+      "approvedBy": "operator mandate: usage/cache observability and budget honesty",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-12",
+      "newSha256": "bdff7104ec92efa31d42a529579adee9b7e8ca6efc76dc98e8a06f749f3ab593",
+      "previousSha256": "6109f360a87eeb27fdab019f08f11fb3598561cef756f84a94cbbe44df3e90d3",
+      "reason": "Follow-up to the metering amendment in this same batch: usageSource/missing stay optional so the accepted finalization samples in fixtures/turn/finalization-bounded.json remain valid, and the if/then pair now enforces them only when usageRecorded=false (provider_missing, zero token fields, a stated reason). The frozen F9 negative sample fa-unmetered is still rejected, and a new check asserts both directions against the shipped schema."
+    },
+    {
+      "approvedBy": "Astra P1: the durable usage row must be enough to rebuild the measurement",
+      "contract": "events",
+      "date": "2026-11-12",
+      "newSha256": "e8668e286573df9605cdc1bbf921e76123fcf4710325dbc8ceb917572958257c",
+      "previousSha256": "38f1c64c8a2791f6d1f6a3fb716aec8bf7709d687c0f723ba3d237c777ff2301",
+      "reason": "payloadModelMessage.usage carried the parsed numbers but not the provider's own usage object, so every field this build does not parse (service tier, vendor cache detail, whatever the next endpoint calls its reasoning counter) was gone the moment the event was written and a restart could not rebuild it. Added an optional `providerRaw` that holds a blobRef to the verbatim object bytes: the ledger stays a validated record (blobRef is the fsynced, content-addressed shape) and never accepts an unvalidated inline object. Optional and nullable, so previously valid events stay valid, and a request the provider did not report on references nothing rather than an empty object."
+    },
+    {
+      "approvedBy": "Astra P1: the durable usage row must be enough to rebuild the measurement",
+      "contract": "context",
+      "date": "2026-11-12",
+      "newSha256": "8b8d203cc8746998bac1c20f815267088e315fd6f1a27792fd6a2cf984c35161",
+      "previousSha256": "c2ed30fd3ba5d3fa4e8bad7cbd1e503b31b867b1038ad1cbcd33998ca625de36",
+      "reason": "Same gap on the contract projection: usageRequest is what a reader of the per-request table sees, and it could not name the provider object the row was derived from. Added an optional `providerRaw` (blobRef, nullable) plus the blobRef definition it points at, identical to the events contract's, so a row exported from the ledger still reaches the vendor fields this build does not parse. Optional and nullable: the accepted fixture records stay valid, and provider_missing rows reference nothing."
+    },
+    {
+      "approvedBy": "D3-G2: the panel must be able to read per-request usage without a second ledger",
+      "contract": "events",
+      "date": "2026-11-13",
+      "newSha256": "10080c103c5429ac8b713c809e519b61a9d24a9c1bf5f668e8957266ca01569c",
+      "previousSha256": "e8668e286573df9605cdc1bbf921e76123fcf4710325dbc8ceb917572958257c",
+      "reason": "The per-request usage rows only travelled on the model_message that produced them, so a turn's closed ledger did not exist anywhere: requests that never produced a message (deadline, provider error, cancel) were booked in the harness and lost on exit, and a reader asking 'what did turn X spend' had to reassemble a set from a stream that the retention window may already have trimmed. turn_terminal gains an optional `usage` object {requests[], usageComplete, missingRequestIds}: requests[] holds the usage rows themselves (never an aggregate, per context.md L1), and the completeness statement is the producer's own L9 verdict rather than something a reader re-derives. The inline usage object on model_message is factored into $defs.usageBlock and reused by both places, so the row shape has exactly one definition; it gains requestId and attempt because a row lifted out of its event has to name itself. Additive: `usage` is optional on the terminal, so records written before this change stay valid."
+    },
+    {
+      "approvedBy": "D3-G2: the usage data existed but no IPC surface could read it",
+      "contract": "ipc",
+      "date": "2026-11-13",
+      "newSha256": "8085b8c396508f42e4614bf910f76b09bcf2e7275dcb3498cb7946f145b55786",
+      "previousSha256": "480e4f373662b433433506676e778e7491a0e22e68ea1bc8efd00c97462cbffa",
+      "reason": "Added the read-only method `usage.query` (methodName + resultUnion + usageParams/usageResult + its request/params pairing). It returns one turn's rows exactly as the turn recorded them, scoped to the identity that asked, with `truncated` for the reader's own row ceiling and `-32602` for 'not finished' versus 'aged out' instead of an empty list that would read as 'this turn spent nothing'. Rows are declared as opaque objects and validated against events.schema.json's usageBlock, the same cross-contract pattern durableEventFrameParams.envelope already uses, so the shape is not restated here. Additive: no existing method, field or error code changed."
+    },
+    {
+      "approvedBy": "D4.5-A6 final boundaries ruling (Astra, evidence/45/D4.5-A6-FINAL-BOUNDARIES-2026-11-14.md)",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-14",
+      "newSha256": "6469b2448d4ac4af3f24c5244aabef73132bb3080d8ae39c73d7a07f16a83ad9",
+      "previousSha256": "bdff7104ec92efa31d42a529579adee9b7e8ca6efc76dc98e8a06f749f3ab593",
+      "reason": "§4.2/C5/C9/C10 corrected to match a cooperative-only canceller. Rule C9 used to pin gracefulWindowMs>=1000 for user_stop, forcedTermination=true for owner_destroy/system_timeout and cascadedChildTurns>=1 for parent_cancel, which forced an implementation without a grace timer, a process-tree kill or child turns to attest actions it never performed. The three fields now record the mechanisms that actually ran (0/false/0 when there are none), and owner_destroy still cannot attest quiescence. C5 now says resolutions cover only dispatched operations with an operation identity, so an unpaired_synthetic result is audit-only; C10 forbids an empty resolution list from answering all(empty) for a turn that dispatched work. The schema changed only in the descriptions of those three fields (no new required key, no new constant); the fixture gained the cooperative positive S-CANCEL-COOPERATIVE and the negatives N-SYNTHETIC-RESOLVED / N-EMPTY-QUIESCENT-LIE."
+    },
+    {
+      "approvedBy": "D4.5-A6 final boundaries ruling (Astra, evidence/45/D4.5-A6-FINAL-BOUNDARIES-2026-11-14.md)",
+      "contract": "events",
+      "date": "2026-11-14",
+      "newSha256": "75602471d6e1bb5e426987decc47d29ec2f9ef470a0aa1c67ef11e2e26d15966",
+      "previousSha256": "4be3c8eac498ceccacca702bd5b317b268805cb1443ed30b42f06aa6e30e5370",
+      "reason": "New event category `cancel_resolution`: a cancelled turn publishes its 19-field cancel record on the durable stream so a serve client reads the same object the store holds, associated with the turn through the envelope identity, instead of a second summary or a field on SessionTerminalData. The payload is the turn-lifecycle `cancelPayload` node and the per-resolution node, shared from the same Rust declaration (cancel_payload_node/tool_resolution_node), so the wire shape and the document shape cannot drift. Published after the terminal it explains. The payload cannot $ref another document, so the three enums the resolution borrows (toolEffectClass/toolOutcome/pairState) are declared in this document too — from the same Rust nodes, which is why the defs are shared builders rather than copies."
+    },
+    {
+      "approvedBy": "D4.5-A1 (evidence/45/D4.5-ASTRA-DECISIONS-2026-11-13.md §A1)",
+      "contract": "events",
+      "date": "2026-11-14",
+      "newSha256": "8a72cd8159104e85057cc2145a91513cd461260f5821a5ec0c8a1842050fb555",
+      "previousSha256": "75602471d6e1bb5e426987decc47d29ec2f9ef470a0aa1c67ef11e2e26d15966",
+      "reason": "Recovery used to close a crashed operation itself: `started -> unknown -> reconciled` with `method=manual_required`, written by the recovery pass. That sealed the operation while nobody had checked anything, and `operation_transition` forbids a same-state transition, so the person who later checked the external state had no legal place to record it. The `reconcile` block therefore gains `reconcileOwner` (user|current_process|next_start), `attestation` (user_attested) and `note`, and the write gate (pet-kernel `validate_event`) now refuses a `reconciled` transition with `method=manual_required` unless it carries `attestation=user_attested`, `reconcileOwner=user` and a note or evidence reference. Recovery writes `unknown` plus a `manual_required`/`next_start` declaration instead. No existing field, enum value or required key changed; the block is still closed and its two original required keys are unchanged."
+    },
+    {
+      "approvedBy": "D4.5-A1 (evidence/45/D4.5-ASTRA-DECISIONS-2026-11-13.md §A1)",
+      "contract": "ipc",
+      "date": "2026-11-14",
+      "newSha256": "7049abb660a485cbb74fb2b07438ebeadb8a8e08ab2d9c2a527a9d5e4fa9e29e",
+      "previousSha256": "a2bd0616e6edabf9a618534e7b3536af0cfc95a27ace88d58570189b13b9dbb8",
+      "reason": "A user-attested reconcile had no wire entry: the durable record existed as a state machine concept but a client could not produce one, so an `unknown` side effect after a restart was a dead end for the product. Added one additive method, `operation.reconcile`, with its param and result nodes (`reconcileResult`). The identity must name session, branch, turn and operation; `reconcileOwner=user` and `attestation=user_attested` are constants of the method; the result reports the record it wrote (`eventId`/`sequence`/`alreadyRecorded`) plus what still needs a person (`remainingUnknown`, `unfrozen`) and whether a held branch claim was released (`claimReleased`). No existing field, enum value, limit or error code changed."
+    },
+    {
+      "approvedBy": "D4.5-A8 (evidence/45/D4.5-ASTRA-DECISIONS-2026-11-13.md §A8)",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-14",
+      "newSha256": "6784398973f68c5895be07d95b0c7aef67064f8fed96dcdeeaf846f20ca0b0fa",
+      "previousSha256": "4482c5ad0da5f75f3b63d7f71a1e01e51292063aee938945b3b59adf7e50bfb1",
+      "reason": "failedReasonCodes had exactly one verification code (verification_failed), so four different facts shared it: no criterion was declared, the criterion could not start, the environment was not reproducible, and the verifier itself timed out / exceeded its capture. The first is the one that means the work did not meet the criterion; the other three mean nothing judged the work, and reporting them as a failure told the user their answer was rejected when it had never been examined. Added verification_inconclusive to the failed set (four terminal states stay closed; partiality is partialResultsRef + pendingItems + this code). Additive only: no existing code, field or required key changed, so previously valid records stay valid."
+    },
+    {
+      "approvedBy": "D4.5-A8 cleanup (evidence/45/D4.5-A8-INCONCLUSIVE-2026-11-14.md §12)",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-14",
+      "newSha256": "a1bd263fee992024b0fa2440613b653152e7773573d1030303cfd574ecc49a23",
+      "previousSha256": "6784398973f68c5895be07d95b0c7aef67064f8fed96dcdeeaf846f20ca0b0fa",
+      "reason": "finalizationPayload.classification lost `verification_incomplete` in both directions: no code path produced it, and the rule it served (a non-length problem must not be downgraded, F4) is expressed by `provider_error`, which is produced. The trigger enum stays as declared (its words are shared with loopExit.condition) but now says in its description which two values this build produces; `verdict=manual_required` gets the same treatment in the verification contract. Subtractive on one unused enum value; every previously valid record that used it was a contract sample, and the F4 sample now uses a produced value."
+    },
+    {
+      "approvedBy": "D4.5-A8 cleanup (evidence/45/D4.5-A8-INCONCLUSIVE-2026-11-14.md §12)",
+      "contract": "verification",
+      "date": "2026-11-14",
+      "newSha256": "20f8f000dfa77f335d0d8882641a3fea55d731528f02d1b584d16263e7a4ebe8",
+      "previousSha256": "344aee2322fbb17d6a34b2d2197452bf1a2b550ef0fbe36a94e504488d034ba3",
+      "reason": "Documentation only, but recorded because the frozen digest covers descriptions: the verdict enum now states what verified/failed/inconclusive mean (the failed-vs-inconclusive split is the turn terminal's `verification_failed` vs `verification_inconclusive`, D4.5-A8) and marks `manual_required` as admitted-but-unproduced in 4.5, so nobody wires a fake producer. No enum value, field or requirement changed."
+    },
+    {
+      "approvedBy": "D4.5-A1 machine evidence (evidence/45/D4.5-A1-MACHINE-EVIDENCE-2026-11-14.md)",
+      "contract": "events",
+      "date": "2026-11-14",
+      "newSha256": "09da7b28ab5e102592f559ab1ed9c4fc5eb6bedc7326887125421dbff73addff",
+      "previousSha256": "129ea8193e671579ad69af485d0a0ecfcecb607c2c1b4d3ad34b416ca5d996ea",
+      "reason": "The two machine reconcile methods the contract already enumerated (file_version_check, idempotency_key_lookup) had no writer and no rule, so a block could claim resolvedState=committed while naming no evidence and pointing at no owner. Added one `if/then` clause on payloadOperationTransition and sharpened three descriptions: a machine closure (toState=reconciled with a machine method) must carry evidenceRef, must resolve the state (not `unknown`), and must name a non-user reconcileOwner; attestation stays exclusive to manual_required. No enum value, field, required key or limit changed, so previously valid events stay valid and older readers accept the new records — the closure only rejects shapes no writer ever produced."
+    },
+    {
+      "approvedBy": "H0 W5a X-ToolMediaFact durable landing (evidence/45/H0-FIX-W5A-2026-11-15.md)",
+      "contract": "events",
+      "date": "2026-11-15",
+      "newSha256": "9c5abf6bbba03ecfb37bfdcb9dc415953844eec82b1436971dc3ac6eb62190d9",
+      "previousSha256": "09da7b28ab5e102592f559ab1ed9c4fc5eb6bedc7326887125421dbff73addff",
+      "reason": "`payloadToolResult` gains one optional array, `media`: the pictures a result recorded, each with the file's own sha256 and the digest of the bytes an image part would carry (`wireSha256`). B12/F14 introduced those two digests so `no conversion happened` is a stated fact rather than an inference, but they had no durable landing - `additionalProperties:false` meant the payload could not carry them, so after the turn ended nobody could check which picture the model was shown. The field is optional and additive: absent on every record written by an earlier build and on every result that read no picture, so old stores stay readable and old readers ignore it. The bytes themselves (`dataBase64`) are deliberately not part of the record: the blob store already holds them. Per contracts/durability.md the events contract version (`g1-events-v1`) is bumped only for a new event category or a change to an existing field's meaning; this is neither, and bumping it would invalidate every stored record and the store format marker for no gain."
+    },
+    {
+      "approvedBy": "operator mandate: H0 W7-LOCK (evidence/45/H0-FIX-W7-LOCK-2026-11-15.md) - pending review",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-15",
+      "newSha256": "6515aaab332fd7bc28da94b05d0472bbe71d73cf73e74e7a65232a80a997b698",
+      "previousSha256": "a1bd263fee992024b0fa2440613b653152e7773573d1030303cfd574ecc49a23",
+      "reason": "failedReasonCodes had no way to say 'the store held the write lock past every attempt'. That failure was reported as internal_error, whose next action is 'this build has a bug', while the true next action is 'the store is held, come back' - and the conflation is what let H0-VERIFY see `sqlite: database is locked` followed by a turn that stayed terminal_state=NULL for the rest of the process's life. Added storage_busy to the failed set (four terminal states stay closed; partiality is still partialResultsRef + pendingItems + a reason code). Additive only: no existing code, field or required key changed, so previously valid records stay valid and older readers accept the new one."
+    },
+    {
+      "approvedBy": "lane D1-CONFIG (evidence/45/H0-D1-CONFIG-SERVICE-2026-11-16.md) - pending review",
+      "contract": "ipc",
+      "date": "2026-11-16",
+      "newSha256": "5b5c85e85b182ab4bfee3492ccf3d98f631303ddb7796710dae68e089d8678de",
+      "previousSha256": "d9c7363947a04d351ae471f70c828ade06074b0fae935264475d675868c11507",
+      "reason": "The closed ipc/1 method catalog gains the five methods the configuration service needs: config.schema, config.get, config.validate, config.patch and runtime.describe. Only the `methodName` enum changes; no request or response shape, no required key and no limit moved, and every previously valid frame stays valid. `config.patch` answers a compare-and-swap loss as a normal result (kind=config.patch.conflict) rather than as an error, because a lost CAS is an answer the panel must show, not a protocol failure; and a backend that does not serve configuration answers these methods with -32601 plus implementedIn, so no existing backend's behaviour changes. The method list in crates/pet-rpc/src/envelope.rs and this enum are asserted equal by pet-rpc/tests/protocol.rs, which is why the catalog moves with the dispatch."
+    },
+    {
+      "approvedBy": "lane W14-CONFIG-WIRE (evidence/45/H0-W14-CONFIG-WIRE-2026-11-16.md) - pending review",
+      "contract": "config",
+      "date": "2026-11-16",
+      "newSha256": "9091ee94bb759e691fa27dce2f64885b13235b6af0df9f311ff931207af51639",
+      "previousSha256": "",
+      "reason": "A new contract for a surface that had no contract: the five configuration methods (config.schema/get/validate/patch, runtime.describe) entered the ipc/1 method catalog in D1 with nothing pinning their replies, so a panel could read a field the server had renamed and no gate would notice. This adds a single closed union of the five replies, discriminated by `kind` (and `present` for config.get), plus the two `config.patch` outcomes. Both outcomes are results, not errors: a lost compare-and-swap answers `kind=config.patch.conflict` with the winning document, the caller's draft and the per-field differences. No existing contract changed, so every previously frozen digest is untouched; this revision only records the new contract's own digest and the reason it exists."
+    },
+    {
+      "approvedBy": "lane W15-D5A-MEMORY (evidence/45/H0-W15-D5A-MEMORY-2026-11-16.md) - pending review",
+      "contract": "ipc",
+      "date": "2026-11-16",
+      "newSha256": "ff705a4f1de377a2d4a7b6d73a86417b98c9f8c656e5e2bc6a3d77990e59b650",
+      "previousSha256": "5b5c85e85b182ab4bfee3492ccf3d98f631303ddb7796710dae68e089d8678de",
+      "reason": "Five memory methods join the ipc/1 catalog: memory.query / memory.read / memory.mutate / memory.import / memory.observeFiles. Memory is a fact domain of its own (design 15.2/16.2), so it needs a directory entry that a client can discover instead of guessing from method_not_found; the replies carry the rows themselves (pet-store::memory types) and a refusal is a result (outcome:\"refused\" with the pattern name), never an error to retry. No existing method, shape or field changes meaning."
+    },
+    {
+      "approvedBy": "lane W16-D5B-QUESTIONS-MEMORY (evidence/45/H0-W16-D5B-QUESTIONS-MEMORY-2026-11-16.md) - pending review",
+      "contract": "events",
+      "date": "2026-11-16",
+      "newSha256": "a8c1c294f977992c830447451d75321ff39ffa66d12630f6144478228e9c3d2e",
+      "previousSha256": "9c5abf6bbba03ecfb37bfdcb9dc415953844eec82b1436971dc3ac6eb62190d9",
+      "reason": "A question the model asks the person had no home in the durable log, so a card could only live in a client's memory: a window that reconnected lost it, and a restart could not say whether a turn had asked anything at all. Added two categories -- question_pending (questionId, questionRevision, the call it belongs to, the question, its options, the default the model declared, askedAt/expiresAt) and question_answered (status answered/reused/unavailable/expired/cancelled, the person's words verbatim exactly when somebody answered, answeredBy, answeredAt, and why nobody did). Additive only: no existing category, payload, required key, limit or error code changed, so previously valid records stay valid."
+    },
+    {
+      "approvedBy": "lane W16-D5B-QUESTIONS-MEMORY (evidence/45/H0-W16-D5B-QUESTIONS-MEMORY-2026-11-16.md) - pending review",
+      "contract": "ipc",
+      "date": "2026-11-16",
+      "newSha256": "6bd3435fa81e63a75cb9df6060e0203454702be508026d5d4834e321aacdb923",
+      "previousSha256": "ff705a4f1de377a2d4a7b6d73a86417b98c9f8c656e5e2bc6a3d77990e59b650",
+      "reason": "Added one method to the directory, question.respond: the answer a person gives to the model's question. It carries the whole scope the pending entry owns (session/branch/turn/operation/request) plus questionRevision, so a stale card in a second window cannot answer the question a live turn is waiting for. No existing method, parameter or error code changed; the closed error table is untouched (not-pending is -32043, wrong scope -32042, stale revision -32002 with data.currentRevision)."
+    },
+    {
+      "approvedBy": "user W20 approval delegation contract authorization",
+      "contract": "ipc",
+      "date": "2026-11-16",
+      "newSha256": "5931bb3a96909a702f9d5d9c6257341ff93746d3177f06dad5d1a33416b14e53",
+      "previousSha256": "6bd3435fa81e63a75cb9df6060e0203454702be508026d5d4834e321aacdb923",
+      "reason": "Add optional parent delegation metadata to approval request notifications; child five-dimensional response identity remains mandatory and unchanged. Bind actual receiver connection and parent lifetime before consuming pending approval."
+    },
+    {
+      "approvedBy": "user W20 contract generation authorization",
+      "contract": "ipc",
+      "date": "2026-11-16",
+      "newSha256": "d5269d70ab910762f2feb553fcef90dbf7db5f498be31c6a2aadee0342c58c77",
+      "previousSha256": "5931bb3a96909a702f9d5d9c6257341ff93746d3177f06dad5d1a33416b14e53",
+      "reason": "Restore existing six goal methods to pet-types single source; prior schema-only edits were lost on generation. No dispatch or response identity was relaxed."
+    },
+    {
+      "approvedBy": "user W20 goal.submitWindow wiring authorization",
+      "contract": "ipc",
+      "date": "2026-11-16",
+      "newSha256": "b5cc9e4bc005132117647ca550d293157368c89f8604a496ef57ef09cda8ba1e",
+      "previousSha256": "d5269d70ab910762f2feb553fcef90dbf7db5f498be31c6a2aadee0342c58c77",
+      "reason": "Add goal.submitWindow receiving method to existing scheduler delivery. Window replay precedes state gate; queued receipt is distinct from completed goal."
+    },
+    {
+      "approvedBy": "lane W22-N02 (evidence/45/H0-ASTRA-CURRENT-AND-NEXT-2026-11-16.md N02)",
+      "contract": "events",
+      "date": "2026-11-16",
+      "newSha256": "df8307a12da29b15148712e72f4e3f3df895561b2d50676c273f6326c2bb8c86",
+      "previousSha256": "a8c1c294f977992c830447451d75321ff39ffa66d12630f6144478228e9c3d2e",
+      "reason": "W21 taught the media fact to state what the copy was (wireWidth/wireHeight and a `reencode` block recording the file's own mime/bytes/digest/pixel size, the copy's sent size, the JPEG quality it cost and whether alpha was flattened) and wrote them into contracts/events.schema.json, but the declaration in crates/pet-types/src/contracts/events.rs never grew them: the generator had no source for the three fields, so `xtask check` reported artifact-stale (61161 bytes on disk vs 58488 generated) and the schema was one `cargo run -p xtask -- generate` away from erasing the W21 record. The fix is the declaration, not the schema: the three fields are now declared in the single source exactly once, and the resulting canonical digest equals the semantic digest the hand-edited schema carried (df8307a1...), which is the machine proof that the declaration reproduces the intended meaning rather than inventing one. Additive only: all three are optional, `media` is still a closed object, `wireSha256`/`wireBytes` keep their meaning and no required key, limit or enum changed, so every record written before this change stays valid and an older reader ignores the new keys."
+    },
+    {
+      "approvedBy": "lane W22 contract completion: question.respond declaration (N02-style declare -> generate -> baseline revision)",
+      "contract": "ipc",
+      "date": "2026-11-17",
+      "newSha256": "19297d7e93b0936de28a7296e56a5e74afde63f0e61ea8879d73341db6fcabe2",
+      "previousSha256": "b5cc9e4bc005132117647ca550d293157368c89f8604a496ef57ef09cda8ba1e",
+      "reason": "The question frame and the question answer had no shape in the contract: `methodName` listed `question.respond` but `ipc.schema.json` carried neither a `questionRequestNotification` nor a `questionRespondParams`, so the two shapes only lived in the Rust implementation (server.rs `question_frame` and `handle_question_respond`, pinned by crates/pet-harness/tests/h0_w16_d5b_questions.rs) and the product side had no contract to build against — while the sibling approval pair had both definitions all along. Declared, not narrowed: the notification is the exact ten keys `question_frame` always writes (identity, questionId, questionRevision, requestId, operationId, expiresAt, question, options, defaultAnswer, notificationId) with the bounds the tool already enforces at parse time in pet-kernel/src/question.rs (question <= 2000 characters, at most 6 options of <= 200, defaultAnswer <= 1000), and the answer is the four keys the harness client actually sends with the 16000-character ceiling the handler enforces (`data.reason=answer_too_long`). Both objects are `closed()`, neither the method catalog nor any existing definition lost a member, no error code, limit or enum value changed, and the only edits inside an existing definition are one added `if/then` clause tying `method=question.respond` to its params — the same binding `approval.respond` already had. The new canonical digest (19297d7e...) is the declaration's own digest, i.e. the generated schema reproduces the meaning the implementation already carried rather than inventing one."
+    },
+    {
+      "approvedBy": "H0 W30 / N07 delivered-unverified ruling (Astra, evidence/45/H0-W30-N07-DELIVERED-UNVERIFIED-RULING-2026-11-17.md)",
+      "contract": "turn-lifecycle (events and ipc moved in the same change)",
+      "date": "2026-11-17",
+      "newSha256": "fca435c7ca1e05ef1f7069d2a16e4744bad7f082e5f62db8366a6ffd6d85c0e9",
+      "previousSha256": "6515aaab332fd7bc28da94b05d0472bbe71d73cf73e74e7a65232a80a997b698",
+      "reason": "Added the fifth terminal state `delivered_unverified`: an answer that was delivered and never independently judged is a legal thing to say, and until now the contract could only express it as `failed` or as a verification nobody performed (Astra ruling H0-W30-N07: five-state closed set; single reason code `delivered_without_criteria`; exit condition `delivery_without_verification`; `verificationId` explicitly null; process exit code 5, distinct from failed=1). turn-lifecycle: `terminalState` and `loopExit.condition` each gained exactly one value, a new `deliveredUnverifiedReasonCodes` node admits one code and requires a detail on it (no other state's registry does), and a new `if/then` on `terminalPayload` pins `verificationId` to null, `budgetSnapshotRef` to null, quiescence to cancelRequested=false / executionQuiescent=true / sideEffectUnknown=false, finalization to phaseRequired=phaseCompleted=true, and the exit to `delivery_without_verification`. events and ipc changed in the same change and only in the same way — the `terminalState` enum of `payloadTurnTerminal` and of `sessionTerminalRef` gained the one value, and events gained the same reason-code node so a durable payload cannot borrow `completed_verified`; that is why their frozen digests moved too (events df8307a1... -> 8e76216a..., ipc 19297d7e... -> bd1572c3...). Nothing was relaxed: `completed` still requires a non-empty `verificationId` and still admits only `completed_verified`, `partial=false` still requires a verification reference, and a turn that declared a criterion but could not be judged still ends `failed` + `verification_inconclusive` — the new state is not a fallback for anything that failed. Every previously valid record stays valid, because the new value was not representable before and no stored terminal changes meaning; an older reader rejects it as an unknown enum value rather than misreading it as `completed` or `failed`, which is why the reader has to ship with the producer."
+    },
+    {
+      "approvedBy": "main-control batch: W30-N07 closure, contract documentation (ruling evidence/45/H0-W30-N07-DELIVERED-UNVERIFIED-RULING-2026-11-17.md §3 row 4)",
+      "contract": "turn-lifecycle (documentation only)",
+      "date": "2026-11-17",
+      "newSha256": "fca435c7ca1e05ef1f7069d2a16e4744bad7f082e5f62db8366a6ffd6d85c0e9",
+      "previousSha256": "fca435c7ca1e05ef1f7069d2a16e4744bad7f082e5f62db8366a6ffd6d85c0e9",
+      "reason": "Documentation-only; no generated artifact moved. `contracts/turn-lifecycle.md` §2.2 now states the two record-level eligibility facts the fifth state always depended on and which until now existed only in code: (1) the same turn must hold a readable, non-empty answer delivery blob whose `contentDigest` matches the body read back, and (2) the turn must hold no verification evidence. Both are already enforced by `pet_kernel::event::validate_delivered_unverified_records` against the durable delivery and evidence records, and both are now stated where a reader of the contract finds them. The markdown is not inside the frozen digest scope, so `cargo run -p xtask -- generate` reproduced the same 14 artifacts and `xtask check` reports `PASS: no drift found`; previousSha256 equals newSha256 on purpose, so this entry cannot be misread as a schema semantic change."
+    },
+    {
+      "approvedBy": "User-authorized W36 goal production wiring, N02 declaration/generation/baseline workflow",
+      "contract": "ipc",
+      "date": "2026-11-17",
+      "newSha256": "ba04006f7b5044697deee3bc6f1130089b556660d5c09a3f12f2bdd1c5e28201",
+      "previousSha256": "bd1572c3e73de187931b3818d0f548d33425f3c186c92cd4dbf7f578d198d61a",
+      "reason": "Added goal.attestManual to the closed method catalog and declared its closed params with identity, goalId, expectedRevision, criterionId, workspaceDigest, positive attempt, confirmationText and mutationId. Bound the method to these params. The RPC records user_attested evidence and WaitingUser/AskUser only; it cannot supply verified completion. Existing deterministic acceptance gates, method names and errors remain unchanged."
+    },
+    {
+      "approvedBy": "W41 phase 1: the exec.run per-file summary becomes a durable fact (lane brief H0-W41)",
+      "contract": "events",
+      "date": "2026-11-17",
+      "newSha256": "96c20466b8fd54979986d6a2fe5fc42a9fcd8dac5ae3f2b9786901637cff77a1",
+      "previousSha256": "8e76216a7adbad3ad5ba2bd04079372ad02fadde6f57f0ba65df5011683432a5",
+      "reason": "payloadToolResult had no durable home for what an execution changed in the workspace. exec.run computes a before/after scan of the tree and states the difference (added/modified/removed/refused, per-file sha256) in the tool execution's own details; until now that attribution died with the process, and the only durable record of the run was the stdout envelope in outputRef, so a later reader could not name a file the execution wrote or the digest it left. Added an optional `artifacts` block to payloadToolResult: version, complete, sourceComplete, root, added[], modified[], removed[], refused[], dropped{added,modified,removed,refused}, with three new local definitions (toolArtifactEntry, toolArtifactRefusal, toolArtifactDropped). The block is bounded on both axes — 64 entries per list and 32 KiB of path-and-digest text — and truncation is never silent: every entry the bounds leave out is counted in `dropped` and forces `complete: false`, while `sourceComplete` keeps \"the scan was cut short\" separate from \"this record was cut short\". Additive and optional only: no existing field, enum value, limit or required key changed, so every previously valid event stays valid and an older reader simply sees a field it does not know. fs.write and doc.replace result payloads are byte-for-byte unchanged (they carry no scan, so the field is absent and `skip_serializing_if` leaves the bytes alone), which is why the openai_wire goldens did not move."
+    },
+    {
+      "approvedBy": "operator mandate: 4.5 leaves nothing for 5.0 (per-child stop + child tool log)",
+      "contract": "ipc",
+      "date": "2026-11-18",
+      "newSha256": "ebcd8ed83e953ea5dac51a4125edead0b57e81db647a94528d9199d5fcedb3b5",
+      "previousSha256": "ba04006f7b5044697deee3bc6f1130089b556660d5c09a3f12f2bdd1c5e28201",
+      "reason": "The product could not stop one child task (only the whole turn) and could not see a child's own tool calls at all, because ipc/1 had no task surface: task.* existed only as model tools. Added two methods. task.read (read-only): one child's phase, its resolved time bounds, and its own tool calls as {tool, targetKind, target, outcome, errorClass, durationMs} — no argument text, because the arguments are the parent's authorisation scope. task.cancel (write): stops exactly one child that the named parent turn owns; a child owned by another turn is refused with -32042 not_attached, an already-terminal child is answered as a result (accepted=false, reason=already_settled). Both are additive: no existing method, field, enum value, limit or error code changed, so an older client keeps working and simply never calls them."
+    },
+    {
+      "approvedBy": "operator mandate: harness connection identity (H0-W76)",
+      "contract": "ipc",
+      "date": "2026-11-18",
+      "newSha256": "2d3d627555447cd11191c9f6589b0f15b1cb55dfd4d44516ff13549b9b79426e",
+      "previousSha256": "ebcd8ed83e953ea5dac51a4125edead0b57e81db647a94528d9199d5fcedb3b5",
+      "reason": "A named pipe is `pet-harness-<sha256(profileId)>`: the transport says nothing about which store answered, and `hello` reported only profileId/instanceId. So a client that meant to reach root A silently attached to an orphan instance whose root was elsewhere and whose endpoint was a real upstream (H0-W75-G5-LEGACY-14: three requests, 33 183 input tokens). helloResult now reports where the instance lives - storeRoot, workspaceRoot, workspaceId, backendId, connectionId (nullable), serverPid - as required keys, so a client can refuse a connection it cannot verify. Additive properties only: no existing field, enum value, limit or error code changed, and the six new keys are identity facts, not credentials (same rule as instanceId, ipc-v1.md H12). Older clients that ignore unknown keys keep working; a client built against this contract refuses a server that does not report them."
+    },
+    {
+      "approvedBy": "operator governance ruling 2026-11-18: declare the unverifiable window (audit evidence/45/IPC-BASELINE-PROMOTION-AUDIT-2026-11-18.md)",
+      "contract": "ipc",
+      "date": "2026-11-18",
+      "newSha256": "707811b53bd4c932b36f7219132babdfdc68bfd08c590f6032cfacb9a18dd776",
+      "previousSha256": "a134791e40cdd25de27b40104e04216384d6e9961463093ef6d3981b79980933",
+      "reason": "This record closes an approval gap, not a fresh batch: the frozen digest had already moved from 2d3d627555447cd11191c9f6589b0f15b1cb55dfd4d44516ff13549b9b79426e to a134791e40cdd25de27b40104e04216384d6e9961463093ef6d3981b79980933 without a revision entry, and two further unrecorded moves followed (ae1b58f5df7c028bfc4eb2ce879308d3ab59a9e973c2f3382ae32935773852e0, then 707811b53bd4c932b36f7219132babdfdc68bfd08c590f6032cfacb9a18dd776). previousSha256 names a134791e40cdd25de27b40104e04216384d6e9961463093ef6d3981b79980933 and not 2d3d627555447cd11191c9f6589b0f15b1cb55dfd4d44516ff13549b9b79426e, because a134791e... is the value this build actually had to satisfy before this record, and a field claiming a continuous chain would hide the very replacement the record exists to disclose; the eight earlier revisions in this file whose previousSha256 does not continue their predecessor's newSha256 are the same disclosure made the same way. The nameable deltas across the gap: (1) rewind.read and rewind.restore entered the catalog with request bindings and rewindReadResult/rewindRestoreResult (restore answers an acceptance receipt, not a completed restore); (2) background.list/read/retain/stop entered the catalog with four request bindings, backgroundListResult, backgroundReadResult and a shared backgroundControlResult, plus the backgroundTaskId/backgroundOwnerRevision/backgroundKeepAlive/backgroundStreamView/backgroundPullChunk definitions and an ipc-local blobRef; (3) the audit's two implementation-above-declaration violations were fixed inside the same window: backgroundServiceView now requires lifetimeEnforced and cancelArmed, backgroundStreamView.blobRef and backgroundPullChunk.blobRef accept null (a log still being written references nothing), background.read answers {kind, service} as declared, and taskId/expectedRevision follow the declared bounds (^bg-[0-9]{1,12}$; expectedRevision is null or >= 1). Beyond these, the diff 2d3d627555447cd11191c9f6589b0f15b1cb55dfd4d44516ff13549b9b79426e -> 707811b53bd4c932b36f7219132babdfdc68bfd08c590f6032cfacb9a18dd776 is NOT reconstructable: the worktree carries no git history and no snapshot of the 2d3d62 or ae1b58f5 schema exists on any tree or archive checked (2026-11-18), so this record does not claim the window contains only the deltas above; the full audit and its residual unknowns are in evidence/45/IPC-BASELINE-PROMOTION-AUDIT-2026-11-18.md. From this record on, every promotion archives the approved schema (evidence/45/schema-snapshots/) so that an unprovable window cannot recur. Known pre-existing gap deliberately NOT fixed here and NOT to be read as closed by this record: 19 catalog methods (config.schema/get/validate/patch, runtime.describe, memory.query/read/mutate/import/observeFiles, goal.list/read/create/update/pause/resume/submitWindow/attestManual, question.respond) still have no resultUnion branch, so their success frames do not validate against the published ipc.schema.json; that gap predates this window and is scheduled as its own batch."
+    },
+    {
+      "approvedBy": "operator adjudication 2026-11-18: declaration disagreed with the value the implementation emits",
+      "contract": "config",
+      "date": "2026-11-18",
+      "newSha256": "5bb25ace9ddf6b249f4826e7d461cf96c9b1193168715b60882f77312acd9818",
+      "previousSha256": "9091ee94bb759e691fa27dce2f64885b13235b6af0df9f311ff931207af51639",
+      "reason": "`runtimeDescribe.permissionMode` was declared as enum [interactive, yolo, noninteractive] while the value really emitted is `PermissionMode` with serde snake_case and four variants: interactive, non_interactive, auto, yolo (crates/pet-kernel/src/ports.rs:1496-1503). Two defects in one line: `noninteractive` names a value no frame can carry, and `auto` was not declared at all — so a non-interactive or auto turn's own runtime.describe reply failed this contract, which is the 'declaration below implementation' class the audit already flagged twice on ipc. The fixture contracts/fixtures/config/describe-reply.json only ever exercised `interactive`, which is why no gate saw it. Fixed by declaring the four real values, and the description now says which values and why. Additive in effect on clients: the enum only widened for `auto` and corrected a spelling no server ever produced; no field, key or limit changed."
+    },
+    {
+      "approvedBy": "operator mandate 2026-11-18: close the 19-method result-union gap (batch 1 of 3, config/runtime half)",
+      "contract": "ipc",
+      "date": "2026-11-18",
+      "newSha256": "4e2759da7edaad5e84abe8cdef5ae2b90360433e5f190c85095cf2f085402497",
+      "previousSha256": "707811b53bd4c932b36f7219132babdfdc68bfd08c590f6032cfacb9a18dd776",
+      "reason": "resultUnion had no branch for any of the six configuration methods, so every success frame config.schema / config.get / config.validate / config.patch / runtime.describe produced was - by this contract's own judgement - not a valid reply. Nothing on the server looked wrong; a strict client simply could not dispatch on it. The seven reply shapes already existed in config.schema.json with the same kind constants the handlers emit (config.rs:179-420), so this change inlines that contract's own definition table rather than restating it: a cross-file $ref cannot be resolved by a plain JSON Schema validator (it reports Unretrievable instead of fetching), and ipc.schema.json is the file clients are told to validate against, so a reference across files would have made 'self-contained contract' into 'needs a networked resolver'. Inlining keeps the single truth in Rust (the Nodes come from config::build()) and still ships a document that stands alone; the two definition tables are disjoint (checked: 89 vs 18, no overlap), which is what lets the inlined #/$defs references keep resolving after the merge. Also in this window, and part of the same class, the declaration for runtimeDescribe.permissionMode was corrected against the value actually emitted (see the config revision of the same date). Additive for clients: the union only widened, no existing branch changed, and no method, field, limit or error code moved. The gate is crates/pet-harness/tests/b1_config_frames_ipc_contract.rs, which serves a real harness over the real transport and validates the whole rpcSuccess frame for config.schema, config.get on a catalog-named namespace, and runtime.describe; it also asserts the emitted permissionMode is one of the four the dispatch can be in. Remaining for the same gap, scheduled as its own batches: memory.* (7 definitions, 5 mutate outcomes), goal.* (8 definitions, 20 branches across 9 methods), and question.respond."
+    },
+    {
+      "approvedBy": "operator mandate 2026-11-18: close the 19-method result-union gap (batch 2 of 3, memory/question half)",
+      "contract": "ipc",
+      "date": "2026-11-18",
+      "newSha256": "6d52e5938689d5d74f172c02460e086ba55b09738fce2151e3e79b863b7aa504",
+      "previousSha256": "4e2759da7edaad5e84abe8cdef5ae2b90360433e5f190c85095cf2f085402497",
+      "reason": "Ten more branches: memory.query, memory.read, the five memory.mutate outcomes, memory.import, memory.observeFiles and question.respond. None of these methods had any result branch, so every success frame they produced failed this contract. The shapes are transcribed from the handlers (crates/pet-harness/src/memory_service.rs:330-456, pet-rpc/src/server.rs:3559-3566), not from the store types, and three details would have been wrong if guessed: memory.query.truncated is a COUNT not a flag (a reader treating it as a boolean would see one omitted entry and forty as the same page); memory.observeFiles.entries is a list of entry IDS, and its wire kind is `memoryObserve` rather than the method name; memory.mutate answers one kind for five outcomes discriminated by `outcome`, where `refused` carries NO entry (declaring it with one would blur it with `applied`), `merged` adds `addedSource`, and `conflict`'s entry may be null. `question.respond`'s wire kind is `question`, and resolved/late are never both true. The mutate `reason` is a free string on purpose: a closed enum there would turn the next added reason into a client-side parse failure instead of a fact it can show. Additive for clients: the union only widened. Gates: crates/pet-harness/tests/b1_memory_question_frames_ipc_contract.rs - real harness frames for memory.query (empty page, truncated=0, nextCursor=null), memory.read (unknown entry answers null, not a refusal), memory.observeFiles (empty, kind memoryObserve), plus a shape-level case that all five mutate outcomes validate through the union AND that a `refused` frame carrying an entry is refused. Still missing from the same gap, scheduled as its own batch: goal.* (8 definitions, 20 branches across 9 methods)."
+    },
+    {
+      "approvedBy": "operator mandate 2026-11-18: close the 19-method result-union gap (batch 3 of 3, goal half - gap closed)",
+      "contract": "ipc",
+      "date": "2026-11-18",
+      "newSha256": "368a6ed5772d4bbca47d4b7b5fc843c5994bca76b20567d047fc9c92dd1c8bfa",
+      "previousSha256": "6d52e5938689d5d74f172c02460e086ba55b09738fce2151e3e79b863b7aa504",
+      "reason": "Eighteen branches for the nine goal methods, which closes the 19-method gap the audit opened. The shapes are not uniform and each difference is load-bearing: goal.read carries the card WITHOUT `accepted` because a read is not an admission; the five yes/no methods carry it; goal.update/pause/resume each split into accepted / refused / revision-conflict, where the conflict shape is its own because the caller needs `storedRevision` to retry; goal.attestManual's refusal deliberately has NO storedRevision even though one of its reasons is literally `revision_conflict` (goals/rpc.rs:261) - copying the conflict shape there would have declared a field no frame carries; goal.submitWindow has three shapes (already_accepted with replayed, accepted with status, refused) and its successes used to carry no `kind` at all until that was fixed in the first batch of this gap. The card itself is one `goalCardBody` composed with each method's discriminant via allOf, deliberately NOT `closed()`: additionalProperties:false does not compose - each branch would see the other's keys as additional - so a widened body tolerates unknown keys, and `required` is what keeps the shape honest. Two facts were found by wiring a real frame rather than by reading: goal.list answers `workspaceId: \"\"` for a process with no workspace configured, so declaring min_len(1) there made the very first reply a fresh harness sends invalid; and the card re-maps evidence into six keys, dropping the record's own workspaceDigest, so a declaration written from the Evidence struct would have named a field no frame carries. Also: completionProposals is a COUNT (how many turns the model said it was done in), not a list, and it never advances status to completed. Known overlap left in place on purpose: goal.update's refusal takes an open `reason` (RubricTextRefusal codes grow), so a self-contradictory revision_conflict frame without storedRevision would validate as an ordinary refusal; the handler never writes that shape. Gates: crates/pet-harness/tests/b1_goal_frames_ipc_contract.rs - a real goal.list frame from a fresh store, all fourteen goal result shapes asserted to be union branches, a bare card asserted to be a list ELEMENT rather than a reply, and a refusal without a reason asserted to be refused. With this the audit's 19-method finding is closed: resultUnion went from 22 to 57 branches across three batches, each with its own real-frame gate."
+    },
+    {
+      "approvedBy": "operator mandate 2026-11-18: publish a self-contained schema (same class as the ipc inline fix)",
+      "contract": "external-agent-backend",
+      "date": "2026-11-18",
+      "newSha256": "e4f11987324d7edf09205681f2d7322af882f60bd2e9303463091fd974d30433",
+      "previousSha256": "291651cf23a3da63a78364ccda4e50c38c16f1a7703f2636a3aeaf8f50e5dbb0",
+      "reason": "This document carried a cross-file $ref since G1-4 - tool.schema.json#/$defs/desktopCapabilityExchange - which no plain JSON Schema validator can resolve (it reports Unretrievable rather than fetching). Nothing had ever validated this file, which is why it went unnoticed; the moment ipc.schema.json needed the same treatment for its own reasons, the shared defect became visible in both. tool's definitions are now inlined, skipping the three names the two tables share (namespacedId, digest, timestamp) because those are byte-identical definitions and the local copy is already correct; desktopCapabilityExchange's only reference is #/$defs/timestamp, so it resolves inside the merged table. No shape changed: the same records, the same required keys, the same closed objects - only the addresses moved from another file into this one. New general gate in crates/pet-harness/tests/contract_conformance.rs::every_published_schema_compiles_without_a_resolver walks every *.schema.json in contracts/ and compiles each with no resolver and no network, so a cross-file reference can never again generate silently and pass xtask check (whose digest only looks at bytes)."
+    },
+    {
+      "approvedBy": "operator mandate 2026-11-18: close the same unrecorded-drift gap ipc had, for the last contract that carries one",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-18",
+      "newSha256": "fca435c7ca1e05ef1f7069d2a16e4744bad7f082e5f62db8366a6ffd6d85c0e9",
+      "previousSha256": "6515aaab332fd7bc28da94b05d0472bbe71d73cf73e74e7a65232a80a997b698",
+      "reason": "Same defect class as the ipc record of the same date, found by auditing every contract's chain rather than by a failure: the frozen digest had moved from the last recorded value (6515aaab..., the entry above) to fca435c7ca1e05ef1f7069d2a16e4744bad7f082e5f62db8366a6ffd6d85c0e9 without a revision entry. Unlike ipc, no implementation-above-declaration violation is known here - the declaration, the frozen digest and the on-disk schema all agree (xtask check compares all three and passed), so this record closes a bookkeeping gap rather than an approval for a design change. The window between the two values is NOT reconstructable and this record does not claim it contains a single change: the worktree carries no git history, there is no snapshot archive from before 2026-11-18 (the schema-snapshot mechanism starts with the ipc record of this date), and turn-lifecycle has had several additive field sets since G1-2. What it does assert is narrower and checkable: the value the build must satisfy from now on is the one written here, and from this record on every promotion archives its schema, so a third unprovable window cannot open the same way. Chain gate added in the same commit (xtask/src/lib.rs: a contract with revision records must have its frozen digest equal the last record's newSha256), which is the check that would have caught this and the ipc drift on the day it happened."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-19: a compaction summary is not the agent answering",
+      "contract": "ipc",
+      "date": "2026-11-19",
+      "newSha256": "26f6028a9321e36fbca5673838e0d475de89e71f5cc572301df767c5b36d2727",
+      "previousSha256": "368a6ed5772d4bbca47d4b7b5fc843c5994bca76b20567d047fc9c92dd1c8bfa",
+      "reason": "A display frame said which half of a model reply its text was (`stream`) but never whose words those were, and a turn that compacts its history asks the model to summarise the cut: that summary travelled as `assistant_text`, indistinguishable from an answer. A client accumulating those deltas into the assistant body showed the summariser's words as the agent's own, and then compared that draft with the durable body, which never contained a summary, and reported a text mismatch on every turn that compacted (measured: one false `display_text_mismatch` per compacted turn). Added one optional `purpose` field on `displayEventFrameParams`: enum `answer` | `compactionSummary`, declared default `answer`, and deliberately NOT in `required`. Additive only — no existing field, enum value, limit or error code changed, so a frame recorded before the field existed stays valid and reads as an answer. The default direction is the point: defaulting to `compactionSummary` would make old logs drop real body text, a silent loss, whereas defaulting to `answer` can only reproduce the behaviour that was already shipping. The frozen digest moved because the declaration grew a property and the doc states the two values. Schema snapshot: evidence/45/schema-snapshots/ipc/26f6028a9321e36fbca5673838e0d475de89e71f5cc572301df767c5b36d2727/."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-22 (F0 Task 3): a task view must be able to ask the backend what the children are, instead of reading a tool summary",
+      "contract": "ipc",
+      "date": "2026-11-22",
+      "newSha256": "67a2a72dce4ad6f88f3ee351897509b733a3490c85debf4ece59a3b19fc04757",
+      "previousSha256": "26f6028a9321e36fbca5673838e0d475de89e71f5cc572301df767c5b36d2727",
+      "reason": "The task tree a page draws could only be folded from the parent turn's tool summaries: `task.spawn`'s prose carried the child id and `task.read`'s prose carried a status word, so a child was invisible unless the model happened to call those tools, and a fake or reworded summary changed what the view showed. Added one read-only method `task.list` (params: `identity` naming the parent turn; reply: `taskListResult` with the turn's `workRequestLimit` and `poolRequestLimit` stated apart, and one row per child carrying `phase`, `reservedRequests`, `lastProgress` (note/atMs/spentByChild, nullable) and the child's `result`). Additive only: no existing method, field, enum value, limit or error code changed, so a recorded frame stays valid and a client that does not call it is unaffected. The two limit fields are separate on purpose — the pool's ceiling is the work ceiling plus the one tool-less wrap-up the loop allows, and one number for both would report a limit the caller never set. The artifact is the generated `contracts/ipc.schema.json` at this digest (`cargo run -p xtask -- generate` reproduces it from `crates/pet-types/src/contracts/ipc.rs`)."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-22 (F2 Task 1 review: two Important fixes)",
+      "contract": "ipc",
+      "date": "2026-11-22",
+      "newSha256": "843acfd7b0d40531ccf606758370209a7d4a51702a24b0595f8488b54cac4d92",
+      "previousSha256": "67a2a72dce4ad6f88f3ee351897509b733a3490c85debf4ece59a3b19fc04757",
+      "reason": "The durable role/execution snapshot (F2 §13.1) exists in the task record but the `task.list`/`task.read` frames are closed, so the facts were produced but undeclared: a client validating a frame could not see them, and `childrenSource` had nowhere to go. Added two shared $defs (`taskRoleSnapshot`, `taskIdentitySnapshot`) and referenced them from both results; added `childrenSource` (live|durable) to `taskListResult` so a reader can tell a restart's durable answer from a live one instead of inferring it from missing fields. Additive only: no existing field changed shape, and every new field renders `null` for a row that predates the snapshot."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-22 (F3 Task 2: bounded queue)",
+      "contract": "ipc",
+      "date": "2026-11-22",
+      "newSha256": "8f243381396cc62228ace73867c595715ea225795fc39b4c1f2919a45c493b44",
+      "previousSha256": "843acfd7b0d40531ccf606758370209a7d4a51702a24b0595f8488b54cac4d92",
+      "reason": "A queued child is a real, user-visible state (F3 plan Global Constraints: queued/running/succeeded/failed/cancelled/unknown are all real states), but the four closed `phase` enums of the task frames only knew spawned/running/settled/unknown: a child waiting for a concurrency slot would have had to be reported as `running` (the fake busy this product exists to end) or omitted from `task.list` (a child the parent was told about, invisible to every validating client). `queued` is appended to `taskListResult.children[].phase`, `taskReadResult.phase`, and the cancel frame's `phaseBefore`/`phase`; every existing value keeps its meaning and an old row still reads as one of them."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-22 (CACHE Task 1 item 3: sync the contract to the identity design)",
+      "contract": "context",
+      "date": "2026-11-22",
+      "newSha256": "52226f5f0d7b51fe3beab18596689b3bee58fa9e389120d3f40a75180e725cfe",
+      "previousSha256": "8b8d203cc8746998bac1c20f815267088e315fd6f1a27792fd6a2cf984c35161",
+      "reason": "The epoch was defined by five inputs that did not include the profile, the session or the role, its `contextRevision` was read as the per-assembly revision the context builder bumps on every request, and the stable prefix itself was left as an epoch input — so a legal append (history crossing from the dynamic tail into the prefix) looked like a cache rebuild, while two profiles or two fish-school roles sharing one set of words shared one epoch. `epochIdentity` now states profileId, sessionId, roleId and the role, and `contextRevision` is the stable revision only; `cacheEpoch.stableBytes` states the prompt/summary digests and the replaced-prefix generation the id is really derived from, and `derivation.stableBytesDigest` makes that checkable. The invalidation vocabulary gained `role_switch` and `content_drift`, the second being the one cause nobody chose (a prefix replaced instead of extended, judged a violation rather than a legal invalidation). `idRule` became an enum because two hex lengths are in use and a record must state its own. Records written to the older shape stay readable: every added field is additive except the three new `epochIdentity` members, which an epoch record cannot lack without saying which domain it is."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-22 (CACHE Task 1 review, item 1)",
+      "contract": "context",
+      "date": "2026-11-22",
+      "newSha256": "ce55bd66d30b08491aea92af3a89c8bb98d03025d1eac143c35b838ee6d8c0a7",
+      "previousSha256": "52226f5f0d7b51fe3beab18596689b3bee58fa9e389120d3f40a75180e725cfe",
+      "reason": "The invalidation vocabulary gained role_switch and content_drift in the prose and in the fixtures, but the two enum lists that carry it (epochInvalidation.reason and cacheLoss.reason, plus the prefixAssertion copy of cacheLoss) still rejected both values — so the contract described a cause a record could not state. Both values are added to all three lists. Additive: every previously valid record stays valid, and a reader that does not know a value must treat the epoch as one it cannot explain rather than as the previous one."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-23 (CACHE Task 2: epoch records and usage evidence)",
+      "contract": "events",
+      "date": "2026-11-23",
+      "newSha256": "603a82b04c7eded043249deb367bdcfad099d6d421e4753ae50507e0d81e571f",
+      "previousSha256": "96c20466b8fd54979986d6a2fe5fc42a9fcd8dac5ae3f2b9786901637cff77a1",
+      "reason": "The cache epoch had no durable record: `context_compaction` names the epoch a cut replaced, but nothing named the epoch a request was booked under, so `(profileId, epochId)` epochs could not be rebuilt, a transition could not state its loss, and a restart had no previous projection to compare against. A new category `context_projection` carries one dispatched request's epoch id, the context builder's own request projection and prefix assertion verbatim, and where its baseline came from (process memory, the durable log, or nowhere). Additive: every previously valid event stays valid, and a reader that does not know the category ignores it. It also states the replaced-prefix generation, which is an epoch input the projection cannot carry: a restart that read only the projection would derive a different epoch for the same identity."
+    },
+    {
+      "approvedBy": "user mandate 2026-11-23 (CACHE Task 2 review, item 3)",
+      "contract": "context",
+      "date": "2026-11-23",
+      "newSha256": "28507951f2063fe17d15a1a0f60fee0e4b593279fb5e35c6a12a840a1369a64e",
+      "previousSha256": "ce55bd66d30b08491aea92af3a89c8bb98d03025d1eac143c35b838ee6d8c0a7",
+      "reason": "The `cacheLoss` object could not state what this build actually records: `lostPrefixTokens` was a required number (a transition with no estimate was unrepresentable), there was nowhere to name the estimator that produced one, and there was no field for what the provider reported losing (so the only place to put it would have been the estimate field, which is the conflation rule §8.2 forbids). Both copies of the object gained `estimatorVersion` and `actualLostTokens` (nullable) and made `lostPrefixTokens` optional; the reason enums gained `unknown` for a transition nobody explained. Old records stay valid: every removed requirement is optional now, and no previously valid value was rejected."
+    },
+    {
+      "approvedBy": "message recall plan R1 (design MESSAGE-RECALL-AND-EDIT-2026-11-22 §4/§9.1)",
+      "contract": "events",
+      "date": "2026-11-23",
+      "newSha256": "da122c7252f34b134ffd4928c22045deba98bfe09f298d3f872607881acfd839",
+      "previousSha256": "6ca6c74fde0b2451d63fdbbdacbe86a3cdfd15665a06ffe1da791e33a3cf86d9",
+      "reason": "payloadBranch named a fork only by (branchId, parentBranchId, forkedAtSequence, reason), so a durable branch switch could not say which turn was taken back, where the user anchor is, or who asked for it, and a reader had to trust forkedAtSequence alone. Added four required fields: fromTurnId, anchorEventId, anchorSequence (must be forkedAtSequence + 1) and actor. Additive: no existing field, enum value or limit changed, and every record valid before this change is still valid after it once the four fields are filled in — the two event fixtures were extended accordingly. Creation time stays the envelope's recordedAt; a second timestamp in the payload would be a second clock. Also relaxed the cut arithmetic by one case, for the same reason the fields were added: recalling the first message a *forked* branch itself sent anchors at that branch's sequence 1, so `forkedAtSequence` may now be 0 and `anchorSequence` 1. A cut at 0 is not a free pass — the store refuses it unless the parent branch is itself a fork (otherwise there is no history in front of the message, which U4 already refuses), and the arithmetic anchor = cut + 1 is unchanged."
+    },
+    {
+      "approvedBy": "message recall plan R1B (design MESSAGE-RECALL-AND-EDIT-2026-11-22 §3B/§4/§9.1)",
+      "contract": "ipc",
+      "date": "2026-11-23",
+      "newSha256": "b17fd223db142517c06e489d7a99f466c1b687259a9242fdabef6cd405a19b71",
+      "previousSha256": "6aca844c387321f5e226fb9d17b0c52629f8d66eea89fb255131edbaaa8918aa",
+      "reason": "Taking a user message back needs one product entry point that owns the whole sequence (stop the turn, wait for proven quiescence, append the branch switch) instead of leaving the client to chain turn.cancel and a fork by itself; without it any client could fork a branch whose execution was still running. Adds one method, `turn.recall`, with `recallParams` (identity + anchorEventId, turnId required so the call can be ownership-checked) and `recallResult` (status forked|not_quiescent|anchor_unrecoverable, the quiescence facts, the new branch and cut, the anchor with its content digest, and a refusal {reason, detail} that is present exactly when nothing was written). No existing field, enum value, limit or error code changed and no new error code was added: identity/ownership refusals reuse -32602/-32042 with `data.reason`, and the rest is a business result. Older clients never call the method, so they are unaffected; the method catalog and result union grew, which is why the frozen digest moved. (The fork case first asserted its fields with `object` rather than `not null`, which rejected a string branchId; the conditional now says what it means.)"
+    },
+    {
+      "approvedBy": "AUTO-MODEL-AND-USAGE-2026-11-23 Task D (context composition on the usage row)",
+      "contract": "events",
+      "date": "2026-11-23",
+      "newSha256": "00de64aa9bd87cfb8caae79ddc40fa93f855f38a7995cfca15a2bbbf8a6d0811",
+      "previousSha256": "da122c7252f34b134ffd4928c22045deba98bfe09f298d3f872607881acfd839",
+      "reason": "The per-request usage row could say what a request cost but not what its prompt was made of, so a context ring had no stable denominator and no split: system prompt, tool table, message envelopes, stable head and dynamic tail were all inside one estimate and nowhere exposed. $defs.usageBlock gains an optional `contextComposition` (and its own $defs entry) carrying estimatorVersion, windowTokens, reservedOutputTokens, systemPromptTokens, toolSchemaTokens + toolSchemaBasis, protocolOverheadTokens, prefixTokens, dynamicTailTokens, extraTokens, estimatedInputTokens and a nullable measured{inputTokens}. It is a split of the estimate the assembler already charged, not a second account: the six parts add up to estimatedInputTokens, which is the number the budget used, and the row's inputTokens/outputTokens stay the only measurements. `toolSchemaBasis` exists so a finalization or summary ask - whose prompt accounting carries the turn's whole tool table while the request attaches none - cannot be read as tool tokens that reached the endpoint, and `measured` repeats the provider's own input so an estimate is visibly superseded the moment one arrives (a provider_missing row's zero is an absence, not a measurement of nothing). Additive in every direction: the property is optional and nullable, so rows written before this change remain valid with no migration, no existing field, enum value, limit or error code changed, and no fixture needs rewriting."
+    },
+    {
+      "approvedBy": "CACHE identity fix, review P2-1 endpoint-identity-gap (harness 4.5)",
+      "contract": "context",
+      "date": "2026-11-23",
+      "newSha256": "f3d69172f0e025a942ed809a69af202d48feb56d99a810d3e791eb27ea217142",
+      "previousSha256": "28507951f2063fe17d15a1a0f60fee0e4b593279fb5e35c6a12a840a1369a64e",
+      "reason": "The epoch identity named the adapter (provider) but not the deployment, so one adapter pointed at two connections or two endpoints derived one epoch: a cache measurement made against one described the other, and the real-cache matrix had to carry that as an open blocker instead of testing endpoint isolation. $defs.epochIdentity gains three optional fields — connectionId, endpoint and endpointDigest — and the invalidation reason enum gains endpoint_switch in all three places it is declared. connectionId names the credential+endpoint pair the request went out on; endpoint is the normalized scheme://host[:port]/path (userinfo, query and fragment removed so a credential in a URL can never be published); endpointDigest is sha256 over the same text including its query in sorted order, because a query selects a cache domain and can be a secret. The three fields are additive and optional in this revision: a record written before them states no deployment, which is not the same as stating an empty one, and requiring them would force old logs and fixtures to invent a value. The enum addition is likewise a widening — a record that used none of the previous reasons stays valid, and `unknown` remains the answer for a transition nobody explained. Existing fixtures need no change; xtask check passes with them."
+    },
+    {
+      "approvedBy": "cache prefix composition fix (durable assertion + tool-round order), evidence/45/CACHE-PREFIX-COMPOSITION-FIX-2026-11-23.md",
+      "contract": "context",
+      "date": "2026-11-23",
+      "newSha256": "d0c6ca1de15c500a7974af1c5265e61b6bd49b8cf43c8e0d8a13835db622151f",
+      "previousSha256": "f3d69172f0e025a942ed809a69af202d48feb56d99a810d3e791eb27ea217142",
+      "reason": "Two facts the real cache matrix could not state, both about the prefix assertion. (1) $defs.epochInvalidation... no: $defs.prefixAssertion.verdict gains `not_verified`, and $defs.prefixComparison.messagePrefix becomes nullable for a same-epoch pair that compared **zero** records. The old shape forced a boolean into that slot, so an empty reference produced isPrefix: true with comparedMessages: 0 and a verdict of ok — on the real runs every short conversation hit this, because the record list held only the folded stable prefix and the product's recency window is four turns (REAL-CACHE-REPORT-2026-11-23.md §7.5.2). A true statement about the empty set is not evidence, and a reader (or a report) that folded it into ok read 'verified' out of 'not looked at'. (2) $defs.requestProjection gains an optional `injected` {tokens, digest, blocks}: the per-request blocks the loop appends after assembly (a finished child's result, the coordinates of children in flight) are real messages on the wire but not history — next round's copy sits after whatever the conversation grew by (measured 36-119 tokens of tail loss per tool round in runs/cache/real-matrix-3) — so the projection states them beside the records instead of inside them, and the two accounts stop disagreeing silently. Both are additive: `injected` is optional and nullable, `not_verified` is a new enum member (no existing record used it), and a messagePrefix that was present stays valid. The semantics of `comparedMessages` are stated in the schema now (records of the previous request examined and found identical, i.e. how far a rewritten pair agreed before diverging). $defs.requestProjection also gains an optional `recordsComplete`: true when prefix/messages cover everything the request sent (this build), absent/false for a projection written before the record list covered the request — whose records describe only the folded part of the prompt. An incomplete reference is not comparable, so the guard answers not_verified instead of reporting a partial comparison as a clean prefix, and $defs.prefixComparison.referenceComplete now states exactly that (the existing field finally has its producer)."
+    },
+    {
+      "approvedBy": "branch lane payload contract closure (D4.5-A6 lane records)",
+      "contract": "events",
+      "date": "2026-11-23",
+      "newSha256": "a5715d75824790a60e2d011f15788c28a366b24add21797e9ac82614ebee9671",
+      "previousSha256": "00de64aa9bd87cfb8caae79ddc40fa93f855f38a7995cfca15a2bbbf8a6d0811",
+      "reason": "payloadBranch described one shape while `category: \"branch\"` carries two: the fork declaration, and the lane's own audit records (where an approval question was routed, what a delegated approval decided, a retain/stop decision about a background process, a finished stream's blob reference, and one ordered chunk of a live stream). Every branch record was held to the fork's eight fields, so a real lane record could not validate against the contract it is part of, and on the other side of the same rule the write gate accepted any non-empty `kind`. The definition now discriminates with oneOf on the presence of `kind`: $defs.payloadBranchFork is the previous payloadBranch body unchanged (the same eight required fields, still closed, still no `kind`), and $defs.payloadBranchLane is a closed oneOf over the five kinds the producers write (approval_route_result, approval_delegation_result, background_retention, background_output, background_log_chunk), each requiring every field of its kind. The two arms are disjoint by construction: the fork arm forbids `kind` and the lane arm forbids `branchId`, so a declaration cannot pass as a lane record and a lane record cannot pose as a fork. Additive for every record that was valid before, because the fork shape did not move; records that passed only because any non-empty `kind` used to be accepted are now refused by name. `decision` on approval_delegation_result carries the producer's own rendering (Allow/Deny/Expired/Cancelled), which is why that enum is capitalized: the field is recorded as it is written rather than re-spelled. Write gate: crates/pet-kernel/src/event.rs (BRANCH_LANE_KINDS), held to this schema and to the producers' own records by tests in the same file."
+    },
+    {
+      "approvedBy": "P0-1 budget shape ceilings, ledger evidence/45/HARNESS-GAP-LEDGER-2026-11-25.md row P0-1",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-25",
+      "newSha256": "4fa9a22e5fa1768302353491cf883597df3304900d7c7b9b235a54a1e9d7617e",
+      "previousSha256": "fca435c7ca1e05ef1f7069d2a16e4744bad7f082e5f62db8366a6ffd6d85c0e9",
+      "reason": "$defs.budgetMeasurement now states six metered dimensions instead of three. trigger.dimension gains effective_progress / repeat_fingerprint / consecutive_failures (the three shape ceilings of contracts/budget.md §2); measured gains effectiveProgress{stallSteps,budget,lastProgressAt}, repeatFingerprint{maxRepeats,budget} and consecutiveFailures{max,budget,byClass}; and notMetered shrinks from six names to the three this build still does not meter (cost, user_budget, tool_resources). The change is forced by the producer: pet-loop now counts stalls, read-only repeat fingerprints and per-class failure streaks, and a record that measures a dimension while also declaring it unmetered is two contradictory claims. Nothing was removed and no existing value changed meaning: the three dimensions that were there still say exactly what they said. **This is a structurally breaking change and it is recorded as one**: `measured` is a closed object with a `required` list, so a budget snapshot written before this revision (three dimensions only) does NOT validate against the new declaration. What that costs, stated instead of smoothed over: every reader in this build reads the fields by name and no reader re-validates a stored blob against the live schema, so old snapshots keep being readable here; an external consumer that does re-validate them must treat the three missing dimensions as 'not metered' — which is exactly what `notMetered` used to say about them — rather than as zeros. A build that needs old records to validate would have to version the record (`schemaVersion` stays `g1-turn-lifecycle-v1` here on purpose: this revision changes what a NEW snapshot must carry, not how an old one is read). Acceptance: crates/pet-harness/tests/budget_shape_ceiling.rs."
+    },
+    {
+      "approvedBy": "Operator request: stream-idle final review remediation, items C and D",
+      "contract": "turn-lifecycle",
+      "date": "2026-11-27",
+      "newSha256": "921cef544e788aceb156515cdc524c0b6921025ba3745c41057fcf3d2cfff9fb",
+      "previousSha256": "4fa9a22e5fa1768302353491cf883597df3304900d7c7b9b235a54a1e9d7617e",
+      "reason": "Register the existing stream_idle_timeout failed reason in the schema declaration and document that only the opt-in watchdog emits it. The default remains the original request deadline. Existing enum values and required fields are unchanged."
+    },
+    {
+      "approvedBy": "Operator request: local-auth review remediation, items B2/P2-1/P2-4/P2-5",
+      "contract": "config",
+      "date": "2026-11-28",
+      "newSha256": "8c79fdbe25bdabbf3065cfc99c72dd7b3bc678cb6fed727b2aaa4fdf653c57e2",
+      "previousSha256": "5bb25ace9ddf6b249f4826e7d461cf96c9b1193168715b60882f77312acd9818",
+      "reason": "Add two optional keys to the runtime.describe snapshot: `authMode` (the credential mode the running process's provider was built with, null when the launch assembled no provider) and `authModeAgreesWithConfiguration` (whether the saved connections[].authMode is the mode this process really sends under). A provider resolves its credential mode once at launch and is never rebuilt, so a save that flips connections[].authMode cannot change the header a running process sends; without these two facts a panel could only repeat the save's activation word beside a credential that still travels. Additive only: no existing field, enum, required list or limit changed, and neither key is required, so a client that ignores them reads a reply exactly as before."
+    },
+    {
+      "approvedBy": "Operator request: local-auth review remediation, items B2/P2-1/P2-4/P2-5",
+      "contract": "ipc",
+      "date": "2026-11-28",
+      "newSha256": "e995a054c09442e00c38768c4f2e66f65d4101fb6b43db253a5062962052f075",
+      "previousSha256": "b17fd223db142517c06e489d7a99f466c1b687259a9242fdabef6cd405a19b71",
+      "reason": "Add two optional keys to the runtime.describe snapshot: `authMode` (the credential mode the running process's provider was built with, null when the launch assembled no provider) and `authModeAgreesWithConfiguration` (whether the saved connections[].authMode is the mode this process really sends under). A provider resolves its credential mode once at launch and is never rebuilt, so a save that flips connections[].authMode cannot change the header a running process sends; without these two facts a panel could only repeat the save's activation word beside a credential that still travels. Additive only: no existing field, enum, required list or limit changed, and neither key is required, so a client that ignores them reads a reply exactly as before."
+    },
+    {
+      "approvedBy": "Operator request: 4.5 closing gate (audit A12 / P3-08)",
+      "contract": "import-bundle",
+      "date": "2026-11-29",
+      "newSha256": "a4c142be5a50dfdb7aaef0354132615470a2c56f6bf3b9bcfc09d9a6f1d09686",
+      "previousSha256": "",
+      "reason": "Add the legacy assistant migration bundle manifest (`manifest.json`, format version 1) as a frozen contract. The schema is compiled into `pet-harness import` and every manifest is validated against it before a single member is read, so the shape was previously owned only by the reader; the product-side writer `pet/assistant/harness_migration.py` and the reader now share one generated description. New contract, no existing contract changed: no field, enum, required list or limit of the ten already frozen files moved."
+    },
+    {
+      "approvedBy": "Operator request: Astra R2 P0-1",
+      "contract": "turn-lifecycle",
+      "date": "2026-12-01",
+      "newSha256": "45cfccba0c05c379e635c4fed0d7e40f3683d04fb2ebcc356a27cd1c47387a9a",
+      "previousSha256": "921cef544e788aceb156515cdc524c0b6921025ba3745c41057fcf3d2cfff9fb",
+      "reason": "Register budget_parent_exhausted for failed turns whose shared parent request pool refused dispatch. Existing terminal states, reason codes, details and fixtures remain valid and retain their meaning."
+    },
+    {
+      "approvedBy": "Operator request: C4 original UI text provenance",
+      "contract": "events",
+      "date": "2026-12-04",
+      "newSha256": "48d754c9f21dbf9af256141224a98d33af17e98efe1979ccc33cf2dd963be4b2",
+      "previousSha256": "a5715d75824790a60e2d011f15788c28a366b24add21797e9ac82614ebee9671",
+      "reason": "Optional versioned original UI text blob reference and engine scope on user intents. The existing request contentRef and events without the declaration retain their meaning."
+    },
+    {
+      "approvedBy": "Operator request: batch-17b C4 source consumer",
+      "contract": "events",
+      "date": "2026-12-05",
+      "newSha256": "f8e4740d8716aa65605b90623a9d69e4a9d09f1a8e18aae4f3825e029db10004",
+      "previousSha256": "48d754c9f21dbf9af256141224a98d33af17e98efe1979ccc33cf2dd963be4b2",
+      "reason": "Add optional applicationSource v1 and committedTextRef to user_intent so UTF-8 byte ranges and slice digests bind application excerpts to the exact committed host text and independently verified userTextRef. Both are optional and additive; existing events and original audit blobs retain their bytes and meaning."
+    },
+    {
+      "approvedBy": "Operator request: batch-17b consumer follow-up",
+      "contract": "events",
+      "date": "2026-12-05",
+      "newSha256": "97dbc776ec57970f6865ab002db2cd7d255cb3d1ca9c8ae945498b129e61882e",
+      "previousSha256": "f8e4740d8716aa65605b90623a9d69e4a9d09f1a8e18aae4f3825e029db10004",
+      "reason": "Clarify the optional user_intent source commitment: committedTextRef names the exact final host text used as the applicationSource UTF-8 range basis, while contentRef remains the unchanged audit payload. Legacy events remain valid without either optional field."
+    },
+    {
+      "approvedBy": "Operator request: C4 authority and invalidation",
+      "contract": "ipc",
+      "date": "2026-12-04",
+      "newSha256": "dc850b183fe25ef53f80b5507cc5b5a69dde8b7501446f7fc789955aca8db87c",
+      "previousSha256": "e995a054c09442e00c38768c4f2e66f65d4101fb6b43db253a5062962052f075",
+      "reason": "Add bounded original history source discovery and durable session invalidation methods."
+    },
+    {
+      "approvedBy": "Operator request: scheduleHost.v1 narrow control protocol",
+      "contract": "ipc",
+      "date": "2026-12-05",
+      "newSha256": "6787645f3f00e751571b4689a7ff626b0127a1352974f52e0b2048c33adaa0aa",
+      "previousSha256": "dc850b183fe25ef53f80b5507cc5b5a69dde8b7501446f7fc789955aca8db87c",
+      "reason": "Add an opt-in, single-recipient schedule request notification and its scoped response. Existing frame shapes remain valid."
+    },
+    {
+      "approvedBy": "Operator request: synchronize scheduleHost.v1 declarations and generated consumers",
+      "contract": "ipc",
+      "date": "2026-12-05",
+      "newSha256": "c4a45941582943d4b13d68fc7f761ea1e23f7be83050fee39b2950f48e71911c",
+      "previousSha256": "6787645f3f00e751571b4689a7ff626b0127a1352974f52e0b2048c33adaa0aa",
+      "reason": "Declare the implemented scheduleHost.v1 hello feature in the closed feature catalog."
+    },
+    {
+      "approvedBy": "Operator request: scheduled memory execution and dedicated receipt projection",
+      "contract": "ipc",
+      "date": "2026-12-06",
+      "newSha256": "ffc55151e5916b0e3f102d9a88ca1896f9b7aa313d859caf93009629f8359aaa",
+      "previousSha256": "c4a45941582943d4b13d68fc7f761ea1e23f7be83050fee39b2950f48e71911c",
+      "reason": "Declare scheduled memory lookup and the scoped schedule receipt publication."
+    },
+    {
+      "approvedBy": "Operator request: validate all IPC fixtures offline",
+      "contract": "ipc",
+      "date": "2026-12-06",
+      "newSha256": "971c3510022197498c13460908effd1afaea0c776ec11703e3dc7f2058ef4140",
+      "previousSha256": "ffc55151e5916b0e3f102d9a88ca1896f9b7aa313d859caf93009629f8359aaa",
+      "reason": "Use the IPC-local blobRef for history sources and define the scheduled-memory draft locally, so the published schema compiles offline."
+    },
+    {
+      "approvedBy": "Operator request: C4 pagination",
+      "contract": "ipc",
+      "date": "2026-12-05",
+      "newSha256": "a60ad63c046c7e2d18bf77c16c2de6a25c585fffe1d96cb6b5ef01a89d294f1f",
+      "previousSha256": "971c3510022197498c13460908effd1afaea0c776ec11703e3dc7f2058ef4140",
+      "reason": "Optional C4 sequence pagination and authoritative change boundaries; unpaged callers retain their original wire shape."
+    },
+    {
+      "approvedBy": "Operator request: C4 history invalidation",
+      "contract": "ipc",
+      "date": "2026-12-05",
+      "newSha256": "ad60430b81bbdbae2524cf8eca31e2f7847d52acd253ff681b1288ca41fd8979",
+      "previousSha256": "a60ad63c046c7e2d18bf77c16c2de6a25c585fffe1d96cb6b5ef01a89d294f1f",
+      "reason": "Optional metadata-only history_invalidated server notice, version 1, on existing subscribed control connections."
+    },
+    {
+      "approvedBy": "Operator request: C4 authority protocol integration",
+      "contract": "ipc",
+      "date": "2026-12-05",
+      "newSha256": "cc468bd14f979e6f4c42009d7d199834df989c7c09881400723dfdba9d82cbfd",
+      "previousSha256": "ad60430b81bbdbae2524cf8eca31e2f7847d52acd253ff681b1288ca41fd8979",
+      "reason": "Expose visible history commit coordinates in attach, fetch, invalidate and notices."
+    },
+    {
+      "approvedBy": "Operator request: ScheduleHost capacity and cancellation attribution",
+      "contract": "ipc",
+      "date": "2026-12-06",
+      "newSha256": "b28f383cc14536cb65bfaff9285fe5e9f909116da79929bc2ee9d764bf0877f2",
+      "previousSha256": "cc468bd14f979e6f4c42009d7d199834df989c7c09881400723dfdba9d82cbfd",
+      "reason": "Version cancellation attribution and return committed, instance-scoped projection capacity."
+    },
+    {
+      "approvedBy": "Operator request: capacity review high findings 3 and 4",
+      "contract": "ipc",
+      "date": "2026-12-06",
+      "newSha256": "f90a47522d3b1c96a2ab22e9687c50fc4b8302ff45781aa0b8c1c2e6504f18ba",
+      "previousSha256": "b28f383cc14536cb65bfaff9285fe5e9f909116da79929bc2ee9d764bf0877f2",
+      "reason": "Bind first v2 cancellation projection to a durable dispatch proof, identify unproven legacy cancellations, and report bindings without a proven terminal state."
+    },
+    {
+      "approvedBy": "Operator request: C4 contract tail (batch 19c)",
+      "contract": "ipc",
+      "date": "2026-12-06",
+      "newSha256": "5f30a392ffad70acaa86435bdef543eab43e4311f776fc6b9e1fb223a1fb0f14",
+      "previousSha256": "f90a47522d3b1c96a2ab22e9687c50fc4b8302ff45781aa0b8c1c2e6504f18ba",
+      "reason": "Two additive constraints close the C4 tail. (1) history.memorySources accepts an optional eventId, so a deep-tail source can be read by the id the authority already issued instead of by a locally computed sequence; it is exclusive with beforeSequence/maxSources at the RPC boundary. (2) serverNoticeNotification now states what a history_invalidated notice must carry: mode always; version, identity, subscriptionId, throughSequence and historyVersion for clear/delete/recall; version, identity, subscriptionId, throughSequence=0, factRevision and factScope for forget/purge. Existing fields, enums, limits and error codes are unchanged, and a notice of another kind keeps its previous shape."
+    },
+    {
+      "approvedBy": "User task: Harness shape budget semantics and explicit null",
+      "contract": "ipc",
+      "date": "2026-12-07",
+      "newSha256": "8fa86f90d36bad714fc563565faa8fa7c08929866c02d6cf829480748842e388",
+      "previousSha256": "5f30a392ffad70acaa86435bdef543eab43e4311f776fc6b9e1fb223a1fb0f14",
+      "reason": "task.list limits and available are nullable; budgetMode distinguishes unbounded from unknown. Old numeric frames remain valid."
+    },
+    {
+      "approvedBy": "User task: Harness shape budget semantics and explicit null",
+      "contract": "turn-lifecycle",
+      "date": "2026-12-07",
+      "newSha256": "bcefe4d9286428d96e32fb9b19d0c249d60d632d123477a3bf7f8f9400b11bf7",
+      "previousSha256": "45cfccba0c05c379e635c4fed0d7e40f3683d04fb2ebcc356a27cd1c47387a9a",
+      "reason": "Budget snapshots have nullable wallClock.budgetMs and modelRequests.budget when no ceiling is active. Old numeric records remain valid."
+    },
+    {
+      "approvedBy": "User task: task-records correctness and IPC consistency",
+      "contract": "ipc",
+      "date": "2026-12-07",
+      "newSha256": "1b3c2f6a465efb9c347e851bdf98e8f0c14314fbca02a0032c7a4246d5bf6c1b",
+      "previousSha256": "8fa86f90d36bad714fc563565faa8fa7c08929866c02d6cf829480748842e388",
+      "reason": "Adds the exclusive canonical backwards event.fetch request and a read-only lineage-coordinate result; branch-local replayBlock and ordinary event.fetch retain their shape."
+    },
+    {
+      "approvedBy": "User task: C4 final review fixes",
+      "contract": "ipc",
+      "date": "2026-12-07",
+      "newSha256": "7350e6ca265e5c8bab3eadcc1591be0e52d9a155628ae41394acb5f2ca7f06c9",
+      "previousSha256": "1b3c2f6a465efb9c347e851bdf98e8f0c14314fbca02a0032c7a4246d5bf6c1b",
+      "reason": "The history.memorySources request schema rejects eventId combined with either beforeSequence or maxSources, matching the existing RPC rule."
+    },
+    {
+      "approvedBy": "User task: C4 deep-tail refusal",
+      "contract": "ipc",
+      "date": "2026-12-07",
+      "newSha256": "dd622bac380d62d82fdf5a1c82048c126f43a8b73b2a0061e188f75491365fcd",
+      "previousSha256": "7350e6ca265e5c8bab3eadcc1591be0e52d9a155628ae41394acb5f2ca7f06c9",
+      "reason": "Allow a proof-backed sourceCandidate only on exact history.memorySources reads; preserve the pagination exclusions."
+    },
+    {
+      "approvedBy": "User task: child long-task budget review fix",
+      "contract": "ipc",
+      "date": "2026-12-07",
+      "newSha256": "0ad0a21ee3f10b238071b17f4fb36c45dd3997b246b998689b6910761e54e41e",
+      "previousSha256": "dd622bac380d62d82fdf5a1c82048c126f43a8b73b2a0061e188f75491365fcd",
+      "reason": "task.read/task.list gain the optional timeLimitsKnown flag beside the child's resolved wall-clock and tool bounds (and their unlimited flags), so a durable record that never carried bounds reads as unknown instead of unlimited; existing frames and fixtures stay valid. This revision also records the child time-bound flags that reached the declaration after dd622b without a revision record."
+    },
+    {
+      "approvedBy": "User task: child task confirm fix",
+      "contract": "ipc",
+      "date": "2026-12-07",
+      "newSha256": "d90d6d3a26b0950cf8e064353f0d6cb4b084839564d16e6ca4b768f52faeaa31",
+      "previousSha256": "0ad0a21ee3f10b238071b17f4fb36c45dd3997b246b998689b6910761e54e41e",
+      "reason": "task.list gains optional readFailed/readFailureReason: an unreadable durable record is stated at the top level and children stays an empty list, so no non-child object enters the list item shape. The live and durable task.read answers keep one shape (role/identity were already required)."
+    },
+    {
+      "approvedBy": "User task: goal final semantics",
+      "contract": "ipc",
+      "date": "2026-12-08",
+      "newSha256": "da213ac17894fc1e673e8b22a51921f12e4908c14d5473a947184d6a60ef8f61",
+      "previousSha256": "d90d6d3a26b0950cf8e064353f0d6cb4b084839564d16e6ca4b768f52faeaa31",
+      "reason": "goal card: acceptance.mode declares only `all`. The engine has always judged conjunction; the `any` value was declared but never honoured, so a client could read one shape from the schema and another from the runner. The value is removed from the declaration, so what a client may send and what the engine does are one statement. No frame shape, field or other enum changed."
+    },
+    {
+      "approvedBy": "User task: goal review action",
+      "contract": "ipc",
+      "date": "2026-12-09",
+      "newSha256": "de19b733c0683e1cbd9cf97cf2e2bd37ca243ebd302edc2aad0c5057a62310fe",
+      "previousSha256": "da213ac17894fc1e673e8b22a51921f12e4908c14d5473a947184d6a60ef8f61",
+      "reason": "goal card and goal.submitWindow replies gain `waiting_review`: the model's submit_review action has the engine judge the turn, and when every machine criterion passes while a manual one remains, the goal waits for a person's attestation. That is a different state from `waiting_user` (a question nobody answered) and from `completed` (which only the attestation produces). No frame shape, field or other enum changed."
+    },
+    {
+      "approvedBy": "User task: fish-queue fix (queued detached children)",
+      "contract": "ipc",
+      "date": "2026-12-10",
+      "newSha256": "73aff713ae2779d4630526a594391584d38d9a4b674296e7d8edbd3db5f1a008",
+      "previousSha256": "de19b733c0683e1cbd9cf97cf2e2bd37ca243ebd302edc2aad0c5057a62310fe",
+      "reason": "task.list/task.read child rows gain an optional `detached` flag: a child still queued or running under a finished parent turn is background work the user's fish school authorized, and only this recorded bit distinguishes it from an orphan nobody will collect (which reads as unreported). Additive: absent on old records and frames, no existing field, enum, limit or error code changed."
+    },
+    {
+      "approvedBy": "User task: H-batch 2026-12-10 item 2 (task.resume reachable from the product)",
+      "contract": "ipc",
+      "date": "2026-12-10",
+      "newSha256": "71a35486ccd7a96d266ca5b7f842c45a75e17d1fee20055856a5b735c2bfca39",
+      "previousSha256": "73aff713ae2779d4630526a594391584d38d9a4b674296e7d8edbd3db5f1a008",
+      "reason": "task.resume joins the closed method catalog: continue one **terminal** child of the named parent turn on the identity it was spawned with (same childSessionId, same role/model snapshot, same request account), carrying the new instruction the resume adds. Params are `{identity, taskId, prompt}` — the same claim task.read makes, closed, with `prompt` required because a resume with nothing new to do is the same job run twice. The receipt is `taskResume` with `{taskId, parentTurnId, childSessionId, status: running|queued, queued}`; a child that cannot be continued is a fault (`-32602`, `data.reason=not_resumable` + the reason) rather than a field, so a view cannot mistake \"refused\" for \"started\". Additive: no existing method, field, enum value, limit or error code changed."
+    }
+  ]
+}

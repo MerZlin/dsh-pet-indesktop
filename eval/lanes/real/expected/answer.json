@@ -1,0 +1,16 @@
+{
+  "sample": "answer-landed",
+  "required": [
+    {
+      "path": "out/answer.txt",
+      "sha256": "sha256:203a1f9f4f0fd39e1fa584cea15e3340ae50c3c00ba8b5b6a96c8c274362146d"
+    }
+  ],
+  "mustRemain": [
+    {
+      "path": "INPUT.txt",
+      "sha256": "sha256:bbe2fa0a821f3c6d67310cca460cee0ff906f186abee6f2befc9edaaa6f74d00"
+    }
+  ],
+  "mustBeAbsent": []
+}

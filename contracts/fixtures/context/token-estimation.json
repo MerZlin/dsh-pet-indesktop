@@ -1,0 +1,979 @@
+{
+  "caseId": "ctx-token-estimation",
+  "fixtureVersion": "g1-8-fixtures-v1",
+  "purpose": "token 估算 = provider 基线 + 增量，两者分开记录且可重算；估算不是 usage 账，不得进入累计；跨 provider 不得复用基线。",
+  "contractRef": [
+    "contracts/context.md §7",
+    "contracts/context.md §10"
+  ],
+  "ruleNamespace": "g1-8",
+  "rules": {
+    "T1": "estimatedInputTokens 必须等于 baseline.totalTokens + 所有增量之和",
+    "T1b": "baseline.totalTokens 必须等于三个分项之和（系统提示 + 工具 schema + 协议开销）",
+    "T2": "估算的 provider/model 必须与它引用的 projection 所属 epoch 的 provider/model 一致",
+    "T3": "估算不得充当 usage：rollup 只能由 usage_request 行派生，不得引用 token_estimate",
+    "T4": "增量必须覆盖 projection 的每一条消息与每一个动态事实（逐项一次，不重不漏）；工具结果作为 pairRole=result 的消息计入 source=message，不存在第四个来源",
+    "B03-1": ""
+  },
+  "records": [
+    {
+      "kind": "cache_epoch",
+      "epochVersion": "g1-epoch-v1",
+      "epochId": "epoch:7b7158e3bee8753d",
+      "profileId": "profile:default",
+      "identity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:4246c29206b3b2a2fb6f4a1d5487a609ad7a3083e82ed6d5a6b4274482727df1",
+          "toolNames": [
+            "read"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "derivation": {
+        "canonicalizationVersion": "g1-cjson-v1",
+        "digest": "sha256:7b7158e3bee8753d08ce804ead3dca5bf0e2812759c3601592a8fa0995e6f604",
+        "idRule": "sha256-first-16-hex",
+        "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "openedAt": "2026-11-10T05:00:00.000Z",
+      "closedAt": null,
+      "invalidation": null,
+      "stableBytes": {
+        "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "summaryDigest": null,
+        "driftGeneration": 0
+      }
+    },
+    {
+      "kind": "cache_epoch",
+      "epochVersion": "g1-epoch-v1",
+      "epochId": "epoch:35e689ec022060d5",
+      "profileId": "profile:default",
+      "identity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "anthropic",
+        "model": "claude-sonnet",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:4246c29206b3b2a2fb6f4a1d5487a609ad7a3083e82ed6d5a6b4274482727df1",
+          "toolNames": [
+            "read"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "derivation": {
+        "canonicalizationVersion": "g1-cjson-v1",
+        "digest": "sha256:35e689ec022060d512b09b58c74e0e5f423cf49da9745f1156929e20f6b8ca99",
+        "idRule": "sha256-first-16-hex",
+        "stableBytesDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "openedAt": "2026-11-10T05:00:00.000Z",
+      "closedAt": null,
+      "invalidation": null,
+      "stableBytes": {
+        "systemPromptDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "summaryDigest": null,
+        "driftGeneration": 0
+      }
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:tok-oai",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:t01"
+      },
+      "epochId": "epoch:7b7158e3bee8753d",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:4246c29206b3b2a2fb6f4a1d5487a609ad7a3083e82ed6d5a6b4274482727df1",
+          "toolNames": [
+            "read"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论。",
+          "digest": "sha256:f6b7517d1b494aa565fc9a1dbeeea05d0849a007dd305c9603a4e6f4e11a8377"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件"
+            },
+            "definitionDigest": "sha256:2e182c65df9bfef4a3bbf804d9894fa9196fc6555bf71a4b69657f45c0531d5e"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1"
+        },
+        "prefixDigest": "sha256:e29872cf0a8e0ce9b37680c525cebc2fe417f435ebcba14721986176767171ca"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-2001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:2860049d4ece78f625cdfe6a60b35cf8e877073d86050d9ff10ed0f5f2aef066"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-2002",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-tok-1",
+          "messageDigest": "sha256:76e3466f6e809de8812b766c6fcd52387c256d9cffada87be432b3df51d8a9fb"
+        },
+        {
+          "index": 2,
+          "role": "tool",
+          "contentRef": "event:ev-2003",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-tok-1",
+          "messageDigest": "sha256:5bbda4d0452183106761c0d5be8d4f5fe9ad243272f34153833c36d6fe7a85c7"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:10:00+08:00",
+          "digest": "sha256:a8574676beb1f9501e0d5dd84605ed1464181528da6104d8c85df7c40fcd9197"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:tok-ant",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:t02"
+      },
+      "epochId": "epoch:35e689ec022060d5",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "anthropic",
+        "model": "claude-sonnet",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:4246c29206b3b2a2fb6f4a1d5487a609ad7a3083e82ed6d5a6b4274482727df1",
+          "toolNames": [
+            "read"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论。",
+          "digest": "sha256:f6b7517d1b494aa565fc9a1dbeeea05d0849a007dd305c9603a4e6f4e11a8377"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件"
+            },
+            "definitionDigest": "sha256:2e182c65df9bfef4a3bbf804d9894fa9196fc6555bf71a4b69657f45c0531d5e"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1"
+        },
+        "prefixDigest": "sha256:e29872cf0a8e0ce9b37680c525cebc2fe417f435ebcba14721986176767171ca"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-2101",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:092049ce4258fc49223ebcbbac261628dd23230603caef0b98493dba27c9984a"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-2102",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:d2e2a1edca68bb3113dc912b584a8ce46134f3834f92546c2d0b835689934c72"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:10:05+08:00",
+          "digest": "sha256:fd3890bd10f7c12a2de84869248aaef206edfd1db1d91e71114b0dd83918ed45"
+        },
+        {
+          "kind": "task_progress",
+          "position": "after_messages",
+          "text": "进度 2/5",
+          "digest": "sha256:e7646c9496f92707c3154d7b160c1b683daf70786fba4df924eea60a3642569d"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    },
+    {
+      "kind": "token_estimate",
+      "estimateId": "estimate:t01",
+      "projectionId": "projection:tok-oai",
+      "estimatorVersion": "g1-est-v1",
+      "provider": "openai-compat",
+      "model": "deepseek-chat",
+      "baseline": {
+        "systemPromptTokens": 1120,
+        "toolSchemaTokens": 860,
+        "protocolOverheadTokens": 120,
+        "totalTokens": 2100
+      },
+      "increments": [
+        {
+          "source": "message",
+          "index": 0,
+          "tokens": 14
+        },
+        {
+          "source": "message",
+          "index": 1,
+          "tokens": 21
+        },
+        {
+          "source": "message",
+          "index": 2,
+          "tokens": 17
+        },
+        {
+          "source": "dynamic_tail",
+          "index": 0,
+          "tokens": 64
+        }
+      ],
+      "estimatedInputTokens": 2216,
+      "estimatedOutputTokens": null,
+      "notUsage": true
+    },
+    {
+      "kind": "token_estimate",
+      "estimateId": "estimate:t02",
+      "projectionId": "projection:tok-ant",
+      "estimatorVersion": "g1-est-v1",
+      "provider": "anthropic",
+      "model": "claude-sonnet",
+      "baseline": {
+        "systemPromptTokens": 1080,
+        "toolSchemaTokens": 900,
+        "protocolOverheadTokens": 160,
+        "totalTokens": 2140
+      },
+      "increments": [
+        {
+          "source": "message",
+          "index": 0,
+          "tokens": 18
+        },
+        {
+          "source": "message",
+          "index": 1,
+          "tokens": 22
+        },
+        {
+          "source": "dynamic_tail",
+          "index": 0,
+          "tokens": 30
+        },
+        {
+          "source": "dynamic_tail",
+          "index": 1,
+          "tokens": 18
+        }
+      ],
+      "estimatedInputTokens": 2228,
+      "estimatedOutputTokens": null,
+      "notUsage": true
+    },
+    {
+      "kind": "usage_request",
+      "usageId": "usage:t01",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:t01"
+      },
+      "epochId": "epoch:7b7158e3bee8753d",
+      "attempt": 1,
+      "requestKind": "planner",
+      "usageSource": "provider_reported",
+      "accountingBasis": "full_input",
+      "inputTokens": 2216,
+      "cachedInputTokens": 0,
+      "cacheWriteTokens": null,
+      "outputTokens": 31,
+      "reasoningTokens": null,
+      "totalTokens": 2247,
+      "missing": null,
+      "recordedAt": "2026-11-10T05:00:30.000Z"
+    },
+    {
+      "kind": "usage_request",
+      "usageId": "usage:t02",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:t02"
+      },
+      "epochId": "epoch:35e689ec022060d5",
+      "attempt": 1,
+      "requestKind": "planner",
+      "usageSource": "provider_reported",
+      "accountingBasis": "full_input",
+      "inputTokens": 2228,
+      "cachedInputTokens": 0,
+      "cacheWriteTokens": null,
+      "outputTokens": 29,
+      "reasoningTokens": null,
+      "totalTokens": 2257,
+      "missing": null,
+      "recordedAt": "2026-11-10T05:00:30.000Z"
+    },
+    {
+      "kind": "usage_rollup",
+      "rollupId": "rollup:t1",
+      "profileId": "profile:default",
+      "scope": "turn",
+      "scopeId": "turn:t1",
+      "derivedFrom": [
+        "usage:t01",
+        "usage:t02"
+      ],
+      "attemptCount": 2,
+      "requestCount": 2,
+      "supersededAttemptIds": [],
+      "inputTokens": 4444,
+      "cachedInputTokens": 0,
+      "outputTokens": 60,
+      "totalTokens": 4504,
+      "usageComplete": true,
+      "missingRequestIds": [],
+      "authoritative": false,
+      "rebuildable": true,
+      "rebuiltAt": "2026-11-10T05:01:00.000Z"
+    },
+    {
+      "kind": "token_estimate",
+      "estimateId": "estimate:t03",
+      "projectionId": "projection:tok-oai-toolresult",
+      "estimatorVersion": "g1-est-v1",
+      "provider": "openai-compat",
+      "model": "deepseek-chat",
+      "baseline": {
+        "systemPromptTokens": 1120,
+        "toolSchemaTokens": 860,
+        "protocolOverheadTokens": 120,
+        "totalTokens": 2100
+      },
+      "increments": [
+        {
+          "source": "message",
+          "index": 0,
+          "tokens": 14
+        },
+        {
+          "source": "message",
+          "index": 1,
+          "tokens": 21
+        },
+        {
+          "source": "message",
+          "index": 2,
+          "tokens": 17
+        },
+        {
+          "source": "dynamic_tail",
+          "index": 0,
+          "tokens": 64
+        },
+        {
+          "source": "message",
+          "index": 3,
+          "tokens": 38
+        }
+      ],
+      "estimatedInputTokens": 2254,
+      "estimatedOutputTokens": null,
+      "notUsage": true
+    },
+    {
+      "kind": "request_projection",
+      "schemaVersion": "g1-context-v1",
+      "projectionId": "projection:tok-oai-toolresult",
+      "identity": {
+        "profileId": "profile:default",
+        "instanceId": "instance:harness-01",
+        "instanceEpoch": 3,
+        "backendId": "backend:local-harness",
+        "sessionId": "session:s1",
+        "branchId": "branch:b1",
+        "turnId": "turn:t1",
+        "requestId": "request:t01"
+      },
+      "epochId": "epoch:7b7158e3bee8753d",
+      "epochIdentity": {
+        "contextRevision": 7,
+        "branchId": "branch:b1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "toolSchema": {
+          "toolSchemaId": "tools:core-v1",
+          "digest": "sha256:4246c29206b3b2a2fb6f4a1d5487a609ad7a3083e82ed6d5a6b4274482727df1",
+          "toolNames": [
+            "read"
+          ]
+        },
+        "profileId": "profile:default",
+        "sessionId": "session:s1",
+        "roleId": ""
+      },
+      "prefix": {
+        "encoding": "utf-8",
+        "systemPrompt": {
+          "text": "你是肥鱼助手。工程纪律：先证据、后结论。",
+          "digest": "sha256:f6b7517d1b494aa565fc9a1dbeeea05d0849a007dd305c9603a4e6f4e11a8377"
+        },
+        "toolSchemas": [
+          {
+            "toolName": "read",
+            "orderIndex": 0,
+            "definition": {
+              "name": "read",
+              "description": "读取文件"
+            },
+            "definitionDigest": "sha256:2e182c65df9bfef4a3bbf804d9894fa9196fc6555bf71a4b69657f45c0531d5e"
+          }
+        ],
+        "stableFields": {
+          "persona": "肥鱼助手核心规则 v1"
+        },
+        "prefixDigest": "sha256:e29872cf0a8e0ce9b37680c525cebc2fe417f435ebcba14721986176767171ca"
+      },
+      "messages": [
+        {
+          "index": 0,
+          "role": "user",
+          "contentRef": "event:ev-2001",
+          "pairRole": "none",
+          "toolCallId": null,
+          "messageDigest": "sha256:2860049d4ece78f625cdfe6a60b35cf8e877073d86050d9ff10ed0f5f2aef066"
+        },
+        {
+          "index": 1,
+          "role": "assistant",
+          "contentRef": "event:ev-2002",
+          "pairRole": "call",
+          "toolCallId": "toolcall:tc-tok-1",
+          "messageDigest": "sha256:76e3466f6e809de8812b766c6fcd52387c256d9cffada87be432b3df51d8a9fb"
+        },
+        {
+          "index": 2,
+          "role": "tool",
+          "contentRef": "event:ev-2003",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-tok-1",
+          "messageDigest": "sha256:5bbda4d0452183106761c0d5be8d4f5fe9ad243272f34153833c36d6fe7a85c7"
+        },
+        {
+          "index": 3,
+          "role": "tool",
+          "contentRef": "event:ev-2004",
+          "pairRole": "result",
+          "toolCallId": "toolcall:tc-tok-2",
+          "messageDigest": "sha256:0067f71bc0372eba4e8e243d01a6744df9cf2b580f07fe1c482134ecf1082b9a"
+        }
+      ],
+      "dynamicTail": [
+        {
+          "kind": "now",
+          "position": "after_messages",
+          "text": "现在时间 2026-11-10T13:10:00+08:00",
+          "digest": "sha256:a8574676beb1f9501e0d5dd84605ed1464181528da6104d8c85df7c40fcd9197"
+        }
+      ],
+      "cache": {
+        "requested": true,
+        "hitReportedByProvider": null,
+        "providerCacheKeyRef": null
+      },
+      "recordedAt": "2026-11-10T05:00:29.200Z"
+    }
+  ],
+  "cases": [],
+  "invalidRecords": [
+    {
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "token_estimate",
+        "estimateId": "estimate:t01",
+        "projectionId": "projection:tok-oai",
+        "estimatorVersion": "g1-est-v1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "increments": [
+          {
+            "source": "message",
+            "index": 0,
+            "tokens": 14
+          },
+          {
+            "source": "message",
+            "index": 1,
+            "tokens": 21
+          },
+          {
+            "source": "message",
+            "index": 2,
+            "tokens": 17
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 0,
+            "tokens": 64
+          }
+        ],
+        "estimatedInputTokens": 2216,
+        "estimatedOutputTokens": null,
+        "notUsage": true
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "token_estimate",
+        "estimateId": "estimate:t01",
+        "projectionId": "projection:tok-oai",
+        "estimatorVersion": "g1-est-v0",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "baseline": {
+          "systemPromptTokens": 1120,
+          "toolSchemaTokens": 860,
+          "protocolOverheadTokens": 120,
+          "totalTokens": 2100
+        },
+        "increments": [
+          {
+            "source": "message",
+            "index": 0,
+            "tokens": 14
+          },
+          {
+            "source": "message",
+            "index": 1,
+            "tokens": 21
+          },
+          {
+            "source": "message",
+            "index": 2,
+            "tokens": 17
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 0,
+            "tokens": 64
+          }
+        ],
+        "estimatedInputTokens": 2216,
+        "estimatedOutputTokens": null,
+        "notUsage": true
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "schema",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_request",
+        "usageId": "usage:t01",
+        "identity": {
+          "profileId": "profile:default",
+          "instanceId": "instance:harness-01",
+          "instanceEpoch": 3,
+          "backendId": "backend:local-harness",
+          "sessionId": "session:s1",
+          "branchId": "branch:b1",
+          "turnId": "turn:t1",
+          "requestId": "request:t01"
+        },
+        "epochId": "epoch:7b7158e3bee8753d",
+        "attempt": 1,
+        "requestKind": "planner",
+        "usageSource": "estimate",
+        "accountingBasis": "full_input",
+        "inputTokens": 2216,
+        "cachedInputTokens": 0,
+        "cacheWriteTokens": null,
+        "outputTokens": 31,
+        "reasoningTokens": null,
+        "totalTokens": 2247,
+        "missing": null,
+        "recordedAt": "2026-11-10T05:00:30.000Z"
+      },
+      "expectedViolations": []
+    },
+    {
+      "ruleId": "T1",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "token_estimate",
+        "estimateId": "estimate:t01",
+        "projectionId": "projection:tok-oai",
+        "estimatorVersion": "g1-est-v1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "baseline": {
+          "systemPromptTokens": 1120,
+          "toolSchemaTokens": 860,
+          "protocolOverheadTokens": 120,
+          "totalTokens": 2100
+        },
+        "increments": [
+          {
+            "source": "message",
+            "index": 0,
+            "tokens": 14
+          },
+          {
+            "source": "message",
+            "index": 1,
+            "tokens": 21
+          },
+          {
+            "source": "message",
+            "index": 2,
+            "tokens": 17
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 0,
+            "tokens": 64
+          }
+        ],
+        "estimatedInputTokens": 2215,
+        "estimatedOutputTokens": null,
+        "notUsage": true
+      },
+      "expectedViolations": [
+        "T1"
+      ]
+    },
+    {
+      "ruleId": "T1b",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "token_estimate",
+        "estimateId": "estimate:t01",
+        "projectionId": "projection:tok-oai",
+        "estimatorVersion": "g1-est-v1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "baseline": {
+          "systemPromptTokens": 1120,
+          "toolSchemaTokens": 860,
+          "protocolOverheadTokens": 120,
+          "totalTokens": 2107
+        },
+        "increments": [
+          {
+            "source": "message",
+            "index": 0,
+            "tokens": 14
+          },
+          {
+            "source": "message",
+            "index": 1,
+            "tokens": 21
+          },
+          {
+            "source": "message",
+            "index": 2,
+            "tokens": 17
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 0,
+            "tokens": 64
+          }
+        ],
+        "estimatedInputTokens": 2223,
+        "estimatedOutputTokens": null,
+        "notUsage": true
+      },
+      "expectedViolations": [
+        "T1b"
+      ]
+    },
+    {
+      "ruleId": "T2",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "token_estimate",
+        "estimateId": "estimate:t02",
+        "projectionId": "projection:tok-ant",
+        "estimatorVersion": "g1-est-v1",
+        "provider": "openai-compat",
+        "model": "claude-sonnet",
+        "baseline": {
+          "systemPromptTokens": 1080,
+          "toolSchemaTokens": 900,
+          "protocolOverheadTokens": 160,
+          "totalTokens": 2140
+        },
+        "increments": [
+          {
+            "source": "message",
+            "index": 0,
+            "tokens": 18
+          },
+          {
+            "source": "message",
+            "index": 1,
+            "tokens": 22
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 0,
+            "tokens": 30
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 1,
+            "tokens": 18
+          }
+        ],
+        "estimatedInputTokens": 2228,
+        "estimatedOutputTokens": null,
+        "notUsage": true
+      },
+      "expectedViolations": [
+        "T2"
+      ]
+    },
+    {
+      "ruleId": "T3",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "usage_rollup",
+        "rollupId": "rollup:t1",
+        "profileId": "profile:default",
+        "scope": "turn",
+        "scopeId": "turn:t1",
+        "derivedFrom": [
+          "usage:t01",
+          "estimate:t02"
+        ],
+        "attemptCount": 2,
+        "requestCount": 2,
+        "supersededAttemptIds": [],
+        "inputTokens": 4444,
+        "cachedInputTokens": 0,
+        "outputTokens": 60,
+        "totalTokens": 4504,
+        "usageComplete": true,
+        "missingRequestIds": [],
+        "authoritative": false,
+        "rebuildable": true,
+        "rebuiltAt": "2026-11-10T05:01:00.000Z"
+      },
+      "expectedViolations": [
+        "T3"
+      ]
+    },
+    {
+      "ruleId": "T4",
+      "rejectLevel": "rule",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "token_estimate",
+        "estimateId": "estimate:t01",
+        "projectionId": "projection:tok-oai",
+        "estimatorVersion": "g1-est-v1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "baseline": {
+          "systemPromptTokens": 1120,
+          "toolSchemaTokens": 860,
+          "protocolOverheadTokens": 120,
+          "totalTokens": 2100
+        },
+        "increments": [
+          {
+            "source": "message",
+            "index": 0,
+            "tokens": 14
+          },
+          {
+            "source": "message",
+            "index": 2,
+            "tokens": 17
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 0,
+            "tokens": 64
+          }
+        ],
+        "estimatedInputTokens": 2195,
+        "estimatedOutputTokens": null,
+        "notUsage": true
+      },
+      "expectedViolations": [
+        "T4"
+      ]
+    },
+    {
+      "ruleId": "T4",
+      "rejectLevel": "schema",
+      "schemaRef": "context.schema.json",
+      "record": {
+        "kind": "token_estimate",
+        "estimateId": "estimate:n-toolresult-source",
+        "projectionId": "projection:tok-oai-toolresult",
+        "estimatorVersion": "g1-est-v1",
+        "provider": "openai-compat",
+        "model": "deepseek-chat",
+        "baseline": {
+          "systemPromptTokens": 1120,
+          "toolSchemaTokens": 860,
+          "protocolOverheadTokens": 120,
+          "totalTokens": 2100
+        },
+        "increments": [
+          {
+            "source": "message",
+            "index": 0,
+            "tokens": 14
+          },
+          {
+            "source": "message",
+            "index": 1,
+            "tokens": 21
+          },
+          {
+            "source": "message",
+            "index": 2,
+            "tokens": 17
+          },
+          {
+            "source": "dynamic_tail",
+            "index": 0,
+            "tokens": 64
+          },
+          {
+            "source": "tool_result",
+            "index": 0,
+            "tokens": 38
+          }
+        ],
+        "estimatedInputTokens": 2254,
+        "estimatedOutputTokens": null,
+        "notUsage": true
+      },
+      "expectedViolations": [],
+      "why": "source=tool_result was unrepresentable-as-mapped: a tool result is a projection message with pairRole=result, already counted as source=message at its message index. A fourth source would need a second index space that the projection does not have, so the enum no longer admits it."
+    }
+  ],
+  "invalidCases": [],
+  "observations": [
+    {
+      "id": "baseline-is-provider-specific",
+      "statement": "openai-compat 基线 2,100、anthropic 基线 2,140，同样 1 条系统提示 + 1 个工具却不同：基线不得跨 provider 复用（T2）。"
+    },
+    {
+      "id": "estimate-never-usage",
+      "statement": "estimate: 的 estimatedInputTokens 只用于预算预测；usage: 行只存 provider 报告的 input/cached/output（L 规则），二者不互相替代。"
+    },
+    {
+      "id": "not-a-hit-proof",
+      "statement": "估算与稳定前缀都不证明 provider 缓存命中，也不证明网络只传增量：usage 行的 inputTokens 始终是完整输入。"
+    }
+  ]
+}

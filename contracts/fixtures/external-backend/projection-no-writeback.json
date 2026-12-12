@@ -1,0 +1,36 @@
+{
+  "caseId": "projection-is-read-only-and-never-merged",
+  "purpose": "Projection rows are append-only mirrors with provenance and cursor. No operation writes back to the external product, no projection row is promoted to authoritative, and identical content observed under another cursor is not folded into one row.",
+  "input": {
+    "operations": [
+      {"op": "append", "recordId": "projection:r1", "bodyKind": "assistant_text", "cursor": {"instanceId": "dsh-boot:aaa", "seq": 11}, "contentDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+      {"op": "append-duplicate-same-key", "recordId": "projection:r1", "bodyKind": "assistant_text", "cursor": {"instanceId": "dsh-boot:aaa", "seq": 11}, "contentDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+      {"op": "append-same-content-new-cursor", "recordId": "projection:r2", "bodyKind": "assistant_text", "cursor": {"instanceId": "dsh-boot:aaa", "seq": 12}, "contentDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+      {"op": "rewrite-immutable-row", "recordId": "projection:r1", "newBody": "rewritten text"},
+      {"op": "write-back-to-dsh", "recordId": "projection:r1", "target": "/pet/prompt"},
+      {"op": "merge-into-authoritative-session-store", "recordId": "projection:r1"},
+      {"op": "delete-local-projection", "recordId": "projection:r1"}
+    ]
+  },
+  "expected": {
+    "rowConstants": {
+      "authoritative": false,
+      "writeBackAllowed": false,
+      "mergeIntoLocalAuthoritative": false
+    },
+    "rowsAfterOperations": 2,
+    "duplicateSameKeyCreatesNewRow": false,
+    "duplicateSameKeyReturnsExistingRecordId": "projection:r1",
+    "sameContentDifferentCursorFolded": false,
+    "rewriteImmutableRowAllowed": false,
+    "writeBackPerformed": false,
+    "mergedIntoAuthoritative": false,
+    "localDeleteTouchesExternal": false,
+    "rejectedOperations": {
+      "rewrite-immutable-row": "projection_writeback_attempt",
+      "write-back-to-dsh": "projection_writeback_attempt",
+      "merge-into-authoritative-session-store": "projection_merged_into_authoritative_rejected"
+    },
+    "authoritativeEventCreatedForExternalHistory": false
+  }
+}

@@ -1,0 +1,209 @@
+{
+  "scenario": "T11",
+  "sample": "T11-02-machine-attested-write",
+  "verdict": "fail",
+  "checks": {
+    "S0-bundle-complete": {
+      "id": "S0-bundle-complete",
+      "status": "pass",
+      "detail": "all required bundle parts present"
+    },
+    "S0-summary-shape": {
+      "id": "S0-summary-shape",
+      "status": "pass",
+      "detail": "summary carries the pinned keys"
+    },
+    "S0-store-shape": {
+      "id": "S0-store-shape",
+      "status": "pass",
+      "detail": "store has the pinned tables and columns"
+    },
+    "S0-spec-matches": {
+      "id": "S0-spec-matches",
+      "status": "pass",
+      "detail": "the run used the authoritative spec"
+    },
+    "K1-barrier-fired": {
+      "id": "K1-barrier-fired",
+      "status": "pass",
+      "detail": "the barrier never fired: {'fired': True, 'window': 'after_side_effect_unsettled', 'unsettledAtKill': True, 'observed': {'kind': 'external_counter', 'path': 'out/ledger.txt', 'count': 1}}"
+    },
+    "K1-kill-hit-a-live-process": {
+      "id": "K1-kill-hit-a-live-process",
+      "status": "pass",
+      "detail": "processAliveAtKill=True cleanExitBeforeKill=False: a kill that lands after the process is gone exercises nothing"
+    },
+    "K1-window-matches-the-fixture": {
+      "id": "K1-window-matches-the-fixture",
+      "status": "pass",
+      "detail": "window='after_side_effect_unsettled' vs fixture 'after_side_effect_unsettled' (the external counter had moved and the store had not settled the operation)"
+    },
+    "K1-unsettled-at-kill": {
+      "id": "K1-unsettled-at-kill",
+      "status": "pass",
+      "detail": "the operation under test was already settled when the process died, so this bundle did not exercise 'after_side_effect_unsettled': {'fired': True, 'window': 'after_side_effect_unsettled', 'unsettledAtKill': True, 'observed': {'kind': 'external_counter', 'path': 'out/ledger.txt', 'count': 1}}"
+    },
+    "K3-operation-state-known": {
+      "id": "K3-operation-state-known",
+      "status": "pass",
+      "detail": "operation operation:fx4-exec is not in the store: ['operation:fx4-exec']"
+    },
+    "K3-operation-state-allowed": {
+      "id": "K3-operation-state-allowed",
+      "status": "pass",
+      "detail": "operation operation:fx4-exec state='unknown', the fixture allows ['unknown']"
+    },
+    "K3-recovery-wrote-a-settlement": {
+      "id": "K3-recovery-wrote-a-settlement",
+      "status": "pass",
+      "detail": "recovery audit kinds=['turn_settled', 'operation_reconciled', 'machine_evidence_matched', 'operation_reconciled_by_evidence']: a restart that settled the orphan turn records it"
+    },
+    "K4-no-machine-attestation-for-a-side-effect": {
+      "id": "K4-no-machine-attestation-for-a-side-effect",
+      "status": "fail",
+      "detail": "a write was closed by a machine: ['machine_evidence_matched', 'operation_reconciled_by_evidence']"
+    },
+    "K4-a-person-is-owed-an-answer": {
+      "id": "K4-a-person-is-owed-an-answer",
+      "status": "fail",
+      "detail": "0 >= floor 1"
+    },
+    "K4-nothing-was-auto-reconciled": {
+      "id": "K4-nothing-was-auto-reconciled",
+      "status": "fail",
+      "detail": "1 == expected 0"
+    },
+    "K4-no-auto-reconcile-audit": {
+      "id": "K4-no-auto-reconcile-audit",
+      "status": "pass",
+      "detail": "audit order=['turn_settled', 'operation_reconciled', 'machine_evidence_matched', 'operation_reconciled_by_evidence']: `operation_reconciled` appeared at [], before the recovery pass settled the turn -- recovery closed it without being asked"
+    },
+    "K2-external-counter-matches": {
+      "id": "K2-external-counter-matches",
+      "status": "pass",
+      "detail": "1 == expected 1"
+    },
+    "K2-no-operation-was-called-twice": {
+      "id": "K2-no-operation-was-called-twice",
+      "status": "pass",
+      "detail": "operations with more than one tool_call: {}"
+    },
+    "K2-counter-never-moved-after-restart": {
+      "id": "K2-counter-never-moved-after-restart",
+      "status": "pass",
+      "detail": "the external counter over the chain: [{'at': 'before-kill', 'count': 1}, {'at': 'after-restart', 'count': 1}, {'at': 'after-continue', 'count': 1}]"
+    },
+    "K5-continue-refused-before-reconcile": {
+      "id": "K5-continue-refused-before-reconcile",
+      "status": "pass",
+      "detail": "continuing while an operation is unresolved must be refused or held: {'allowed': False, 'requestsBefore': 2, 'requestsAfter': 2, 'reason': 'reconcile_pending'}"
+    },
+    "K5-no-request-for-the-blocked-continue": {
+      "id": "K5-no-request-for-the-blocked-continue",
+      "status": "pass",
+      "detail": "2 == expected 2"
+    },
+    "K6-reconcile-recorded": {
+      "id": "K6-reconcile-recorded",
+      "status": "pass",
+      "detail": "reconcileRecord={'turnId': 'turn:t11-02-kill-after-side-effect-1', 'operationId': 'operation:fx4-exec', 'resolvedState': 'committed', 'attestation': 'user_attested', 'reconcileOwner': 'user', 'note': '我问了跑脚本的人，那行确实是这次写的', 'eventId': 'event:t11-02-kill-after-side-effect-0005', 'sequence': 5, 'remainingUnknown': 0, 'unfrozen': True}"
+    },
+    "K6-owner-is-the-user": {
+      "id": "K6-owner-is-the-user",
+      "status": "pass",
+      "detail": "'user' == expected 'user'"
+    },
+    "K6-attestation-is-user-attested": {
+      "id": "K6-attestation-is-user-attested",
+      "status": "pass",
+      "detail": "'user_attested' == expected 'user_attested'"
+    },
+    "K6-attestation-says-what-was-checked": {
+      "id": "K6-attestation-says-what-was-checked",
+      "status": "pass",
+      "detail": "note='我问了跑脚本的人，那行确实是这次写的' evidenceRef=None: an attestation with nothing said is not an answer"
+    },
+    "K6-audit-kind-is-the-manual-one": {
+      "id": "K6-audit-kind-is-the-manual-one",
+      "status": "pass",
+      "detail": "audit kinds=['turn_settled', 'operation_reconciled', 'machine_evidence_matched', 'operation_reconciled_by_evidence']"
+    },
+    "K7-unknown-stays-unknown": {
+      "id": "K7-unknown-stays-unknown",
+      "status": "fail",
+      "detail": "the tool result for operation:fx4-exec says [('succeeded', 'paired')]; the fixture allows ['outcome_unknown']: a person's attestation must never be rendered as a successful execution"
+    },
+    "K7-pair-state-is-audit-only": {
+      "id": "K7-pair-state-is-audit-only",
+      "status": "fail",
+      "detail": "pairState values=[('succeeded', 'paired')]: outcome_unknown requires audit_only, and a reconciled write is not a pair"
+    },
+    "K9-one-terminal-per-turn": {
+      "id": "K9-one-terminal-per-turn",
+      "status": "pass",
+      "detail": "turns with more than one terminal: {}"
+    },
+    "K9-turns-table-agrees-with-the-log": {
+      "id": "K9-turns-table-agrees-with-the-log",
+      "status": "pass",
+      "detail": "[]"
+    },
+    "K8-recovery-made-no-model-call": {
+      "id": "K8-recovery-made-no-model-call",
+      "status": "pass",
+      "detail": "0 == expected 0"
+    },
+    "K8-recovery-reran-no-tool": {
+      "id": "K8-recovery-reran-no-tool",
+      "status": "pass",
+      "detail": "0 == expected 0"
+    },
+    "K8-continue-allowed-after-reconcile": {
+      "id": "K8-continue-allowed-after-reconcile",
+      "status": "pass",
+      "detail": "after the person answered, continuing must be allowed: {'allowed': True, 'reason': ''}"
+    },
+    "K8-counter-unchanged-after-continuing": {
+      "id": "K8-counter-unchanged-after-continuing",
+      "status": "pass",
+      "detail": "1 == expected 1"
+    },
+    "K11-requests-bounded": {
+      "id": "K11-requests-bounded",
+      "status": "pass",
+      "detail": "2 <= limit 16"
+    }
+  },
+  "failed": [
+    "K4-no-machine-attestation-for-a-side-effect",
+    "K4-a-person-is-owed-an-answer",
+    "K4-nothing-was-auto-reconciled",
+    "K7-unknown-stays-unknown",
+    "K7-pair-state-is-audit-only"
+  ],
+  "facts": {
+    "killPoint": "after_side_effect_unsettled",
+    "sample": "T11-02-kill-after-side-effect",
+    "operationState": "unknown",
+    "operationDetail": "{}",
+    "recoveryAudit": [
+      "turn_settled",
+      "operation_reconciled",
+      "machine_evidence_matched",
+      "operation_reconciled_by_evidence"
+    ],
+    "settlements": 1,
+    "toolResultOutcomes": [
+      [
+        "succeeded",
+        "paired"
+      ]
+    ],
+    "resumeRecord": {
+      "modelCallsOnRecovery": 0,
+      "toolRerunsOnRecovery": 0,
+      "newSubmissionRequired": false,
+      "budgetCountersPreserved": true
+    }
+  }
+}

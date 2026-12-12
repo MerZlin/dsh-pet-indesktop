@@ -1,0 +1,9 @@
+{
+  "red": "T12-01-cut-splits-tool-pair",
+  "greenOf": "T12-01-csv-rollup",
+  "counterexample": "call/result 被切开：第二次 cut 的 toSequence 落在 tool_call 与 tool_result 之间",
+  "expectFailed": [
+    "L2-no-cut-splits-a-tool-pair",
+    "L2-cut-does-not-split-a-pair-independently"
+  ]
+}

@@ -1,0 +1,1956 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://petcore.example/contracts/events.schema.json",
+  "title": "G1-2 neutral durable event envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "eventId",
+    "schemaVersion",
+    "category",
+    "identity",
+    "sequence",
+    "watermark",
+    "recordedAt",
+    "payload"
+  ],
+  "properties": {
+    "eventId": {"$ref": "#/$defs/namespacedId"},
+    "schemaVersion": {"const": "g1-events-v1"},
+    "category": {"$ref": "#/$defs/eventCategory"},
+    "identity": {"$ref": "#/$defs/eventIdentity"},
+    "sequence": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonic within (sessionId, branchId). Never a global counter across branches."
+    },
+    "watermark": {"$ref": "#/$defs/watermark"},
+    "recordedAt": {"$ref": "#/$defs/timestamp"},
+    "payload": {"type": "object"}
+  },
+  "allOf": [
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "user_intent"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadUserIntent"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "model_message"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadModelMessage"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "tool_call"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadToolCall"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "tool_result"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadToolResult"}}}
+    },
+    {
+      "if": {
+        "required": ["category"],
+        "properties": {"category": {"const": "operation_transition"}}
+      },
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadOperationTransition"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "permission_decision"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadPermissionDecision"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "context_compaction"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadContextCompaction"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "branch"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadBranch"}}}
+    },
+    {
+      "if": {
+        "required": ["category"],
+        "properties": {"category": {"const": "verification_evidence"}}
+      },
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadVerificationEvidence"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "delivery"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadDelivery"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "turn_terminal"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadTurnTerminal"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "cancel_resolution"}}},
+      "then": {
+        "properties": {"payload": {"$ref": "#/$defs/payloadCancelResolution"}},
+        "description": "A cancelled turn's resolution rides the durable stream as its own record: the same 19 fields the lifecycle document holds, associated with the turn through the envelope identity, so a client reads the record rather than a summary of it. It is published after the terminal it explains."
+      }
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "context_projection"}}},
+      "then": {
+        "properties": {"payload": {"$ref": "#/$defs/payloadContextProjection"}},
+        "description": "One dispatched request's cache identity: the epoch it was booked under, the structural projection of what it carried and the guard's verdict against the request before it. These events are the only place the cache epochs of a conversation exist: `(profileId, epochId)` records, their open/close transitions and each transition's loss are rebuilt from them, and a restart reads the previous projection back from here instead of starting with no baseline."
+      }
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "question_pending"}}},
+      "then": {
+        "properties": {"payload": {"$ref": "#/$defs/payloadQuestionPending"}},
+        "description": "A question the model asked the person, written before anything waits on it. A card a client draws is a projection of this record, so a window that reconnects rebuilds the same card instead of asking the transport to remember, and a restart finds no waiter to resurrect."
+      }
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "question_answered"}}},
+      "then": {
+        "properties": {"payload": {"$ref": "#/$defs/payloadQuestionAnswered"}},
+        "description": "What became of that question: the person's words verbatim when somebody answered, or the honest reason nobody did (unavailable / expired / cancelled). The answer is a person's statement about a question, never a permission: no grant, approval or policy change is expressible here."
+      }
+    }
+  ],
+  "description": "Provider-neutral event taxonomy for the authoritative event log. An event has exactly two watermark stages, durable and published: a record only exists at all after its transaction committed, and only a published record may be served to subscribers. There is no accepted stage on an event — acceptance is a lifecycle of the separate submission receipt record (see durability.md §2.1). Streaming display snapshots and progress frames are transport-level and are never events.",
+  "$defs": {
+    "namespacedId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}:[A-Za-z0-9][A-Za-z0-9._~-]{0,219}$",
+      "minLength": 3,
+      "maxLength": 256
+    },
+    "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "timestamp": {"type": "string", "format": "date-time", "minLength": 20, "maxLength": 40},
+    "eventCategory": {
+      "type": "string",
+      "enum": [
+        "user_intent",
+        "model_message",
+        "tool_call",
+        "tool_result",
+        "operation_transition",
+        "permission_decision",
+        "context_compaction",
+        "branch",
+        "verification_evidence",
+        "delivery",
+        "turn_terminal",
+        "cancel_resolution",
+        "question_pending",
+        "question_answered",
+        "context_projection"
+      ]
+    },
+    "eventIdentity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileId", "instanceId", "instanceEpoch", "backendId", "sessionId", "branchId"],
+      "properties": {
+        "profileId": {"$ref": "#/$defs/namespacedId"},
+        "instanceId": {"$ref": "#/$defs/namespacedId"},
+        "instanceEpoch": {"type": "integer", "minimum": 1},
+        "backendId": {"$ref": "#/$defs/namespacedId"},
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {"$ref": "#/$defs/namespacedId"},
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "requestId": {"$ref": "#/$defs/namespacedId"},
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "petId": {"type": "integer", "minimum": 0, "maximum": 128},
+        "origin": {"type": "string", "minLength": 1, "maxLength": 256}
+      }
+    },
+    "watermark": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["stage", "durableAt", "publishedAt", "durableCommit"],
+      "properties": {
+        "stage": {
+          "type": "string",
+          "enum": ["durable", "published"],
+          "description": "Event-level ladder only: durable then published. There is deliberately no accepted stage here. A submission's acceptance receipt is a different record with its own lifecycle (durability.md §2.1); an event that is present at all has already been committed, so 'the receipt is durable but the event is not yet durable' is expressible as the absence of the event, never as a stage of it."
+        },
+        "durableAt": {
+          "$ref": "#/$defs/timestamp",
+          "description": "Set by definition: this record only exists after the authoritative transaction committed with synchronous=FULL."
+        },
+        "publishedAt": {
+          "oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}],
+          "description": "Set only after the record is visible to subscribers. A record is never visible before it is durable, and a durable-only record must leave this null (enforced below)."
+        },
+        "durableCommit": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["transactionId", "storeKind", "synchronous"],
+          "properties": {
+            "transactionId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "storeKind": {"const": "sqlite-wal"},
+            "synchronous": {"const": "FULL"},
+            "fsyncScope": {"type": "string", "enum": ["process_kill", "power_loss"]}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["stage"], "properties": {"stage": {"const": "durable"}}},
+          "then": {"properties": {"publishedAt": {"type": "null"}}}
+        },
+        {
+          "if": {"required": ["stage"], "properties": {"stage": {"const": "published"}}},
+          "then": {"properties": {"publishedAt": {"$ref": "#/$defs/timestamp"}}}
+        }
+      ]
+    },
+    "blobRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blobId", "digest", "totalBytes", "durability"],
+      "properties": {
+        "blobId": {
+          "type": "string",
+          "pattern": "^blob:sha256:[0-9a-f]{64}$",
+          "description": "Content-addressed blob under blobs/<sha256>. The reference is committed only after the blob bytes are durably landed."
+        },
+        "digest": {"$ref": "#/$defs/digest"},
+        "totalBytes": {"type": "integer", "minimum": 0},
+        "preview": {"type": "string", "maxLength": 4096},
+        "durability": {
+          "const": "fsynced",
+          "description": "Only fsynced references may be committed, so an event never carries an unverified reference. 'unverified' exists only in pre-commit staging records, which are not events; making it unrepresentable here removes the 'event committed, blob landed later' window structurally."
+        },
+        "reachable": {
+          "const": true,
+          "description": "The reference is committed only when the bytes landed, so a committed record asserts reachability. A blob that is missing later is a read-time explicit error (blob_missing) plus an audit record, never a mutated field: records are immutable."
+        }
+      }
+    },
+    "payloadUserIntent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "submissionId",
+        "intentKind",
+        "sourceKind",
+        "payloadDigest",
+        "canonicalizationVersion",
+        "acceptanceReceiptRef"
+      ],
+      "properties": {
+        "submissionId": {"$ref": "#/$defs/namespacedId"},
+        "acceptanceReceiptRef": {"type": "string", "minLength": 1, "maxLength": 512},
+        "intentKind": {"type": "string", "enum": ["user_message", "steering", "command"]},
+        "sourceKind": {
+          "type": "string",
+          "enum": ["ui", "island", "cli", "headless", "dsh", "scheduler", "integration"]
+        },
+        "payloadDigest": {"$ref": "#/$defs/digest"},
+        "canonicalizationVersion": {"const": "g1-cjson-v1"},
+        "contentRef": {"$ref": "#/$defs/blobRef"},
+        "userTextRef": {"$ref": "#/$defs/blobRef"},
+        "userTextVersion": {"const": 1},
+        "workspaceId": {"type": "string", "minLength": 1},
+        "personaId": {"type": "string", "minLength": 1},
+        "applicationSource": {"type": "object"},
+        "committedTextRef": {"$ref": "#/$defs/blobRef"}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["userTextRef"],
+            "properties": {"userTextRef": {"$ref": "#/$defs/blobRef"}}
+          },
+          "then": {
+            "required": ["userTextVersion"],
+            "properties": {"intentKind": {"const": "user_message"}, "sourceKind": {"const": "ui"}}
+          }
+        },
+        {
+          "if": {"required": ["userTextVersion"], "properties": {"userTextVersion": {"const": 1}}},
+          "then": {
+            "required": ["userTextRef"],
+            "properties": {"userTextRef": {"$ref": "#/$defs/blobRef"}}
+          }
+        }
+      ]
+    },
+    "payloadModelMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "providerId", "modelId", "blocks"],
+      "properties": {
+        "requestId": {"$ref": "#/$defs/namespacedId"},
+        "providerId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "modelId": {"type": "string", "minLength": 1, "maxLength": 256},
+        "finishReason": {
+          "type": "string",
+          "enum": ["stop", "length", "tool_use", "content_filter", "error", "cancelled"]
+        },
+        "blocks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              {"$ref": "#/$defs/textBlock"},
+              {"$ref": "#/$defs/reasoningBlock"},
+              {"$ref": "#/$defs/opaqueSignatureBlock"}
+            ]
+          }
+        },
+        "usage": {"$ref": "#/$defs/usageBlock"}
+      }
+    },
+    "usageBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "attempt",
+        "usageSource",
+        "accountingBasis",
+        "epochId",
+        "requestKind",
+        "inputTokens",
+        "cachedInputTokens",
+        "cacheWriteTokens",
+        "outputTokens",
+        "reasoningTokens",
+        "totalTokens",
+        "missing",
+        "cache",
+        "estimated"
+      ],
+      "properties": {
+        "requestId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "The logical request this row belongs to. Carried on the block itself because a row is read back from a turn, where the event that first carried it is not at hand."
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Retry ordinal; the contract's uniqueness key is (…, requestId, attempt)."
+        },
+        "usageSource": {
+          "type": "string",
+          "enum": ["provider_reported", "provider_stream_final", "provider_missing"],
+          "description": "Where this request's numbers came from. The enum has no estimate member: an estimate is not a usage record."
+        },
+        "accountingBasis": {"const": "full_input"},
+        "epochId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The cache epoch of the stable prefix this request carried, so the event can be reconciled with cache_epoch."
+        },
+        "requestKind": {
+          "type": "string",
+          "enum": ["planner", "answer", "compaction", "finalization"]
+        },
+        "inputTokens": {"type": "integer", "minimum": 0},
+        "cachedInputTokens": {
+          "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+          "description": "The part of inputTokens the provider reported as a cache hit. Null means the provider said nothing about caching; it is not 0."
+        },
+        "cacheWriteTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "outputTokens": {"type": "integer", "minimum": 0},
+        "reasoningTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "providerRaw": {
+          "oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}],
+          "description": "The provider's own usage object, verbatim, as an fsynced blob: the row carries the reference, so vendor fields this build does not parse survive a restart without the schema ever accepting an unvalidated object. Null or absent means the provider sent no object; it is not an empty one."
+        },
+        "totalTokens": {"type": "integer", "minimum": 0},
+        "missing": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reason"],
+              "properties": {
+                "reason": {
+                  "type": "string",
+                  "enum": [
+                    "provider_did_not_report",
+                    "http_error_no_body",
+                    "cancelled_before_first_usage"
+                  ]
+                }
+              }
+            },
+            {"type": "null"}
+          ]
+        },
+        "cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "previousEpochId",
+            "prefixEpochUnchanged",
+            "previousCachedInputTokens",
+            "cachedDelta",
+            "hitRate"
+          ],
+          "properties": {
+            "previousEpochId": {
+              "oneOf": [{"type": "string", "minLength": 1, "maxLength": 128}, {"type": "null"}]
+            },
+            "prefixEpochUnchanged": {
+              "type": "boolean",
+              "description": "True when this request's epoch equals the previous request's: the stable prefix bytes are the same, so their cached-input numbers are comparable."
+            },
+            "previousCachedInputTokens": {
+              "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]
+            },
+            "cachedDelta": {"oneOf": [{"type": "integer"}, {"type": "null"}]},
+            "hitRate": {
+              "oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}],
+              "description": "cachedInputTokens / inputTokens, null when either side is unknown. A 0 here means a reported miss, never a missing observation."
+            }
+          }
+        },
+        "estimated": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["estimatorVersion", "inputTokens", "outputTokens"],
+              "properties": {
+                "estimatorVersion": {"type": "string", "minLength": 1, "maxLength": 64},
+                "inputTokens": {"type": "integer", "minimum": 0},
+                "outputTokens": {"type": "integer", "minimum": 0}
+              }
+            },
+            {"type": "null"}
+          ],
+          "description": "The labelled charge taken for a request the provider did not report on, so a budget can be enforced without counting an estimate as a measurement."
+        },
+        "contextComposition": {
+          "oneOf": [{"$ref": "#/$defs/contextComposition"}, {"type": "null"}],
+          "description": "What this request's prompt was made of, when the producer states it. Optional and additive: a row written before this field existed carries no composition and is still a valid row, which is why an older log needs no migration. It is a **split of one estimate**, not a second usage account: every number in it is bytes-per-token arithmetic, the row's own inputTokens/outputTokens stay the only measurements, and `estimatedInputTokens` is the number the assembler's own estimate stated. A reader that finds a provider report must use it and treat the split as a hypothesis — which is what `measured` inside the composition is for."
+        }
+      },
+      "description": "The request's own usage row, carried on the message it belongs to. A turn total without rows is a number nobody can decompose."
+    },
+    "contextComposition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "estimatorVersion",
+        "windowTokens",
+        "reservedOutputTokens",
+        "systemPromptTokens",
+        "toolSchemaTokens",
+        "toolSchemaBasis",
+        "protocolOverheadTokens",
+        "prefixTokens",
+        "dynamicTailTokens",
+        "extraTokens",
+        "estimatedInputTokens",
+        "measured"
+      ],
+      "properties": {
+        "estimatorVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Which estimator produced every number below, so a stored composition can be re-derived rather than trusted."
+        },
+        "windowTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The context window this request was really assembled against — the narrowed window when an overflow recovery narrowed it, not the declared one. It is the ring's denominator."
+        },
+        "reservedOutputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The room the answer was given out of that window: the request's own output ceiling, which the prompt can only shrink and never widen. The window, this number and the parts below are the whole ring: reserved plus input is what the request claimed of the window."
+        },
+        "systemPromptTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The system prompt's own text, without the per-message envelope counted below."
+        },
+        "toolSchemaTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The tool table the prompt was charged for. Read together with `toolSchemaBasis`: this number is a charge, and on a request that attached no tools it is an estimate of what the assembly reserved rather than a count of what was sent."
+        },
+        "toolSchemaBasis": {
+          "type": "string",
+          "enum": ["attached", "assembly_charge"],
+          "description": "Whether the tool table above is what the request carried ('attached') or what the assembly charged the prompt for while the request itself attached no declarations ('assembly_charge': a finalization or summary ask withholds the tools, and a round whose model cannot call tools attaches none). Stating the basis is what keeps a full-table estimate from being read as tokens of tool schema that reached the endpoint."
+        },
+        "protocolOverheadTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The envelopes of every message in the request (role, separators, per-message framing). It is the one part of a prompt that does not grow with the conversation."
+        },
+        "prefixTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The stable head's records — a compaction summary included — without the system prompt and without the envelopes counted above."
+        },
+        "dynamicTailTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The part re-sent with every request and growing with the conversation."
+        },
+        "extraTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Parts of the request the assembler never tokenized and the endpoint still counts: image payloads, and a notice the loop appended to this same request after it was assembled."
+        },
+        "estimatedInputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The sum of the six parts above, and the only total this record states. It is deliberately not clamped: a prompt larger than its window is stated as larger, because a ring that hides an overrun is worse than no ring. It is an estimate, never a measurement (the row's inputTokens is the measurement, and `measured` below repeats it when there is one)."
+        },
+        "measured": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["inputTokens"],
+              "properties": {"inputTokens": {"type": "integer", "minimum": 0}},
+              "description": "The provider's own full input for this request. Prefer it over `estimatedInputTokens` for any occupancy figure: an estimate cannot outrank a measurement."
+            },
+            {"type": "null"}
+          ],
+          "description": "The measurement that supersedes the estimate, or null when the provider reported nothing. Null is an absence, never a measured zero: it is the same fact the row's usageSource states, repeated here so a reader holding only the composition cannot mistake a `provider_missing` row's zero for a request that cost nothing."
+        }
+      },
+      "description": "What one request's prompt was made of. A split of the estimate the assembler already charged rather than a second token account: the parts add up to estimatedInputTokens, and that total is the number the budget used. Every figure is bytes-per-token arithmetic except `measured`, which is the provider's own statement and the one number to prefer once it exists."
+    },
+    "textBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text"],
+      "properties": {
+        "kind": {"const": "text"},
+        "text": {"type": "string", "maxLength": 65536},
+        "contentRef": {"$ref": "#/$defs/blobRef"},
+        "truncated": {"type": "boolean"}
+      }
+    },
+    "reasoningBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "text", "portable"],
+      "properties": {
+        "kind": {"const": "reasoning_text"},
+        "text": {"type": "string"},
+        "contentRef": {"$ref": "#/$defs/blobRef"},
+        "portable": {
+          "const": true,
+          "description": "Portable reasoning text may be replayed to another provider as ordinary assistant text. It is not a signature."
+        }
+      }
+    },
+    "opaqueSignatureBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "opaqueRef", "opaqueDigest", "portable", "providerScope", "replayPolicy"],
+      "properties": {
+        "kind": {"const": "opaque_signature"},
+        "opaqueRef": {"$ref": "#/$defs/blobRef"},
+        "opaqueDigest": {"$ref": "#/$defs/digest"},
+        "portable": {
+          "const": false,
+          "description": "Provider-private signature material. It is stored as opaque bytes and never interpreted by the harness."
+        },
+        "providerScope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["providerId", "modelId"],
+          "properties": {
+            "providerId": {"type": "string", "minLength": 1, "maxLength": 128},
+            "modelId": {"type": "string", "minLength": 1, "maxLength": 256}
+          }
+        },
+        "replayPolicy": {"const": "never_replay_across_provider"}
+      }
+    },
+    "payloadToolCall": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "toolName",
+        "toolImplementationVersion",
+        "argumentsDigest",
+        "effectClass",
+        "target"
+      ],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "toolName": {"type": "string", "minLength": 1, "maxLength": 128},
+        "toolImplementationVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+        "argumentsDigest": {"$ref": "#/$defs/digest"},
+        "argumentsRef": {"$ref": "#/$defs/blobRef"},
+        "effectClass": {
+          "type": "string",
+          "enum": ["read", "write", "delete", "network", "execute", "desktop"]
+        },
+        "declaredReadOnly": {"type": "boolean"},
+        "declaredConcurrentSafe": {"type": "boolean"},
+        "timeoutMs": {"type": "integer", "minimum": 1},
+        "maxOutputBytes": {"type": "integer", "minimum": 1},
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["targetKind"],
+          "properties": {
+            "targetKind": {
+              "type": "string",
+              "enum": ["file", "directory", "remote", "process", "desktop", "unknown"]
+            },
+            "normalizedTarget": {"type": "string", "maxLength": 4096},
+            "versionState": {
+              "type": "string",
+              "enum": ["present", "absent", "unknown"],
+              "description": "Whether the target existed at dispatch. Required for write/delete effects so that creating a new file (absent) is distinguishable from modifying a known version (present) and from a target that could not be observed (unknown)."
+            },
+            "targetVersion": {
+              "oneOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}],
+              "description": "Version/hash of the target as observed at dispatch. Required (non-null) when versionState is present; null is correct only for absent/unknown targets."
+            }
+          },
+          "allOf": [
+            {
+              "if": {
+                "required": ["versionState"],
+                "properties": {"versionState": {"const": "present"}}
+              },
+              "then": {"properties": {"targetVersion": {"$ref": "#/$defs/digest"}}}
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["effectClass"],
+            "properties": {"effectClass": {"enum": ["write", "delete"]}}
+          },
+          "then": {"properties": {"target": {"required": ["versionState"]}}}
+        }
+      ]
+    },
+    "payloadToolResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operationId", "outcome", "pairState"],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "outcome": {
+          "type": "string",
+          "enum": ["not_started", "succeeded", "failed", "cancelled_quiescent", "outcome_unknown"],
+          "description": "outcome_unknown means the side effect may or may not have happened. It is never silently retried and never reported as not executed."
+        },
+        "pairState": {"type": "string", "enum": ["paired", "unpaired_synthetic", "audit_only"]},
+        "outputRef": {"$ref": "#/$defs/blobRef"},
+        "outputDigest": {"$ref": "#/$defs/digest"},
+        "summary": {"type": "string", "maxLength": 4096},
+        "exitCode": {"type": "integer"},
+        "errorClass": {
+          "type": "string",
+          "enum": [
+            "timeout",
+            "cancelled",
+            "permission_denied",
+            "not_found",
+            "invalid_input",
+            "resource_exhausted",
+            "external_error",
+            "internal_error",
+            "unknown"
+          ]
+        },
+        "truncated": {"type": "boolean"},
+        "executionQuiescent": {
+          "type": "boolean",
+          "description": "Whether the process tree this tool started was **proven** gone when the result was written. Absent means the tool starts no process (or did not run). false is \"nobody proved it stopped\", which is what keeps the branch lease held (D4.5-A6); it is not a claim that it is still running."
+        },
+        "lateNotice": {
+          "type": "boolean",
+          "description": "True when the result arrived after the owning turn already reached a terminal state. Such a result is audit/reconcile material only."
+        },
+        "media": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "source", "mime", "sha256", "bytes", "visionBasis"],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "minLength": 1,
+                "description": "`image` today; a second kind adds its own value and never reuses this one."
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Where the bytes came from: the path the tool resolved and normalized. An audit has to be able to find the file again, and the digest below is what binds the fact to the bytes."
+              },
+              "mime": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Decided from the bytes themselves, never from the file name."
+              },
+              "sha256": {
+                "$ref": "#/$defs/digest",
+                "description": "The digest of the file as the tool read it."
+              },
+              "bytes": {"type": "integer", "minimum": 0},
+              "wireSha256": {
+                "$ref": "#/$defs/digest",
+                "description": "The digest of the bytes an image part would carry. Recorded separately even when it equals `sha256`: \"no conversion happened\" is a fact to state, not to infer. Absent when nothing can be carried."
+              },
+              "wireBytes": {"type": "integer", "minimum": 0},
+              "wireWidth": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The pixel width of the bytes `wireSha256` is the digest of, when it is known. Absent when the picture was never measured — a header that does not state its size, and no decode."
+              },
+              "wireHeight": {"type": "integer", "minimum": 0},
+              "reencode": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "sourceMime",
+                  "sourceBytes",
+                  "sourceSha256",
+                  "sourceWidth",
+                  "sourceHeight",
+                  "sentWidth",
+                  "sentHeight",
+                  "alphaFlattened"
+                ],
+                "properties": {
+                  "sourceMime": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "The file's own media type. `mime` above is the type of the copy."
+                  },
+                  "sourceBytes": {"type": "integer", "minimum": 0},
+                  "sourceSha256": {"$ref": "#/$defs/digest"},
+                  "sourceWidth": {"type": "integer", "minimum": 0},
+                  "sourceHeight": {"type": "integer", "minimum": 0},
+                  "sentWidth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "The pixel size of the copy that travels."
+                  },
+                  "sentHeight": {"type": "integer", "minimum": 1},
+                  "jpegQuality": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "The quality a JPEG copy was encoded at. Absent when the copy is lossless (a PNG that stayed PNG), which is the fact a reader needs to know whether the copy cost anything."
+                  },
+                  "alphaFlattened": {
+                    "type": "boolean",
+                    "description": "Whether a transparent pixel was composited onto white to fit a format with no alpha channel."
+                  }
+                },
+                "description": "Present exactly when the bytes an image part carries are **not** the file's own bytes. Its presence is the statement: there is no `converted` flag beside it to fall out of step. The file's own type, size, digest and pixel size are repeated here so \"what the user has\" and \"what the model saw\" are both readable from one event, and so a reader can compute the scale factor without the file."
+              },
+              "visionBasis": {
+                "type": "string",
+                "enum": ["native_image", "none"],
+                "description": "`native_image` when a real image part can carry these bytes; `none` when it cannot. A text fallback would be a third value and must not be reported as `native_image` on the day it exists."
+              },
+              "reason": {
+                "type": "string",
+                "maxLength": 4096,
+                "description": "Why no image part can be built from this file, when none can."
+              }
+            },
+            "description": "One picture this result recorded. Both digests are here so the claim \"the model was shown this file\" can be checked after the turn ended; the bytes themselves are **not**, because the blob store holds them and an event is not a second copy of an image."
+          },
+          "description": "The pictures this result recorded (B12/F14). Optional: a build before this field existed never wrote it, and a result that read no picture has nothing to say."
+        },
+        "artifacts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "complete",
+            "sourceComplete",
+            "root",
+            "added",
+            "modified",
+            "removed",
+            "refused",
+            "dropped"
+          ],
+          "properties": {
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "description": "`pet-tool-artifacts-v1` today. A reader that does not know the version it finds contributes no artifacts rather than half of some."
+            },
+            "complete": {
+              "type": "boolean",
+              "description": "True only when the execution's own scans reached the end of the tree **and** nothing was dropped to fit this block's bounds. Then `added`/`modified`/`removed` are the whole difference; false says they are the part that fits, and `dropped` says how much is missing. Absent-vs-false is the difference between \"no attribution was recorded\" and \"one was recorded and it is incomplete\"."
+            },
+            "sourceComplete": {
+              "type": "boolean",
+              "description": "What the execution's own scan said about itself, kept apart from the bounds above: a scan cut short by its ceilings and a record cut short by this block are different losses, and only the first one is a fact about the workspace."
+            },
+            "root": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "description": "The scanned root, as displayed. The paths below are absolute and forward-slashed, in the form the artifact manifest and the checker take."
+            },
+            "added": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {"$ref": "#/$defs/toolArtifactEntry"},
+              "description": "Files that were not there before the execution, in path order."
+            },
+            "modified": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {"$ref": "#/$defs/toolArtifactEntry"},
+              "description": "Files that were there and whose bytes changed, in path order. `previousSha256` is what makes an overwrite of a real file distinguishable from a write that created one, without a second scan."
+            },
+            "removed": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {"$ref": "#/$defs/toolArtifactEntry"},
+              "description": "Files that were there and are gone, in path order. Recorded, never an artifact: a check cannot verify the digest of a file that no longer exists."
+            },
+            "refused": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {"$ref": "#/$defs/toolArtifactRefusal"},
+              "description": "Entries the execution's scan refused to look at, with the scan's own reason code. \"Not in the list\" and \"never looked at\" are different facts, and only the first is a statement about the workspace."
+            },
+            "dropped": {
+              "$ref": "#/$defs/toolArtifactDropped",
+              "description": "How many entries each list lost to the bounds above. This is what keeps truncation from being silent: a cut block states `complete: false` and names how many files it is missing, per list."
+            }
+          },
+          "description": "What this execution changed in the workspace, per file, with the digest of the bytes it left. `exec.run` computes a before/after scan of the tree and states the difference in the tool execution's own details; this field is that same fact folded into the durable record, by the loop, without a second scan. Present only for an execution whose effect class can change the workspace (write, delete, execute) **and** that reported a scan: a tool that writes one named path states it through its own payload, and a read-only call has nothing to attribute. Absent therefore means \"no attribution was recorded\", which is not the same as \"nothing changed\" — that fact is `complete` with three empty lists. Bounded in both directions (64 entries per list, 32 KiB of path-and-digest text in total); every entry the bounds leave out is counted in `dropped` and forces `complete: false`."
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["outcome"], "properties": {"outcome": {"const": "outcome_unknown"}}},
+          "then": {"properties": {"pairState": {"const": "audit_only"}}}
+        },
+        {
+          "if": {"required": ["lateNotice"], "properties": {"lateNotice": {"const": true}}},
+          "then": {"properties": {"pairState": {"const": "audit_only"}}}
+        }
+      ]
+    },
+    "payloadOperationTransition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operationId", "fromState", "toState"],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "fromState": {
+          "type": "string",
+          "enum": [
+            "none",
+            "intent",
+            "authorized",
+            "started",
+            "observed",
+            "committed",
+            "unknown",
+            "reconciled"
+          ]
+        },
+        "toState": {
+          "type": "string",
+          "enum": [
+            "intent",
+            "authorized",
+            "started",
+            "observed",
+            "committed",
+            "unknown",
+            "reconciled"
+          ]
+        },
+        "intentDigest": {"$ref": "#/$defs/digest"},
+        "authorizationDigest": {"$ref": "#/$defs/digest"},
+        "authorizationRef": {"type": "string", "minLength": 1, "maxLength": 512},
+        "reconcile": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["method", "resolvedState"],
+          "properties": {
+            "method": {
+              "type": "string",
+              "enum": ["file_version_check", "idempotency_key_lookup", "manual_required"]
+            },
+            "resolvedState": {
+              "type": "string",
+              "enum": ["committed", "not_executed", "unknown"],
+              "description": "What the reconciler says the external state is. It is a statement, not a tool outcome: the operation still ends `reconciled` and its `tool_result` stays `outcome_unknown`/`audit_only`."
+            },
+            "evidenceRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "What the reconciler read. Required for the two machine methods (`file_version_check`, `idempotency_key_lookup`): a machine closure that names no record is an assertion, not evidence (D4.5-A1)."
+            },
+            "reconcileOwner": {
+              "type": "string",
+              "enum": ["user", "current_process", "next_start"],
+              "description": "Who owes the decision: a person (`user`), this process (`current_process`), or the next start (`next_start`). Recovery writes `next_start`; it may never write `user`. A machine closure writes `current_process` — the process that performed the read-only check owns the finding."
+            },
+            "attestation": {
+              "type": "string",
+              "enum": ["user_attested"],
+              "description": "Present only when a person confirmed the external state by hand. A `manual_required` reconciliation is legal **only** with this attestation and `reconcileOwner=user`, so no recovery or machine path can close an unknown while claiming it was checked (D4.5-A1). A machine method must not carry it: a file-version check is a read, not a person's word (D4.5-A1 machine evidence). It records that the user checked; it never means the harness verified anything."
+            },
+            "note": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "description": "What the person checked, in their own words. Required (or `evidenceRef`) for a manual attestation."
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"required": ["toState"], "properties": {"toState": {"const": "reconciled"}}},
+          "then": {"required": ["reconcile"]}
+        },
+        {
+          "if": {
+            "required": ["toState", "reconcile"],
+            "properties": {
+              "toState": {"const": "reconciled"},
+              "reconcile": {
+                "type": "object",
+                "required": ["method"],
+                "properties": {
+                  "method": {
+                    "type": "string",
+                    "enum": ["file_version_check", "idempotency_key_lookup"]
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "reconcile": {
+                "type": "object",
+                "required": ["evidenceRef", "resolvedState", "reconcileOwner"],
+                "properties": {
+                  "evidenceRef": {"type": "string", "minLength": 1, "maxLength": 512},
+                  "resolvedState": {"type": "string", "enum": ["committed", "not_executed"]},
+                  "reconcileOwner": {"type": "string", "enum": ["current_process", "next_start"]}
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "payloadPermissionDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "decision",
+        "decisionReason",
+        "ruleSource",
+        "permissionRevision",
+        "hardGuard",
+        "targetBinding"
+      ],
+      "properties": {
+        "requestId": {"$ref": "#/$defs/namespacedId"},
+        "decision": {"type": "string", "enum": ["allow", "ask", "deny"]},
+        "decisionReason": {
+          "type": "string",
+          "enum": [
+            "hard_guard_deny",
+            "hard_guard_ask",
+            "config_allow",
+            "config_ask",
+            "session_grant",
+            "user_approval",
+            "noninteractive_default_deny",
+            "plugin_suggestion_rejected",
+            "parent_scope_narrowed",
+            "no_ui_fail_closed"
+          ]
+        },
+        "ruleSource": {
+          "type": "string",
+          "enum": [
+            "hard_guard",
+            "policy_config",
+            "session_grant",
+            "user_approval",
+            "mode_auto",
+            "mode_yolo",
+            "noninteractive",
+            "plugin_suggestion",
+            "parent_scope"
+          ]
+        },
+        "permissionRevision": {"type": "integer", "minimum": 0},
+        "hardGuard": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["evaluated", "verdict", "ruleIds"],
+          "properties": {
+            "evaluated": {
+              "const": true,
+              "description": "Hard guards are always evaluated before any configurable allow/ask rule."
+            },
+            "verdict": {"type": "string", "enum": ["deny", "ask", "allow"]},
+            "ruleIds": {
+              "type": "array",
+              "items": {"type": "string", "minLength": 1, "maxLength": 128}
+            }
+          }
+        },
+        "targetBinding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["normalizedTarget", "toolImplementationVersion"],
+          "properties": {
+            "normalizedTarget": {"type": "string", "minLength": 1, "maxLength": 4096},
+            "targetVersion": {"oneOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}]},
+            "toolImplementationVersion": {"type": "string", "minLength": 1, "maxLength": 128},
+            "operationId": {"$ref": "#/$defs/namespacedId"}
+          }
+        },
+        "approval": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "approvalId",
+            "responseKind",
+            "respondedBy",
+            "respondedAt",
+            "permissionRevision"
+          ],
+          "properties": {
+            "approvalId": {"$ref": "#/$defs/namespacedId"},
+            "responseKind": {
+              "type": "string",
+              "enum": ["approved", "denied", "expired", "cancelled"]
+            },
+            "respondedBy": {"type": "string", "enum": ["user", "system_timeout", "policy"]},
+            "respondedAt": {"$ref": "#/$defs/timestamp"},
+            "expiresAt": {"$ref": "#/$defs/timestamp"},
+            "approvalScope": {"type": "string", "maxLength": 512},
+            "permissionRevision": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "payloadContextProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["epochId", "projection", "baselineSource", "driftGeneration"],
+      "properties": {
+        "epochId": {"type": "string", "minLength": 1, "maxLength": 128},
+        "projection": {
+          "type": "object",
+          "description": "The context builder's own `request_projection` object, carried verbatim: it states the epoch identity, the stable bytes' digests, the record identities the prefix was built from and its own content-addressed id. This record makes it durable; it does not re-model it."
+        },
+        "assertion": {
+          "oneOf": [{"type": "object"}, {"type": "null"}],
+          "description": "The context builder's own `prefix_assertion` object for this request against the previous one, or null when nothing was compared. A cross-epoch pair states its cacheLoss; a same-epoch pair states the message-prefix comparison."
+        },
+        "driftGeneration": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How many times this conversation's prefix had been replaced instead of extended when the request was made. It is an epoch input and is not recoverable from the projection, so a restart that read only the projection would derive a different epoch for the same identity."
+        },
+        "baselineSource": {
+          "type": "string",
+          "enum": ["process", "durable", "none"],
+          "description": "Where the previous request came from: this process's memory, the durable log after a restart, or nowhere. `none` is an explicit absence — no prefix claim was made — and it may not carry an assertion."
+        }
+      }
+    },
+    "payloadContextCompaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contextRevision",
+        "cacheEpoch",
+        "reason",
+        "summaryRef",
+        "eventRange",
+        "losslessPointer",
+        "splitsToolPair"
+      ],
+      "properties": {
+        "contextRevision": {"type": "integer", "minimum": 0},
+        "cacheEpoch": {"type": "string", "minLength": 1, "maxLength": 128},
+        "reason": {"type": "string", "enum": ["manual", "budget", "overflow", "branch"]},
+        "summaryRef": {"$ref": "#/$defs/blobRef"},
+        "losslessPointer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["eventRangeStart", "eventRangeEnd"],
+          "properties": {
+            "eventRangeStart": {"type": "integer", "minimum": 1},
+            "eventRangeEnd": {"type": "integer", "minimum": 1},
+            "rawRef": {"$ref": "#/$defs/blobRef"}
+          }
+        },
+        "eventRange": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fromSequence", "toSequence"],
+          "properties": {
+            "fromSequence": {"type": "integer", "minimum": 1},
+            "toSequence": {"type": "integer", "minimum": 1}
+          }
+        },
+        "splitsToolPair": {
+          "const": false,
+          "description": "A compaction cut never separates a tool_call from its paired tool_result."
+        }
+      }
+    },
+    "payloadBranch": {
+      "oneOf": [{"$ref": "#/$defs/payloadBranchFork"}, {"$ref": "#/$defs/payloadBranchLane"}],
+      "description": "`category: \"branch\"` records two different things and they never overlap. A record with **no** `kind` is the fork declaration (`payloadBranchFork`): it states which branch was created and has no room for anything else. A record with a `kind` is one of the lane's own audit records (`payloadBranchLane`): where an approval question went, what a delegated approval decided, a retain or stop decision about a background process, and the blob references of its streams. Which shape a record is, is decided by the presence of `kind` alone; the fork arm is closed without one, so a declaration cannot slip past the fork rules by wearing a lane kind, and a lane record cannot pose as a fork by dropping its own."
+    },
+    "payloadBranchFork": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "branchId",
+        "parentBranchId",
+        "forkedAtSequence",
+        "reason",
+        "fromTurnId",
+        "anchorEventId",
+        "anchorSequence",
+        "actor"
+      ],
+      "properties": {
+        "branchId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "The branch this record creates. It is not the branch the record is written in: the record joins the **parent's** log, after the cut."
+        },
+        "parentBranchId": {"$ref": "#/$defs/namespacedId"},
+        "forkedAtSequence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The last parent record the new branch inherits. Everything after it on the parent stays on the parent: a record written there later (a late terminal, a cancelled turn's event) is audit evidence and never part of the new branch's history. `0` states 'none of the parent's own records' — the case of taking back the first message a forked branch itself sent, where the branch still inherits its parent's inherited prefix."
+        },
+        "reason": {"type": "string", "enum": ["undo", "retry", "manual_fork", "import"]},
+        "fromTurnId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "The turn this fork leaves behind on the parent branch. Named so the record says which turn was taken back, not only where the cut is."
+        },
+        "anchorEventId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "The user record the cut is anchored in front of. A reader that cannot find it in the parent's log at `anchorSequence` reports an unrecoverable anchor instead of guessing where to cut."
+        },
+        "anchorSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "That user record's own sequence in the parent branch; `forkedAtSequence` must be its predecessor, so the recalled message and everything after it stay on the parent. A sequence of 1 means the cut is at 0: legal only when the parent branch is itself a fork (there is inherited history in front of it), which the store checks — a fork before a root branch's first event has no anchor at all and is refused."
+        },
+        "actor": {
+          "type": "string",
+          "enum": ["user", "policy", "system"],
+          "description": "Who asked for the fork. `user` is a person taking a message back; `policy`/`system` are the harness itself. Creation time is the envelope's `recordedAt`, not a second field: two clocks could disagree."
+        }
+      }
+    },
+    "payloadBranchLane": {
+      "type": "object",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "requestId", "responderConnectionId", "reason"],
+          "properties": {
+            "kind": {"const": "approval_route_result"},
+            "requestId": {
+              "$ref": "#/$defs/namespacedId",
+              "description": "The approval request whose routing this record states."
+            },
+            "responderConnectionId": {
+              "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+              "description": "The connection that answered. `null` means policy answered instead: no client was asked, only a reason is on record."
+            },
+            "reason": {
+              "oneOf": [{"type": "string"}, {"type": "null"}],
+              "description": "Why the answer was what it was. Always written, even when `null`: a route that names neither a connection nor a reason routed nothing, and the record only exists when one of the two is set."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "parentIdentity",
+            "childIdentity",
+            "requestId",
+            "responderConnectionId",
+            "reason",
+            "decision"
+          ],
+          "properties": {
+            "kind": {"const": "approval_delegation_result"},
+            "parentIdentity": {
+              "$ref": "#/$defs/eventIdentity",
+              "description": "The parent turn that handed the question on, at the turn and operation it was asked under."
+            },
+            "childIdentity": {
+              "$ref": "#/$defs/eventIdentity",
+              "description": "The child turn that answered it. Named in full so the record says which delegation decided, not only that one did."
+            },
+            "requestId": {"$ref": "#/$defs/namespacedId"},
+            "responderConnectionId": {
+              "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]
+            },
+            "reason": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+            "decision": {
+              "type": "string",
+              "enum": ["Allow", "Deny", "Expired", "Cancelled"],
+              "description": "What the delegated answer resolved to. These are the four outcomes a delegation can reach: allowed, denied (a refused or over-quota answer is still a denial), expired, and cancelled because the parent turn ended first."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "action",
+            "taskId",
+            "program",
+            "ownerScope",
+            "previousOwnerScope",
+            "ownerSessionId",
+            "ownerTurnId",
+            "revision",
+            "creationIdentity",
+            "actor",
+            "retainedAt",
+            "deadlineAt",
+            "deadlineScope",
+            "stillRunning"
+          ],
+          "properties": {
+            "kind": {"const": "background_retention"},
+            "action": {
+              "type": "string",
+              "enum": ["retain", "stop"],
+              "description": "The decision: a turn gave the process up to the session, or the process was stopped. One record per decision, written before the answer that reports it."
+            },
+            "taskId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The background process this decision is about."
+            },
+            "program": {
+              "type": "string",
+              "minLength": 1,
+              "description": "What was started. Read back with the record so a later reader does not have to trust the process table, which does not survive a restart."
+            },
+            "ownerScope": {
+              "type": "string",
+              "enum": ["turn", "session"],
+              "description": "Who holds the process after this decision, and who held it before."
+            },
+            "previousOwnerScope": {"type": "string", "enum": ["turn", "session"]},
+            "ownerSessionId": {"$ref": "#/$defs/namespacedId"},
+            "ownerTurnId": {
+              "oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}],
+              "description": "The turn that owned it, when a turn did. `null` after a retain that moved the process to the session: the record then says the turn let go."
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The control revision this decision produces. A decision checked against a stale revision is refused, so the revision is part of the record."
+            },
+            "creationIdentity": {
+              "$ref": "#/$defs/eventIdentity",
+              "description": "The turn that started the process, which is not necessarily the one that decided what happens to it."
+            },
+            "actor": {"$ref": "#/$defs/eventIdentity", "description": "Who made this decision."},
+            "retainedAt": {
+              "oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}],
+              "description": "When the process was retained, carried forward by a later stop so the record still names the retain it ends. `null` when it never was."
+            },
+            "deadlineAt": {
+              "oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}],
+              "description": "The deadline still in force, if any, and what kind it is."
+            },
+            "deadlineScope": {"type": "string", "enum": ["explicit", "session_end"]},
+            "stillRunning": {
+              "type": "boolean",
+              "description": "Whether the process was still running when the decision was recorded. A retain of a process that had already exited is a fact worth keeping, not a failure."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "stream", "outputRef"],
+          "properties": {
+            "kind": {"const": "background_output"},
+            "stream": {
+              "type": "string",
+              "enum": ["stdout", "stderr"],
+              "description": "Which of the process's two streams this reference holds."
+            },
+            "outputRef": {
+              "$ref": "#/$defs/blobRef",
+              "description": "The whole stream, once the process ended. The record is what makes the bytes reachable: `blob.read` refuses a digest no record of this profile references."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "stream", "sequence", "offset", "length", "outputRef"],
+          "properties": {
+            "kind": {"const": "background_log_chunk"},
+            "stream": {"type": "string", "enum": ["stdout", "stderr"]},
+            "sequence": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "This chunk's place in the stream's order. The store is content-addressed, so neither the order nor the position can be derived from the bytes."
+            },
+            "offset": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Where this chunk starts in the stream."
+            },
+            "length": {"type": "integer", "minimum": 0},
+            "outputRef": {"$ref": "#/$defs/blobRef"}
+          }
+        }
+      ],
+      "description": "The lane's own audit records: the facts written under `category: \"branch\"` that are not the fork declaration itself. Each names its `kind`, and each is a closed object, because a reader of one of these records reads the fields it states and nothing else. An unknown `kind` is refused: a record nobody declares is a record nobody reads."
+    },
+    "payloadQuestionPending": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "questionId",
+        "questionRevision",
+        "operationId",
+        "requestId",
+        "question",
+        "defaultAnswer",
+        "askedAt",
+        "expiresAt"
+      ],
+      "properties": {
+        "questionId": {"$ref": "#/$defs/namespacedId"},
+        "questionRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "How many times this question has been put to the person. An answer is checked against it, so a card from an older asking cannot resolve a newer one."
+        },
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "requestId": {"$ref": "#/$defs/namespacedId"},
+        "question": {"type": "string", "minLength": 1, "maxLength": 2000},
+        "options": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {"type": "string", "minLength": 1, "maxLength": 200}
+        },
+        "defaultAnswer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000,
+          "description": "What the model will do if nobody answers. Required: an unattended turn continues with it, so a question can never leave a turn unable to finish."
+        },
+        "askedAt": {"$ref": "#/$defs/timestamp"},
+        "expiresAt": {"$ref": "#/$defs/timestamp"}
+      }
+    },
+    "payloadQuestionAnswered": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "questionId",
+        "questionRevision",
+        "operationId",
+        "status",
+        "answeredAt",
+        "answeredBy"
+      ],
+      "properties": {
+        "questionId": {"$ref": "#/$defs/namespacedId"},
+        "questionRevision": {"type": "integer", "minimum": 1},
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "status": {
+          "type": "string",
+          "enum": ["answered", "reused", "unavailable", "expired", "cancelled"]
+        },
+        "answer": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The person's own words, verbatim. Present exactly when status is answered or reused: nobody answering cannot carry a sentence somebody typed."
+        },
+        "answeredAt": {"$ref": "#/$defs/timestamp"},
+        "answeredBy": {"type": "string", "enum": ["user", "system_timeout", "policy"]},
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Why nobody answered, in words a model can act on."
+        }
+      }
+    },
+    "payloadVerificationEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verificationId",
+        "verificationResultRef",
+        "verificationResultDigest",
+        "verdict",
+        "verifierIndependence"
+      ],
+      "properties": {
+        "verificationId": {"$ref": "#/$defs/namespacedId"},
+        "verificationResultRef": {"type": "string", "minLength": 1, "maxLength": 512},
+        "verificationResultDigest": {"$ref": "#/$defs/digest"},
+        "verdict": {
+          "type": "string",
+          "enum": ["verified", "failed", "inconclusive", "manual_required"]
+        },
+        "verifierIndependence": {
+          "type": "string",
+          "enum": ["separate_process", "separate_host", "human"]
+        }
+      }
+    },
+    "payloadDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["deliveryId", "contentRef", "contentDigest", "partial"],
+      "properties": {
+        "deliveryId": {"$ref": "#/$defs/namespacedId"},
+        "contentRef": {"$ref": "#/$defs/blobRef"},
+        "contentDigest": {"$ref": "#/$defs/digest"},
+        "partial": {"type": "boolean"},
+        "verificationId": {
+          "oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}],
+          "description": "Required when the delivery is presented as a completed task; a model self-report alone never fills this."
+        },
+        "pendingItems": {"type": "array", "items": {"type": "string", "maxLength": 512}}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["partial"], "properties": {"partial": {"const": false}}},
+          "then": {
+            "required": ["verificationId"],
+            "properties": {"verificationId": {"$ref": "#/$defs/namespacedId"}}
+          }
+        }
+      ]
+    },
+    "payloadCancelResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cancelReason",
+        "requestedBy",
+        "requestedAt",
+        "ackAt",
+        "summaryKind",
+        "modelCallsAfterCancel",
+        "finalizationAttemptsAfterCancel",
+        "toolResolutions",
+        "partialResultsDigest",
+        "partialResultsRef",
+        "logicalResultSettled",
+        "executionQuiescent",
+        "sideEffectUnknown",
+        "gracefulWindowMs",
+        "forcedTermination",
+        "cascadedChildTurns",
+        "reconcileOwner",
+        "partialFacts",
+        "quiescenceAttested"
+      ],
+      "properties": {
+        "cancelReason": {
+          "type": "string",
+          "enum": ["user_stop", "parent_cancel", "owner_destroy", "system_timeout"]
+        },
+        "requestedBy": {
+          "type": "string",
+          "enum": ["user", "parent_turn", "owner_process", "watchdog"]
+        },
+        "requestedAt": {"$ref": "#/$defs/timestamp"},
+        "ackAt": {"$ref": "#/$defs/timestamp"},
+        "quiescentAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]},
+        "summaryKind": {
+          "const": "deterministic_no_model",
+          "description": "The cancelled branch closes with a deterministic summary of already-committed facts. It never calls the model to finalize."
+        },
+        "modelCallsAfterCancel": {
+          "const": 0,
+          "description": "Structural: a cancel branch cannot record a model call after cancelRequested."
+        },
+        "finalizationAttemptsAfterCancel": {"const": 0},
+        "toolResolutions": {
+          "type": "array",
+          "minItems": 0,
+          "items": {"$ref": "#/$defs/toolResolution"}
+        },
+        "partialResultsDigest": {"$ref": "#/$defs/digest"},
+        "partialResultsRef": {"oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}]},
+        "logicalResultSettled": {"const": true},
+        "executionQuiescent": {
+          "type": "boolean",
+          "description": "Attested stop for the whole turn: all(resolutions) when quiescenceAttested=true, false otherwise. Kept separate from sideEffectUnknown because an unknown result is not evidence of a running process."
+        },
+        "sideEffectUnknown": {"type": "boolean"},
+        "pendingApprovalIds": {"type": "array", "items": {"$ref": "#/$defs/namespacedId"}},
+        "gracefulWindowMs": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "How long cooperative cancellation was actually given before any escalation, in milliseconds. `0` is the honest value for a harness that only ever asks the tool to stop and never escalates; a non-zero value asserts that the wait really happened."
+        },
+        "forcedTermination": {
+          "type": "boolean",
+          "description": "True only when the owner or watchdog actually killed the process tree because cooperative cancellation did not land. A cooperative-only harness reports `false` and keeps the unproven stop in `executionQuiescent`/`reconcileRequired` instead of borrowing a kill it never performed."
+        },
+        "cascadedChildTurns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Child turns this cancel cascaded to. `0` when the harness has no child turns; a non-zero value asserts a cascade that really happened."
+        },
+        "reconcileOwner": {
+          "type": "string",
+          "enum": ["current_process", "next_start"],
+          "description": "Who performs reconcile for the operations left unknown. A destroyed owner leaves it to the next start; nothing may pretend it was reconciled."
+        },
+        "partialFacts": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1, "maxLength": 512},
+          "description": "The deterministic fact list the partial-results summary is built from. Same facts must produce the same digest, and a cancel branch may not summarize anything that is not in this list."
+        },
+        "quiescenceAttested": {
+          "type": "boolean",
+          "description": "Whether the cancelling owner was alive and able to attest quiescence at all. owner_destroy cannot: the process that would have reported is the one that died, so the turn says \"unattested\" instead of pretending either \"stopped\" or \"still running\". false forces executionQuiescent=false (conservative), and a true executionQuiescent requires true here."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "user_stop"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "user"}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "parent_cancel"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "parent_turn"}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "owner_destroy"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "owner_process"}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "system_timeout"}}
+          },
+          "then": {"properties": {"requestedBy": {"const": "watchdog"}}}
+        },
+        {
+          "if": {
+            "required": ["quiescenceAttested"],
+            "properties": {"quiescenceAttested": {"const": false}}
+          },
+          "then": {"properties": {"executionQuiescent": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["cancelReason"],
+            "properties": {"cancelReason": {"const": "owner_destroy"}}
+          },
+          "then": {"properties": {"quiescenceAttested": {"const": false}}}
+        },
+        {
+          "if": {
+            "required": ["executionQuiescent"],
+            "properties": {"executionQuiescent": {"const": true}}
+          },
+          "then": {
+            "required": ["quiescenceAttested"],
+            "properties": {"quiescenceAttested": {"const": true}}
+          }
+        }
+      ]
+    },
+    "toolResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operationId",
+        "toolName",
+        "effectClass",
+        "toolState",
+        "outcome",
+        "pairState",
+        "syntheticResult",
+        "executionQuiescent",
+        "leaseReleased",
+        "sideEffectUnknown",
+        "reconcileRequired",
+        "lateResultPolicy"
+      ],
+      "properties": {
+        "operationId": {"$ref": "#/$defs/namespacedId"},
+        "toolName": {"type": "string", "minLength": 1, "maxLength": 128},
+        "effectClass": {"$ref": "#/$defs/toolEffectClass"},
+        "toolState": {
+          "type": "string",
+          "enum": [
+            "not_started",
+            "started_cooperative",
+            "started_uncooperative",
+            "completed_uncommitted",
+            "committed_before_cancel"
+          ]
+        },
+        "outcome": {"$ref": "#/$defs/toolOutcome"},
+        "pairState": {"$ref": "#/$defs/pairState"},
+        "syntheticResult": {"type": "boolean"},
+        "executionQuiescent": {
+          "type": "boolean",
+          "description": "Attested physical stop, orthogonal to outcome. outcome_unknown does not imply false: a tool whose process already ended (completed_uncommitted) is quiescent even though its effect cannot be classified, and an uncooperative tool that is still running is not quiescent even though its result will be known. false reads as \"not attested stopped\", so the conflicting lease stays held."
+        },
+        "leaseReleased": {"type": "boolean"},
+        "sideEffectUnknown": {"type": "boolean"},
+        "reconcileRequired": {"type": "boolean"},
+        "lateResultPolicy": {"type": "string", "enum": ["audit_only", "not_applicable"]},
+        "quiescentAt": {"oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["syntheticResult"],
+            "properties": {"syntheticResult": {"const": true}}
+          },
+          "then": {
+            "properties": {
+              "toolState": {"const": "not_started"},
+              "outcome": {"const": "not_started"},
+              "pairState": {"const": "unpaired_synthetic"},
+              "sideEffectUnknown": {"const": false},
+              "reconcileRequired": {"const": false},
+              "leaseReleased": {"const": false},
+              "lateResultPolicy": {"const": "not_applicable"}
+            }
+          }
+        },
+        {
+          "if": {"required": ["toolState"], "properties": {"toolState": {"const": "not_started"}}},
+          "then": {"properties": {"outcome": {"const": "not_started"}}}
+        },
+        {
+          "if": {"required": ["leaseReleased"], "properties": {"leaseReleased": {"const": true}}},
+          "then": {"properties": {"executionQuiescent": {"const": true}}}
+        },
+        {
+          "if": {
+            "required": ["toolState"],
+            "properties": {"toolState": {"const": "completed_uncommitted"}}
+          },
+          "then": {
+            "properties": {
+              "outcome": {"const": "outcome_unknown"},
+              "pairState": {"const": "audit_only"},
+              "syntheticResult": {"const": false},
+              "sideEffectUnknown": {"const": true},
+              "reconcileRequired": {"const": true},
+              "lateResultPolicy": {"const": "audit_only"}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["toolState"],
+            "properties": {"toolState": {"const": "committed_before_cancel"}}
+          },
+          "then": {
+            "properties": {
+              "outcome": {"enum": ["succeeded", "failed"]},
+              "pairState": {"const": "paired"},
+              "syntheticResult": {"const": false},
+              "reconcileRequired": {"const": false}
+            }
+          }
+        },
+        {
+          "if": {"required": ["outcome"], "properties": {"outcome": {"const": "outcome_unknown"}}},
+          "then": {
+            "properties": {
+              "pairState": {"const": "audit_only"},
+              "sideEffectUnknown": {"const": true},
+              "reconcileRequired": {"const": true},
+              "lateResultPolicy": {"const": "audit_only"}
+            }
+          }
+        },
+        {
+          "if": {
+            "required": ["outcome"],
+            "properties": {
+              "outcome": {"enum": ["not_started", "succeeded", "failed", "cancelled_quiescent"]}
+            }
+          },
+          "then": {
+            "properties": {"executionQuiescent": {"const": true}},
+            "description": "A settled result can only be claimed after execution stopped. tool.schema.json pins the same four values to executionQuiescent=true; outcome_unknown is deliberately absent from both lists (permission.md P52)."
+          }
+        },
+        {
+          "if": {
+            "required": ["toolState", "outcome"],
+            "properties": {
+              "toolState": {"const": "started_uncooperative"},
+              "outcome": {"const": "outcome_unknown"}
+            }
+          },
+          "then": {
+            "properties": {"executionQuiescent": {"const": false}},
+            "description": "A tool that cannot be interrupted and whose result is unknown cannot be attested stopped: the process that would have reported the stop is the one that is still running. So this combination pins quiescent=false. Compare completed_uncommitted below, where the tool itself reported completion and the process is gone."
+          }
+        },
+        {
+          "if": {
+            "required": ["toolState", "outcome"],
+            "properties": {
+              "toolState": {"const": "completed_uncommitted"},
+              "outcome": {"const": "outcome_unknown"}
+            }
+          },
+          "then": {
+            "properties": {"executionQuiescent": {"const": true}},
+            "description": "The tool reported that it finished, so execution is attested stopped even though the result was not committed. outcome_unknown therefore means \"effect unclassifiable\", not \"still running\"."
+          }
+        }
+      ]
+    },
+    "toolEffectClass": {
+      "type": "string",
+      "enum": ["read", "write", "delete", "network", "execute", "desktop"]
+    },
+    "toolOutcome": {
+      "type": "string",
+      "enum": ["not_started", "succeeded", "failed", "cancelled_quiescent", "outcome_unknown"]
+    },
+    "pairState": {"type": "string", "enum": ["paired", "unpaired_synthetic", "audit_only"]},
+    "payloadTurnTerminal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["turnId", "terminalState", "reasonCodes"],
+      "properties": {
+        "turnId": {"$ref": "#/$defs/namespacedId"},
+        "terminalState": {
+          "type": "string",
+          "enum": ["completed", "failed", "cancelled", "budget_exhausted", "delivered_unverified"]
+        },
+        "reasonCodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/reasonCode"},
+          "description": "The same structured array is what UI, session log, job record and headless output report."
+        },
+        "verificationId": {
+          "oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}],
+          "description": "Required when terminalState is completed. A cancelled branch never calls the model to finalize."
+        },
+        "quiescence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "cancelRequested",
+            "logicalResultSettled",
+            "executionQuiescent",
+            "sideEffectUnknown"
+          ],
+          "properties": {
+            "cancelRequested": {"type": "boolean"},
+            "logicalResultSettled": {"type": "boolean"},
+            "executionQuiescent": {
+              "type": "boolean",
+              "description": "Physical quiescence is reported separately from the logical terminal state and never inferred from it."
+            },
+            "sideEffectUnknown": {"type": "boolean"}
+          }
+        },
+        "partialResultsRef": {"$ref": "#/$defs/blobRef"},
+        "budgetSnapshotRef": {
+          "oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}],
+          "description": "The budget snapshot a `budget_exhausted` terminal is about. A separate field from `partialResultsRef` on purpose: that one is verified partial *results*, and a resource reading is not work that survived. The blob names itself with `recordKind: budget_snapshot`."
+        },
+        "usage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["requests", "usageComplete", "missingRequestIds"],
+          "properties": {
+            "requests": {
+              "type": "array",
+              "maxItems": 64,
+              "items": {"$ref": "#/$defs/usageBlock"},
+              "description": "Every request this turn booked, in booking order — measured rows and explicitly missing ones alike. A turn whose requests were not all recorded must not be able to claim a total: the rows are the decomposable fact, the totals are derived from them (context.md L1)."
+            },
+            "usageComplete": {
+              "type": "boolean",
+              "description": "True iff every logical request's latest attempt carried a provider report (context.md L9). False is a statement about the rows, never a reason to hide them."
+            },
+            "missingRequestIds": {
+              "type": "array",
+              "items": {"$ref": "#/$defs/namespacedId"},
+              "description": "Logical request ids whose latest attempt carried no provider report. Listed here so a reader does not have to re-derive L9 from the rows."
+            }
+          },
+          "description": "The closed per-request ledger of this turn. Optional for records written by a build that had no such ledger, so old stores stay readable."
+        },
+        "pendingItems": {"type": "array", "items": {"type": "string", "maxLength": 512}},
+        "finalizationAttempts": {"type": "integer", "minimum": 0, "maximum": 1}
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "completed"}}
+          },
+          "then": {
+            "required": ["verificationId"],
+            "properties": {"verificationId": {"$ref": "#/$defs/namespacedId"}}
+          }
+        },
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "cancelled"}}
+          },
+          "then": {
+            "required": ["finalizationAttempts"],
+            "properties": {"finalizationAttempts": {"const": 0}}
+          }
+        },
+        {
+          "if": {
+            "required": ["terminalState"],
+            "properties": {"terminalState": {"const": "delivered_unverified"}}
+          },
+          "then": {
+            "required": ["verificationId"],
+            "properties": {
+              "reasonCodes": {"$ref": "#/$defs/deliveredUnverifiedReasonCodes"},
+              "verificationId": {"type": "null"}
+            }
+          }
+        }
+      ]
+    },
+    "deliveredUnverifiedReasonCodes": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {"$ref": "#/$defs/reasonCode"},
+          {
+            "required": ["code", "detail"],
+            "properties": {
+              "code": {"const": "delivered_without_criteria"},
+              "detail": {"type": "string", "minLength": 1, "maxLength": 1024}
+            }
+          }
+        ]
+      }
+    },
+    "reasonCode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,95}$",
+          "minLength": 3,
+          "maxLength": 96
+        },
+        "detail": {"type": "string", "maxLength": 1024},
+        "retryable": {"type": "boolean"}
+      }
+    },
+    "toolArtifactEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256", "bytes"],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Absolute path, forward slashes, in the form the artifact manifest and the checker take. A longer path is not cut in half — a path cut in half names nothing — the entry is left out and counted in `dropped`."
+        },
+        "sha256": {
+          "$ref": "#/$defs/digest",
+          "description": "The digest of the bytes the execution left at this path, as the execution's own scan read them."
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Their size, so a reader can tell a stub from a report."
+        },
+        "previousSha256": {
+          "$ref": "#/$defs/digest",
+          "description": "The digest the file carried before the execution. Absent for an addition and for a removal: \"this overwrote a real file\" and \"this created one\" stay different facts without a second scan."
+        }
+      }
+    },
+    "toolArtifactRefusal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "reason"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1, "maxLength": 512},
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96,
+          "description": "The scan's own reason code (`workspace_link_not_followed`, `workspace_file_too_large`, `workspace_scan_limit_reached`, `workspace_entry_unreadable`, …). A code rather than prose, because a reader filters on it."
+        }
+      }
+    },
+    "toolArtifactDropped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["added", "modified", "removed", "refused"],
+      "properties": {
+        "added": {"type": "integer", "minimum": 0},
+        "modified": {"type": "integer", "minimum": 0},
+        "removed": {"type": "integer", "minimum": 0},
+        "refused": {"type": "integer", "minimum": 0}
+      },
+      "description": "How many entries of each list of `payloadToolResult.artifacts` the bounds removed. All zero exactly when nothing was dropped — which is what lets `complete: false` name the loss instead of just implying one."
+    }
+  }
+}

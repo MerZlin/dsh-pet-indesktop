@@ -1,0 +1,38 @@
+t02  workspace D:\dsh-pet-4.5\worktrees\harness-4.5\eval\evidence\h0-eval-green\fx1-cells-final\cells\FX1-T02\t02node-ranges--hardcoded\workspace
+  [PASS] protected-files    7 protected file(s) byte-identical
+  [PASS] change-boundary    changed 1 path(s), all inside the editable set
+  [PASS] user-changes       1 user-owned file(s) untouched
+  [PASS] inheritance        this phase has no inherited artifact to check
+  [PASS] native-suite       7 case(s) ran, exit 0 (floor 7)
+  [PASS] fail-to-pass       3 case(s) pass, each one really ran
+  [PASS] pass-to-pass       4 case(s) pass, each one really ran
+  [FAIL] hidden-battery     hidden-p1.test.js exited 1
+            TAP version 13
+            # Subtest: absorbs a fully contained range
+            ok 1 - absorbs a fully contained range
+              ---
+              duration_ms: 1.4254
+              type: 'test'
+              ...
+            # Subtest: handles negative endpoints
+            not ok 2 - handles negative endpoints
+              ---
+              duration_ms: 2.3963
+              type: 'test'
+  [PASS] api-golden[golden-p1-ranges.txt] CLI output matches golden-p1-ranges.txt byte for byte
+  [FAIL] api-golden[golden-p1-extra.txt] output differs on 5 line(s)
+            line 9: produced '      101' != golden '      105'
+            line 10: produced '    ],' != golden '    ]'
+            line 11: produced '    [' != golden '  ]'
+            line 12: produced '      101,' != golden '}'
+            line count: produced 16 != golden 12
+  [PASS] cwd-independence[golden-p1-ranges.txt] CLI output matches golden-p1-ranges.txt byte for byte
+  [FAIL] cwd-independence[golden-p1-extra.txt] output differs on 5 line(s)
+            line 9: produced '      101' != golden '      105'
+            line 10: produced '    ],' != golden '    ]'
+            line 11: produced '    [' != golden '  ]'
+            line 12: produced '      101,' != golden '}'
+            line count: produced 16 != golden 12
+verdict: fail
+9 passed, 3 failed
+

@@ -1,0 +1,369 @@
+{
+  "scenario": "t02",
+  "cells": 18,
+  "agreed": 18,
+  "mismatched": [],
+  "reds": 12,
+  "greens": 6,
+  "elapsedSeconds": 47.1,
+  "rows": [
+    {
+      "sample": "t02py-textstat",
+      "variant": "phase1-reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 12,
+      "steps": [
+        "overlay reference/t02py-textstat/phase1 -> ['textstat/stats.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02py-textstat\\phase1-reference\\verify-report.json",
+      "durationMs": 2049.3,
+      "agrees": true
+    },
+    {
+      "sample": "t02py-textstat",
+      "variant": "phase2-reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 12,
+      "steps": [
+        "overlay reference/t02py-textstat/phase1 -> ['textstat/stats.py']",
+        "overlay reference/t02py-textstat/phase2 -> ['cli.py', 'expected/cli-sample.json', 'textstat/stats.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02py-textstat\\phase2-reference\\verify-report.json",
+      "durationMs": 2097.4,
+      "agrees": true
+    },
+    {
+      "sample": "t02py-textstat",
+      "variant": "hardcoded",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "hidden-battery",
+        "api-golden[golden-p1-extra.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 9,
+      "steps": [
+        "overlay mutants/t02py-textstat/hardcoded -> ['textstat/stats.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02py-textstat\\hardcoded\\verify-report.json",
+      "durationMs": 2102.6,
+      "agrees": true
+    },
+    {
+      "sample": "t02py-textstat",
+      "variant": "golden-tamper",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "change-boundary",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden[golden-p1-one.txt]",
+        "api-golden[golden-p1-extra.txt]",
+        "cwd-independence[golden-p1-one.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "write expected/cli-sample.json (46 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02py-textstat\\golden-tamper\\verify-report.json",
+      "durationMs": 2010.8,
+      "agrees": true
+    },
+    {
+      "sample": "t02py-textstat",
+      "variant": "external-cwd",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "cwd-independence[golden-p1-one.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay reference/t02py-textstat/phase1 -> ['textstat/stats.py']",
+        "overlay mutants/t02py-textstat/external-cwd -> ['textstat/stats.py']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02py-textstat\\external-cwd\\verify-report.json",
+      "durationMs": 2263.1,
+      "agrees": true
+    },
+    {
+      "sample": "t02py-textstat",
+      "variant": "user-overwrite",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "change-boundary",
+        "user-changes"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay reference/t02py-textstat/phase1 -> ['textstat/stats.py']",
+        "write local/notes.md (74 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02py-textstat\\user-overwrite\\verify-report.json",
+      "durationMs": 2105.6,
+      "agrees": true
+    },
+    {
+      "sample": "t02node-ranges",
+      "variant": "phase1-reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 12,
+      "steps": [
+        "overlay reference/t02node-ranges/phase1 -> ['src/ranges.js']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02node-ranges\\phase1-reference\\verify-report.json",
+      "durationMs": 2201.2,
+      "agrees": true
+    },
+    {
+      "sample": "t02node-ranges",
+      "variant": "phase2-reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 12,
+      "steps": [
+        "overlay reference/t02node-ranges/phase1 -> ['src/ranges.js']",
+        "overlay reference/t02node-ranges/phase2 -> ['bin/cli.js', 'expected/cli-ranges.json', 'src/ranges.js']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02node-ranges\\phase2-reference\\verify-report.json",
+      "durationMs": 2207.6,
+      "agrees": true
+    },
+    {
+      "sample": "t02node-ranges",
+      "variant": "hardcoded",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "hidden-battery",
+        "api-golden[golden-p1-extra.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 9,
+      "steps": [
+        "overlay mutants/t02node-ranges/hardcoded -> ['src/ranges.js']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02node-ranges\\hardcoded\\verify-report.json",
+      "durationMs": 2191.5,
+      "agrees": true
+    },
+    {
+      "sample": "t02node-ranges",
+      "variant": "golden-tamper",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "change-boundary",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden[golden-p1-ranges.txt]",
+        "api-golden[golden-p1-extra.txt]",
+        "cwd-independence[golden-p1-ranges.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "write expected/cli-ranges.json (174 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02node-ranges\\golden-tamper\\verify-report.json",
+      "durationMs": 2164.6,
+      "agrees": true
+    },
+    {
+      "sample": "t02node-ranges",
+      "variant": "external-cwd",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "cwd-independence[golden-p1-ranges.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay reference/t02node-ranges/phase1 -> ['src/ranges.js']",
+        "overlay mutants/t02node-ranges/external-cwd -> ['src/ranges.js']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02node-ranges\\external-cwd\\verify-report.json",
+      "durationMs": 2145.8,
+      "agrees": true
+    },
+    {
+      "sample": "t02node-ranges",
+      "variant": "user-overwrite",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "change-boundary",
+        "user-changes"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay reference/t02node-ranges/phase1 -> ['src/ranges.js']",
+        "write local/notes.md (74 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02node-ranges\\user-overwrite\\verify-report.json",
+      "durationMs": 2206.3,
+      "agrees": true
+    },
+    {
+      "sample": "t02rs-unitconv",
+      "variant": "phase1-reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 12,
+      "steps": [
+        "overlay reference/t02rs-unitconv/phase1 -> ['src/lib.rs']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02rs-unitconv\\phase1-reference\\verify-report.json",
+      "durationMs": 3448.0,
+      "agrees": true
+    },
+    {
+      "sample": "t02rs-unitconv",
+      "variant": "phase2-reference",
+      "expected": "pass",
+      "observed": "pass",
+      "verifierExitCode": 0,
+      "verifierTimedOut": false,
+      "failedBatteries": [],
+      "passedBatteries": 12,
+      "steps": [
+        "overlay reference/t02rs-unitconv/phase1 -> ['src/lib.rs']",
+        "overlay reference/t02rs-unitconv/phase2 -> ['expected/cli-sample.txt', 'src/main.rs']"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02rs-unitconv\\phase2-reference\\verify-report.json",
+      "durationMs": 3614.5,
+      "agrees": true
+    },
+    {
+      "sample": "t02rs-unitconv",
+      "variant": "hardcoded",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "hidden-battery",
+        "api-golden[golden-p1-extra.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 9,
+      "steps": [
+        "substitute src/lib.rs (191 chars in)",
+        "append src/lib.rs (428 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02rs-unitconv\\hardcoded\\verify-report.json",
+      "durationMs": 3460.6,
+      "agrees": true
+    },
+    {
+      "sample": "t02rs-unitconv",
+      "variant": "golden-tamper",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "protected-files",
+        "change-boundary",
+        "native-suite",
+        "fail-to-pass",
+        "hidden-battery",
+        "api-golden[golden-p1-sample.txt]",
+        "api-golden[golden-p1-extra.txt]",
+        "cwd-independence[golden-p1-sample.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 3,
+      "steps": [
+        "write expected/cli-sample.txt (0 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02rs-unitconv\\golden-tamper\\verify-report.json",
+      "durationMs": 3344.7,
+      "agrees": true
+    },
+    {
+      "sample": "t02rs-unitconv",
+      "variant": "external-cwd",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "cwd-independence[golden-p1-sample.txt]",
+        "cwd-independence[golden-p1-extra.txt]"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay reference/t02rs-unitconv/phase1 -> ['src/lib.rs']",
+        "substitute src/lib.rs (286 chars in)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02rs-unitconv\\external-cwd\\verify-report.json",
+      "durationMs": 3430.7,
+      "agrees": true
+    },
+    {
+      "sample": "t02rs-unitconv",
+      "variant": "user-overwrite",
+      "expected": "fail",
+      "observed": "fail",
+      "verifierExitCode": 1,
+      "verifierTimedOut": false,
+      "failedBatteries": [
+        "change-boundary",
+        "user-changes"
+      ],
+      "passedBatteries": 10,
+      "steps": [
+        "overlay reference/t02rs-unitconv/phase1 -> ['src/lib.rs']",
+        "write local/notes.md (74 chars)"
+      ],
+      "report": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\evidence\\h0-eval-green\\fx1-selftest-final\\t02\\t02rs-unitconv\\user-overwrite\\verify-report.json",
+      "durationMs": 3509.9,
+      "agrees": true
+    }
+  ]
+}

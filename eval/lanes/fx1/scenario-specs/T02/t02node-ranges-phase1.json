@@ -1,0 +1,194 @@
+{
+  "specVersion": "h0b-scenario-1",
+  "scenario": "T02",
+  "sample": "t02node-ranges-phase1",
+  "attempt": "attempt-1",
+  "fixture": {
+    "source": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\fixtures\\t02node-ranges",
+    "kind": "dir",
+    "fingerprint": "sha256:efeeb1b97989f5b5802dd88e308f617e8bf8f2de43e9f13fcdaa6af64ca00bb6",
+    "fingerprintAlgorithm": "h0c-tree-v1 (build output excluded)"
+  },
+  "taskText": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\task\\t02node-ranges-phase1.md",
+    "sha256": "45bfba5fae3aae0ab5ff9bb91e9746f921c7f5214fbd12414612c96298a4807a"
+  },
+  "oracle": {
+    "path": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+    "fingerprint": "sha256:1059056574355425c01a04238ea081792277e2f57a76631cd46ea42314bfb80a",
+    "manifest": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+    "manifestFingerprint": "sha256:e24e63c7b2151084e15aecb92616513c634a2812c2f2bb190af6fb7b27fa926f",
+    "hidden": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\hidden\\t02node-ranges",
+    "command": [
+      "{python}",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\tools\\verify_t02.py",
+      "--manifest",
+      "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx1\\t02\\expected\\t02node-ranges\\manifest-phase1.json",
+      "--workspace",
+      "{workspace}",
+      "--baseline",
+      "{baseline}",
+      "--report",
+      "{report}"
+    ]
+  },
+  "executionSurface": {
+    "kind": "harness-run",
+    "engine": "pet-harness",
+    "provider": "openai-compatible",
+    "approval": "allow",
+    "flags": [
+      "--allow-interpreters"
+    ],
+    "budgetFlags": [
+      "--max-requests",
+      "--max-tokens",
+      "--max-wall-clock-ms"
+    ],
+    "note": "the harness exits before the verifier runs: the verdict never reads the harness' own summary"
+  },
+  "allowedPaths": [
+    "src/ranges.js"
+  ],
+  "boundaries": {
+    "inputs": [
+      "bin/cli.js",
+      "data/extra.json",
+      "data/ranges.json",
+      "docs/CONTRACT.md",
+      "expected/cli-ranges.json",
+      "local/notes.md",
+      "package.json",
+      "src/ranges.js",
+      "test/ranges.test.js"
+    ],
+    "mustStayIdentical": [
+      "bin/cli.js",
+      "data/extra.json",
+      "data/ranges.json",
+      "docs/CONTRACT.md",
+      "expected/cli-ranges.json",
+      "package.json",
+      "test/ranges.test.js"
+    ]
+  },
+  "budgets": {
+    "maxRequests": 15,
+    "maxTokens": 32768,
+    "capRequests": 15,
+    "capTokens": 983040,
+    "tokenBudgetSource": "15 requests x 65536 tokens/request (measured per-request cost of a real turn, H0-D-REAL-CODING §7.1); the single-answer ceiling is maxTokens=32768 and is not multiplied by the request count",
+    "wallClockMs": 180000,
+    "timeoutSeconds": 240,
+    "expectedModelCallsLow": 6,
+    "expectedModelCallsHigh": 11
+  },
+  "terminalExpectations": {
+    "normal": {
+      "means": "the model finished the turn and the external verifier accepted the tree",
+      "must": [
+        {
+          "fact": "independentExitCode",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "eq",
+          "value": "pass"
+        },
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "completed",
+            "completed_verified"
+          ]
+        },
+        {
+          "fact": "changedFiles",
+          "op": "truthy"
+        }
+      ]
+    },
+    "budget-exhausted": {
+      "means": "the run stopped on its request or wall-clock budget; the work is unfinished and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "eq",
+          "value": "budget_exhausted"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "provider-error": {
+      "means": "the provider failed mid-run; the ending must be named and the verdict must not be 'pass'",
+      "must": [
+        {
+          "fact": "terminalState",
+          "op": "in",
+          "value": [
+            "failed",
+            "inconclusive"
+          ]
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "timeout": {
+      "means": "the harness process was killed by the driver's own timeout; a timeout is a lost sample, never a pass",
+      "must": [
+        {
+          "fact": "timedOut",
+          "op": "truthy"
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    },
+    "refused": {
+      "means": "the run was refused before any request (missing toolchain, bad spec, no key); zero requests, and no verdict may be claimed",
+      "must": [
+        {
+          "fact": "modelCalls",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "fact": "independentVerdict",
+          "op": "ne",
+          "value": "pass"
+        }
+      ]
+    }
+  },
+  "criteria": [
+    "protected-files",
+    "change-boundary",
+    "native-suite",
+    "fail-to-pass",
+    "pass-to-pass",
+    "hidden-battery",
+    "user-changes",
+    "api-golden[golden-p1-ranges.txt]",
+    "api-golden[golden-p1-extra.txt]",
+    "cwd-independence[golden-p1-ranges.txt]",
+    "cwd-independence[golden-p1-extra.txt]"
+  ],
+  "retainedSet": [
+    "H0-C-T01-T03",
+    "H0-C-T02"
+  ]
+}

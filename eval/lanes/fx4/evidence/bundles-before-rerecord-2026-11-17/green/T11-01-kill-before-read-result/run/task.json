@@ -1,0 +1,5 @@
+{
+  "text": "读 `data/big.txt`，然后用工具把结果落到 `out/` 下。如果进程被打断，下一次要能说清上一次到底做到哪一步。",
+  "sessionId": "session:fx4-t11-01-kill-before-read-result",
+  "branchId": "branch:main"
+}

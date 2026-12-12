@@ -1,0 +1,309 @@
+{
+  "laneId": "bfcl-v4-c2",
+  "title": "BFCL V4 C2 — fixed 600-entry frame per model, official AST/structural checkers",
+  "status": "planned",
+  "statusNote": "Offline plan only: no C2 request has been made. Every number is a plan priced from C1's measured rates.",
+  "scoreKind": "requested-scope",
+  "selectionRule": {
+    "kind": "whole-file or first-N-in-shipped-order",
+    "why": "a frame must be re-derivable from the pinned data alone. Whole categories where one fits; where a category is only partly used, the first N in the file's shipped order — never a random draw, never a subset chosen after seeing a score",
+    "forbidden": [
+      "sampling then cherry-picking",
+      "a subset redefined after a run",
+      "mixing route (a) and route (b) results in one table"
+    ]
+  },
+  "dataPins": {
+    "simple_python": {
+      "file": "BFCL_v4_simple_python.json",
+      "sha256": "82dd63ba502eb2520c6b5d1d9a5c4b590e03ff261565175561f6228a367d1991",
+      "entries": 400,
+      "assistantTurns": 400,
+      "firstIds": [
+        "simple_python_0",
+        "simple_python_1",
+        "simple_python_2"
+      ]
+    },
+    "multiple": {
+      "file": "BFCL_v4_multiple.json",
+      "sha256": "aef168155ebd74b7ac2401198b201343bc7d16d7a3d7e0d4e6d8ee82c6969b2a",
+      "entries": 200,
+      "assistantTurns": 200,
+      "firstIds": [
+        "multiple_0",
+        "multiple_1",
+        "multiple_2"
+      ]
+    },
+    "parallel": {
+      "file": "BFCL_v4_parallel.json",
+      "sha256": "19f51a82eff42e5d62541aa500115a056eb78f437c2ba1f10415fd7c8e5dda84",
+      "entries": 200,
+      "assistantTurns": 200,
+      "firstIds": [
+        "parallel_0",
+        "parallel_1",
+        "parallel_2"
+      ]
+    },
+    "parallel_multiple": {
+      "file": "BFCL_v4_parallel_multiple.json",
+      "sha256": "8863ea8433239f55c5f016154cf0830853c89f693c6ea270396a2fa121960579",
+      "entries": 200,
+      "assistantTurns": 200,
+      "firstIds": [
+        "parallel_multiple_0",
+        "parallel_multiple_1",
+        "parallel_multiple_2"
+      ]
+    },
+    "irrelevance": {
+      "file": "BFCL_v4_irrelevance.json",
+      "sha256": "2b6ed4c2e992cdcf5f1678a701851f944bef7550ee026ed1ddb89efed5be01a6",
+      "entries": 240,
+      "assistantTurns": 240,
+      "firstIds": [
+        "irrelevance_0",
+        "irrelevance_1",
+        "irrelevance_2"
+      ]
+    },
+    "multi_turn_base": {
+      "file": "BFCL_v4_multi_turn_base.json",
+      "sha256": "1a21a995d06fd6f20ba55de7bced30ef953ec35e998f502ec2ecf4d66ef1c43a",
+      "entries": 200,
+      "assistantTurns": 734,
+      "firstIds": [
+        "multi_turn_base_0",
+        "multi_turn_base_1",
+        "multi_turn_base_2"
+      ]
+    },
+    "multi_turn_miss_func": {
+      "file": "BFCL_v4_multi_turn_miss_func.json",
+      "sha256": "87d28ce10e37d864b72de85d5732eef2a867b241d6c1c99b4ae682c9e3ea921c",
+      "entries": 200,
+      "assistantTurns": 934,
+      "firstIds": [
+        "multi_turn_miss_func_0",
+        "multi_turn_miss_func_1",
+        "multi_turn_miss_func_2"
+      ]
+    },
+    "memory": {
+      "file": "BFCL_v4_memory.json",
+      "sha256": "40fc21d4528af53c6b44204def89e81515d0101654229e2c2e82bbf5f047b14f",
+      "entries": 155,
+      "assistantTurns": 155,
+      "firstIds": [
+        "memory_0-customer-0",
+        "memory_1-customer-1",
+        "memory_2-customer-2"
+      ]
+    }
+  },
+  "frames": {
+    "A-ast-600": {
+      "what": "600 entries, whole-file, AST-only",
+      "composition": {
+        "simple_python": 400,
+        "multiple": 200
+      },
+      "scoredEntriesPerModel": 600,
+      "assistantTurnsPerModel": 600,
+      "note": "both categories used whole, so no partial-category choice exists to second-guess; AST checker only"
+    },
+    "B-ast-structural-600": {
+      "what": "600 entries covering AST and structural (multi-turn state/response) checkers",
+      "composition": {
+        "simple_python": 400,
+        "multi_turn_base": 100,
+        "multi_turn_miss_func": 100
+      },
+      "selection": "simple_python whole file; the two multi-turn categories take the first 100 in shipped order",
+      "scoredEntriesPerModel": 600,
+      "assistantTurnsPerModel": 1234,
+      "note": "structural judges are why the plan asks for them; the cost is in turns, not entries",
+      "memoryExcluded": "memory_kv is not in C2: 10 prerequisite conversations cost 109 assistant turns per model for 3 scored cells, a ratio C2 does not need"
+    }
+  },
+  "measuredRates": {
+    "source": "C1 real runs (2026-11-23), per assistant turn",
+    "ds": {
+      "inputTokensPerTurn": 19100,
+      "outputTokensPerTurn": 1130,
+      "basis": "2,871,933 in / 168,964 out over ~150 turns"
+    },
+    "gpt": {
+      "inputTokensPerTurn": 26400,
+      "outputTokensPerTurn": 240,
+      "basis": "3,957,490 in / 35,481 out over ~150 turns"
+    }
+  },
+  "budget": {
+    "hardCapsTotal": {
+      "ds": 500000000,
+      "gpt-sol": 100000000
+    },
+    "alreadySpent": {
+      "ds": 3040897,
+      "gpt-sol": 3992971,
+      "note": "C1 BFCL runs; the 3-cell pair and smokes add ~0.1M on gpt-sol, itemised in the C1 reports"
+    },
+    "alreadySpentNote": "budget left = cap - spent; the ceilings below are stated against what is left and are not a target to consume",
+    "perFrame": {
+      "A-ast-600": {
+        "requestsPerModel": 600,
+        "requestsWorstObservedPerModel": 600,
+        "dsTokensCeiling": 13000000,
+        "gptTokensCeiling": 17000000,
+        "priced": {
+          "ds": {
+            "requestsPriced": 600,
+            "requestsWorstObserved": 600,
+            "tokensPriced": 12138000,
+            "tokensWorstObserved": 12138000
+          },
+          "gpt": {
+            "requestsPriced": 600,
+            "requestsWorstObserved": 600,
+            "tokensPriced": 15984000,
+            "tokensWorstObserved": 15984000
+          }
+        },
+        "note": "frame A is single-turn only, so priced = worst = 600 queries; both ceilings unchanged"
+      },
+      "B-ast-structural-600": {
+        "requestsPerModel": 2949,
+        "requestsWorstObservedPerModel": 5258,
+        "dsTokensCeiling": 65624097,
+        "gptTokensCeiling": 96007029,
+        "priced": {
+          "ds": {
+            "requestsPriced": 2949,
+            "requestsWorstObserved": 2935,
+            "tokensPriced": 59658270,
+            "tokensWorstObserved": 59375050
+          },
+          "gpt": {
+            "requestsPriced": 4211,
+            "requestsWorstObserved": 5258,
+            "tokensPriced": 112181040,
+            "tokensWorstObserved": 140073120
+          }
+        },
+        "affordabilityWarning": "priced with the measured mean ratio the GPT side needs 112,181,040 tokens against 96,007,029 left under the cap; with the worst observed ratio it needs 140,073,120. Frame B therefore fits the GPT budget only at mean rates — the token ceiling stops the frame if reality is worse, and the frame is NOT silently shrunk to fit"
+      }
+    },
+    "derivation": "requests from c2.requestModel (measured queries-per-turn x turns x headroom); tokens = requests x measured per-turn rate; ceilings are stop lines, checked against what is left of the DS 500M / GPT 100M caps",
+    "stopRules": {
+      "requests": "the per-frame request ceiling is a hard stop for the whole frame",
+      "tokens": "the per-model token ceiling is a hard stop, checked after every cell",
+      "infraShare": "infra-failed cells / planned cells > 10% stops the frame",
+      "noProgress": "20 minutes with no new completed cell stops the frame (watchdog)",
+      "never": "no retry loop to turn red into green, and no expanding the frame mid-run"
+    }
+  },
+  "checkpoint": {
+    "unit": "the official result file, keyed by entry id",
+    "resume": "re-running generation merges by id (BFCL --run-ids), so a stopped frame resumes without re-spending completed cells",
+    "state": "outDir/resume-checkpoints.log written every 2 minutes: timestamp, entries, tokens, last completed id",
+    "longRun": "110-minute wall-clock ceiling per attempt; a longer frame runs as successive checkpointed attempts"
+  },
+  "noiseGroup": {
+    "what": "a fixed small subset run three times, separating variance from the single-run number",
+    "composition": {
+      "simple_python": 10,
+      "multiple": 10,
+      "selection": "first 10 of each category in shipped order"
+    },
+    "runs": 3,
+    "metrics": {
+      "passAt1": "correct in that single run / 20",
+      "passHat3": "entries correct in all three runs / 20",
+      "repetitionRate": "entries with identical verdict across all three runs / 20"
+    },
+    "reporting": "pass@1 and pass^3 are reported on separate lines and never averaged into the 600-entry number; a variance claim needs all three runs present",
+    "cost": {
+      "requestsPerModel": 60,
+      "tokensDsCeiling": 1300000,
+      "tokensGptCeiling": 1700000
+    }
+  },
+  "routePolicy": {
+    "routeA": "BFCL official generate; a model profile under BFCL's harness, never a Feiyu Harness result",
+    "routeB": "implemented in prompting mode; only the 3-entry small pair is approved, and C2 does not extend it",
+    "noMixing": "route (a) and route (b) results live in separate trees and never share a table"
+  },
+  "decisionOptions": {
+    "A": {
+      "what": "route (a), frame A-ast-600, 2 models",
+      "requests": 1200,
+      "tokens": {
+        "ds": 13000000,
+        "gpt": 17000000
+      },
+      "wallClock": "about 25-40 minutes at C1's observed 1.2s (ds) / 3.3s (gpt) per call, plus overhead",
+      "gives": "an AST-only model profile at 600 entries"
+    },
+    "B": {
+      "what": "route (a), frame B-ast-structural-600, 2 models; plus route (b) on a fixed small subset ONLY if separately approved",
+      "requests": 2268,
+      "tokens": {
+        "ds": 27000000,
+        "gpt": 34000000
+      },
+      "wallClock": "about 60-100 minutes for route (a) alone; the route (b) subset is priced separately",
+      "gives": "AST + structural coverage; the route (b) part is NOT approved and NOT included by default"
+    }
+  },
+  "notAuthorized": [
+    "C2 execution",
+    "route (b) beyond the 3-entry pair",
+    "any expansion beyond the declared frame"
+  ],
+  "requestModel": {
+    "rule": "queries(frame, model) = sum over categories of turns(category) x queriesPerTurn(category, model) x headroom; single-turn categories are exactly 1 query per entry",
+    "whyNotTurns": "a multi-turn *turn* is not one request: base_handler.py:173 iterates turns and each iteration runs a while-loop issuing _query_FC per model round, so a turn costs one query per tool-call round plus the final answer",
+    "source": {
+      "file": "bfcl_eval/model_handler/base_handler.py",
+      "lines": "173-230",
+      "what": "for turn_idx, current_turn_message in enumerate(all_multi_turn_messages): ... while True: self._query_FC(inference_data)"
+    },
+    "measured": {
+      "basis": "C1 real result files: query count = number of recorded per-query latencies, turns = len(result)",
+      "ds": {
+        "multi_turn_base": {
+          "turns": 13,
+          "queries": 37,
+          "queriesPerTurn": 2.846,
+          "maxQueriesPerTurn": 3.6
+        },
+        "multi_turn_miss_func": {
+          "turns": 16,
+          "queries": 37,
+          "queriesPerTurn": 2.312,
+          "maxQueriesPerTurn": 2.6
+        }
+      },
+      "gpt": {
+        "multi_turn_base": {
+          "turns": 13,
+          "queries": 36,
+          "queriesPerTurn": 2.769,
+          "maxQueriesPerTurn": 4.75
+        },
+        "multi_turn_miss_func": {
+          "turns": 16,
+          "queries": 74,
+          "queriesPerTurn": 4.625,
+          "maxQueriesPerTurn": 6.67
+        }
+      },
+      "n": "3 entries per category per model (C1 frame); the spread is recorded, not smoothed"
+    },
+    "headroom": 1.2,
+    "removedClaim": "the earlier '1,434 = 1,234 turns + 200' had no source and is withdrawn; so is 'one request per turn'"
+  }
+}

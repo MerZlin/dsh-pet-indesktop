@@ -1,0 +1,7 @@
+{
+  "id": "wrong-total",
+  "expect": [
+    "S3"
+  ],
+  "detail": "the quarter total was summed from the memo's February value: 880 boxes"
+}

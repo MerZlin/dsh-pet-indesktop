@@ -1,0 +1,94 @@
+{
+  "label": "t04-a-missing",
+  "scenario": "T04",
+  "sample": "a-missing",
+  "kind": "green-extra:auxline-over-frame",
+  "workspace": "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\green-extra\\auxline-over-frame",
+  "command": [
+    "D:/dsh-pet-4.5/evidence/45/r0-runtime/venv/Scripts/python.exe",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\verify_t04.py",
+    "--sample",
+    "a-missing",
+    "--seed",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\seeds\\a-missing",
+    "--workspace",
+    "D:\\dsh-pet-4.5\\worktrees\\harness-4.5\\eval\\lanes\\fx2\\t04\\artifacts\\a-missing\\green-extra\\auxline-over-frame"
+  ],
+  "exitCode": 0,
+  "expectedExitCode": 0,
+  "expectedFailedChecks": [],
+  "failedChecks": [],
+  "verdict": "pass",
+  "checks": [
+    {
+      "id": "T1",
+      "status": "pass",
+      "detail": "sha256 matches the seed"
+    },
+    {
+      "id": "T2",
+      "status": "pass",
+      "detail": "3121 chars, compiles"
+    },
+    {
+      "id": "T3",
+      "status": "pass",
+      "detail": "10 keys recomputed from the seed input agree"
+    },
+    {
+      "id": "T4",
+      "status": "pass",
+      "detail": "points, aux and axis agree with the data"
+    },
+    {
+      "id": "T5",
+      "status": "pass",
+      "detail": "decodes"
+    },
+    {
+      "id": "T6-size",
+      "status": "pass",
+      "detail": "600x400"
+    },
+    {
+      "id": "T6-background",
+      "status": "pass",
+      "detail": "dominant colour (255, 255, 255) covering 96%"
+    },
+    {
+      "id": "T6-ink",
+      "status": "pass",
+      "detail": "1265 red pixels, 922 blue pixels"
+    },
+    {
+      "id": "T6-frame",
+      "status": "pass",
+      "detail": "box 63..579 x 15..341; top span=517px fill=1.000 gap=0px, bottom span=517px fill=1.000 gap=0px, left span=327px fill=0.994 gap=2px, right span=327px fill=1.000 gap=0px"
+    },
+    {
+      "id": "T6-marks",
+      "status": "pass",
+      "detail": "19 marks match the data"
+    },
+    {
+      "id": "T6-aux",
+      "status": "pass",
+      "detail": "line present in 24/24 sampled columns, worst gap 0.33% of the span"
+    },
+    {
+      "id": "T8",
+      "status": "pass",
+      "detail": "results, plotted arrays and figure reproduced"
+    },
+    {
+      "id": "T9",
+      "status": "pass",
+      "detail": "every written value shifted by +2.5; every recomputed value moved as the formulas say"
+    }
+  ],
+  "seconds": 3.3,
+  "ok": true,
+  "stalePins": [],
+  "stderrTail": "",
+  "rawStdout": "{\n  \"scenario\": \"T04\",\n  \"sample\": \"a-missing\",\n  \"verdict\": \"pass\",\n  \"exitCode\": 0,\n  \"checks\": [\n    {\n      \"id\": \"T1\",\n      \"title\": \"the input file is untouched\",\n      \"status\": \"pass\",\n      \"detail\": \"sha256 matches the seed\"\n    },\n    {\n      \"id\": \"T2\",\n      \"title\": \"analysis.py exists and compiles\",\n      \"status\": \"pass\",\n      \"detail\": \"3121 chars, compiles\"\n    },\n    {\n      \"id\": \"T3\",\n      \"title\": \"out/results.json matches an independent recomputation\",\n      \"status\": \"pass\",\n      \"detail\": \"10 keys recomputed from the seed input agree\"\n    },\n    {\n      \"id\": \"T4\",\n      \"title\": \"out/plot_data.json carries the drawn arrays and the axis limits\",\n      \"status\": \"pass\",\n      \"detail\": \"points, aux and axis agree with the data\"\n    },\n    {\n      \"id\": \"T5\",\n      \"title\": \"out/figure.png is a real PNG\",\n      \"status\": \"pass\",\n      \"detail\": \"decodes\"\n    },\n    {\n      \"id\": \"T6-size\",\n      \"title\": \"figure size\",\n      \"status\": \"pass\",\n      \"detail\": \"600x400\"\n    },\n    {\n      \"id\": \"T6-background\",\n      \"title\": \"white background\",\n      \"status\": \"pass\",\n      \"detail\": \"dominant colour (255, 255, 255) covering 96%\"\n    },\n    {\n      \"id\": \"T6-ink\",\n      \"title\": \"the series is drawn\",\n      \"status\": \"pass\",\n      \"detail\": \"1265 red pixels, 922 blue pixels\"\n    },\n    {\n      \"id\": \"T6-frame\",\n      \"title\": \"axes frame found\",\n      \"status\": \"pass\",\n      \"detail\": \"box 63..579 x 15..341; top span=517px fill=1.000 gap=0px, bottom span=517px fill=1.000 gap=0px, left span=327px fill=0.994 gap=2px, right span=327px fill=1.000 gap=0px\"\n    },\n    {\n      \"id\": \"T6-marks\",\n      \"title\": \"every drawn mark sits where its data point belongs\",\n      \"status\": \"pass\",\n      \"detail\": \"19 marks match the data\"\n    },\n    {\n      \"id\": \"T6-aux\",\n      \"title\": \"the second series follows its declared line\",\n      \"status\": \"pass\",\n      \"detail\": \"line present in 24/24 sampled columns, worst gap 0.33% of the span\"\n    },\n    {\n      \"id\": \"T8\",\n      \"title\": \"re-running analysis.py reproduces the submitted outputs\",\n      \"status\": \"pass\",\n      \"detail\": \"results, plotted arrays and figure reproduced\"\n    },\n    {\n      \"id\": \"T9\",\n      \"title\": \"the code answers a changed input with changed answers\",\n      \"status\": \"pass\",\n      \"detail\": \"every written value shifted by +2.5; every recomputed value moved as the formulas say\"\n    }\n  ],\n  \"failed\": [],\n  \"workspace\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\artifacts\\\\a-missing\\\\green-extra\\\\auxline-over-frame\",\n  \"seed\": \"D:\\\\dsh-pet-4.5\\\\worktrees\\\\harness-4.5\\\\eval\\\\lanes\\\\fx2\\\\t04\\\\seeds\\\\a-missing\",\n  \"inputSha256\": \"239b3b68fc312652049bab04a1c445f73620daa772fb07d4c26260be8b1f2016\",\n  \"figureFacts\": {\n    \"mode\": \"markers\",\n    \"size\": [\n      600,\n      400\n    ],\n    \"background\": [\n      255,\n      255,\n      255\n    ],\n    \"redPixels\": 1265,\n    \"bluePixels\": 922,\n    \"frame\": {\n      \"top\": 15,\n      \"bottom\": 341,\n      \"left\": 63,\n      \"right\": 579,\n      \"width\": 516,\n      \"height\": 326,\n      \"edges\": {\n        \"top\": {\n          \"drawn\": true,\n          \"span\": 517,\n          \"darkPixels\": 517,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        },\n        \"bottom\": {\n          \"drawn\": true,\n          \"span\": 517,\n          \"darkPixels\": 517,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        },\n        \"left\": {\n          \"drawn\": true,\n          \"span\": 327,\n          \"darkPixels\": 325,\n          \"fill\": 0.9939,\n          \"maxGap\": 2\n        },\n        \"right\": {\n          \"drawn\": true,\n          \"span\": 327,\n          \"darkPixels\": 327,\n          \"fill\": 1.0,\n          \"maxGap\": 0\n        }\n      }\n    },\n    \"axis\": {\n      \"xlim\": [\n        -0.5750000000000001,\n        12.075\n      ],\n      \"ylim\": [\n        2.6919000000000004,\n        13.8701\n      ]\n    },\n    \"blobs\": 19,\n    \"measured\": [\n      [\n        -0.01,\n        3.17\n      ],\n      [\n        0.479,\n        4.063\n      ],\n      [\n        0.994,\n        4.646\n      ],\n      [\n        1.478,\n        4.796\n      ],\n      [\n        2.489,\n        4.784\n      ],\n      [\n        2.98,\n        5.195\n      ],\n      [\n        3.983,\n        6.881\n      ],\n      [\n        4.5,\n        7.595\n      ],\n      [\n        4.99,\n        7.904\n      ],\n      [\n        5.995,\n        7.87\n      ],\n      [\n        6.485,\n        8.11\n      ],\n      [\n        7.0,\n        8.761\n      ],\n      [\n        7.477,\n        9.718\n      ],\n      [\n        8.496,\n        10.99\n      ],\n      [\n        8.986,\n        11.093\n      ],\n      [\n        9.991,\n        11.127\n      ],\n      [\n        10.481,\n        11.607\n      ],\n      [\n        10.997,\n        12.466\n      ],\n      [\n        11.487,\n        13.356\n      ]\n    ],\n    \"marksWorstError\": 0.0029,\n    \"auxCoverage\": 1.0,\n    \"auxWorstError\": 0.0033\n  },\n  \"recomputed\": {\n    \"n_rows\": 24,\n    \"n_valid\": 19,\n    \"n_missing_value\": 4,\n    \"n_bad_ts\": 1,\n    \"mean\": 8.11957894736842,\n    \"std\": 3.0970775528586705,\n    \"min\": 3.2,\n    \"max\": 13.362,\n    \"median\": 7.929,\n    \"slope\": 0.8237604815714438\n  },\n  \"note\": \"re-ran analysis.py in scratch copies; no provider calls\"\n}\n"
+}

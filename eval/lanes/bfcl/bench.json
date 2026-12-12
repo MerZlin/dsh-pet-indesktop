@@ -1,0 +1,301 @@
+{
+  "laneId": "bfcl-v4",
+  "benchmark": "bfcl",
+  "title": "BFCL V4 — six category groups, three entries each, two models (local subset)",
+  "scoreKind": "requested-scope",
+  "status": "ready",
+  "statusNote": "Pinned and installed at C0; the official CLI answered `version` and `test-categories`. No entry has been generated or scored: every denominator below is a plan.",
+  "official": {
+    "name": "Berkeley Function Calling Leaderboard (BFCL)",
+    "version": "BFCL V4",
+    "versionPrefix": "BFCL_v4",
+    "packageVersion": "2026.3.23",
+    "commit": "6ea57973c7a6097fd7c5915698c54c17c5b1b6c8",
+    "commitDate": "2026-03-23T11:40:47Z",
+    "repository": "https://github.com/ShishirPatil/gorilla",
+    "subdirectory": "berkeley-function-call-leaderboard",
+    "install": {
+      "kind": "pypi wheel",
+      "command": "uv pip install bfcl-eval==2026.3.23",
+      "commitIsAuthoritative": "the package's own `bfcl version` prints 'pypi versions are in development, please rely on the commit hash for reproducibility', so the commit above is the pin and the wheel version is the convenience.",
+      "pythonDeclared": ">=3.10",
+      "pythonUsed": "3.13.5",
+      "observedBuildCost": "numpy==1.26.4 has no cp313 wheel and is built from source on this machine (about 2m47s first time, cached afterwards); that is the only part of the 133-package resolved set that does not arrive as a wheel"
+    },
+    "data": {
+      "path": "bfcl_eval/data (bundled as package data in the wheel)",
+      "versionPrefix": "BFCL_v4",
+      "categories": {
+        "non_live": [
+          "simple_python",
+          "simple_java",
+          "simple_javascript",
+          "multiple",
+          "parallel",
+          "parallel_multiple",
+          "irrelevance"
+        ],
+        "live": [
+          "live_simple",
+          "live_multiple",
+          "live_parallel",
+          "live_parallel_multiple",
+          "live_irrelevance",
+          "live_relevance"
+        ],
+        "multi_turn": [
+          "multi_turn_base",
+          "multi_turn_miss_func",
+          "multi_turn_miss_param",
+          "multi_turn_long_context"
+        ],
+        "agentic": [
+          "web_search_base",
+          "web_search_no_snippet",
+          "memory_kv",
+          "memory_vector",
+          "memory_rec_sum"
+        ],
+        "format_sensitivity": [
+          "non-scoring, BFCL V4 format-stress cohort"
+        ]
+      },
+      "sourceOfCategoryList": "bfcl_eval/constants/category_mapping.py at the pinned commit, confirmed against `bfcl test-categories` on the installed wheel"
+    },
+    "scoring": {
+      "entries": [
+        "bfcl evaluate --model <m> --test-category <c> [--result-dir R] [--score-dir S] [--partial-eval]",
+        "bfcl scores --score-dir S"
+      ],
+      "checks": {
+        "single_turn": "AST checker (eval_checker) — the official structural judge",
+        "multi_turn": "state-based checker plus response-based checker, both must pass",
+        "agentic_memory": "per-backend evaluation with its own checker",
+        "agentic_web_search": "search-backend dependent; needs a search API key and is therefore not in C1"
+      },
+      "overallWeights": {
+        "live": 10,
+        "non_live": 10,
+        "irrelevance": 10,
+        "multi_turn": 30,
+        "agentic": 40
+      },
+      "weightsSource": "BFCL V4 release notes (CHANGELOG, 2025-07-17, PR #1019)",
+      "inputFormat": "result/<model>/<general_category>/<category>.json, where general_category is one of non_live, live, multi_turn, agentic, format_sensitivity",
+      "weDoNotImplement": "no AST, state or response check is reimplemented in this repository; a local approximation would be a different benchmark wearing the same name"
+    },
+    "roles": {
+      "agent": "the model under test, called by `bfcl generate` (or by our harness, see adapterGap)",
+      "simulator": "none — BFCL is single-turn or scripted multi-turn, so this role is declared zero",
+      "judge": "the AST/state/response checkers are deterministic code, not a model; agentic web_search bills a search provider instead"
+    }
+  },
+  "budgets": {
+    "ds": 3000000,
+    "gpt-sol": 2000000
+  },
+  "budgetNote": "Ceilings for the C1 batch only. 36 short calls across two models are orders of magnitude below both the declared ceilings and bench_ledger.HARD_CAPS (DS 500M, GPT 6.2/6.1 sol 100M combined).",
+  "c1": {
+    "purpose": "establish a per-model tool-calling profile on a fixed 36-cell frame with the official structural judges",
+    "plannedCells": 36,
+    "denominatorNote": "6 category groups x 3 entries x 2 models = 36 cells; the official BFCL frame is the whole category set, so this lane reports requested-scope",
+    "categories": [
+      "simple_python",
+      "multiple",
+      "parallel",
+      "multi_turn_base",
+      "multi_turn_miss_func",
+      "memory_kv"
+    ],
+    "excludedCategories": {
+      "web_search_base": "needs a search API key; a fetched page that fails is an infrastructure failure that looks like a model failure",
+      "web_search_no_snippet": "needs the same search API key as web_search_base",
+      "memory_vector": "needs the embedding stack (faiss + sentence-transformers) at inference time; deferred until the KV backend is proven",
+      "memory_rec_sum": "same stack as memory_vector",
+      "live_*": "BFCL's live cohort changes with user-contributed data; a fixed local frame is the point of C1"
+    },
+    "entriesPerCategory": 3,
+    "selection": {
+      "kind": "frozen-entry-list",
+      "manifest": "resolved-ids.json",
+      "n": 3,
+      "frozen": "the 18 entry ids were read from the pinned wheel's own data at C0 and written into resolved-ids.json, with the sha256 of each source file; C1 uses those ids and no others",
+      "whyFrozenEarly": "a sample assembled after the run is a sample chosen by its results",
+      "prerequisites": "memory_kv needs ten prerequisite calls per model (billed, not scored); resolved-ids.json::prerequisites says which and why"
+    },
+    "models": [
+      "ds/deepseek-flash",
+      "gpt-6.2-sol"
+    ],
+    "modelPools": {
+      "ds/deepseek-flash": "ds",
+      "gpt-6.2-sol": "gpt-sol"
+    },
+    "trials": 1,
+    "route": "a-official-generate",
+    "claim": "model-profile-under-official-bfcl-harness",
+    "routeNote": "route (a) has `bfcl generate` do the inference and `bfcl evaluate` do the judging, so the number describes a model under BFCL's harness. It is not a score of pet-harness, and no report may call it one. Route (b) — our harness emitting BFCL result JSON — is blocked below.",
+    "routeB": {
+      "status": "implemented-prompting-only",
+      "what": "pet-harness inference written into BFCL's result files (result/<model>/<general_category>/<category>.json) and graded by the official AST / state / response checkers",
+      "why": "no adapter exists. A malformed adapter scores as a model failure, which is the worst kind of wrong number, so it is a C2 prerequisite rather than a C1 shortcut",
+      "gate": "bfcl-harness-adapter",
+      "requires": [
+        "a kernel interface that accepts a caller-supplied function schema as native tools, if an FC route is ever wanted; today only `test.sleep` can be added",
+        "a paid pairing run (real model through the harness) once the controller and Astra approve it"
+      ],
+      "implemented": {
+        "adapter": "eval/lanes/bfcl/harness_route.py",
+        "verifier": "eval/lanes/bfcl/verify_answer.py",
+        "mode": "prompting",
+        "modeNote": "the harness's production tools are offered; BFCL's functions are described in the task text and the answer is a Python-style call list. The kernel has no interface for injecting a caller's function schema (`--test-tools` adds only `test.sleep`), so this is a prompting-mode harness profile and must never be called FC.",
+        "turn": "pet-harness run --task <prompt> --verification <answer checker>: exit 0, terminalState completed, verificationStatus verified, modelCalls>=1, usageComplete",
+        "evidence": "D:/dsh-pet-4.5/evidence/45/BFCL-HARNESS-ADAPTER-2026-11-23.md",
+        "verifiedOffline": {
+          "entries": [
+            "simple_python_0",
+            "multiple_0",
+            "parallel_0"
+          ],
+          "officialScore": "3/3 (1/1 per category) with the route (a) answer as the scripted model",
+          "scoreTracksAnswer": "a fabricated answer scored 0/1 for multiple and parallel, so the verdict follows the harness's answer, not the adapter"
+        }
+      },
+      "remaining": [
+        "no FC-mode harness route: the kernel cannot inject BFCL function schemas",
+        "no paid pairing yet: the integration above used a scripted provider as the model stand-in"
+      ]
+    },
+    "commands": {
+      "binding": "BFCL_PROJECT_ROOT=<run> python eval/lanes/bfcl/run_c1.py --write-ids <run>",
+      "officialGenerate": "BFCL_PROJECT_ROOT=<run> bfcl generate --model <m> --test-category <c> --run-ids --result-dir result",
+      "officialEvaluate": "bfcl evaluate --model <m> --test-category <c> --result-dir result --score-dir score --partial-eval",
+      "officialScores": "bfcl scores --score-dir score",
+      "note": "`--run-ids` is what binds the 18 frozen ids: with it, the categories and ids both come from test_case_ids_to_generate.json and --test-category is documentation. Two models x six categories = twelve generate/evaluate pairs; eval/lanes/bfcl/run_c1.py --plan prints all of them.",
+      "templatesAreForReading": "these are reading templates; the executable commands are printed literally by `run_c1.py --plan` (per model, per category/arm), so nothing has to be filled in by hand"
+    },
+    "acceptance": [
+      "the id binding file is written from resolved-ids.json before the first request and never re-derived",
+      "`run_c1.py --verify-binding` reports the official loader selecting exactly the 18 frozen ids",
+      "`run_c1.py --layout` derives seven result files with the official grouping function: six scored (3 rows each) and one prerequisite file with 10 rows",
+      "after `bfcl evaluate`, `run_c1.py --verify-scoring` reports total_count 3 per category, 18 per model, and no prerequisite score file",
+      "the twelve generate/evaluate pairs printed by `run_c1.py --plan` all run; a category that cannot run is reported blocked, never dropped from the denominator",
+      "scores come from `bfcl evaluate`; the score files are archived beside the ledger",
+      "--partial-eval is used because the frame is deliberately partial, and every report says so",
+      "no report calls a route (a) number a pet-harness score"
+    ],
+    "scoreDenominator": {
+      "scoredIdsPerCategory": 3,
+      "scoredIdsPerModel": 18,
+      "scoredCells": 36,
+      "requestsPerModel": 28,
+      "prerequisitesBilledPerModel": 10,
+      "prerequisitesScored": 0,
+      "statement": "the official score denominator is the 18 frozen ids per model; the 10 memory prerequisites are billed and are not in any score file",
+      "mechanismCitedByCodeLocation": {
+        "promptLoader": "eval_runner.evaluate_task loads prompts with include_prereq=False, so a prerequisite cannot appear in the scored prompt list",
+        "prereqSkip": "eval_runner.runner derives the category from the result FILE and skips it when is_memory_prereq(category)",
+        "writeGrouping": "BaseHandler.write groups rows by extract_test_category_from_id(id), so a prerequisite row is written to BFCL_v4_memory_kv_prereq_result.json",
+        "denominator": "eval_runner_helper.save_eval_results sets total_count = len(model_result) of the scored file",
+        "consequence": "prerequisite rows placed in the scored file abort the evaluator (AssertionError 13 != 3) instead of being scored"
+      },
+      "provenBy": {
+        "what": "the official eval_runner.main() run over a 3-scored + 10-prerequisite fixture",
+        "when": "2026-11-23",
+        "requests": 0,
+        "observed": {
+          "BFCL_v4_memory_kv_score.json": {
+            "total_count": 3,
+            "ids": [
+              "memory_kv_0-customer-0",
+              "memory_kv_1-customer-1",
+              "memory_kv_2-customer-2"
+            ]
+          },
+          "BFCL_v4_simple_python_score.json": {
+            "total_count": 3,
+            "ids": [
+              "simple_python_0",
+              "simple_python_1",
+              "simple_python_2"
+            ]
+          },
+          "prereqScoreFiles": [],
+          "mixedFileControl": "13 rows in the scored file -> AssertionError 'The length of the model result (13) does not match the length of the prompt (3)'"
+        },
+        "reproduce": "python eval/lanes/bfcl/run_c1.py --scoring-contract; .venvs/bench-bfcl pytest eval/tests/test_bench_bfcl_scoring.py -k official"
+      },
+      "postRunGate": {
+        "command": "python eval/lanes/bfcl/run_c1.py --verify-scoring --project-root <run>",
+        "reads": "the official per-category score files (header row + one row per scored entry) and the absence of any *_prereq_score.json",
+        "onMismatch": "exit 1 and the run is re-examined; the score is never filtered or relabelled to fit the manifest",
+        "why": "a denominator that is edited after seeing the score is not a denominator"
+      },
+      "ifItEverDiffers": "if a future BFCL release scores prerequisites, the frame is re-declared BEFORE any run (or the three memory cells are reported blocked with their own ex-ante denominator); the 36-cell/28-request facts stay on the record either way",
+      "requestCeiling": "see c1.requestCeiling (revised 2026-11-23)"
+    },
+    "requestCeiling": {
+      "priorValue": 56,
+      "priorProblem": "56 was derived from entries (28 per model) before the turn structure was measured; multi-turn and memory cells are multi-call, so the old number could never have covered the 36-cell frame",
+      "measured": {
+        "multi_turn_base": {
+          "entries": 3,
+          "assistantTurnsPerModel": 13
+        },
+        "multi_turn_miss_func": {
+          "entries": 3,
+          "assistantTurnsPerModel": 16
+        },
+        "memory_kv": {
+          "entries": 3,
+          "assistantTurnsPerModel": 3,
+          "prerequisiteTurnsPerModel": 109
+        },
+        "singleTurn": {
+          "categoriesPerModel": 3,
+          "assistantTurnsPerModel": 9
+        },
+        "perModelTotal": 150,
+        "bothModels": 300
+      },
+      "revisedCeiling": 320,
+      "revisedBreakdown": {
+        "multiTurnAndMemoryBothModels": 282,
+        "singleTurnBothModels": 36,
+        "smoke": 2,
+        "headroom": 0,
+        "note": "282 + 36 + 2 = 320; the 18 single-turn and 2 smoke calls were already spent when this revision was written, so the remainder is accounted, not re-burned"
+      },
+      "revisedAt": "2026-11-23, before any multi-turn or memory cell was attempted",
+      "unchanged": {
+        "plannedCells": 36,
+        "scoredIdsPerModel": 18,
+        "prerequisitesPerModel": 10,
+        "hardTokenCaps": {
+          "ds": 500000000,
+          "gpt-sol": 100000000
+        }
+      },
+      "stopRule": "if the measured need exceeds 320 the run stops and reports; the ceiling is never quietly raised, and the denominator never shrinks"
+    },
+    "modelRegistry": {
+      "ds/deepseek-flash": "feiyu-ds-deepseek-flash",
+      "gpt-6.2-sol": "feiyu-gpt-6.2-sol"
+    },
+    "modelRegistryNote": "the directory name each model's results and scores live under. The lane model ids are the budget-bearing ones; BFCL writes under the registry name, so the per-model gate needs this bridge declared rather than inferred from a filename."
+  },
+  "adapterGap": {
+    "what": "the official scorer reads BFCL's own result files produced by `bfcl generate`",
+    "status": "not written at C0",
+    "authoritative": "c1.routeB — this key is a pointer, not a second opinion",
+    "consequence": "route (a) measures a model under BFCL's harness; route (b) would measure ours and needs the gate in c1.routeB"
+  },
+  "blockers": [],
+  "recordedAtC0": {
+    "entryChecks": {
+      "bfcl version": "answered from the installed wheel (bfcl-eval 2026.3.23)",
+      "bfcl test-categories": "listed 11 collection groups (all, all_scoring, single_turn, non_live, live, multi_turn, agentic, memory, web_search, python, non_python); matched category_mapping.py at the pinned commit"
+    },
+    "requests": 0
+  }
+}

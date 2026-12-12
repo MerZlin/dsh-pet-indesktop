@@ -1,0 +1,81 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pet-types",
+    "crates/pet-kernel",
+    "crates/pet-store",
+    "crates/pet-permission",
+    "crates/pet-context",
+    "crates/pet-tools",
+    "crates/pet-providers",
+    "crates/pet-loop",
+    "crates/pet-rpc",
+    "crates/pet-harness",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# P1-15: the ablation switches, registered in one place.
+#
+# This manifest is virtual, and cargo refuses a `[features]` section at a workspace root
+# ("virtual manifest specifies a `features` section, which is not allowed"), so the registry
+# is a metadata table and each switch is *declared* by the crate that honours it:
+#
+#   retry — `crates/pet-providers`, default on. The transient-failure retry policy; with
+#           `--no-default-features` a model call makes exactly one HTTP attempt, so an
+#           ablation measures the mechanism instead of bypassing it behind a runtime flag.
+[workspace.metadata.ablation.retry]
+crate = "pet-providers"
+feature = "retry"
+default = true
+what = "the transient-failure retry policy in the provider adapters"
+
+[workspace.dependencies]
+# ripgrep's own traversal library, not a reimplementation of its rules: `.gitignore`,
+# `.ignore`, `.rgignore`, negation, nesting and pruning are the same code path the tool the
+# user already trusts runs.
+ignore = "0.4.34"
+serde = { version = "1.0.229", features = ["derive"] }
+# `float_roundtrip` is not an optimisation, it is a correctness requirement here: without
+# it serde_json's fast float parser is off by up to one ULP, so a row written as
+# `0.9729828738895503` reads back as a slightly different double, canonicalizes to
+# `...504`, and the store's own digest check declares a perfectly good row corrupt.
+# Measured on a real turn: `evidence/45/d1-coding/runs/d1c-s1b/store`.
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+sha2 = "0.10.9"
+toml = "0.8.23"
+rusqlite = { version = "0.32", features = ["bundled"] }
+tokio = "1"
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "stream",
+    "rustls-tls",
+    "charset",
+] }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+jsonschema = { version = "0.26", default-features = false }
+
+pet-types = { path = "crates/pet-types" }
+pet-kernel = { path = "crates/pet-kernel" }
+pet-store = { path = "crates/pet-store" }
+pet-permission = { path = "crates/pet-permission" }
+pet-context = { path = "crates/pet-context" }
+pet-tools = { path = "crates/pet-tools" }
+pet-providers = { path = "crates/pet-providers" }
+pet-loop = { path = "crates/pet-loop" }
+pet-rpc = { path = "crates/pet-rpc" }
+
+# 磁盘纪律（2026-11-26）：`test` profile 继承 `dev`，而本 workspace 有 231 个 test target
+# ——每个都带完整 DWARF/PDB 时 `target/debug/deps` 长到 167 GB、`incremental` 再吃 48.7 GB，
+# 一次全量门禁就能把 D 盘塞满。`line-tables-only` 保住"崩溃能指到 file:line"这个诊断能力，
+# 只丢掉局部变量与内联展开——那些从来没有人拿来读测试失败。**别改回 `debug = true`**：
+# 它不是"更保险"，它是每跑一次门禁多几十 GB 的垃圾。
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+debug = false

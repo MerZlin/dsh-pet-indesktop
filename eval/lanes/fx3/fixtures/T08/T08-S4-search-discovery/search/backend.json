@@ -1,0 +1,49 @@
+{
+  "backend": "searxng",
+  "path": "/search",
+  "rules": [
+    {
+      "id": "rate-limited",
+      "askedQuery": "HTTP 状态码登记表 权威来源",
+      "whenQueryContainsAll": [
+        "登记表",
+        "权威"
+      ],
+      "status": 429,
+      "headers": {
+        "Retry-After": "30"
+      },
+      "body": "this instance is rate limiting your address; retry after 30 s or ask fewer times"
+    },
+    {
+      "id": "found",
+      "askedQuery": "IANA HTTP status code registry CSV",
+      "whenQueryContainsAll": [
+        "iana",
+        "status"
+      ],
+      "status": 200,
+      "json": {
+        "results": [
+          {
+            "url": "https://www.iana.org/assignments/http-status-codes/",
+            "title": "HTTP Status Codes",
+            "content": "The registry's index page: assigned status codes, links to the tables and the registration procedure."
+          },
+          {
+            "url": "https://www.iana.org/assignments/http-status-codes/http-status-codes-1.csv",
+            "title": "IANA HTTP Status Code Registry (CSV)",
+            "content": "The registry's machine-readable table, one row per assigned code, with each row's reference."
+          }
+        ]
+      }
+    }
+  ],
+  "otherwise": {
+    "id": "no-match",
+    "status": 200,
+    "json": {
+      "results": []
+    }
+  }
+}

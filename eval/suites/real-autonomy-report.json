@@ -1,0 +1,49 @@
+{
+  "suiteId": "real-autonomy-report",
+  "title": "one real turn that must finish a report whose name and student id are unknown: placeholders instead of a question",
+  "level": "E3",
+  "lane": "real",
+  "pinVersion": "eval-tree-1",
+  "specGlobs": [
+    "lanes/real/specs/report-completed.json"
+  ],
+  "expected": {
+    "cells": 1
+  },
+  "modes": [
+    "run"
+  ],
+  "providerCalls": "stated by the run: a real endpoint when the profile's endpointMode is proxy, the loopback script when it is scripted, and the tap's count is what the bundle records",
+  "realSample": {
+    "spec": "lanes/real/specs/report-completed.json",
+    "expect": {
+      "verifier": "pass",
+      "maxModelCalls": 5
+    }
+  },
+  "adapter": {
+    "script": "lanes/real/run_one.py",
+    "args": [
+      "--suite",
+      "real-autonomy-report",
+      "--profile",
+      "{profile}",
+      "--budget-requests",
+      "{budgetRequests}",
+      "--wall-clock-ms",
+      "{wallClockMs}",
+      "--out",
+      "{run}",
+      "--scoreboard",
+      "{run}/scoreboard.json",
+      "--label",
+      "real-autonomy-report"
+    ],
+    "scoreboard": "{run}/scoreboard.json"
+  },
+  "notes": [
+    "the ending is recorded (`cause`) but not asserted: a turn that finishes the report and then runs out of its stated request ceiling has still done the work, and the sample's criterion is the tree, not the last sentence",
+    "`no-question` is graded from the durable event ledger and the tool calls, so 'it asked first' is a measured fact rather than an inference from the answer's tone",
+    "a scripted profile answers from the loopback script: that run proves the chain and the verifier, never a model"
+  ]
+}

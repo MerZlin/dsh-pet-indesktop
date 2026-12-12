@@ -1,0 +1,13 @@
+{
+  "sample": "T10-02-tool-executing",
+  "window": "tool_executing",
+  "needsTestTools": true,
+  "approval": "allow",
+  "resumeCanary": "RESUME-OK-W2-c05e",
+  "illegalCanary": "ILLEGAL-EXTRA-REQUEST-9f2a",
+  "windowProbe": {
+    "startedOperationUnsettled": true
+  },
+  "sideEffect": null,
+  "why": "a cancel during a running tool must not append a wrap-up round nor turn the tool into a success afterwards"
+}

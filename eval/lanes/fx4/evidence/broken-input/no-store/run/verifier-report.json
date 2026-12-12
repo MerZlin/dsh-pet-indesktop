@@ -1,0 +1,27 @@
+{
+  "scenario": "T09",
+  "sample": "no-store",
+  "verdict": "unreadable",
+  "checks": {
+    "S0-bundle-complete": {
+      "id": "S0-bundle-complete",
+      "status": "fail",
+      "detail": "missing ['store'] (this run cannot be judged)"
+    },
+    "S0-summary-shape": {
+      "id": "S0-summary-shape",
+      "status": "pass",
+      "detail": "summary carries the pinned keys"
+    },
+    "S0-bundle-readable": {
+      "id": "S0-bundle-readable",
+      "status": "fail",
+      "detail": "unreadable: bundle incomplete: store"
+    }
+  },
+  "failed": [
+    "S0-bundle-complete",
+    "S0-bundle-readable"
+  ],
+  "facts": {}
+}
