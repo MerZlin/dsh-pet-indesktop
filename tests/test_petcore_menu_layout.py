@@ -785,3 +785,39 @@ def test_migrate_p12_keeps_hub_at_the_first_ai_action_position() -> None:
         "sep1",
         "quit",
     ]
+
+
+def test_mysterious_ritual_is_in_pet_controls_and_merges_near_clear_spawned() -> None:
+    raw = load_default()
+    controls = next(node for node in raw["nodes"] if node.get("id") == "pet_controls")
+    child_ids = [child["id"] for child in controls["children"] if child.get("type") == "action"]
+    assert "mysterious_ritual" in child_ids
+    assert child_ids.index("mysterious_ritual") == child_ids.index("clear_spawned_pets") + 1
+
+    # Old saved user layout without mysterious_ritual receives it right after clear_spawned_pets.
+    old_layout = {
+        "schema_version": 1,
+        "layout_id": DEFAULT_LAYOUT_ID,
+        "nodes": [
+            {
+                "type": "submenu",
+                "id": "pet_controls",
+                "label": "桌宠控制",
+                "visible": True,
+                "children": [
+                    {"type": "action", "id": "spawn_pet", "visible": True},
+                    {"type": "action", "id": "clear_spawned_pets", "visible": True},
+                ],
+            },
+            {"type": "action", "id": "modern_settings", "visible": True},
+            {"type": "action", "id": "quit", "visible": True},
+        ],
+    }
+    reg = ("spawn_pet", "clear_spawned_pets", "mysterious_ritual", "modern_settings", "quit")
+    resolved = resolve(old_layout, registered=reg, available=reg)
+    merged_controls = next(n for n in resolved.nodes if n.get("id") == "pet_controls")
+    assert [c["id"] for c in merged_controls["children"]] == [
+        "spawn_pet",
+        "clear_spawned_pets",
+        "mysterious_ritual",
+    ]

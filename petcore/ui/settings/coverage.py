@@ -33,6 +33,7 @@ CORE_MENU_SETTINGS_COVERAGE: dict[str, tuple[str, str]] = {
     "golden_spin": ("interaction", "黄金回旋"),
     "spawn_pet": ("pets", "生成子宠"),
     "clear_spawned_pets": ("pets", "收回所有子宠"),
+    "mysterious_ritual": ("pets", "聚众神秘仪式"),
 }
 
 #: 设置宿主本身不需要在设置里再给自己一个入口。

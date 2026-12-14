@@ -156,6 +156,7 @@ _LABELS = {
     "click_squash_bounces": "Q 弹次数",
     "click_squash_strength": "Q 弹强度",
     "drag_physics_enabled": "拖动物理",
+    "drag_keep_animation": "拖动时不中断当前动画",
     "drag_lean_enabled": "拖动倾斜",
     "drag_lean_strength": "倾斜强度",
     "drop_gravity_enabled": "静止放手下落",
@@ -188,6 +189,7 @@ _LABELS = {
     "anim_facing_groups": "分动画组朝向",
     "spawn_inherit_size": "子宠继承大小",
     "spawn_scale": "子宠大小",
+    "pet_social_enabled": "桌宠靠近自动互聊",
     "self_talk_enabled": "自言自语",
     "self_talk_texts": "自定义台词",
     "self_talk_daily_enabled": "每日一句",
@@ -442,7 +444,7 @@ def _group_for(key: str) -> str:
         return "天气"
     if key.startswith("hotkey_"):
         return "快捷键"
-    if key.startswith(("click_", "drag_", "throw_", "golden_", "collision_", "file_feeding", "no_move", "lock_position", "shift_drag")):
+    if key.startswith(("click_", "drag_", "throw_", "golden_", "collision_", "file_feeding", "no_move", "lock_position", "shift_drag", "pet_social_")):
         return "互动与物理"
     if key.startswith(("anim_", "animation_", "playback_", "idle_", "work_", "head_pat", "bubble_")):
         return "动画与气泡"

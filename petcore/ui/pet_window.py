@@ -173,6 +173,8 @@ class PetWindow(PetSurface):
         self._action_kind: str | None = None
         self._pending_flip = False
         self._loop_active = False
+        self._drag_kept_animation = False
+        self._behavior_hold_owner: str | None = None
         self._probe_drag_throw = False
         self._move_plan: dict | None = None
         self._move_loop = 0
@@ -419,6 +421,8 @@ class PetWindow(PetSurface):
         self.state.current = None
         self.state.dragging = False
         self.dragging = False
+        self._drag_kept_animation = False
+        self._behavior_hold_owner = None
         self._action_kind = None
         self._pending_flip = False
         self._move_timer.stop()
@@ -850,9 +854,13 @@ class PetWindow(PetSurface):
             self._finish_keyboard_drive()
             return
         if self._loop_active:
-            # 循环接缝（唱歌/报时）：被探头、击飞、拖拽接管时立即解除，
-            # 否则同一段素材一直重播，行为链永远不掷骰。
-            if self._effects_lock_active() or self.dragging or self.motion.thrown:
+            # 循环接缝（唱歌/报时/仪式）：被探头、击飞或常规拖拽接管时立即解除；
+            # 开启「拖动时不中断当前动画」时，拖拽保留循环标志。
+            if (
+                self._effects_lock_active()
+                or (self.dragging and not self._drag_kept_animation)
+                or self.motion.thrown
+            ):
                 self._loop_active = False
             else:
                 if self._clip is not None:
@@ -867,8 +875,19 @@ class PetWindow(PetSurface):
                 return
             self._finish_move()
         if self.dragging:
-            if self._clip is not None:
-                self._clip.start()
+            if not self._drag_kept_animation:
+                if self._clip is not None:
+                    self._clip.start()
+                return
+            kind = self._action_kind
+            if self._is_idle_dwell(kind):
+                self._play_idle()
+                return
+            nxt = self.player.advance()
+            if nxt is not None:
+                self._play_spec(nxt, kind or "idle")
+                return
+            self._play_idle()
             return
         if self.motion.thrown:
             # 飞行/弹跳属于接管态：不掷骰、不切动作，等落地稳定后由
@@ -884,7 +903,7 @@ class PetWindow(PetSurface):
             # 待机一圈结束就是掷骰时机（主分支 STATE_IDLE 到点 → _roll_next）。
             # 绝不能走 player.advance()：IDEL 是 B_LOOP + loop=True，advance 会
             # 原样返回同一个 idle spec，桌宠就永远停在待机。
-            if self._gap_active():
+            if self._gap_active() or self._behavior_hold_owner is not None:
                 self._play_idle()
                 return
             self._roll_next()
@@ -894,6 +913,9 @@ class PetWindow(PetSurface):
             self._play_spec(nxt, kind or "idle")
             return
         self.effects.consume_click_finished()
+        if self._behavior_hold_owner is not None:
+            self._play_idle()
+            return
         self._finish_action(kind)
 
     def _is_idle_dwell(self, kind: str | None) -> bool:
@@ -917,6 +939,9 @@ class PetWindow(PetSurface):
 
     def _roll_next(self) -> None:
         self._gap_until = 0.0
+        if self._behavior_hold_owner is not None:
+            self._play_idle()
+            return
         if self._work_lock_active():
             work = self._work_spec()
             if work is not None:
@@ -979,9 +1004,138 @@ class PetWindow(PetSurface):
     def _on_error(self, message: str) -> None:
         logger.warning("clip error: %s", message)
 
+    @property
+    def behavior_hold_owner(self) -> str | None:
+        return self._behavior_hold_owner
+
+    def set_behavior_hold(self, owner: str | None) -> None:
+        """互聊/神秘仪式期间暂锁自主漫游与随机切动作。"""
+        self._behavior_hold_owner = str(owner) if owner else None
+
+    def _notify_social_interrupted(self, reason: str) -> None:
+        social = getattr(getattr(self.host, "pets", None), "social", None)
+        notify = getattr(social, "on_pet_interrupted", None)
+        if callable(notify):
+            notify(self.slot, reason)
+
+    def walk_to(
+        self,
+        body_x: float,
+        body_y: float,
+        *,
+        final_facing: str | None = None,
+        on_arrived=None,
+        on_cancelled=None,
+        allow_when_no_move: bool = False,
+    ) -> bool:
+        """按目标身体框左上角发起 2D 引导走位（供双宠靠近互聊与神秘仪式围圈使用）。"""
+        if not self.isVisible() or self.character is None:
+            return False
+        if self.dragging or self.motion.thrown or bool(self.config.get("lock_position")):
+            return False
+        if not allow_when_no_move and bool(self.config.get("no_move")):
+            return False
+        self._cancel_animation_gap()
+        self._cancel_keyboard_drive()
+        self._cancel_move_plan()
+        bx, by, _bw, _bh = self.body_local_rect()
+        raw_x = int(round(float(body_x) - bx))
+        raw_y = int(round(float(body_y) - by))
+        tx, ty = self._clamp_position(raw_x, raw_y, settle=False)
+        start_x, start_y = float(self.x()), float(self.y())
+        dx = float(tx) - start_x
+        dy = float(ty) - start_y
+        dist = math.hypot(dx, dy)
+        if dist <= 8.0:
+            if final_facing in ("left", "right"):
+                self.state.facing = str(final_facing)
+                self.update()
+            if callable(on_arrived):
+                on_arrived()
+            return True
+
+        policy = self._animation_policy()
+        move_specs = [
+            spec
+            for spec in self.catalog.specs_for(GraphType.MOVE)
+            if spec.locate != "in_place" and policy.manual_allowed(spec)
+        ]
+        spec = self.director.rng.choice(move_specs) if move_specs else None
+
+        if dx > 1.0:
+            self.state.facing = "right"
+        elif dx < -1.0:
+            self.state.facing = "left"
+        self._pending_flip = False
+
+        if spec is not None:
+            self._play_spec(spec, "act")
+            clip = self._clip
+            curve = (self.character.move_curves or {}).get(spec.name)
+            stride_px = max(24.0, stride_for(spec, self.character.move_strides) * self.state.scale)
+            loops = max(1, int(round(dist / stride_px)))
+            loop_dur = max(0.25, float(clip.duration_seconds if clip is not None else 1.0))
+            frames_per_loop = (
+                len(curve)
+                if curve
+                else max(1, int(clip.frame_count if clip is not None else 1))
+            )
+            use_wall_clock = clip is None or frames_per_loop <= 1
+            duration = max(0.35, loops * loop_dur) if not use_wall_clock else max(0.35, dist / 180.0)
+            self._move_plan = {
+                "spec": spec.name,
+                "start_x": start_x,
+                "start_y": start_y,
+                "target_x": float(tx),
+                "target_y": float(ty),
+                "last_x": start_x,
+                "last_y": start_y,
+                "loops": loops,
+                "frames_per_loop": frames_per_loop,
+                "total_frames": frames_per_loop * loops,
+                "curve": curve,
+                "duration": float(duration),
+                "started_at": time.monotonic(),
+                "blocked_since": None,
+                "guided": True,
+                "wall_clock": use_wall_clock,
+                "final_facing": final_facing,
+                "on_arrived": on_arrived,
+                "on_cancelled": on_cancelled,
+            }
+        else:
+            # 自定义角色无 move 素材：平滑墙钟走位回退。
+            duration = max(0.35, min(3.0, dist / 180.0))
+            self._move_plan = {
+                "spec": "guided_walk",
+                "start_x": start_x,
+                "start_y": start_y,
+                "target_x": float(tx),
+                "target_y": float(ty),
+                "last_x": start_x,
+                "last_y": start_y,
+                "loops": 1,
+                "frames_per_loop": 1,
+                "total_frames": 1,
+                "curve": None,
+                "duration": float(duration),
+                "started_at": time.monotonic(),
+                "blocked_since": None,
+                "guided": True,
+                "wall_clock": True,
+                "final_facing": final_facing,
+                "on_arrived": on_arrived,
+                "on_cancelled": on_cancelled,
+            }
+        self._move_loop = 0
+        self._move_last_frame = -1
+        self._move_timer.start()
+        self._apply_idle_divisor(self._idle_low_fps_allowed())
+        return True
+
     def _begin_move(self, spec: AnimationSpec, duration: float) -> None:
         self._cancel_move_plan()
-        if bool(self.config.get("no_move")) or self.probe_active:
+        if bool(self.config.get("no_move")) or self.probe_active or self.dragging:
             self._play_idle()
             return
         bounds = self.probe_bounds()
@@ -1033,12 +1187,15 @@ class PetWindow(PetSurface):
             "start_y": start_y,
             "target_x": target_x,
             "target_y": target_y,
+            "last_x": start_x,
+            "last_y": start_y,
             "loops": loops,
             "frames_per_loop": frames_per_loop,
             "total_frames": frames_per_loop * loops,
             "curve": curve,
             "duration": float(move_duration),
             "started_at": time.monotonic(),
+            "blocked_since": None,
         }
         self._move_loop = 0
         self._move_last_frame = -1
@@ -1046,9 +1203,56 @@ class PetWindow(PetSurface):
         # 漫游是活跃动画：从静息态直接起走时立刻回到全速（不等 1Hz 检查）。
         self._apply_idle_divisor(self._idle_low_fps_allowed())
 
+    def _step_walk_delta(self, step_dx: float, step_dy: float) -> tuple[float, float, bool]:
+        """增量步进位置：多宠且开启碰撞时走 ``PetManager.resolve_walk_step`` 减速推动。"""
+        if abs(step_dx) < 1e-9 and abs(step_dy) < 1e-9:
+            return 0.0, 0.0, False
+        manager = getattr(self.host, "pets", None)
+        if (
+            manager is not None
+            and callable(getattr(manager, "resolve_walk_step", None))
+            and bool(self.config.get("collision_enabled", True))
+            and len(getattr(manager, "windows", ())) >= 2
+        ):
+            return manager.resolve_walk_step(self, step_dx, step_dy)
+        rem = getattr(self, "_walk_local_residual", None)
+        if rem is None:
+            rem = [0.0, 0.0]
+            self._walk_local_residual = rem
+        tx = rem[0] + float(step_dx)
+        ty = rem[1] + float(step_dy)
+        ix = int(round(tx))
+        iy = int(round(ty))
+        rem[0] = tx - ix
+        rem[1] = ty - iy
+        if ix == 0 and iy == 0:
+            return 0.0, 0.0, False
+        bx, by = self.x(), self.y()
+        nx, ny = self._clamp_position(bx + ix, by + iy)
+        adx, ady = nx - bx, ny - by
+        if (nx, ny) != (bx, by):
+            self.move(nx, ny)
+        blocked = (ix != 0 and adx == 0) or (iy != 0 and ady == 0)
+        return float(adx), float(ady), blocked
+
+    def _handle_walk_progress(self, plan: dict, adx: float, ady: float, blocked: bool) -> None:
+        if blocked and abs(adx) < 0.5 and abs(ady) < 0.5:
+            now = time.monotonic()
+            since = plan.get("blocked_since")
+            if since is None:
+                plan["blocked_since"] = now
+            elif now - float(since) >= 0.45 and not plan.get("guided"):
+                # 连续受阻（顶住锁定宠/屏边/迎面重宠）：自然收口回待机，绝不卡死。
+                self.abort_move_plan()
+        else:
+            plan["blocked_since"] = None
+
     def _tick_move(self) -> None:
         plan = self._move_plan
-        if plan is None or self._clip is None or not self.isVisible():
+        if plan is None or not self.isVisible():
+            self._move_timer.stop()
+            return
+        if self._clip is None and not plan.get("wall_clock"):
             self._move_timer.stop()
             return
         duration = float(plan.get("duration") or 0.0)
@@ -1056,14 +1260,17 @@ class PetWindow(PetSurface):
         if duration <= 0.0 or started <= 0.0:
             return
         elapsed = time.monotonic() - started
+        if plan.get("wall_clock") and elapsed >= duration:
+            self._finish_move()
+            return
         if elapsed > duration * 2.0 + 1.0:
             # 帧回调断流（解码停摆/队列空转）：别让宠物永久停在走动姿态，
             # 也别让 `maybe_enter()` 再也不被调用（审计 AUD-33）。
             self._finish_move()
             return
-        if int(plan.get("frames_per_loop") or 1) > 1:
+        if not plan.get("wall_clock") and int(plan.get("frames_per_loop") or 1) > 1:
             return
-        # 冷 meta：clip 只有一帧，帧号推不动 → 按墙钟插值（否则首帧即到终点）。
+        # 冷 meta / 无 move 素材回退：按墙钟增量推进。
         progress = min(1.0, max(0.0, elapsed / duration))
         start_x = float(plan.get("start_x") or 0.0)
         start_y = float(plan.get("start_y") or 0.0)
@@ -1071,14 +1278,27 @@ class PetWindow(PetSurface):
         target_y = float(plan.get("target_y") or start_y)
         x = start_x + (target_x - start_x) * progress
         y = start_y + (target_y - start_y) * progress
-        x, y = self._clamp_position(int(round(x)), int(round(y)))
-        self.move(x, y)
+        if "last_x" not in plan:
+            step_dx = x - float(self.x())
+            step_dy = y - float(self.y())
+        else:
+            step_dx = x - float(plan["last_x"])
+            step_dy = y - float(plan["last_y"])
+        plan["last_x"], plan["last_y"] = x, y
+        adx, ady, blocked = self._step_walk_delta(step_dx, step_dy)
+        self._handle_walk_progress(plan, adx, ady, blocked)
 
     def _cancel_move_plan(self) -> None:
+        plan = self._move_plan
         self._move_timer.stop()
         self._move_plan = None
         self._move_loop = 0
         self._move_last_frame = -1
+        if plan is not None:
+            on_cancelled = plan.get("on_cancelled")
+            if callable(on_cancelled):
+                plan["on_cancelled"] = None
+                on_cancelled()
 
     def shift_move_plan(self, dx: float, dy: float) -> None:
         """碰撞分离把宠物推开后，把移动计划整体平移，继续走而不是被拉回原位。"""
@@ -1091,6 +1311,10 @@ class PetWindow(PetSurface):
         plan["start_y"] = float(plan.get("start_y") or 0.0) + dy
         plan["target_x"] = float(plan.get("target_x") or 0.0) + dx
         plan["target_y"] = float(plan.get("target_y") or 0.0) + dy
+        if "last_x" in plan:
+            plan["last_x"] = float(plan["last_x"]) + dx
+        if "last_y" in plan:
+            plan["last_y"] = float(plan["last_y"]) + dy
 
     def abort_move_plan(self) -> None:
         """撞上探头宠物等「不能再往前走」的场合：清计划并回待机。"""
@@ -1101,7 +1325,7 @@ class PetWindow(PetSurface):
     def _advance_move_from_frame(self) -> None:
         plan = self._move_plan
         clip = self._clip
-        if plan is None or clip is None:
+        if plan is None or clip is None or plan.get("wall_clock"):
             return
         frame = clip.current_frame_number()
         per_loop = max(1, int(plan.get("frames_per_loop") or 1))
@@ -1113,22 +1337,37 @@ class PetWindow(PetSurface):
             return
         frames_elapsed = self._move_loop * per_loop + frame
         x, y = move_position_at_frame(plan, frames_elapsed)
-        x, y = self._clamp_position(int(round(x)), int(round(y)))
-        if (x, y) != (self.x(), self.y()):
-            self.move(x, y)
+        last_x = float(plan.get("last_x", plan.get("start_x") or self.x()))
+        last_y = float(plan.get("last_y", plan.get("start_y") or self.y()))
+        plan["last_x"], plan["last_y"] = x, y
+        adx, ady, blocked = self._step_walk_delta(x - last_x, y - last_y)
+        if self._move_plan is plan:
+            self._handle_walk_progress(plan, adx, ady, blocked)
 
     def _finish_move(self) -> None:
         plan = self._move_plan
         if plan is None:
             return
-        x, y = self._clamp_position(
-            int(round(plan.get("target_x") or self.x())),
-            int(round(plan.get("target_y") or self.y())),
-            settle=False,
-        )
-        self.move(x, y)
+        # 不再无条件瞬移到旧 target_x（会被穿模）；仅在未受阻时补完末帧小余量。
+        if plan.get("blocked_since") is None:
+            last_x = float(plan.get("last_x", self.x()))
+            last_y = float(plan.get("last_y", self.y()))
+            rem_x = float(plan.get("target_x", last_x)) - last_x
+            rem_y = float(plan.get("target_y", last_y)) - last_y
+            if abs(rem_x) <= 24.0 and abs(rem_y) <= 24.0:
+                self._step_walk_delta(rem_x, rem_y)
+        final_facing = plan.get("final_facing")
+        on_arrived = plan.get("on_arrived")
+        # 正常到达不触发 on_cancelled。
+        plan["on_cancelled"] = None
         self._cancel_move_plan()
-        self._edge_probe.maybe_enter()
+        if final_facing in ("left", "right"):
+            self.state.facing = str(final_facing)
+            self.update()
+        if callable(on_arrived):
+            on_arrived()
+        else:
+            self._edge_probe.maybe_enter()
 
     def _clamp_position(self, x: int, y: int, *, settle: bool = True) -> tuple[int, int]:
         """位置出口：先屏幕钳制，再岛墙钳制。
@@ -1400,6 +1639,7 @@ class PetWindow(PetSurface):
             self._head_pat_tracker.reset()
             self._cancel_keyboard_drive()
             self._cancel_pointer_holds()
+            self._notify_social_interrupted("hidden")
             if self._input_controller is not None:
                 self._input_controller.stop()
             self._edge_probe.pause()
@@ -1462,6 +1702,7 @@ class PetWindow(PetSurface):
         self._work_state = state
         locked = self._work_lock_active()
         if locked and not was_locked:
+            self._notify_social_interrupted("work")
             self._enter_work_animation()
         elif was_locked and not locked:
             self._leave_work_animation()
@@ -1622,11 +1863,21 @@ class PetWindow(PetSurface):
         # 圈末之后的这一拍就是下一圈的第 0 帧（jump 会同步渲染 loop_start），
         # 所以先计数/推进再回绕；否则每圈少走 1 帧（48/49 ≈ 1.7% 的脚底打滑）。
         self._drive_frames += 1
+        prev_x, prev_y = drive_position_at_frame(self._drive_plan, self._drive_frames - 1)
         x, y = drive_position_at_frame(self._drive_plan, self._drive_frames)
-        x, y = self._clamp_position(int(round(x)), int(round(y)), settle=False)
-        if (x, y) != (self.x(), self.y()):
-            # 贴边按住方向键时坐标不变；重复 SetWindowPos 只会整窗重绘。
-            self.move(x, y)
+        manager = getattr(self.host, "pets", None)
+        if (
+            manager is not None
+            and callable(getattr(manager, "resolve_walk_step", None))
+            and bool(self.config.get("collision_enabled", True))
+            and len(getattr(manager, "windows", ())) >= 2
+        ):
+            manager.resolve_walk_step(self, x - prev_x, y - prev_y)
+        else:
+            cx, cy = self._clamp_position(int(round(x)), int(round(y)), settle=False)
+            if (cx, cy) != (self.x(), self.y()):
+                # 贴边按住方向键时坐标不变；重复 SetWindowPos 只会整窗重绘。
+                self.move(cx, cy)
         if frame > segments.loop_end:
             self._drive_jumping = True
             try:
@@ -2033,21 +2284,32 @@ class PetWindow(PetSurface):
                 event.modifiers() & Qt.KeyboardModifier.ShiftModifier
             ):
                 return
-            self._head_pat_tracker.reset()
-            self._cancel_keyboard_drive()
-            self.dragging = True
-            self.state.dragging = True
-            self._probe_drag_throw = self._edge_probe.on_drag_started()
-            self._cancel_animation_gap()
-            self._cancel_move_plan()
-            self.motion.begin_drag(self.x(), self.y())
-            spec = self._pick_manual(GraphType.RAISED_STATIC, AnimatType.SINGLE)
-            if spec is not None:
-                self._play_spec(spec, "drag")
+            self._enter_drag()
         x, y = self._clamp_position(
             self._press_pos.x() + delta.x(), self._press_pos.y() + delta.y()
         )
         self.motion.drag_to(x, y)
+
+    def _enter_drag(self) -> None:
+        """进入鼠标拖动状态；开启 ``drag_keep_animation`` 时不打断当前动画。"""
+        self._head_pat_tracker.reset()
+        self._cancel_keyboard_drive()
+        self._notify_social_interrupted("drag")
+        self.dragging = True
+        self.state.dragging = True
+        self._probe_drag_throw = self._edge_probe.on_drag_started()
+        self._cancel_animation_gap()
+        self._cancel_move_plan()
+        self.motion.begin_drag(self.x(), self.y())
+        keep = bool(self.config.get("drag_keep_animation")) and not self._effects_lock_active()
+        if keep and self._clip is not None:
+            self._drag_kept_animation = True
+            self._apply_idle_divisor(self._idle_low_fps_allowed())
+            return
+        self._drag_kept_animation = False
+        spec = self._pick_manual(GraphType.RAISED_STATIC, AnimatType.SINGLE)
+        if spec is not None:
+            self._play_spec(spec, "drag")
 
     def _on_left_hold(self) -> None:
         """穿透模式的左键长按：越过阈值才开始拖动。"""
@@ -2065,17 +2327,7 @@ class PetWindow(PetSurface):
         if self._pointer.left_hold() is not PointerAction.DRAG:
             return
         self._left_drag_armed = True
-        self._head_pat_tracker.reset()
-        self._cancel_keyboard_drive()
-        self.dragging = True
-        self.state.dragging = True
-        self._probe_drag_throw = self._edge_probe.on_drag_started()
-        self._cancel_animation_gap()
-        self._cancel_move_plan()
-        self.motion.begin_drag(self.x(), self.y())
-        spec = self._pick_manual(GraphType.RAISED_STATIC, AnimatType.SINGLE)
-        if spec is not None:
-            self._play_spec(spec, "drag")
+        self._enter_drag()
 
     def _on_right_hold(self) -> None:
         """穿透模式的右键长按：弹出右键菜单，松手不再触发单击反馈。"""
@@ -2142,6 +2394,7 @@ class PetWindow(PetSurface):
         self._right_menu_armed = False
         self.dragging = False
         self.state.dragging = False
+        self._drag_kept_animation = False
         self._press_global = None
         self._press_pos = None
         self._pointer.reset()
@@ -2229,9 +2482,11 @@ class PetWindow(PetSurface):
             forward_left_click(self)
 
     def _launch_slingshot(self, *, probe_throw: bool) -> None:
+        kept = self._drag_kept_animation
         launched = self.slingshot.launch()
         self.dragging = False
         self.state.dragging = False
+        self._drag_kept_animation = False
         self._press_global = None
         self._press_pos = None
         self._remember_geometry()
@@ -2242,22 +2497,26 @@ class PetWindow(PetSurface):
             if probe_throw:
                 self.effects.arm_throw_egg()
             self._play_throw_animation()
-        else:
+        elif not kept:
             self._play_idle()
 
     def _finish_drag_release(self, *, probe_throw: bool) -> None:
+        kept = self._drag_kept_animation
         self.dragging = False
         self.state.dragging = False
         self._press_global = None
         self._press_pos = None
         self._click_sound_pair.cancel(self._click_sound_token)
         self._click_sound_token = None
+        # release() 会同步经 _begin_settle() -> _on_motion_stopped()：
+        # 此时仍保留 _drag_kept_animation，让 _on_motion_stopped 不误切 idle。
         self.motion.release()
+        self._drag_kept_animation = False
         if self.motion.thrown:
             if probe_throw:
                 # 从探头姿态拖出去甩飞：同样开启头部跟随速度的旋转。
                 self.effects.arm_throw_egg()
-        else:
+        elif not kept:
             self._play_idle()
         self._remember_geometry()
         self._edge_probe.on_release(True)
@@ -2276,6 +2535,8 @@ class PetWindow(PetSurface):
 
     def _on_thrown(self) -> None:
         """进入抛掷接管态：停 gap/移动计划，绑定飞行（或拖拽）动画。"""
+        self._drag_kept_animation = False
+        self._notify_social_interrupted("thrown")
         self._cancel_animation_gap()
         self._cancel_move_plan()
         # 抛掷与 45° 探头是两套旋转：飞行期间必须退出探头，否则窗口斜着继续反弹。
@@ -2285,6 +2546,7 @@ class PetWindow(PetSurface):
 
     def _on_click(self, *, sound_already_played: bool = False) -> None:
         self._note_activity()
+        self._notify_social_interrupted("click")
         if self.motion.thrown or self.effects.throw_egg_active:
             # 主分支 on_sprite_clicked：非 normal 状态不消费点击。飞行中换素材
             # 会与 16ms 位移叠加成「两个位置的桌宠在闪」。
@@ -2495,7 +2757,8 @@ class PetWindow(PetSurface):
 
     def _on_motion_stopped(self) -> None:
         if not self.dragging:
-            self._play_idle()
+            if not self._drag_kept_animation:
+                self._play_idle()
             self._edge_probe.maybe_enter()
 
     def contextMenuEvent(self, event) -> None:
@@ -2856,6 +3119,24 @@ class PetWindow(PetSurface):
     def clear_spawned_pets(self) -> None:
         if self.host.pets is not None:
             self.host.pets.close_secondary()
+
+    def start_mysterious_ritual(self, mode: str = "random") -> bool:
+        social = getattr(getattr(self.host, "pets", None), "social", None)
+        start = getattr(social, "start_ritual", None)
+        if callable(start):
+            return bool(start(mode, anchor_window=self))
+        return False
+
+    def stop_mysterious_ritual(self) -> bool:
+        social = getattr(getattr(self.host, "pets", None), "social", None)
+        stop = getattr(social, "stop_ritual", None)
+        if callable(stop):
+            return bool(stop(completed=False))
+        return False
+
+    def ritual_active(self) -> bool:
+        social = getattr(getattr(self.host, "pets", None), "social", None)
+        return bool(getattr(social, "ritual_active", False))
 
     def open_settings(self, initial_page: str | None = None) -> None:
         self.host.open_settings(initial_page, window=self)

@@ -66,6 +66,7 @@ class InteractionPage(SettingsPage):
         "click_show_balance",
         "balance_tier_color_enabled",
         "drag_physics_enabled",
+        "drag_keep_animation",
         "drag_lean_enabled",
         "drop_gravity_enabled",
         "slingshot_enabled",
@@ -258,6 +259,11 @@ class InteractionPage(SettingsPage):
                 "拖动物理",
                 self._checks["drag_physics_enabled"],
                 "开启后拖拽带弹簧跟随，松手按轨迹甩出；关闭时保持跟手拖动。",
+            )
+            drag_card.add_row(
+                "拖动时不中断当前动画",
+                self._checks["drag_keep_animation"],
+                "开启后左键拖动与原地放下保持当前动画继续播放；开启拖动物理并高速甩飞或弹弓发射时仍切回飞行动画。",
             )
             drag_card.add_row(
                 "拖动倾斜",
@@ -1465,6 +1471,9 @@ class InteractionPage(SettingsPage):
             "easter egg",
             "拖拽",
             "拖动物理",
+            "不中断",
+            "保持动画",
+            "悬空动画",
             "投掷",
             "弹弓",
             "抛掷",

@@ -42,6 +42,7 @@
         {"type": "action", "id": "hide_pet", "visible": true},
         {"type": "action", "id": "spawn_pet", "visible": true},
         {"type": "action", "id": "clear_spawned_pets", "visible": true},
+        {"type": "action", "id": "mysterious_ritual", "visible": true},
         {"type": "action", "id": "golden_spin", "visible": true},
         {"type": "separator", "id": "default.separator-pet-tools", "visible": true},
         {"type": "action", "id": "move_to_primary", "visible": true},

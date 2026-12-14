@@ -100,6 +100,7 @@ CORE_MENU_ITEMS: tuple[CoreMenuItemMeta, ...] = (
     CoreMenuItemMeta("return_corner", "回到右下角", "corner", 70),
     CoreMenuItemMeta("spawn_pet", "生小肥鱼", "spawn", 72),
     CoreMenuItemMeta("clear_spawned_pets", "退出子肥鱼", "clear", 74),
+    CoreMenuItemMeta("mysterious_ritual", "神秘仪式", "sparkles", 75, has_submenu=True),
     CoreMenuItemMeta("golden_spin", "黄金回旋", "play", 76, has_submenu=True),
     CoreMenuItemMeta("move_to_primary", "移到主屏", "screen", 80),
     CoreMenuItemMeta("reload_mods", "重新加载扩展", "refresh", 90),

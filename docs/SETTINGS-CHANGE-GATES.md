@@ -83,6 +83,17 @@ recovery
 
 ## 变更记录
 
+### 2026-12-14 — 新增「拖动时不中断当前动画」(`drag_keep_animation`) 与「桌宠靠近自动互聊」(`pet_social_enabled`)
+
+| 项 | 本刀口径 |
+|---|---|
+| setting_id / 键 | 1) `drag_keep_animation`（按宠独立布尔键，默认 `False`，`DEFAULTS` + `settings_schema.py` + `InteractionPage`「拖拽与弹弓」分页）；2) `pet_social_enabled`（全局布尔键，默认 `True`，`DEFAULTS` + `GLOBAL_CONFIG_KEYS` + `PetManager.SHARED_KEYS` + `settings_schema.py` + `PetsPage`「互动与神秘仪式」卡片）。另在 `PetsPage` 同步提供「聚众神秘仪式」命令入口（与右键 `mysterious_ritual` 子菜单经 `coverage.py` 对齐）及「预制聊天词库」AI 批量生成扩充按钮（写入 `<data_root>/pet-social-scripts.json`，不新增配置键）。 |
+| domain_id / group_id | `drag_keep_animation` → `interaction / drag`；`pet_social_enabled` → `pets / social`（均唯一归属、无重复开关） |
+| 平台可用性与能力条件 | Windows / macOS / Linux 三端共用同一 schema、默认值与保存语义；无平台专属隐藏 |
+| 保存与即时生效 | 遵循设置窗「保存/取消」草稿语义（修复了 `PetsPage.dirty()` 原先用实时配置自比导致未标脏的既有缺陷）；保存后 `drag_keep_animation` 下一次拖拽立即生效，`pet_social_enabled` 立即同步到全部子宠并由 `PetSocialCoordinator` 启停（关闭时立即中止进行中的互聊） |
+| 迁移与恢复 | 缺省安全回退默认值（`False` / `True`），非布尔脏值回退默认；用户自定义互聊词库可点击「恢复内置词库」清空自定义覆盖，随包只读 175 组词库永不被改写 |
+| 验证证据 | 新增 `test_petcore_drag_keep_animation.py`、`test_petcore_social_and_ritual.py`、`test_petcore_collision_main_parity.py`；覆盖 `test_petcore_settings_cli.py`、`test_petcore_settings_coverage.py`、`test_petcore_menu_cli.py`、`test_petcore_menu_layout.py`；Windows 原生字体 1100×760（浅/深）+ 720×500（窄窗）6/6 截图视觉验收 PASS 且 `visible_content_hbar_max == 0`。macOS/Linux 真机 GUI 未在本机实测。详见 `docs/PR-REPORT-PETCORE-DRAG-SOCIAL-RITUAL-COLLISION-2026-12-14.md`。 |
+
 ### 2026-12-09 — 「使用手册 → 给 AI 的提示词」新增小白自制 Mod 前置提示词生成器（不新增配置键）
 
 | 项 | 本刀口径 |

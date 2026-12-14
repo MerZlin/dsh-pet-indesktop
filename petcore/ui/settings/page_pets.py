@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMessageBox,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -27,12 +28,15 @@ from ...engine.geometry import SCALE_MAX, SCALE_MIN
 from ...mods import url_install
 from ...net import aboutme_repo
 from ...net.github_mirrors import read_mirror_config
+from ...storage import social_scripts as social_store
 from ..download_progress import DownloadPanel
+from ..social_generator import SocialScriptGenerateJob
 from .base import SettingsPage, make_button, make_checkbox, make_slider, make_spin
 from .dlc_install_dialog import prompt_dlc_install_location
 
 #: 下载线程不能挂在设置页上：用户关窗时线程可能还在跑，父对象销毁会崩。
 _ACTIVE_DOWNLOADS: set = set()
+_ACTIVE_SOCIAL_JOBS: set = set()
 _PROGRESS_INTERVAL_S = 0.1
 
 
@@ -178,6 +182,69 @@ class PetsPage(SettingsPage):
         scale_layout.addWidget(self.scale_spin)
         size_card.add_row("子宠大小", scale_row, "10%–300%；仅在不继承主宠大小时使用。", expand=True)
 
+        social_card = self.section("互动与神秘仪式")
+        self.social_enabled = make_checkbox(self)
+        self.social_enabled.setChecked(bool(self.config().get("pet_social_enabled", True)))
+        self.social_enabled.setAccessibleName("桌宠靠近自动互聊")
+        self.social_enabled.toggled.connect(self._on_social_changed)
+        social_card.add_row(
+            "桌宠靠近自动互聊",
+            self.social_enabled,
+            "多只桌宠靠得较近时会主动走近并冒气泡聊天，按语义播放吃东西、捂嘴笑等动画。",
+        )
+        self.ritual_random_btn = make_button("随机神秘仪式", self, primary=True)
+        self.ritual_random_btn.clicked.connect(lambda: self._start_ritual("random"))
+        self.ritual_eat_btn = make_button("全员干饭祭典", self)
+        self.ritual_eat_btn.clicked.connect(lambda: self._start_ritual("eat"))
+        self.ritual_slam_btn = make_button("全员敲桌召唤", self)
+        self.ritual_slam_btn.clicked.connect(lambda: self._start_ritual("slam"))
+        self.ritual_stop_btn = make_button("结束仪式", self)
+        self.ritual_stop_btn.clicked.connect(self._stop_ritual)
+        ritual_btns = QWidget(self)
+        ritual_layout = QVBoxLayout(ritual_btns)
+        ritual_layout.setContentsMargins(0, 0, 0, 0)
+        ritual_layout.setSpacing(8)
+        for row_btns in (
+            (self.ritual_random_btn, self.ritual_stop_btn),
+            (self.ritual_eat_btn, self.ritual_slam_btn),
+        ):
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(8)
+            for btn in row_btns:
+                row.addWidget(btn)
+            row.addStretch(1)
+            ritual_layout.addLayout(row)
+        social_card.add_row(
+            "聚众神秘仪式",
+            ritual_btns,
+            "所有桌宠移动围成一圈，集体播放吃东西或敲击桌面动画，约 15 秒后自然散场。",
+            expand=True,
+        )
+        self.social_pool_status = QLabel("", self)
+        self.social_pool_status.setObjectName("settingHint")
+        self.social_pool_status.setWordWrap(True)
+        self.social_gen_btn = make_button("AI 批量生成扩充…", self)
+        self.social_gen_btn.clicked.connect(self._toggle_generate_social_scripts)
+        self.social_clear_btn = make_button("恢复内置词库", self)
+        self.social_clear_btn.clicked.connect(self._clear_custom_social_scripts)
+        pool_btns = QWidget(self)
+        pool_layout = QHBoxLayout(pool_btns)
+        pool_layout.setContentsMargins(0, 0, 0, 0)
+        pool_layout.setSpacing(8)
+        pool_layout.addWidget(self.social_gen_btn)
+        pool_layout.addWidget(self.social_clear_btn)
+        pool_layout.addStretch(1)
+        social_card.add_row(
+            "预制聊天词库",
+            pool_btns,
+            "随包内置多轮对话可离线即用；也可调用已配置 API 一次性批量生成追加到本地词库。",
+            expand=True,
+        )
+        social_card.add_widget(self.social_pool_status)
+        self._social_job: SocialScriptGenerateJob | None = None
+        self._refresh_social_pool_status()
+
         note = self.add_note(
             "子宠的设置从主宠播种；右键菜单只作用于被点击的那只桌宠。"
         )
@@ -253,7 +320,87 @@ class PetsPage(SettingsPage):
         return {
             "inherit": bool(self.config().get("spawn_inherit_size", True)),
             "scale": _percent(float(self.config().get("spawn_scale") or 0.72)),
+            "social": bool(self.config().get("pet_social_enabled", True)),
         }
+
+    def _on_social_changed(self, *_args) -> None:
+        self.config().set("pet_social_enabled", self.social_enabled.isChecked())
+        self.changed.emit()
+
+    def _start_ritual(self, mode: str) -> None:
+        manager = getattr(self.host, "pets", None)
+        social = getattr(manager, "social", None)
+        starter = getattr(social, "start_ritual", None)
+        if not callable(starter):
+            self.status_label.setText("多宠管理器不可用。")
+            return
+        ok = bool(starter(mode, anchor_window=getattr(manager, "primary", None)))
+        if ok:
+            label = {"eat": "全员干饭祭典", "slam": "全员敲桌召唤"}.get(mode, "随机神秘仪式")
+            self.status_label.setText(f"已发起「{label}」，所有桌宠正在围圈集合。")
+        else:
+            self.status_label.setText("至少需要 2 只可见桌宠才能聚众举行神秘仪式。")
+
+    def _stop_ritual(self) -> None:
+        manager = getattr(self.host, "pets", None)
+        social = getattr(manager, "social", None)
+        stopper = getattr(social, "stop_ritual", None)
+        if callable(stopper) and stopper(completed=False):
+            self.status_label.setText("已提前结束神秘仪式。")
+        else:
+            self.status_label.setText("当前没有进行中的神秘仪式。")
+
+    def _social_root(self) -> Path:
+        root = getattr(self.host, "root", None)
+        if root is not None:
+            return Path(root)
+        return Path(self.config().root)
+
+    def _refresh_social_pool_status(self, message: str = "") -> None:
+        builtin_n = len(social_store.load_builtin_scripts())
+        custom_n = len(social_store.load_custom_scripts(self._social_root()))
+        self.social_clear_btn.setEnabled(custom_n > 0 and self._social_job is None)
+        base = f"当前词库：内置 {builtin_n} 组 + 自定义 {custom_n} 组"
+        self.social_pool_status.setText(f"{base} · {message}" if message else base)
+
+    def _toggle_generate_social_scripts(self) -> None:
+        if self._social_job is not None:
+            self._social_job.cancel()
+            self.social_gen_btn.setEnabled(False)
+            self._refresh_social_pool_status("正在取消…")
+            return
+        job = SocialScriptGenerateJob(self.host, self._social_root(), count=12, parent=None)
+        self._social_job = job
+        _ACTIVE_SOCIAL_JOBS.add(job)
+        self.social_gen_btn.setText("取消生成")
+        self.social_clear_btn.setEnabled(False)
+        self._refresh_social_pool_status("正在调用已配置 API 批量生成预制对话…")
+        job.finished_result.connect(self._on_social_gen_done)
+        job.finished.connect(lambda j=job: _ACTIVE_SOCIAL_JOBS.discard(j))
+        job.start()
+
+    def _on_social_gen_done(self, ok: bool, added: int, total_custom: int, message: str) -> None:
+        self._social_job = None
+        if self._disposed:
+            return
+        self.social_gen_btn.setText("AI 批量生成扩充…")
+        self.social_gen_btn.setEnabled(True)
+        self._refresh_social_pool_status(message)
+
+    def _clear_custom_social_scripts(self) -> None:
+        if self._social_job is not None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "恢复内置词库",
+            "确定清空本地 AI 扩充的双宠聊天词库，仅保留随包内置词库吗？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        social_store.clear_custom_scripts(self._social_root())
+        self._refresh_social_pool_status("已清空自定义词库，仅使用内置词库。")
 
     def _on_size_changed(self, *_args) -> None:
         value = int(self.scale_spin.value())
@@ -328,13 +475,15 @@ class PetsPage(SettingsPage):
         self._refresh()
 
     def dirty(self) -> bool:
-        return self._snapshot() != {
+        return self._initial != {
             "inherit": self.inherit_size.isChecked(),
             "scale": int(self.scale_spin.value()),
+            "social": self.social_enabled.isChecked(),
         }
 
     def confirm_save(self) -> None:
         self._on_size_changed()
+        self._on_social_changed()
         self._initial = self._snapshot()
 
     def discard_changes(self) -> None:
@@ -347,8 +496,12 @@ class PetsPage(SettingsPage):
         self.inherit_size.blockSignals(True)
         self.inherit_size.setChecked(self._initial["inherit"])
         self.inherit_size.blockSignals(False)
+        self.social_enabled.blockSignals(True)
+        self.social_enabled.setChecked(self._initial["social"])
+        self.social_enabled.blockSignals(False)
         self.config().set("spawn_inherit_size", self._initial["inherit"])
         self.config().set("spawn_scale", self._initial["scale"] / 100.0)
+        self.config().set("pet_social_enabled", self._initial["social"])
         self.changed.emit()
 
     # ------------------------------------------------------------ 角色素材包
@@ -661,13 +814,16 @@ class PetsPage(SettingsPage):
         )
 
     def dispose(self) -> None:
-        # 线程由 _ACTIVE_DOWNLOADS 持有；页面先走，下载完成后的信号自然断开。
+        # 线程由 _ACTIVE_DOWNLOADS / _ACTIVE_SOCIAL_JOBS 持有；页面先走，信号自然断开。
         self._disposed = True
         if self._download_job is not None:
             cancel = getattr(self._download_job, "cancel", None)
             if callable(cancel):
                 cancel()
         self._download_job = None
+        if self._social_job is not None:
+            self._social_job.cancel()
+        self._social_job = None
         super().dispose()
 
     def keywords(self) -> list[str]:
@@ -682,6 +838,14 @@ class PetsPage(SettingsPage):
             "spawn",
             "pets",
             "multi",
+            "互聊",
+            "聊天",
+            "神秘仪式",
+            "聚众",
+            "干饭",
+            "敲桌",
+            "预制台词",
+            "批量生成",
             "WebP",
             "精灵表",
             "aboutme",

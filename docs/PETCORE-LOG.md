@@ -7740,3 +7740,33 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 **未验证/风险**
 
 - 本机 Smart App Control 关闭（`0`），未签名产物在开启 SAC 的外部机器会被系统拦截（预期边界）；未在 macOS/Linux 真机复测渲染与打包，未实际运行未签名安装器覆盖本机既有安装。
+
+## L211 — 2026-12-14 — 拖动不中断动画、主分支手感多宠碰撞与减速推动、桌宠互聊（175 组预制+AI 批量扩充）及聚众神秘仪式
+
+**背景**：回应用户四项多宠与交互体验需求：（1）鼠标拖动大肥鱼时支持不中断当前动画；（2）多宠碰撞对齐主分支手感，解决穿模与走路卡死，并让走路可推动挡路桌宠且双方同步减速；（3）主宠与子宠靠近时主动走近冒气泡聊天，配 150+ 组预制多轮词库 + 设置页 AI 批量扩充，并按语义播放吃东西、捂嘴笑等动画；（4）右键与设置页一键召集全员围圈举行神秘仪式（随机 / 全员干饭祭典 / 全员敲桌召唤）。
+
+**改动**
+
+- **拖动不中断动画（`drag_keep_animation`）**：
+  - `petcore/config.py`、`petcore/settings_schema.py` 新增按宠布尔键 `drag_keep_animation`（默认 `False`）；`petcore/ui/settings/page_interaction.py`「拖拽与弹弓」分页新增开关行。
+  - `petcore/ui/pet_window.py` 在普通左键拖动、穿透左键长按拖动及轻放松手时保留当前播放片段与 `_loop_active`；若 `drag_physics_enabled` 实际触发抛掷甩飞（`thrown`），按用户确认仍切抛掷空中动画。
+- **主分支手感多宠碰撞与走路减速推动**：
+  - `petcore/engine/collision.py`（+512 行，零 Qt）：移植主分支 `swept_circle_chain_collision`（帧间圆链 TOI 二次方程）、`PairImpulse`、`solve_multi_body`（4 轮最深重叠优先迭代分离 + 合并写回 + O(N) 预计算当前/扫掠包围盒与位移标记）与 `walk_push_speed_factor`（等重 `0.50×`，钳制 `[0.25, 0.65]`）。
+  - `petcore/ui/motion.py` 新增 `sync_position()`、`apply_impulse()` 与 8ms 抛掷物理子步；`petcore/ui/pet_manager.py` 升级 16ms `PreciseTimer` + 空闲签名豁免、拖拽宠无限质量与差分速度采样（快甩拍飞/慢拖推开钳屏）、多体扫掠解算、亚像素残差累加器、浅擦防抖、探头宠高速被撞保留首轮冲量后恢复，以及 `resolve_walk_step`（最多 6 宠链式减速推动）；`petcore/ui/pet_window.py` 改为增量走位 `_step_walk_delta`、0.45s 连续受阻自主漫游收口，并兼容外部直插无 `last_x` 的墙钟计划。
+- **多宠靠近互聊、语义选动画与聚众神秘仪式**：
+  - 新增纯逻辑模块 `petcore/engine/social_anims.py`（223 行，匹配 `eat`[shenshen 21 个吃动画，排除 `是啊，吃什么`] / `giggle` / `greet` / `chat` / `slam`，尊重 `anim_blocked`）、`petcore/engine/pet_social.py`（270 行，邻近筛选、面对面落位、极角排序无交叉围圈）、`petcore/storage/social_scripts.py`（325 行，零 Qt/零网络，加载随包 `petcore/content/data/pet_social_scripts.json` 175 组多轮对话并管理 `<data_root>/pet-social-scripts.json` 原子写入/去重与 LLM 批量提示词解析）。
+  - 新增 `petcore/ui/pet_social.py`（657 行，`PetSocialCoordinator`，0.5Hz `CoarseTimer`，`<2` 宠停表，管理互聊状态机与 ~15s 神秘仪式全流程）与 `petcore/ui/social_generator.py`（116 行，`SocialScriptGenerateJob(QThread)` 经 `ApiPort.stream_chat` 批量扩充词库）。
+  - 全局键 `pet_social_enabled`（默认 `True`）接入 `config.py`、`settings_schema.py`、`PetManager.SHARED_KEYS`；右键「桌宠控制」新增 `mysterious_ritual` 子菜单（同步更新 `menu_actions.py`、`menu_catalog.py`、`petcore-default-v1.json`、`menu_layout.py`、`coverage.py`）；`page_pets.py` 新增「互动与神秘仪式」卡片（2×2 仪式按钮适配 720×500 窄窗，并修复 `PetsPage.dirty()` 既有缺陷）。
+- **测试与文档**：新增 `tests/test_petcore_drag_keep_animation.py`（322 行）、`tests/test_petcore_collision_main_parity.py`（334 行）、`tests/test_petcore_social_and_ritual.py`（488 行）；更新 `tests/test_petcore_menu_layout.py`、`petcore/AGENTS.md`、`docs/SETTINGS-CHANGE-GATES.md`、`docs/INDEX.md`，交付报告见 `docs/PR-REPORT-PETCORE-DRAG-SOCIAL-RITUAL-COLLISION-2026-12-14.md`。
+
+**验证**
+
+- `ruff check petcore tests/test_petcore_*.py` 0 错；`git diff --check -- petcore tests` 通过。
+- 8 个受影响时序测试族（106 例）在并发满载下 3× 复跑 **3/3 PASS**（5.82s / 5.85s / 5.83s）；全量 `tests/test_petcore_*.py` 共 **3529 passed, 4 skipped**，仅 1 例既有无关失败 `tests/test_petcore_net.py::test_http_error_is_raised_without_direct_retry`（`petcore/net/` 未动，本机代理 503 重试所致，0 回归）。
+- 性能实测（Win11 / Python 3.12.10 / PySide6 6.12.0）：`solve_multi_body` 全员移动扫掠 `N=2: 0.007ms`、`N=4: 0.014ms`、`N=16: 0.063ms`、`N=99: 0.989ms (p95=1.034ms)`（经 O(N) 扫掠包围盒预计算从 30.55ms 提速 ~30×）；3 宠真窗 `_tick_collision` 空闲豁免 `0.0555ms` / 活跃 `0.1745ms`；走路推动 1 宠 `travel_a=40px, travel_b=40px`（对比正常 80px 精确 `0.50×`）；`social._poll_proximity` `0.9µs`。
+- Windows 原生 Qt（`platformName=windows`，非 offscreen）3 宠实机冒烟通过；`InteractionPage[drag]` 与 `PetsPage` 明/暗/720×500 共 6 张原生字体截图 `visible_content_hbar_max == 0`，独立视觉复检 **6/6 PASS**。
+- 冻结签名构建与安装包（`rel-2026-12-15/`，dev 证书 `217337C0…442E1`）：`dsh-pet-core.exe`（16,743,472 B / SHA-256 `296E9E56…48EC87` / `Valid`）与 `dsh-pet-core-setup.exe`（353,995,032 B / SHA-256 `475F6BDC…79DEB` / `Valid`，含签名卸载器）；干净 `APPDATA` 下 `--check --strict` 退出 0（`menu_template=json`、`characters=1`、`builtin_images=24`、`daily_lines=1200`、`diagnostics=0`），已核验 `_internal/petcore/content/data/pet_social_scripts.json`（175 组 / 55,077 B）随包打入。
+
+**未验证/风险**
+
+- 本机仅实测 Windows 源码环境与冻结 `--check --strict`，macOS/Linux 原生 GUI 渲染未在本机验证；「AI 批量生成扩充」在单测中使用 mock `ApiPort.stream_chat` 验证完整线程/落盘/取消闭环，未连接真实付费外部 LLM Key 实测网络生成；未实际运行 `dsh-pet-core-setup.exe` 覆盖本机既有安装（交由用户测试）。

@@ -60,6 +60,7 @@ BUILTIN_DEFAULT_LAYOUT: dict = {
                 {"type": "action", "id": "hide_pet", "visible": True},
                 {"type": "action", "id": "spawn_pet", "visible": True},
                 {"type": "action", "id": "clear_spawned_pets", "visible": True},
+                {"type": "action", "id": "mysterious_ritual", "visible": True},
                 {"type": "action", "id": "golden_spin", "visible": True},
                 {"type": "separator", "id": "default.separator-pet-tools", "visible": True},
                 {"type": "action", "id": "move_to_primary", "visible": True},

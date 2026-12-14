@@ -195,6 +195,7 @@ GLOBAL_CONFIG_KEYS = frozenset(
         "quick_launch_apps",
         "spawn_inherit_size",
         "spawn_scale",
+        "pet_social_enabled",
         "stream_capture_mode",
         "stream_capture_keycolor",
         "stream_key_color",
@@ -433,6 +434,7 @@ DEFAULTS: dict[str, Any] = {
     "click_squash_bounces": 1,
     "click_squash_strength": 100,
     "drag_physics_enabled": False,
+    "drag_keep_animation": False,
     # 拖动倾斜：被牵着走时按水平速度反向倾一点，松手弹回。
     "drag_lean_enabled": True,
     # 倾斜强度百分比：0 关闭，100% = 24°，默认 30%（约 7°，与旧手感一致）。
@@ -477,6 +479,7 @@ DEFAULTS: dict[str, Any] = {
     "active_pets": [0],
     "spawn_inherit_size": True,
     "spawn_scale": 0.72,
+    "pet_social_enabled": True,
     "self_talk_enabled": False,
     "self_talk_texts": [
         "好女孩……",
@@ -1508,6 +1511,7 @@ class Config:
             round(_number(normalized.get("click_squash_strength"), 100.0, 30.0, 200.0))
         )
         normalized["drag_physics_enabled"] = _bool(normalized.get("drag_physics_enabled"), False)
+        normalized["drag_keep_animation"] = _bool(normalized.get("drag_keep_animation"), False)
         normalized["drag_lean_enabled"] = _bool(normalized.get("drag_lean_enabled"), True)
         normalized["drag_lean_strength"] = int(
             round(_number(normalized.get("drag_lean_strength"), 30.0, 0.0, 100.0))
@@ -1576,6 +1580,7 @@ class Config:
         normalized["spawn_scale"] = _number(
             normalized.get("spawn_scale"), DEFAULTS["spawn_scale"], SCALE_MIN, SCALE_MAX
         )
+        normalized["pet_social_enabled"] = _bool(normalized.get("pet_social_enabled"), True)
         normalized["self_talk_enabled"] = _bool(normalized.get("self_talk_enabled"), False)
         normalized["self_talk_texts"] = _rename_legacy_self_talk(
             _text_list(normalized.get("self_talk_texts"))

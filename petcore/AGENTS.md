@@ -278,19 +278,36 @@
 - **边缘探头贴边**：`edge_side_at_rest` 的严格容差只用于判定「已经贴边」；进入探头
   用 `EDGE_ENGAGE_TOLERANCE_PX`（28px）并 `edge_snap_x` 吸附压边——落地反弹会停在
   离边十几像素处。
-- **多宠碰撞**：分离结果必须走 `window._clamp_position()`（身体框钳制）；轻碰只做位置
-  分离，不写速度、不取消移动计划，分离后 `shift_move_plan(dx, dy)` 让漫游继续；
-  只有 `impact_speed >= HIT_FEEDBACK_MIN_SPEED` 才 `motion.set_velocity()`（切 thrown）。
-  拖拽中的桌宠不参与碰撞结算（否则会把别人一路推走/顶出屏幕）。
+- **拖动保留当前动画（`drag_keep_animation`）**：按宠独立布尔键（默认 `False`），在
+  「互动 → 拖拽与弹弓」可配。开启后普通左键拖动、穿透左键长按拖动及轻放松手均保持当前
+  动画与 `_loop_active` 不断档；若启用 `drag_physics_enabled` 实际触发抛掷甩飞
+  （`thrown`），仍切到抛掷空中动画，避免空中停在原动作失真。
+- **多宠碰撞（对齐主分支手感 + 走路减速推动）**：`engine/collision.py` 提供
+  `swept_circle_chain_collision`（帧间圆链 TOI 二次方程）、`solve_multi_body`
+  （O(N) 预计算 AABB/扫掠盒 + 4 轮最深重叠优先迭代分离 + 合并写回）与
+  `walk_push_speed_factor`（等重 0.50×，钳制 `[0.25, 0.65]`）。`PetManager._tick_collision`
+  用 16ms `PreciseTimer` 驱动（空闲运动签名豁免），拖拽宠以 `mass=inf` + 位置差分速度
+  （上限 `DRAG_VELOCITY_CAP`）参与结算，慢拖把邻宠推开并钳在屏内、快甩把邻宠拍飞；
+  走路与键盘移动统一经 `PetWindow._step_walk_delta` → `PetManager.resolve_walk_step`
+  增量推进（最多 6 宠链式推动，推动者与被推动者均按 `walk_push_speed_factor` 减速，
+  连续受阻 0.45s 自主漫游自然收口回待机，禁止瞬移穿模或卡死）；探头宠高速被撞先
+  `arm_throw_egg()` 并保留首轮动态冲量，再 `cancel("collision", restore=True)`。
 - **碰撞几何**：`engine/collision.py` 只用内切三圆链 + 主分支分离规则
   （slop 0.5 / 60% / 1..12px / 连续 3 tick 强制分离）。不许退回整框椭圆——
   椭圆四角不判撞，看起来就是穿模。
 - **多宠上限与粗筛**：身份上限是 `MAX_PETS = 99`（`config.py`，含主宠；`_pets()` 归一化、
   旧 `config-pet-N.json` 迁移与 `PetManager` 共用这一个常量，不许再出现第二个 16）。
-  上限不是免费的：`collide()` 先过 `rects_may_touch()`（内切圆链必在矩形内 ⇒ 矩形分离
-  必不接触），`PetManager._tick_collision` 用按拍缓存的身体框（`_rect_cache`，`_apply_body`
-  移动即时失效）把 99 只的 n² 粗筛压到 1.2ms/拍；只有可能接触的配对才构造 `CollisionBody`
-  跑圆链数学。粗筛是**必要**条件，判定结果一个都不许变。
+  `solve_multi_body` 在 n² 循环前用 O(N) 预计算每只桌宠的当前 AABB、位移标记与帧间扫掠
+  包围盒，仅对相交候选对执行圆链重叠/扫掠 TOI，99 只全员移动实测中位 ~1.0ms/拍。
+- **多宠靠近互聊与聚众神秘仪式**：纯逻辑拆在 `engine/social_anims.py`（按素材语义匹配
+  吃东西[排除 `是啊，吃什么`] / 捂嘴笑 / 挥手 / 碎碎念 / 敲桌拍地，严格尊重 `anim_blocked`）、
+  `engine/pet_social.py`（同屏邻近筛选、面对面落位、极角无交叉围圈）与 `storage/social_scripts.py`
+  （随包只读 `petcore/content/data/pet_social_scripts.json` 175 组预制多轮对话 +
+  `<data_root>/pet-social-scripts.json` 原子追加与去重，零 Qt/零网络）。UI 编排在
+  `ui/pet_social.py::PetSocialCoordinator`（0.5Hz `CoarseTimer`，`<2` 宠停表），全局键
+  `pet_social_enabled`（默认 `True`）；右键「桌宠控制 → 神秘仪式」子菜单（`mysterious_ritual`）
+  与设置「多只桌宠 → 互动与神秘仪式」支持随机/干饭祭典/敲桌召唤与停止仪式，并可通过
+  `ui/social_generator.py::SocialScriptGenerateJob` 调用 `ApiPort.stream_chat` 批量扩充词库。
 - **岛 × 桌宠碰撞 = 同步硬墙 + 事件驱动拍飞**：几何在 `engine/island_field.py`
   （零 Qt：胶囊体育场 `min(高, 44)` + 矩形径向半径 + 中心在轴上强制向上 + 冲量公式），
   接线在 `ui/island_collision.py`（`host.island_field`），**不建定时器**。墙挂在

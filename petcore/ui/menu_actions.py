@@ -309,6 +309,23 @@ def core_items(window) -> dict[str, MenuItem]:
     def populate_spin(menu: QMenu) -> None:
         _populate_golden_spin(window, menu)
 
+    def populate_ritual(menu: QMenu) -> None:
+        starter = getattr(window, "start_mysterious_ritual", None)
+        stopper = getattr(window, "stop_mysterious_ritual", None)
+        active = bool(getattr(window, "ritual_active", lambda: False)())
+        for label, mode in (
+            ("随机神秘仪式", "random"),
+            ("全员干饭祭典（吃东西）", "eat"),
+            ("全员敲桌召唤（锤桌面）", "slam"),
+        ):
+            action = menu.addAction(label)
+            if callable(starter):
+                connect_action(action, lambda _checked=False, m=mode: starter(m))
+        if active and callable(stopper):
+            menu.addSeparator()
+            stop_action = menu.addAction("结束神秘仪式")
+            connect_action(stop_action, lambda _checked=False: stopper())
+
     items = {
         "animations_hub": MenuItem(
             "animations_hub", "播放动画", populate=populate_animations, icon="play", order=5
@@ -395,6 +412,13 @@ def core_items(window) -> dict[str, MenuItem]:
             icon="clear",
             order=74,
         ),
+        "mysterious_ritual": MenuItem(
+            "mysterious_ritual",
+            "聚众神秘仪式",
+            populate=populate_ritual,
+            icon="play",
+            order=75,
+        ),
         "golden_spin": MenuItem(
             "golden_spin", "黄金回旋", populate=populate_spin, icon="play", order=76
         ),
@@ -475,6 +499,7 @@ def availability(window) -> dict[str, bool]:
         "move_to_primary": _multi_screen(),
         "spawn_pet": manager is not None,
         "clear_spawned_pets": manager is not None,
+        "mysterious_ritual": manager is not None,
         "easter_egg": callable(getattr(window, "show_easter_egg", None)),
     }
 

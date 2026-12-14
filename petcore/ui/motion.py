@@ -69,6 +69,47 @@ class MotionController(QObject):
     def velocity(self) -> tuple[float, float]:
         return self._vx, self._vy
 
+    def sync_position(self, x: float, y: float) -> None:
+        """碰撞分离移动窗口后同步内部浮点坐标，防止下一拍抛掷积分把宠拉回穿模。"""
+        if self.mode == "thrown":
+            self._x, self._y = float(x), float(y)
+
+    def apply_impulse(
+        self,
+        dvx: float,
+        dvy: float,
+        *,
+        speed_cap: float = physics.MAX_THROW_SPEED,
+    ) -> bool:
+        """叠加碰撞速度冲量：普通宠进入抛掷，已抛掷宠继续吸收冲量并软限速。"""
+        if self.mode == "drag":
+            return False
+        vx = self._vx + float(dvx)
+        vy = self._vy + float(dvy)
+        speed = math.hypot(vx, vy)
+        if speed_cap > 0.0 and speed > speed_cap:
+            clamped = physics.soft_clamp_speed(speed, cap=speed_cap)
+            vx *= clamped / speed
+            vy *= clamped / speed
+        self._vx, self._vy = vx, vy
+        if self.mode == "normal" and (abs(self._vx) > 1.0 or abs(self._vy) > 1.0):
+            self._x, self._y = float(self.window.x()), float(self.window.y())
+            self.mode = "thrown"
+            self._throw_touching = (False, False, False, False)
+            self._island_touching = False
+            self._settling = False
+            self._clear_lean()
+            self._last_tick = self._clock()
+            self._ensure_timer()
+            callback = getattr(self.window, "_on_thrown", None)
+            if callable(callback):
+                callback()
+            return True
+        if self.mode == "thrown":
+            self._ensure_timer()
+            return True
+        return False
+
     def set_velocity(self, vx: float, vy: float) -> None:
         self._vx, self._vy = float(vx), float(vy)
         if self.mode == "normal" and (abs(self._vx) > 1.0 or abs(self._vy) > 1.0):
@@ -300,18 +341,28 @@ class MotionController(QObject):
 
     def _tick_throw(self, dt: float, now: float) -> None:
         left, top, right, bottom = self._throw_bounds()
-        prev_speed = math.hypot(self._vx, self._vy)
-        px, py, vx, vy, bounced = physics.throw_step(
-            self._x,
-            self._y,
-            self._vx,
-            self._vy,
-            dt,
-            left,
-            top,
-            right,
-            bottom,
-        )
+        px, py, vx, vy = self._x, self._y, self._vx, self._vy
+        prev_speed = math.hypot(vx, vy)
+        bounced = False
+        remaining = float(dt)
+        max_sub_dt = 0.008
+        while remaining > 1e-6:
+            step_dt = min(max_sub_dt, remaining)
+            px, py, vx, vy, step_bounced = physics.throw_step(
+                px,
+                py,
+                vx,
+                vy,
+                step_dt,
+                left,
+                top,
+                right,
+                bottom,
+            )
+            bounced = bounced or step_bounced
+            remaining -= step_dt
+            if physics.is_at_rest(py, vx, vy, bottom, bounced, math.hypot(vx, vy)):
+                break
         self._x, self._y, self._vx, self._vy = px, py, vx, vy
         touched_island = False
         field = getattr(getattr(self.window, "host", None), "island_field", None)
