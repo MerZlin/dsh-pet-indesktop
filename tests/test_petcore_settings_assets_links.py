@@ -209,7 +209,7 @@ def test_pack_links_leave_no_draft_behind(app, tmp_path: Path, monkeypatch) -> N
 
 def test_index_url_points_at_the_animations_repo() -> None:
     assert external_links.PACK_INDEX_URL.startswith("https://")
-    assert "MerZlin/Animations" in external_links.PACK_INDEX_URL
+    assert "MerZlin/dsh-pet-mod" in external_links.PACK_INDEX_URL
     assert external_links.PACK_INDEX_URL.endswith("packs-index.json")
     # 主源是 Release 资产（走 api 直链，永远最新），raw 只做兜底。
     assert "/releases/download/" in external_links.PACK_INDEX_URL

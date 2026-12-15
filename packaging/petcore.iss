@@ -72,6 +72,7 @@ Name: "mod_filereader"; Description: "文件解读（tool.file-reader，需 API�
 Name: "mod_agent"; Description: "Agent 联动（ai.agent：DSH / Claude / Cursor / Codex / OpenCode）"; GroupDescription: "随附扩展：不勾选就不会写进安装目录，之后随安装程序卸载"; Flags: unchecked
 Name: "mod_qq"; Description: "QQ 互通（im.qq，Beta：需自备 OneBot 网关 NapCat/Lagrange）"; GroupDescription: "随附扩展：不勾选就不会写进安装目录，之后随安装程序卸载"; Flags: unchecked
 Name: "mod_aibrowser"; Description: "AI 网页（tool.ai-browser：在 AI 对话窗里内嵌网页版 AI，需 Edge WebView2 运行时）"; GroupDescription: "随附扩展：不勾选就不会写进安装目录，之后随安装程序卸载"; Flags: unchecked
+Name: "mod_travel"; Description: "旅行青蛙（fun.travel：AI 娘串门、鲸鱼娘/全员聚会、AI 圈趣事笑话、明日方舟旁观见证与明信片手账）"; GroupDescription: "随附扩展：不勾选就不会写进安装目录，之后随安装程序卸载"; Flags: unchecked
 
 [Files]
 Source: "{#MySourceDist}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -105,6 +106,8 @@ Source: "..\examples\petcore-mods\im.qq\*"; DestDir: "{app}\mods\im.qq"; Flags: 
 Source: "trust_marker.txt"; DestDir: "{app}\mods\im.qq"; DestName: ".trusted"; Flags: ignoreversion; Tasks: mod_qq
 Source: "..\examples\petcore-mods\tool.ai-browser\*"; DestDir: "{app}\mods\tool.ai-browser"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__\*,*.pyc"; Tasks: mod_aibrowser
 Source: "trust_marker.txt"; DestDir: "{app}\mods\tool.ai-browser"; DestName: ".trusted"; Flags: ignoreversion; Tasks: mod_aibrowser
+Source: "..\examples\petcore-mods\fun.travel\*"; DestDir: "{app}\mods\fun.travel"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "__pycache__\*,*.pyc"; Tasks: mod_travel
+Source: "trust_marker.txt"; DestDir: "{app}\mods\fun.travel"; DestName: ".trusted"; Flags: ignoreversion; Tasks: mod_travel
 
 [Icons]
 Name: "{autoprograms}\dsh-pet core"; Filename: "{app}\dsh-pet-core.exe"

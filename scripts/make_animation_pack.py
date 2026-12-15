@@ -11,7 +11,7 @@ ZIP 根目录要么是 ``videos/``，要么是单个包装目录。本脚本按�
         --out .scratch/animations-repo \
         --id shenshen --version 1 \
         --name "咲恋 · 完整素材包" \
-        --base-url https://github.com/MerZlin/Animations/releases/download/packs-v1/
+        --base-url https://github.com/MerZlin/dsh-pet-mod/releases/download/packs-v1/
 
 成功后在 ``--out`` 下得到 ``<id>-<version>.zip`` 与 ``packs-index.json``（同 id 覆盖）。
 """
@@ -33,7 +33,7 @@ if str(REPO_ROOT) not in sys.path:
 
 DEFAULT_NAME = "咲恋 · 完整素材包"
 DEFAULT_LINKS = {
-    "github": "https://github.com/MerZlin/Animations/releases/tag/packs-v1",
+    "github": "https://github.com/MerZlin/dsh-pet-mod/releases/tag/packs-v1",
     "quark": "https://pan.quark.cn/s/68fc681ae486",
 }
 
@@ -172,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--name", default=DEFAULT_NAME)
     parser.add_argument(
         "--base-url",
-        default="https://github.com/MerZlin/Animations/releases/download/packs-v1/",
+        default="https://github.com/MerZlin/dsh-pet-mod/releases/download/packs-v1/",
         help="下载地址前缀（文件名会拼在后面）",
     )
     parser.add_argument("--notes", default="")

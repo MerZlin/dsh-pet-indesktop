@@ -1,4 +1,4 @@
-# Animations · dsh-pet-core 素材包仓库
+# dsh-pet-mod · dsh-pet-core 素材包与扩展仓库（原 Animations）
 
 这里是 [dsh-pet-core](https://github.com/MerZlin/dsh-pet-indesktop) 的角色**素材包**仓库。
 应用内「设置 → 常规 → 素材包」直接读本仓库的 `packs-index.json`，从 Releases 下载 ZIP，
@@ -38,7 +38,7 @@ shenshen-1.zip
       "size": 148000000,
       "sha256": "64 位十六进制",
       "character": "shenshen",
-      "urls": ["https://github.com/MerZlin/Animations/releases/download/packs-v1/shenshen-1.zip"],
+      "urls": ["https://github.com/MerZlin/dsh-pet-mod/releases/download/packs-v1/shenshen-1.zip"],
       "links": {"github": "…", "quark": "…"},
       "notes": ""
     }

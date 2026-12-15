@@ -111,9 +111,9 @@ DEFAULT_SPECIAL_THANKS: tuple[SpecialThanks, ...] = (
     SpecialThanks("bilibili", "@貓事液體這件事", "", "Codex联动作者"),
     SpecialThanks(
         "project",
-        "MerZlin/Animations",
-        "https://github.com/MerZlin/Animations",
-        "动画素材仓库（应用内下载源）",
+        "MerZlin/dsh-pet-mod",
+        "https://github.com/MerZlin/dsh-pet-mod",
+        "动画素材与扩展项目仓库（原 MerZlin/Animations，应用内下载源）",
     ),
     SpecialThanks(
         "project",

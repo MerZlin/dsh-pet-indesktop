@@ -13,8 +13,8 @@
   pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/publish_animation_pack.ps1 -Tag packs-v1 -WorkDir .scratch/animations-repo
 #>
 param(
-    [string]$Repo = "git@github.com:MerZlin/Animations.git",
-    [string]$RepoSlug = "MerZlin/Animations",
+    [string]$Repo = "git@github.com:MerZlin/dsh-pet-mod.git",
+    [string]$RepoSlug = "MerZlin/dsh-pet-mod",
     [string]$WorkDir = ".scratch/animations-repo",
     [string]$Tag = "packs-v1",
     [string]$Title = "素材包 v1",

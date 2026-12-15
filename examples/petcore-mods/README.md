@@ -1,6 +1,6 @@
 # 可导入的 petcore feature mod 样板
 
-这 12 个目录是**可安装的 feature mod 包**，不是 core 内置。它们是照着官方文档写的参考实现，
+这 13 个目录是**可安装的 feature mod 包**，不是 core 内置。它们是照着官方文档写的参考实现，
 适合复制结构、抄端口用法、对照排错。安装与字段规则见
 [`../../docs/PETCORE-MOD-DEVELOPMENT.md`](../../docs/PETCORE-MOD-DEVELOPMENT.md) 与
 [`../../docs/PETCORE-MOD-FORMAT.md`](../../docs/PETCORE-MOD-FORMAT.md)。
@@ -19,6 +19,7 @@
 | `tool.ai-browser` | 2.0.0 | **`chat_view` 样板**：在 AI 对话窗里加一页「网页 AI」（QtWebView + Edge WebView2） |
 | `ai.agent` | 1.1.0 | Agent 联动（DSH 桥目录 / 统一 `agent-events/*.jsonl` / Claude Code hooks / Cursor / Codex / OpenCode；六态动画 + 进度气泡 + 完成通知；Claude hooks 只在设置页显式安装） |
 | `im.qq` | 0.1.0 | OneBot v11 / QQ 互通（入站 Webhook + 出站 `HttpPort`，Qt-free 运行时） |
+| `fun.travel` | 2.1.0 | 旅行青蛙完整手账与小屋大厅：手绘日夜小屋（肥鱼复用真实帧动画自主逛玩吃睡 + 7 点位 37 件家具美食与 22 张透明手绘食物素材 + 墙面挂明信片 + 桌边留粮实物图）、窗台 20 株三叶草/金四叶草收割、杂货铺与 5 券 8 保底福引摇奖、18 款零食便当、10 位透明 Q 版团子 AI 娘上门做客投喂、12 项称号与 30 种奇遇明信片 |
 
 > 版本与能力以各包 `mod.json` 为准。这些包要求 Core `>=0.2.0,<1.0.0`（部分要求 `>=0.4.0`）、
 > API `1`；本地源码能力不等于已经上架，候选 ZIP/远程地址仍待分发阶段。
@@ -38,6 +39,7 @@
 .venv/Scripts/python -m petcore mods install examples/petcore-mods/tool.ai-browser
 .venv/Scripts/python -m petcore mods install examples/petcore-mods/ai.agent
 .venv/Scripts/python -m petcore mods install examples/petcore-mods/im.qq
+.venv/Scripts/python -m petcore mods install examples/petcore-mods/fun.travel
 ```
 
 或一键：

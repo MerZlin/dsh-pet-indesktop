@@ -7770,3 +7770,147 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 **未验证/风险**
 
 - 本机仅实测 Windows 源码环境与冻结 `--check --strict`，macOS/Linux 原生 GUI 渲染未在本机验证；「AI 批量生成扩充」在单测中使用 mock `ApiPort.stream_chat` 验证完整线程/落盘/取消闭环，未连接真实付费外部 LLM Key 实测网络生成；未实际运行 `dsh-pet-core-setup.exe` 覆盖本机既有安装（交由用户测试）。
+
+## L212 — 2026-12-15 — 旅行青蛙玩法插件 `fun.travel`（10 位 AI 娘 Q 版串门 + 6 篇明日方舟旁观见证 + 三页手账 UI）
+
+**背景**：应用户需求新增旅行青蛙玩法插件，并严格将插件留在项目路径 `examples/petcore-mods/fun.travel/` 下、不写入 C 盘；UI 参考 GitHub 热门旅行青蛙项目（如 `NibbinNone/travel-frog`、`iamyours/dango-travel`）重做为简洁清晰的三页手账风格；10 位串门角色按 B 站 UP 主 ZipZipPipe《大AI和小AI们》、这个刀子真甜（Q 版蓝色大肥鱼）及 `ai-chan-sheets` 社区经典设定制作，同时加入 6 篇《明日方舟》感人场景旁观见证事件。
+
+**改动**
+
+- **新建官方功能扩展 `examples/petcore-mods/fun.travel/`（零 Core 修改）**：
+  - 清单与入口：`mod.json`（23 行，`id="fun.travel"`、`kind="feature"`）、`host/__init__.py`（3 行）、`host/factory.py`（47 行，注册右键「旅行手账」菜单与「旅行青蛙」设置页）。
+  - 零 Qt/零网络核心：`host/catalog.py`（183 行）、`host/engine.py`（376 行，行囊加权选点、反重复离线来信、行程状态机、旁观者 LLM Prompt 守卫、亲密度与收集度）、`host/store.py`（299 行，原子写盘、损坏自动备份自愈、60 张非收藏上限与永久收藏、自定义封面安全拷贝）、`host/llm.py`（134 行，仅经 `HostPorts.api.stream_chat` 现写并静默回退离线库）、`host/runtime.py`（852 行，多宠出行与跨重启恢复、延迟 2.2s 暂离隐身与多路径恢复可见、半途动态、到点图文气泡/托盘回退、长期记忆写入、可选朗读与已拜访好友回访）。
+  - 界面与设置：`host/panel.py`（1718 行，非模态三页「旅行手账」弹窗，含明暗双套纸感 QSS、细圆角滚动条、自绘矢量邮戳、440px 窄窗与大字号零横向溢出）、`host/settings_page.py`（307 行，完整 `dirty()`/`confirm_save()`/`discard_changes()`/`keywords()` 契约）。
+  - 随包数据与插画：`resources/data/travel_catalog.json`（512 行，7 行囊道具、10 位 AI 娘/梗伙伴、6 篇明日方舟见证、48 篇离线手写来信、30 条好友回访台词）+ `resources/images/{friends,events}/*.webp`（16 张统一手绘 `768×432` WebP，共 1,193.1 KB）。
+- **仓库接线与测试/文档**：更新 `packaging/petcore.iss`（+3 行，`mod_travel` 默认不勾选任务）、`scripts/install_example_mods.ps1`（+2/−1）、`examples/petcore-mods/README.md`（+3/−1）、`tests/test_petcore_example_mods.py`（+1）；新增 `tests/test_petcore_travel_mod.py`（582 行）与交付报告 `docs/PR-REPORT-PETCORE-TRAVEL-FROG-MOD-2026-12-15.md`，并在 `docs/INDEX.md`、`docs/PETCORE-LOG-INDEX.md` 登记。
+
+**验证**
+
+- `ruff check examples/petcore-mods/fun.travel tests/test_petcore_travel_mod.py tests/test_petcore_example_mods.py` 0 错。
+- `pytest -q tests/test_petcore_architecture.py tests/test_petcore_installer_mods_opt_in.py tests/test_petcore_example_mods.py tests/test_petcore_travel_mod.py` **26 passed**；`test_petcore_travel_mod.py` 3× 并发压测 **3/3 PASS**；`scripts/build_petcore_extensions.py --packs fun.travel --strict` 产包 `1,277,333 B`（27 文件、`blocked=0 unknown=0`）。
+- 全量 `tests/test_petcore_*.py` 跑完 **3536 passed, 4 skipped**（顺手捕获并修复大字号下明信片底栏 19px 溢出，修复后插件测试 8/8 通过；仅余既有无关的 `test_petcore_net.py::test_http_error_is_raised_without_direct_retry`，0 回归）。
+- 性能与视觉实测（Win11 原生 `platformName=windows`）：词库冷加载 `0.640 ms`、16 张 WebP 解码 `71.52 ms`、选点 `12.94 µs`、结算落盘 `2.001 ms`、60s 稳态巡检 `150.86 µs`；16 张插画独立视觉审查 **16/16 PASS**，8 张明/暗/440px 原生界面截图修复残影与标题重复后 **8/8 PASS**（`visible_content_hbar_max == 0`）。
+
+**未验证/风险**
+
+- LLM 现写分支在单测中以 mock `ApiPort.stream_chat` 覆盖完整线程/超时/离线回退闭环，未连真实付费外部 LLM Key 实测网络生成；按用户要求未安装到 C 盘 `%APPDATA%`；macOS/Linux 原生 GUI 渲染未在本机实测。
+
+## L213 — 2026-12-15 — 旅行青蛙插件 `fun.travel` v1.1.0：扩充 AI 圈大佬趣事、鲸鱼娘组合、多 AI 娘与全员联欢及方舟新见证
+
+**背景**：在 `L212` 基础上响应用户要求，大幅丰富 `examples/petcore-mods/fun.travel/` 事件库与互动组合（仍严格留在项目路径、零修改 `petcore/` 核心、不写入 C 盘）：新增 AI 圈大佬幽默旁观趣事（梁文峰、奥特曼、达里奥及跨时空圆桌/算力夜市冷笑话）、鲸鱼娘几几组合、多 AI 娘聚会、含咕咕嘎嘎小企鹅与 Doro 的跨界联欢和全员大合影野餐，并增补 2 篇经典《明日方舟》感人旁观见证。
+
+**改动**
+
+- **数据与插画（16 → 30 目的地、48 → 90 离线明信片、16 → 30 张 768×432 WebP）**：
+  - `resources/data/travel_catalog.json`：行囊扩充至 6 款零食（新增「聚会分享拼盘」「吃瓜龙井瓜子」，保持 3×2 对称网格）+ 3 款护身符；新增 14 个目的地——5 篇 `anecdote`（`joke_liang` 梁文峰省卡龙井、`joke_altman` 奥特曼草莓画饼、`joke_dario` 达里奥三万字宪章、`joke_three_ceos` 三人跨时空圆桌、`joke_gpu_queue` 算力夜市冷笑话）、7 场 `party`（`party_double_fatfish` 双肥鱼×Claude、`party_whales_cat_bun` 双肥鱼×猫娘×豆包、`party_domestic_tea` 千问×GLM×豆包×小肥鱼、`party_studio_quartet` 海风片场四重奏、`party_orange_derby` Doro×咕咕嘎嘎×猫娘×豆包滚橘子大赛、`party_snow_boardgame` 暖炉桌游夜、`party_allstar_picnic` 全员星光草坪大野餐，每场均配 3 条组团桌面回访气泡）、2 篇 `witness`（`ak_lingering_echoes` 尘影余音双大提琴、`ak_near_light` 长夜临光耀光）。
+  - `resources/images/{anecdotes,parties,events}/*.webp`：新增 14 张 Nano Banana 手绘绘本风 768×432 WebP 插画（1,034.8 KB；全 30 张合计 2,227.9 KB / 2.18 MiB）。
+- **纯逻辑、运行时与四分类手账 UI**：
+  - `host/catalog.py`：放行 `VALID_KINDS = ("visit", "party", "anecdote", "witness")`，新增 `parties()`、`anecdotes()`、`by_kind()`、`return_visit_candidates()`。
+  - `host/engine.py`：新增 `KIND_META` 展示文案、`party_platter`/`longjing_melon_seeds` 加权规则、4 类独立 LLM Prompt 守卫（方舟克制旁观 / AI 圈善意吃瓜幽默 / 多人聚会互动 / 单人串门）与记忆摘要、`collection_summary` 4 类与总计字段。
+  - `host/runtime.py`：`trigger_friend_visit` 支持单人好友与多人聚会组合组团回访，拒绝纯旁观趣事与方舟见证。
+  - `host/panel.py` & `host/settings_page.py`：出发筛选改为全宽「随缘出发（30 种奇遇）」+ 2×2 四类网格，明信片筛选改为 2×3 网格，图鉴扩充至 4 个分区（聚会分区支持「请来串门」），设置页文案改为动态统计并补充新搜索关键词；同步更新 `mod.json`（v1.1.0）、`packaging/petcore.iss`、`examples/petcore-mods/README.md` 与 `tests/test_petcore_travel_mod.py`。
+
+**验证**
+
+- `ruff check examples/petcore-mods/fun.travel tests/test_petcore_travel_mod.py tests/test_petcore_example_mods.py` 0 错。
+- `pytest -q tests/test_petcore_architecture.py tests/test_petcore_installer_mods_opt_in.py tests/test_petcore_example_mods.py tests/test_petcore_travel_mod.py` **26 passed**（遍历 5 种出发筛选 × 6 种明信片筛选 × 3 种窗体尺寸全程 `hbar_max == 0`）；`test_petcore_travel_mod.py` 3× 并发压测 **3/3 PASS**。
+- `scripts/build_petcore_extensions.py --packs fun.travel --strict` 产包 `fun.travel-1.1.0.zip`（41 文件、`2,355,486 B` = 2.25 MiB、`blocked=0 unknown=0`）。
+- Win11 原生（`platformName=windows`）实测：词库冷加载 `1.927 ms`、30 张 WebP 解码 `153.63 ms`、选点 `23.38 µs`、结算落盘 `2.317 ms`、60s 巡检 `196.21 µs`；14 张新插画独立视觉审查 **14/14 PASS**，10 张原生明暗/窄窗 UI 截图独立视觉审查 **10/10 PASS**（并顺手收紧 440px 卡片徽章顶部对齐与 4 字圆形邮戳防单字折行）。
+
+**未验证/风险**
+
+- LLM 现写与真实公网 API Key、macOS/Linux 原生渲染与 C 盘安装仍同 `L212` 边界（未连真实付费外部 Key、未写入 C 盘 `%APPDATA%`）。
+
+## L214 — 2026-12-15 — 旅行青蛙插件 `fun.travel`：按经典原图校准「咕咕嘎嘎小企鹅（终末地女管理员）」4 张插画与词库文案
+
+**背景**：用户反馈此前画出的「咕咕嘎嘎小企鹅」为穿黑白黄外套的动物企鹅形象有误。经核查 KnowYourMeme `Gugu Gaga Penguin` 原图参考，经典二创造型实为**身穿炭黑+白肚皮企鹅连体布偶装的 Q 版终末地女管理员少女**（兜帽额头带小黄嘴与豆豆眼、兜帽内完整露出无面罩的黑短发齐刘海+银发卡软萌笑脸、脖子挂标志性银色金属搭扣颈环、黑色小企鹅鳍袖与橘黄蹼脚，无呆毛、无黄条纹外套、脸上无鸟嘴）。
+
+**改动**
+
+- **4 张含咕咕嘎嘎小企鹅插画对照原图全部重绘并压制为 `768×432` WebP**：
+  - `examples/petcore-mods/fun.travel/resources/images/friends/gugugaga.webp`（67.1 KB）
+  - `examples/petcore-mods/fun.travel/resources/images/parties/party_orange_derby.webp`（78.5 KB）
+  - `examples/petcore-mods/fun.travel/resources/images/parties/party_snow_boardgame.webp`（94.8 KB）
+  - `examples/petcore-mods/fun.travel/resources/images/parties/party_allstar_picnic.webp`（87.6 KB）
+  - 全 30 张 WebP 总体积 `2,219.8 KB`（`2.17 MiB`）。
+- **同步修正词库文案**：更新 `examples/petcore-mods/fun.travel/resources/data/travel_catalog.json` 中 `gugugaga`、`party_orange_derby`、`party_snow_boardgame`、`party_allstar_picnic` 四处条目的 `tagline` / `llm_hint` / `mid_glimpses` / `offline_letters` / `return_visit_lines`，清除「黑白黄条纹装」「头顶呆毛」「兜帽面罩」等错误描述，统一为炭黑企鹅连体布偶装 + 黑短发银发卡笑脸 + 兜帽额头小黄嘴 + 银色颈环扣设定。
+
+**验证**
+
+- 只读视觉审查代理将 4 张新图与标准原图逐张对照核验，**4/4 PASS**（人物脸部、短发银发卡、兜帽额头黄嘴豆豆眼、银色颈环扣、同框其余角色及无多余文字全部合格）。
+- `ruff`、`pytest` 6 组门禁（451 passed）、`scripts/build_petcore_extensions.py --packs fun.travel --strict` 严格白名单构建与 Win11 原生截图基准全部复跑通过，C 盘未写入。
+
+**未验证/风险**
+
+- 仅修改 `examples/petcore-mods/fun.travel/` 静态插画与词库文案，未改动 `petcore/` 核心或运行逻辑。
+
+## L215 — 2026-12-15 — 旅行青蛙插件 `fun.travel`：引入 ZipZipPipe 官方三视图与「这个刀子真甜」原版团子参考全面重绘 21 张插画并校准词库
+
+**背景**：用户希望全部 AI 娘与梗伙伴形象严格贴近 ZipZipPipe 官方三视图和「这个刀子真甜」原版 1.7~2 头身团子体态（非普通细长二次元比例）。
+
+**改动**
+
+- **引入公开官方三视图与原版团子直接引导生图（临时参考均仅存会话 scratch，不入库）**：
+  - 拉取 `lmy414/ai-chan-sheets`（CC BY-NC-SA 4.0）9 套 ZipZipPipe 官方三视图、`hunmer/aboutme-pets` 5 位 AI 娘原版团子头像（`gpt`/`gemini`/`glm`/`qwen`/`claude`）、本项目内置 `shenshen`（这个刀子真甜 1.7 头身大肥鱼原版帧）、KnowYourMeme 经典四脚白胖 `Dororong` 原图与已校准的咕咕嘎嘎企鹅布偶装原图；
+  - 保留 8 张明日方舟见证图与 `friends/gugugaga.webp`（9 张不变），以合成参考卡/多角色参考条直接驱动重绘全部其余 **21 张 `768×432` WebP**（9 张单人串门 `friends/*.webp` + 7 张多人聚会 `parties/*.webp` + 5 张 AI 圈趣事 `anecdotes/*.webp`），全 30 张 WebP 总体积降至 `2,137.7 KB`（`2.09 MiB`）。
+- **同步修正词库细节**：更新 `examples/petcore-mods/fun.travel/resources/data/travel_catalog.json`（13 处），将 GPT（淡紫瞳/纯白银淡紫裙无金色/OpenAI 六瓣绳结）、Gemini（玫红+琥珀金异色瞳/藏蓝星空偶像裙）、GLM（黑底白绒大狐耳+白尖黑大狐尾+额前蕾丝黑色睡眠眼罩+方形 Z 徽章双银铃）、豆包（紫青渐变侧马尾+SEED 工牌与腰链终端）、千问（深靛蓝白毛边小圆帽+左肩麻花辫+金骨折扇与口金包）、MiniMax（米白声波报童帽+暖驼格纹胶片开衩裙+粉色海螺耳坠）、Claude（太阳花星芒发饰+棕皮书）、小肥鱼（白蕾丝发箍+蓝色喷水鲸鱼围裙）与 Doro（四脚白胖 Dororong）全部校准至官方三视图标准。
+
+**验证**
+
+- 两轮只读视觉审查代理对照官方三视图与原版团子逐张核验：**9/9 单人团子 PASS** + **12/12 聚会/趣事团子 PASS**（连同既有 9 张达 **30/30 PASS**）。
+- `ruff` 0 错、`pytest` 6 组门禁 **451 passed**、`scripts/build_petcore_extensions.py --packs fun.travel --strict` 严格构建（41 文件、`blocked=0 unknown=0`）、Win11 原生截图刷新 `visible_content_hbar_max == 0`，且确认 C 盘 `%APPDATA%\dsh-pet-core\mods\fun.travel` 未写入。
+
+**未验证/风险**
+
+- 仅更新 `examples/petcore-mods/fun.travel/` 静态插画与词库文案，零修改 `petcore/` 核心代码与运行逻辑；参考图全留会话 scratch 未污染仓库。
+
+## L216 — 2026-12-15 — 旅行青蛙插件 `fun.travel` v2.0.0：手绘小屋大厅、家具玩具互动、三叶草/杂货/福引摇奖、桌边留粮与 10 位团子 AI 娘上门做客
+
+**背景**：在调研《旅行青蛙（旅かえる）》与《旅行青蛙：中国之旅》核心闭环后，用户拍板按「A + 1 + ①」升级 `fun.travel` 至 v2.0.0：新增手绘小屋大厅（肥鱼自主逛/玩玩具/吃东西/睡觉/点她互动 + 7 透视点位家具装扮 + 墙面挂明信片）、窗台三叶草/金四叶草收割、杂货铺与 5 券 8 保底福引摇奖机、桌边留粮自动出行、10 位透明底 Q 版团子 AI 娘上门做客投喂回礼与 12 项趣味称号。
+
+**改动**
+
+- **28 张小屋手绘与透明抠图素材（`examples/petcore-mods/fun.travel/resources/images/room/`，总计 599.8 KB）**：
+  - `room_day.webp` / `room_night.webp`（`960×600`，同一几何精准对齐的日间晨光与夜间暖灯手绘小屋）；
+  - 16 件透明 RGBA WebP 家具与玩具（发条小汽车、马卡龙魔方、杂耍三彩球、五子棋盘、暖心便当、海盐冰淇淋、大闸蟹拼盘、黄金 Token 脆饼碗、鲸鱼笔记本书桌、文房宣纸砚台、云朵软垫窝、暖烘烘橘子被炉、向阳蓝铃花盆栽、蓝鲸玻璃风铃、复古黑胶留声机、星辰珍品展示柜；经外边界+内封闭绿幕/品红幕 BFS 抠图与去溢色，16/16 PASS）；
+  - 10 位透明 RGBA WebP 坐垫团子 AI 娘访客（沿用 `L214`/`L215` 校对过的 ZipZipPipe / 这个刀子真甜 / 终末地企鹅 / 四脚 Doro 设定，10/10 PASS）；连同原有 30 张明信片插画共 58 张 WebP（2.67 MiB）。
+- **零 Core 侵入后端与小屋纯逻辑**：
+  - `mod.json` 升至 `2.0.0`，`resources/data/travel_catalog.json` 升至 `schema: 2`（保留 30 目的地/90 离线明信片/51 回访台词不变，扩充至 16 种行囊道具含 4 种定向车票与金四叶草、18 件 7 槽位家具、10 份访客喜好配置、12 项称号）；
+  - 新增 `host/home_engine.py`（零 Qt/零网络：实图校准的 7 槽位与 20 株花槽点位、三叶草惰性生长与金四叶草变异、杂货铺与消耗品库存、5 券/8 抽保底福引摇奖机、桌边留粮、AI 娘访客特产投喂回礼、12 项称号评估及纯逻辑 `RoomPetAgent` 自主行为状态机）；
+  - 扩展 `host/catalog.py`、`host/engine.py`（定向车票锁类、金四叶草/蛋包饭未解锁加成、称号微加成、归来三叶草/抽奖券奖励）、`host/store.py`（无缝兼容并一次性迁移 v1.1 `state.json` 至 v2.0，防止首趟重复计数）与 `host/runtime.py`（`ResourcesPort.bundle_path` 解析 `shenshen` 帧序列、桌边留粮巡检自动出发、小屋全部原子动作）。
+- **小屋帧动画画布与五页手账 UI**：
+  - 新增 `host/frameseq_player.py`（路径级懒索引 31 套 `shenshen` 帧序列 + 96 帧 LRU 缩放缓存 + 透明紧裁贴地 + 缺失优雅回退）与 `host/room_canvas.py`（15fps 仅在小屋页可见时运转、日夜切换、原木/鎏金墙面明信片相框、7 点位家具与餐桌留粮徽标、20 株点击/拖扫收割三叶草与飘字粒子、透明访客呼吸动画与 `💬`/`💕` 轻提示、深度排序动画小肥鱼与防遮挡明暗气泡）；
+  - `host/panel.py` 升级为 5 页响应式手账（`小屋` / `出发` / `杂货` / `明信片` / `图鉴`），内置布置抽屉、访客招待卡、墙面挂画选择、桌边留粮卡、复古摇奖机、称号簿与特产柜；修复 Qt6 动态 `QScrollArea` 纵向挤压（`_apply_scroll_heights`）与 440px 标题省略；同步更新 `host/settings_page.py` 摘要与搜索关键词。
+
+**验证**
+
+- 只读视觉审查：28/28 小屋与访客素材 PASS + 3 轮原生 Windows 实机截图（浅/深/440px/5 页全态）**10/10 PASS**；
+- `ruff check` 0 错、`pytest` 6 组门禁（`test_petcore_architecture.py` / `installer` / `example_mods` / `travel_mod` 14 项 / `docs` / `pr_report_discipline`）全绿、3× 并发压测 3/3 PASS；
+- `scripts/build_petcore_extensions.py --packs fun.travel --strict` 严格白名单构建通过（72 文件、2.79 MiB、`blocked=0 unknown=0`）；
+- 原生 Windows 实测（`platformName="windows"`、`C_DRIVE_MOD_EXISTS=False`）：`shenshen_clips_indexed=31`、`cold_catalog_ms=1.35 ms`、`room_paint_ms=3.67 ms`、`sync_clover_us=4.54 µs`、`agent_step_us=0.54 µs`、`spin_lottery_us=1.75 µs`、`visible_content_hbar_max=0`。
+
+**未验证/风险**
+
+- 零修改 `petcore/` 核心代码，未向本机 C 盘 `%APPDATA%\dsh-pet-core\mods` 安装；
+- 未连接真实外部付费 LLM API Key、未运行 Inno Setup 覆盖安装、未在 macOS/Linux 真机实测原生渲染。
+
+---
+
+## L217 · 2026-12-15 · 旅行青蛙 `fun.travel` v2.1.0 食物透明素材接入 + `MerZlin/Animations` 改名迁移为 `MerZlin/dsh-pet-mod`
+
+**改动**
+
+- **22 张透明手绘食物素材接入 `fun.travel` v2.1.0**（`examples/petcore-mods/fun.travel/resources/images/foods/*.webp`，22 张共 `132.3 KB`，均紧裁透明边且四角 alpha=0、`<=200px`）：
+  - `mod.json` 升至 `2.1.0`；`host/catalog.py` 为 `BagItem` 增加 `image_rel` 与 `bag_item_image_path`；
+  - `travel_catalog.json` 升级 3 件已有 `table_food` 贴图（`food_icecream`/`food_crab`/`food_token_bowl`）并新增 19 件餐桌美食家具（总计 37 件家具，补齐 `中秋赏月吃月饼`/`偷吃零食被抓住` 等动画绑定），同时为行囊新增 10 款中国风/三餐消耗品便当（总计 18 零食 8 护身符，带真实食物缩略图）；
+  - `host/room_canvas.py` 升级 `_paint_table_bento_badge` 在木桌左侧直接绘制所选便当实物贴图 +「已留粮」标签；`host/panel.py` 为出发/杂货卡片显示食物图标并收敛 440px 窄窗列宽（`hbar == 0`）；
+  - `host/runtime.py`、`host/panel.py` 与 `host/frameseq_player.py` 增加零 `petcore` 导入兜底与轻量帧包步进自适应，供独立桌面 `.exe` 直接复用同一份核心源码。
+- **仓库改名与主仓链接同步**：
+  - 通过 `gh repo rename` 将 `MerZlin/Animations` 改名为 `MerZlin/dsh-pet-mod`（保留原有 `packs/`、`packs-index.json`、`dlc-index.json` 与 `packs-v1` Release），同步更新 `petcore/ui/external_links.py`、`petcore/community/data/credits.json`、`petcore/community/model.py`、`scripts/make_animation_pack.py`、`scripts/publish_animation_pack.ps1`、`packaging/animations-repo/README.md`、`THIRD_PARTY_NOTICES.md` 与 `tests/test_petcore_settings_assets_links.py`；
+  - 在 `MerZlin/dsh-pet-mod` 落地两大独立项目目录：`feiyu-sanguosha-noname/`（肥鱼三国杀无名杀干净源码）与 `travel-feiyu/`（`fun.travel` v2.1.0 Mod + Windows 独立 PySide6 `.exe` + Web/Capacitor Android `.apk` 工程与 GitHub Actions 构建流）。
+
+**验证**
+
+- `ruff check` 与 `pytest`（`settings_assets_links` / `architecture` / `installer` / `example_mods` / `travel_mod` / `docs` / `pr_report_discipline`）全绿；
+- 原生 Windows 截图（含月饼餐桌、蓝鲸碗汤圆留粮实物、杂货便当图标、440px 窄窗 `MAX_HBAR_440=0`）验收通过；
+- 独立 `TravelFeiyu.exe` 真机 `--smoke-check` 与移动端 `npm test` + `npm run build` + GitHub Actions Android APK 构建结果详见 `MerZlin/dsh-pet-mod` Release `travel-feiyu-v2.1.0`。

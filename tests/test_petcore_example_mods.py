@@ -19,6 +19,7 @@ IDS = (
     "tool.weather",
     "tool.file-reader",
     "tool.ai-browser",
+    "fun.travel",
 )
 
 

@@ -70,7 +70,7 @@ SOFTWARE.
 
 - [LorisYounger/VPet](https://github.com/LorisYounger/VPet)：桌宠动画分类、
   事件动画与多宠设计参考；Apache License 2.0。
-- [MerZlin/Animations](https://github.com/MerZlin/Animations)：本项目动画素材包
+- [MerZlin/dsh-pet-mod](https://github.com/MerZlin/dsh-pet-mod)（原 `MerZlin/Animations`）：本项目动画素材包与扩展
   仓库（应用内下载源）。
 
 ---

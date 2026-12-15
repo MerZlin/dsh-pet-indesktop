@@ -118,9 +118,9 @@
     },
     {
       "kind": "project",
-      "name": "MerZlin/Animations",
-      "url": "https://github.com/MerZlin/Animations",
-      "note": "动画素材仓库（应用内下载源）"
+      "name": "MerZlin/dsh-pet-mod",
+      "url": "https://github.com/MerZlin/dsh-pet-mod",
+      "note": "动画素材与扩展项目仓库（原 MerZlin/Animations，应用内下载源）"
     },
     {
       "kind": "project",

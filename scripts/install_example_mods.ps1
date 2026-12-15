@@ -17,7 +17,8 @@ $ids = @(
     "media.music",
     "tool.weather",
     "tool.file-reader",
-    "ai.agent"
+    "ai.agent",
+    "fun.travel"
 )
 
 foreach ($id in $ids) {
