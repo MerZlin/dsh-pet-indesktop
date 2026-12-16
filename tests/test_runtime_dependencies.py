@@ -83,9 +83,18 @@ def _pet_third_party_imports() -> dict[str, set[str]]:
 
 def _distributions_for(module: str) -> list[str]:
     """模块名 → 提供它的发行包名列表（可能多个，例如 winrt 命名空间包）。"""
-    direct = md.packages_distributions().get(module)
+    direct = list(md.packages_distributions().get(module) or [])
+    # PySide6 6.12.1 起元包的 top_level.txt 只列子模块（PySide6/QtCore），不再列
+    # 裸顶层名 PySide6，packages_distributions() 于是只回子发行包、漏掉用户真正
+    # 声明的元包。同名发行包存在时显式补回，避免把已声明的 PySide6 误报为缺失。
+    try:
+        meta_name = md.distribution(module).metadata["Name"]
+    except md.PackageNotFoundError:
+        meta_name = None
+    if meta_name and all(_canonical(meta_name) != _canonical(d) for d in direct):
+        direct.append(meta_name)
     if direct:
-        return list(direct)
+        return direct
     hits: list[str] = []
     for dist in md.distributions():
         name = dist.metadata["Name"]
@@ -136,3 +145,19 @@ def test_psutil_is_declared_for_player_probe():
     from pet.music import now_playing
 
     assert callable(now_playing.player_process_running)
+
+
+def test_distributions_for_keeps_declared_umbrella_package(monkeypatch):
+    """PySide6 6.12.1 回归：packages_distributions 只回子包时仍能认出元包声明。"""
+    class _Umbrella:
+        metadata = {"Name": "PySide6"}
+
+    monkeypatch.setattr(
+        md,
+        "packages_distributions",
+        lambda: {"PySide6": ["PySide6_Addons", "PySide6_Essentials"]},
+    )
+    monkeypatch.setattr(md, "distribution", lambda name: _Umbrella())
+    dists = _distributions_for("PySide6")
+    assert "PySide6" in dists
+    assert "PySide6_Addons" in dists

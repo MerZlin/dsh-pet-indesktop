@@ -47,7 +47,10 @@ from pet.chat.memory_recall import (
 from pet.chat.models import ChatMessage, ChatSettings
 from pet.chat.prompt import PromptBuilder
 
-NOW = datetime(2026, 10, 21, 12, 0, tzinfo=timezone.utc)
+# 归档判定（load() 的归一化）读的是真实墙钟，注入 clock 只负责写路径时基；
+# 因此基准时间必须跟随当前时间，写死历史日期会在 NOW+14 天后把所有恢复的
+# topic 在纯读归一化里重新判成超期（CI 时间炸弹）。精确到秒以便时间戳可比。
+NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def _entry(

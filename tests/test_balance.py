@@ -206,16 +206,23 @@ def test_friday_evening_next_peak_skips_weekend():
 # 官方口径仍是空闲——不是工作日高峰。
 
 
-def test_statutory_holiday_name_reports_free_days_only():
+def test_statutory_holiday_name_reports_free_days_only(monkeypatch):
     """festival_calendar 的节假日边界：只认放假日，补班日与表外日期返回 None。"""
+    from pet.festival import calendar as festival_calendar
     from pet.festival.calendar import statutory_holiday_name
 
     assert statutory_holiday_name(date(2026, 10, 1)) == "国庆节"
     assert statutory_holiday_name(date(2026, 2, 16)) == "春节"
     # 调休补班的周六（2026-10-10）是上班日，不属于放假日
     assert statutory_holiday_name(date(2026, 10, 10)) is None
-    # 内嵌安排表之外（2026-10-11 起）降级为 None = 「未知」，不是「确认上班」
-    assert statutory_holiday_name(date(2027, 1, 1)) is None
+    # 安排表随 lunar-python 版本更新（1.4.9 起已含 2027 年数据），不能假设某个
+    # 具体年份是表外；显式模拟后端缺数据，验证降级为 None = 「未知」。
+    monkeypatch.setattr(festival_calendar.HolidayUtil, "getHoliday", lambda *a, **k: None)
+    statutory_holiday_name.cache_clear()
+    try:
+        assert statutory_holiday_name(date(2027, 1, 1)) is None
+    finally:
+        statutory_holiday_name.cache_clear()
 
 
 def test_statutory_holidays_are_idle_all_day():
@@ -275,17 +282,24 @@ def test_format_switch_time_same_iso_week_uses_bare_weekday():
     ) == "下周一 09:00"
 
 
-def test_pricing_degrades_without_holiday_calendar_data():
-    """2027 起 HolidayUtil 无内嵌数据：不抛异常，退回星期规则。"""
-    # 2027-01-01 是周五，表外日期按工作日高峰判
-    assert balance.deepseek_pricing_tier(_bj(10, day=1, month=1, year=2027)) == "peak"
-    assert balance.deepseek_pricing_tier(_bj(13, day=1, month=1, year=2027)) == "idle"
-    # 周末规则与表无关
-    assert balance.deepseek_pricing_tier(_bj(10, day=2, month=1, year=2027)) == "idle"
-    # 切换扫描同样可用（不因表耗尽而抛错）
-    tier, when = balance._next_pricing_switch(_bj(10, day=1, month=1, year=2027))
-    assert tier == "idle"
-    assert when.date() == date(2027, 1, 1)
+def test_pricing_degrades_without_holiday_calendar_data(monkeypatch):
+    """HolidayUtil 无该日期数据：不抛异常，退回星期规则。"""
+    from pet.festival import calendar as festival_calendar
+    # 不依赖「某年尚未进表」：库升级会补入新年份，直接模拟历法后端返回 None。
+    monkeypatch.setattr(festival_calendar.HolidayUtil, "getHoliday", lambda *a, **k: None)
+    festival_calendar.statutory_holiday_name.cache_clear()
+    try:
+        # 2027-01-01 是周五，表外日期按工作日高峰判
+        assert balance.deepseek_pricing_tier(_bj(10, day=1, month=1, year=2027)) == "peak"
+        assert balance.deepseek_pricing_tier(_bj(13, day=1, month=1, year=2027)) == "idle"
+        # 周末规则与表无关
+        assert balance.deepseek_pricing_tier(_bj(10, day=2, month=1, year=2027)) == "idle"
+        # 切换扫描同样可用（不因后端缺数据而抛错）
+        tier, when = balance._next_pricing_switch(_bj(10, day=1, month=1, year=2027))
+        assert tier == "idle"
+        assert when.date() == date(2027, 1, 1)
+    finally:
+        festival_calendar.statutory_holiday_name.cache_clear()
 
 
 def test_chat_session_title_roundtrip():
