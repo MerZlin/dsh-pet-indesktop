@@ -415,6 +415,57 @@ class ExtensionsPage(SettingsPage):
             logger.warning("dispose of %s failed", key, exc_info=True)
         page.deleteLater()
 
+    def sync_contributions(self) -> None:
+        """热重载扩展后同步重建左侧「基础扩展 / 加装扩展」子页并刷新扩展列表。"""
+        prev_key = self._current_key
+        for key in list(self._owners):
+            self._drop_page(key)
+        for spec, page in self._contributed_pages():
+            self._register_contribution(spec, page)
+        self._fill_nav()
+        mods_entry = self._entries.get("mods")
+        mods_page = mods_entry[1] if mods_entry is not None else None
+        if mods_page is not None:
+            sync_flag = getattr(mods_page, "sync_feature_flag", None)
+            if callable(sync_flag):
+                try:
+                    sync_flag()
+                except RuntimeError:
+                    pass
+            refresh = getattr(mods_page, "_refresh", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except RuntimeError:
+                    pass
+        if prev_key and self.has_tab(prev_key):
+            self.select_tab(prev_key)
+        else:
+            self.select_tab("mods")
+
+    def has_owner(self, mod_id: str) -> bool:
+        target = str(mod_id or "").strip()
+        return bool(target) and any(
+            owner == target and self.has_tab(key) for key, owner in self._owners.items()
+        )
+
+    def select_owner(self, mod_id: str) -> bool:
+        """定位到指定扩展的专属设置子页；若该扩展无设置页则在扩展列表中选中它。"""
+        target = str(mod_id or "").strip()
+        if not target:
+            return False
+        for key, owner in self._owners.items():
+            if owner == target and self.has_tab(key):
+                self.select_tab(key)
+                return True
+        self.select_tab("mods")
+        mods_entry = self._entries.get("mods")
+        mods_page = mods_entry[1] if mods_entry is not None else None
+        select_mod = getattr(mods_page, "select_mod", None)
+        if callable(select_mod):
+            return bool(select_mod(target))
+        return False
+
     # ------------------------------------------------------------ 左侧导航
     def _fill_nav(self) -> None:
         self.nav.blockSignals(True)

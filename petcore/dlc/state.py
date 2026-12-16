@@ -270,3 +270,164 @@ def sync_with_disk(root: Path, state: DlcLocalState | None = None) -> DlcLocalSt
             current.installed.pop(item_id, None)
         save_state(root, current)
     return current
+
+
+def _read_mod_identity(mod_dir: Path) -> tuple[str, str, str] | None:
+    """轻量读取 ``mod.json`` 的 ``(id, version, kind)``，跳过内容包全树递归扫描。"""
+    from ..mods.manifest import (
+        KINDS,
+        MOD_FILE,
+        SCHEMA_VERSION,
+        is_valid_id,
+        parse_version,
+        path_within,
+    )
+
+    try:
+        pack = Path(mod_dir).resolve()
+        mod_file = (pack / MOD_FILE).resolve()
+    except OSError:
+        return None
+    if not path_within(pack, mod_file) or not mod_file.is_file():
+        return None
+    try:
+        raw = json.loads(mod_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("schema") != SCHEMA_VERSION:
+        return None
+    mod_id = str(raw.get("id") or "").strip()
+    kind = str(raw.get("kind") or "").strip()
+    version = str(raw.get("version") or "").strip()
+    if not is_valid_id(mod_id) or kind not in KINDS or parse_version(version) is None:
+        return None
+    return mod_id, version, kind
+
+
+def discover_local_installed(
+    root: Path,
+    *,
+    index_items: Iterable[Any] = (),
+    extra_mod_dirs: Iterable[Path] = (),
+) -> dict[str, dict[str, Any]]:
+    """扫描 Setup 安装目录、用户 ``mods/`` 与自定义 DLC 目录，识别未记入 ``dlc-state.json`` 的已安装项。"""
+    from .. import paths
+    from ..mods import trust
+    from ..mods.manifest import MOD_FILE, path_within
+
+    root = Path(root)
+    install_dir = paths.install_mods_dir()
+    resolved_install: Path | None = None
+    if install_dir is not None:
+        try:
+            resolved_install = install_dir.resolve()
+        except OSError:
+            resolved_install = install_dir
+
+    # 按加载覆盖顺序扫描：安装目录在先，用户目录/自定义目录在后（后者覆盖前者）。
+    candidate_bases: list[Path] = []
+    if install_dir is not None:
+        candidate_bases.append(install_dir)
+    for base in paths.user_mods_dirs(root):
+        candidate_bases.append(base)
+    for base in registered_mod_dirs(root):
+        candidate_bases.append(base)
+    for base in extra_mod_dirs:
+        candidate_bases.append(Path(base))
+
+    seen_bases: set[Path] = set()
+    ordered_bases: list[Path] = []
+    for base in candidate_bases:
+        try:
+            resolved = base.resolve()
+        except OSError:
+            resolved = base
+        if resolved in seen_bases:
+            continue
+        seen_bases.add(resolved)
+        ordered_bases.append(base)
+
+    found_mods: dict[str, tuple[str, str, Path, bool]] = {}
+    for base in ordered_bases:
+        if not base.is_dir():
+            continue
+        try:
+            children = sorted(
+                (child for child in base.iterdir() if child.is_dir() and not child.name.startswith(".")),
+                key=lambda child: child.name,
+            )
+        except OSError:
+            continue
+        for child in children:
+            if not (child / MOD_FILE).is_file():
+                continue
+            identity = _read_mod_identity(child)
+            if identity is None:
+                continue
+            mod_id, version, _mod_kind = identity
+            try:
+                resolved_child = child.resolve()
+            except OSError:
+                resolved_child = child
+            in_setup = bool(
+                resolved_install is not None and path_within(resolved_install, resolved_child)
+            )
+            from_setup = in_setup or trust.is_trusted(child)
+            found_mods[mod_id] = (mod_id, version, child, from_setup)
+
+    discovered: dict[str, dict[str, Any]] = {}
+    for item in index_items:
+        item_id = str(getattr(item, "id", "") or "").strip()
+        kind = str(getattr(item, "kind", "") or "").strip()
+        meta = getattr(item, "meta", None) or {}
+        if not item_id or kind not in (KIND_FEATURE_MOD, KIND_CONTENT_MOD, KIND_CHARACTER_PACK):
+            continue
+        matched: tuple[str, str, Path, bool] | None = None
+        if kind in (KIND_FEATURE_MOD, KIND_CONTENT_MOD):
+            expected_id = str(meta.get("mod_id") or item_id).strip()
+            matched = found_mods.get(expected_id)
+        elif kind == KIND_CHARACTER_PACK:
+            char_id = str(meta.get("character") or item_id).strip()
+            candidates = (
+                (char_id, char_id.removeprefix("character."))
+                if char_id.startswith("character.")
+                else (f"character.{char_id}", char_id)
+            )
+            for candidate_id in candidates:
+                if candidate_id in found_mods:
+                    matched = found_mods[candidate_id]
+                    break
+        if matched is None:
+            continue
+        mod_id, version, mod_dir, from_setup = matched
+        discovered[item_id] = {
+            "id": item_id,
+            "kind": kind,
+            "version": version,
+            "sha256": "",
+            "install_dir": str(mod_dir),
+            "mod_id": mod_id,
+            "source": "setup" if from_setup else "local",
+            "managed_by_setup": bool(from_setup),
+            "files": [],
+            "meta": dict(meta) if isinstance(meta, dict) else {},
+        }
+    return discovered
+
+
+def effective_installed_map(
+    root: Path,
+    state: DlcLocalState | None = None,
+    *,
+    index_items: Iterable[Any] = (),
+    extra_mod_dirs: Iterable[Path] = (),
+) -> dict[str, dict[str, Any]]:
+    """合并本地扫描（Setup/手动安装）与 ``dlc-state.json``，得到清单展示与角标用的有效已安装表。"""
+    current = state if state is not None else sync_with_disk(root)
+    merged = discover_local_installed(
+        root, index_items=index_items, extra_mod_dirs=extra_mod_dirs
+    )
+    for item_id, record in current.installed.items():
+        if isinstance(record, dict):
+            merged[str(item_id)] = dict(record)
+    return merged

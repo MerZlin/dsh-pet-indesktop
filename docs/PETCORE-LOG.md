@@ -7914,3 +7914,41 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 - `ruff check` 与 `pytest`（`settings_assets_links` / `architecture` / `installer` / `example_mods` / `travel_mod` / `docs` / `pr_report_discipline`）全绿；
 - 原生 Windows 截图（含月饼餐桌、蓝鲸碗汤圆留粮实物、杂货便当图标、440px 窄窗 `MAX_HBAR_440=0`）验收通过；
 - 独立 `TravelFeiyu.exe` 真机 `--smoke-check` 与移动端 `npm test` + `npm run build` + GitHub Actions Android APK 构建结果详见 `MerZlin/dsh-pet-mod` Release `travel-feiyu-v2.1.0`。
+
+---
+
+## L218 · 2026-12-17 · Windows Qt 启动兜底 / `edge-tts` 风控节流熔断 / 自定义 DLC 热加载修复、轻量本地识别与按类一条龙 / `dsh-pet-mod` 正式发布与未签名分发构建
+
+**关联**：[`PR-REPORT-PETCORE-QT-TTS-DLC-2026-12-17.md`](PR-REPORT-PETCORE-QT-TTS-DLC-2026-12-17.md)
+
+**改动（`git diff --numstat` 口径）**
+
+- **Windows Qt 平台插件启动兜底**（`petcore/platform/desktop.py` +133/−8、`petcore/cli.py` +21/−1、`tests/test_petcore_desktop_shell.py` +105）：
+  - `prepare_environment()` 补齐 `win32` 分支：锁定私有 `PySide6/plugins` 为 `QT_PLUGIN_PATH`、清除冲突的外部 `QT_QPA_PLATFORM_PLUGIN_PATH` 与非 Windows `QT_QPA_PLATFORM`（保留 `windows:*`/`direct2d`/`minimal`/`offscreen`）；
+  - `startup_problem()` 修复 Windows 默认 QPA 误用 `xcb` 的缺陷，新增 `qwindows.dll` 存在性与 `QPluginLoader.load()/unload()` 预检（优先复用 `QT_PLUGIN_PATH`），失败时给出带路径、原始错误与 4 条排查建议的中文诊断；
+  - 新增 `show_startup_error()` 并在 `petcore/cli.py` 接入，防止 `--windowed` 冻结包 `stderr=devnull` 下静默退出。
+- **`edge-tts` 风控节流、熔断与离线 SAPI 回退**（`petcore/net/tts.py` +22/−1、`petcore/speech/service.py` +193/−16、`petcore/builtin/features/fun.click-talk/host/factory.py` +3、`petcore/ui/settings/page_voice.py` +3/−2、`tests/test_petcore_speech.py` +192）：
+  - `_map_error()` 将 `status in (403, 429)` 与 `NoAudioReceived` 精准归类为 `rate_limit`，新增 `is_loopback_endpoint()` 保持 `urllib.parse` 留在 `petcore/net/`；
+  - `SpeechService` 新增锁内预约槽位的 `edge` 最小间隔节流（`EDGE_MIN_INTERVAL_S = 1.5s`，缓存零等待）、指数退避冷却熔断（`30/60/180/300s`，带冷却代数 `epoch` 防旧成功覆盖新冷却）、以及冷却/限流期间自动临时回退本机离线后端（仅限 `sapi` 或回环 `localhost` 的 `local`，绝不自动切付费云端或远端 HTTP；冷却期仍优先命中 `edge` 本地缓存，冷却结束自动恢复）；
+  - `fun.click-talk` 连续点击前先 `cancel_owner(CLICK_TALK_OWNER)` 防队列堆积打爆微软接口。
+- **自定义 DLC 目录热加载修复 + Setup/本地轻量识别 + 按类别一条龙启用**（`petcore/ui/app.py` +52/−5、`petcore/dlc/state.py` +161、`petcore/ui/settings/page_extensions.py` +51、`petcore/ui/settings/page_mods.py` +36、`petcore/ui/settings/dialog.py` +28、`petcore/ui/settings/dlc_install_dialog.py` +14/−1、`petcore/ui/settings/page_dlc.py` +367/−44、`tests/test_petcore_dlc_installers.py` +126、`tests/test_petcore_dlc_ui.py` +348）：
+  - **修复核心缺陷**：`CoreHost.feature_load_steps().load_user_mods()` 补齐 `dlc_state.registered_feature_mod_paths(self.root)` 放行（与 `mods/loader.py` 同口径），解决安装到自定义 `dlc_install_dir`（如 `E:\dshpet\fun.travel`）的功能扩展被静默跳过、未注册菜单与设置页的问题；
+  - `ExtensionsPage` 新增 `sync_contributions()` / `has_owner()` / `select_owner()`，`CoreHost.reload_mods()` 热重载后实时刷新「扩展管理」列表与左侧「加装扩展」子页导航，`SettingsDialog.navigate_to_mod()` 仅在缺失目标页且无未保存草稿时重建子页，不丢弃用户草稿；
+  - `dlc/state.py` 新增 `_read_mod_identity()` / `discover_local_installed()` / `effective_installed_map()`，仅轻量校验 `mod.json` 头字段与路径逃逸（避免调用全量 `load_manifest` 对角色包数千帧执行全树递归扫描，实测从 `7,816.25 ms` 降至 `7.07 ms`，提速 `1106×`），自动识别 `{app}/mods`（Setup 随包 `.trusted`）、`<root>/mods` 与自定义 DLC 目录；
+  - `DlcInstallLocationDialog` 与 `DlcPage` 补齐 6 类 DLC 按类别一条龙启用（`feature_mod` 校验安装通过后才落盘开启 `allow_feature_mods` 并热加载、直达「前往扩展设置」与入口提示；`local_llm_model` 设默认同步 `_initial_active_model` 并在有运行时按真实启动状态启动；`local_llm_runtime` 清旧手动覆盖并接管；`standalone_dlc` 声明 `launch_exe` 时自动启动）。
+- **`MerZlin/dsh-pet-mod` 仓库与 Release 正式化更新**（提交 `23e25ad`）：
+  - 打包校验全部 12 个官方功能扩展并发布至 Release `official-mods-v1`；
+  - 重建干净的 `dlc-index.json`（16 项正式内容：13 个官方扩展 + 旅行肥鱼独立桌面版 + `llama-cpp-win-cpu` + `gemma-4-e4b-iq3`，`build_dlc_index validate` 0 诊断）与空 `packs-index.json`；
+  - 从 `packs-v1` Release 删除 4 个问题/测试包（`shenshen-1.zip`、`shenshen-test-1.0.0.zip`、`demo-dlc-1.0.0.zip`、`fun.divination-1.0.0.zip`），保留 `packs-v1` 仅托管最新清单以兼容既有客户端，并清理仓库 `packs/` 旧分片与更新 `README.md`。
+- **未签名 Windows 分发版重建**（`dist-unsigned-2026-12-17/`，gitignored）：
+  - `dsh-pet-core.exe`（16,759,304 B，`NotSigned`，SHA-256 `EC08046B…4CC170`）、`dsh-pet-core-setup.exe`（357,035,292 B，`NotSigned`，SHA-256 `4F4E85E6…DBA04F5`，含 13 个可选官方扩展）、`dsh-pet-core-portable.zip`（419,969,767 B，10,402 文件，`testzip()==None`，SHA-256 `2BE52441…29180`）。
+
+**验证与审查**
+
+- GPT（`codex exec` `gpt-6.3-astra` 只读审查）复核全部改动文件，定位并修复 1 条 CRITICAL、8 条 MAJOR 与 4 条 MINOR；
+- `ruff check` 0 错误；全量 `tests/test_petcore_*.py` + `test_pr_report_discipline.py` 共 **3975 passed, 4 skipped**（仅 1 例既有本机代理环境测试 `test_petcore_net.py::test_http_error_is_raised_without_direct_retry`，0 回归）；优化后聚焦与架构/文档/设置守卫 **513 passed**（22.14 s），3× 并发压测 **53 passed × 3**（0 抖动）；
+- 实机验证：洁净根冻结版 `dsh-pet-core.exe --check --strict` 退出 0（0 诊断、模块全 True）、PresentMon/RapidOCR 门禁通过、故意注入污染 `QT_QPA_PLATFORM_PLUGIN_PATH=C:\nonexistent-qt-plugins` 与 `QT_QPA_PLATFORM=xcb` 下冻结 GUI 331 ms 自愈正常启动存活 5.01 s 且 0 `_MEI*`、冻结 `mcp --describe` 通过（`tools=13`）；真实只读加载 `E:\dshpet\fun.travel` 与实网 HTTPS 拉取 `dlc-index.json`（16 项 0 诊断）全通过。
+
+**未验证边界**
+
+- 本机 SAC 关闭（`0`），未签名产物在开启 SAC 的外部机器会被系统拦截（预期边界）；未实际交互运行 `dsh-pet-core-setup.exe` 以免覆盖本机既有安装；未在真实触发微软 403/429 风控的网络现场抓取真实 SAPI 回退录音（已通过单元测试与离线探针覆盖完整链路）；未在 macOS/Linux 真机复测。

@@ -1,3 +1,13 @@
+"""petcore 桌面应用宿主与 GUI 主循环入口。
+
+本文件包含两个核心职责（类比 C++ 应用的 Composition Root 与消息循环入口）：
+1. `CoreHost`：应用级总装配中枢，持有调度器、音频、记忆、API/钥匙串、语音、
+   聊天、菜单模型、多宠管理器与扩展管理器等全局单例服务。
+2. `run()`：负责创建 `QApplication`、加单实例锁 `QLockFile`、展示主宠首帧，
+   再通过 `QTimer.singleShot(120, ...)` 分三拍懒加载扩展与灵动岛，最后进入
+   `app.exec()` 事件循环并在 `aboutToQuit` 时有序释放资源。
+"""
+
 from __future__ import annotations
 
 from .menu_dispatch import connect_action
@@ -434,7 +444,10 @@ def gui_dispatch(scheduler):
 
 
 class CoreHost:
+    """应用级总装配宿主：统一创建并串联 Core 的所有共享服务、窗口与扩展。"""
+
     def __init__(self, app: QApplication, config: Config, root: Path, mod_dirs):
+        # 1) 基础上下文、跨线程主循环调度器、音频路由、长期记忆与本地 Webhook
         self.app = app
         self.config = config
         self.root = root
@@ -446,6 +459,7 @@ class CoreHost:
         from .ports import CoreWebhookPort
 
         self.webhook = CoreWebhookPort()
+        # 2) API 服务规格、系统钥匙串凭据、余额查询与更新线程池
         self.api_store = ApiStore(self.root)
         if not self.api_store.path.exists():
             try:
@@ -468,6 +482,7 @@ class CoreHost:
         self._update_future = None
         self._update_generation = 0
         self._closing = False
+        # 3) 语音合成/识别、DSH 联动、社区致谢、对话窗与截图问答控制器
         from ..speech import SpeechService
 
         self.speech = SpeechService(
@@ -489,6 +504,7 @@ class CoreHost:
         from .screen import ScreenAskController
 
         self.screen_ask = ScreenAskController(self, self.root)
+        # 4) 菜单模型与界面组件占位（主宠窗、多宠管理器、托盘、灵动岛与设置窗）
         self.menu_model = MenuModel()
         self.load_result = None
         self._characters: list = []
@@ -513,6 +529,7 @@ class CoreHost:
         self.worker_host = WorkerHost()
         self.market_jobs = MarketJobRegistry()
         self.ports = None
+        # 5) 免打扰、DLC 角标/本地模型托管，并扫描随包及扩展角色目录
         from .ports import QuietMode
 
         self.quiet = QuietMode()
@@ -548,9 +565,12 @@ class CoreHost:
 
     def refresh_dlc_badge_from_index(self, index) -> int:
         state = dlc_state.sync_with_disk(self.root)
+        installed = dlc_state.effective_installed_map(
+            self.root, state, index_items=getattr(index, "items", ())
+        )
         new_cnt, upd_cnt = dlc_model.count_badge(
             index,
-            state.installed,
+            installed,
             state.seen_set(),
             core_version=dlc_model.CORE_VERSION,
             platform=sys.platform,
@@ -871,18 +891,21 @@ class CoreHost:
             self.diagnostics.extend(features.load_builtin_demo())
 
         def load_user_mods() -> None:
-            # 是否允许加载已由 loader 判定（全局开关或安装器授信的 `.trusted` 包），
-            # 这里只认 ``mod.enabled``，否则随安装包投放的扩展永远激活不了。
+            # 是否允许加载已由 loader 判定（全局开关、安装器授信的 `.trusted` 包，
+            # 或已登记在 `dlc-state.json` 自定义目录里的官方扩展），这里与 loader 同口径。
             user_mods_roots = tuple(
                 path.resolve() for path in paths.user_mods_dirs(self.root)
             )
+            registered_dlc_paths = dlc_state.registered_feature_mod_paths(self.root)
             for mod in getattr(self.load_result, "mods", ()) or ():
                 if mod.kind != "feature" or not mod.enabled:
                     continue
                 mod_path = mod.path.resolve()
-                if not any(
+                in_user_mods = any(
                     mod_path == base or base in mod_path.parents for base in user_mods_roots
-                ):
+                )
+                in_registered_dlc = mod_path in registered_dlc_paths
+                if not (in_user_mods or in_registered_dlc):
                     continue
                 if mod.manifest.execution != "host-only":
                     self.diagnostics.append(f"{mod.id}: worker feature is not supported yet")
@@ -1134,6 +1157,13 @@ class CoreHost:
                 refresh()
             except RuntimeError:
                 logger.debug("settings page is already gone", exc_info=True)
+        self._refresh_open_settings_mods()
+
+    def _refresh_open_settings_mods(self) -> None:
+        """热重载后同步已打开设置窗里的「扩展管理」（含加装子页）与「资源与 DLC」。"""
+        dialog = getattr(self, "settings_dialog", None)
+        if dialog is None or getattr(dialog, "_disposed", False):
+            return
         pages = getattr(dialog, "_pages", None)
         if not isinstance(pages, (list, tuple)):
             return
@@ -1149,6 +1179,13 @@ class CoreHost:
                         pass
         ext_page = by_key.get("mods")
         if ext_page is not None:
+            sync_fn = getattr(ext_page, "sync_contributions", None)
+            if callable(sync_fn):
+                try:
+                    sync_fn()
+                except RuntimeError:
+                    pass
+                return
             entries = getattr(ext_page, "_entries", None)
             mods_entry = entries.get("mods") if isinstance(entries, dict) else None
             mods_sub = mods_entry[1] if isinstance(mods_entry, tuple) and len(mods_entry) > 1 else ext_page
@@ -1925,6 +1962,7 @@ class CoreHost:
             self.reload_menu()
         if self.tray is not None:
             self.tray.refresh()
+        self._refresh_open_settings_mods()
 
     def open_data_dir(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))
@@ -2276,6 +2314,8 @@ def run(
     boot_t0: float | None = None,
     config_ms: float | None = None,
 ) -> int:
+    """GUI 主启动流程：按 7 个里程碑完成初始化并进入 `app.exec()` 事件循环。"""
+    # ① 日志与缓存根绑定 + 启动分段耗时埋点工具 `mark()`
     setup_logging(paths.logs_dir(root))
     if cache_root is not None:
         paths.set_cache_root(cache_root, data_root=root)
@@ -2295,6 +2335,7 @@ def run(
         # Config.load 自身（不含之后 import ui.app 的时间；后者算在 bootstrap 里）。
         stages.append(("config", float(config_ms)))
 
+    # ② 创建 QApplication、统一主题高亮色与图标；关掉最后一个普通窗口时不退出进程
     from ..platform import autostart, macos, window_policy
     from ..platform.desktop import prepare_environment
     prepare_environment()
@@ -2317,6 +2358,7 @@ def run(
         app.setWindowIcon(QIcon(str(icon_path)))
     mark("qapp")
 
+    # ③ 单实例文件锁：同一数据目录只允许一个桌宠进程运行
     lock = QLockFile(str(root / "petcore.lock"))
     lock.setStaleLockTime(0)
     root.mkdir(parents=True, exist_ok=True)
@@ -2334,6 +2376,7 @@ def run(
             daemon=True,
         ).start()
 
+    # ④ 装配 CoreHost + PetManager，创建主宠窗口并只接最小壳（确保首帧立刻可画）
     host = CoreHost(app, config, root, mod_dirs)
     mark("host")
     manager = PetManager(host, root, config)
@@ -2344,6 +2387,7 @@ def run(
     host.window = window
     host.attach_window_shell(window)
     mark("attach")
+    # ⑤ 启动记忆服务、恢复上次保存的子宠、加载核心菜单、安装系统托盘与全局快捷键
     host.memory.start()
     manager.restore()
     host.reload_menu()
@@ -2351,6 +2395,8 @@ def run(
     host.install_hotkeys()
     mark("restore")
 
+    # ⑥ 首帧绘制后 120ms 启动三拍异步扩展加载（内置 → 用户 Mod → 菜单/灵动岛），
+    #    并挂起全屏检测、2s 配置热监听、后台帧序列供给、DLC 检查与会话休眠监听
     def load_features_after_start() -> None:
         features_t0 = time.perf_counter()
         steps = tuple(host.feature_load_steps())
@@ -2404,6 +2450,7 @@ def run(
         " ".join(f"{name}={milliseconds:.0f}ms" for name, milliseconds in stages),
     )
 
+    # ⑦ 注册退场清理钩子（关子进程/停线程/停扩展/藏托盘），正式进入 Qt 主事件循环
     def finish() -> None:
         host._closing = True
         host._dlc_check_cancel.set()

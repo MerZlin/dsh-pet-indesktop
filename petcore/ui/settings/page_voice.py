@@ -90,7 +90,7 @@ REASON_TEXT = {
     "unavailable": "不可用",
     "network": "网络不可达",
     "timeout": "连接超时",
-    "rate_limit": "请求过于频繁",
+    "rate_limit": "请求过于频繁（已触发微软限流保护，稍后自动恢复）",
     "protocol": "服务端响应异常",
     "cache": "缓存不可用",
 }
@@ -294,7 +294,8 @@ class VoicePage(SettingsPage):
         card.add_row(
             "回退后端",
             self.fallback_combo,
-            "主后端未安装、未配置或缺少凭据时使用；已选后端合成失败只会在它内部重试，不会自动换云端。",
+            "主后端未安装/未配置，或 edge-tts 触发限流/冷却时自动临时回退到离线后端"
+            "（如 Windows 本地语音，冷却结束后自动恢复）；不会自动切换付费云端。",
         )
 
         self.voice_combo = QComboBox(self)

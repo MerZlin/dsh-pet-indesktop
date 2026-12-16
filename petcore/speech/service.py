@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -41,6 +42,12 @@ RETRY_ATTEMPTS = 2
 #: 一次回退到默认音色时只试一次
 FALLBACK_ATTEMPTS = 1
 RETRY_DELAY_S = 1.5
+#: edge-tts 未命中缓存时的最小请求间隔，降低高频说话触发微软风控的概率
+EDGE_MIN_INTERVAL_S = 1.5
+#: edge-tts 触发限流/风控后的指数退避冷却阶梯（秒）
+EDGE_COOLDOWN_STEPS_S: tuple[float, ...] = (30.0, 60.0, 180.0, 300.0)
+#: 非限流类连续合成失败达到该次数后也进入冷却保护（显式 rate_limit 第 1 次即冷却）
+EDGE_FAILURE_THRESHOLD = 2
 DEFAULT_CACHE_LIMIT = 200
 CREDENTIAL_OWNER = "speech.{provider}"
 
@@ -67,12 +74,24 @@ class SpeechService:
         config: Any = None,
         credentials: Any = None,
         synthesizer: Synthesizer | None = None,
+        edge_min_interval_s: float | None = None,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.root = Path(root)
         self.config = config
         self.credentials = credentials
         self._synthesizer = synthesizer
         self._cache = SpeechCache(self.root, limit=self.cache_limit())
+        self._edge_min_interval_override = edge_min_interval_s
+        self._clock: Callable[[], float] = clock or time.monotonic
+        self._sleep: Callable[[float], None] = sleep or time.sleep
+        self._edge_lock = threading.Lock()
+        self._edge_last_call: float | None = None
+        self._edge_cooldown_until: float = 0.0
+        self._edge_cooldown_level: int = 0
+        self._edge_cooldown_epoch: int = 0
+        self._edge_consecutive_failures: int = 0
 
     # ------------------------------------------------------------ 配置
     def _cfg(self, key: str, default: Any) -> Any:
@@ -154,22 +173,83 @@ class SpeechService:
         resolved = self.preflight(provider)
         return self._voice_for(resolved, "")
 
-    # ------------------------------------------------------------ 合成
-    def synthesize(self, request: SpeechRequest) -> SpeechResult:
-        text = str(getattr(request, "text", "") or "")
-        if not text.strip():
-            raise SpeechError("protocol", "没有要合成的文字")
-        # 留空的语速/音量沿用语音页的全局值；显式传值优先（voice.chime 等）。
-        request = replace(
-            request,
-            rate=self._rate_value(request.rate),
-            volume=self._volume_value(request.volume),
-        )
+    # ------------------------------------------------------------ edge 节流与熔断
+    def edge_cooldown_remaining(self) -> float:
+        """返回 edge-tts 当前风控冷却剩余秒数（<=0 表示未在冷却）。"""
+        with self._edge_lock:
+            remaining = self._edge_cooldown_until - float(self._clock())
+        return max(0.0, remaining)
 
+    def _effective_edge_min_interval(self) -> float:
+        if self._edge_min_interval_override is not None:
+            return max(0.0, float(self._edge_min_interval_override))
+        if self._synthesizer is not None:
+            return 0.0
+        return max(0.0, float(EDGE_MIN_INTERVAL_S))
+
+    def _pace_edge(self) -> None:
+        interval = self._effective_edge_min_interval()
+        if interval <= 0.0:
+            return
+        with self._edge_lock:
+            now = float(self._clock())
+            if self._edge_last_call is None or (now - self._edge_last_call) >= interval:
+                self._edge_last_call = now
+                wait = 0.0
+            else:
+                next_slot = self._edge_last_call + interval
+                self._edge_last_call = next_slot
+                wait = max(0.0, next_slot - now)
+        if wait > 0.0:
+            self._sleep(wait)
+
+    def _trip_edge_cooldown(self) -> float:
+        steps = EDGE_COOLDOWN_STEPS_S or (30.0,)
+        with self._edge_lock:
+            index = min(self._edge_cooldown_level, len(steps) - 1)
+            duration = max(0.0, float(steps[index]))
+            self._edge_cooldown_level = min(self._edge_cooldown_level + 1, len(steps))
+            self._edge_cooldown_until = float(self._clock()) + duration
+            self._edge_cooldown_epoch += 1
+        logger.warning("edge-tts rate-limited/throttled; cooling down for %.0fs", duration)
+        return duration
+
+    def _reset_edge_health(self, *, expected_epoch: int | None = None) -> None:
+        with self._edge_lock:
+            if expected_epoch is not None and self._edge_cooldown_epoch != expected_epoch:
+                return
+            self._edge_cooldown_until = 0.0
+            self._edge_cooldown_level = 0
+            self._edge_consecutive_failures = 0
+
+    def _offline_fallback_provider(self, primary: str) -> str:
+        """解析允许运行期自动回退的**本机离线**后端（绝不自动切到付费云端或远端 HTTP）。"""
         net_tts = self._net()
-        provider = self.preflight(request.provider)
+        fallback = self.fallback()
+        if not fallback or fallback == primary:
+            return ""
+        spec = net_tts.PROVIDER_SPECS.get(fallback)
+        if spec is None or bool(spec.online):
+            return ""
+        if fallback == "local":
+            endpoint = str(self._local_settings().get("endpoint") or "").strip()
+            if not net_tts.is_loopback_endpoint(endpoint):
+                return ""
+        return fallback if self._ready(fallback) else ""
+
+    def _synthesize_with_provider(
+        self,
+        provider: str,
+        request: SpeechRequest,
+        *,
+        single_attempt: bool = False,
+        requested_voice: str = "",
+        respect_edge_cooldown: bool = False,
+    ) -> SpeechResult:
+        text = str(request.text)
+        net_tts = self._net()
         suffix = self._suffix_for(provider)
-        voice = self._voice_for(provider, request.voice)
+        voice = self._voice_for(provider, requested_voice)
         flavor = self._flavor(provider, voice, request)
 
         cached = self._cache.hit(provider, flavor, text, suffix=suffix)
@@ -185,7 +265,7 @@ class SpeechService:
 
         default_voice = net_tts.DEFAULT_VOICES.get(provider, "")
         candidates = [voice]
-        if default_voice and default_voice != voice:
+        if not single_attempt and default_voice and default_voice != voice:
             candidates.append(default_voice)
 
         last = SpeechError("unavailable")
@@ -207,10 +287,16 @@ class SpeechService:
                         text=text,
                         volume=self._volume_value(request.volume),
                     )
-            tries = RETRY_ATTEMPTS if index == 0 else FALLBACK_ATTEMPTS
+            tries = 1 if single_attempt else (RETRY_ATTEMPTS if index == 0 else FALLBACK_ATTEMPTS)
             for attempt in range(tries):
+                if provider == "edge" and respect_edge_cooldown and self.edge_cooldown_remaining() > 0.0:
+                    raise SpeechError("rate_limit", "edge-tts 限流冷却中，稍后自动恢复")
                 if attempt:
-                    time.sleep(RETRY_DELAY_S)
+                    self._sleep(RETRY_DELAY_S)
+                    if provider == "edge" and respect_edge_cooldown and self.edge_cooldown_remaining() > 0.0:
+                        raise SpeechError("rate_limit", "edge-tts 限流冷却中，稍后自动恢复")
+                if provider == "edge":
+                    self._pace_edge()
                 attempt_request = replace(
                     request, provider=provider, voice=candidate, text=text
                 )
@@ -234,7 +320,98 @@ class SpeechService:
                     )
                 finally:
                     self._cache.discard(temp)
+                if provider == "edge" and last.reason == "rate_limit":
+                    # 明确命中微软限流：立即停止连撞重试与默认音色重试，避免加重风控。
+                    raise last
         raise last
+
+    # ------------------------------------------------------------ 合成
+    def synthesize(self, request: SpeechRequest) -> SpeechResult:
+        text = str(getattr(request, "text", "") or "")
+        if not text.strip():
+            raise SpeechError("protocol", "没有要合成的文字")
+        # 留空的语速/音量沿用语音页的全局值；显式传值优先（voice.chime 等）。
+        request = replace(
+            request,
+            text=text,
+            rate=self._rate_value(request.rate),
+            volume=self._volume_value(request.volume),
+        )
+
+        explicit_provider = self._clean_id(request.provider, "")
+        provider = self.preflight(request.provider)
+
+        # 冷却期内仍优先命中主后端本地缓存：已有缓存直接播原音色，零联网。
+        if provider == "edge" and not explicit_provider and self.edge_cooldown_remaining() > 0.0:
+            net_tts = self._net()
+            suffix = self._suffix_for(provider)
+            voice = self._voice_for(provider, request.voice)
+            default_voice = net_tts.DEFAULT_VOICES.get(provider, "")
+            cache_voices = [voice]
+            if default_voice and default_voice != voice:
+                cache_voices.append(default_voice)
+            for candidate in cache_voices:
+                cached = self._cache.hit(
+                    provider, self._flavor(provider, candidate, request), text, suffix=suffix
+                )
+                if cached is not None:
+                    return SpeechResult(
+                        path=cached,
+                        provider=provider,
+                        voice=candidate,
+                        cached=True,
+                        text=text,
+                        volume=self._volume_value(request.volume),
+                    )
+            fallback = self._offline_fallback_provider(provider)
+            if fallback:
+                return self._synthesize_with_provider(
+                    fallback,
+                    replace(request, provider=fallback, voice=""),
+                    single_attempt=True,
+                    requested_voice="",
+                )
+            raise SpeechError("rate_limit", "edge-tts 限流冷却中，稍后自动恢复")
+
+        with self._edge_lock:
+            start_epoch = self._edge_cooldown_epoch
+        try:
+            result = self._synthesize_with_provider(
+                provider,
+                request,
+                requested_voice=request.voice,
+                respect_edge_cooldown=not explicit_provider,
+            )
+        except SpeechError as last:
+            if provider == "edge":
+                if last.reason == "rate_limit":
+                    if self.edge_cooldown_remaining() <= 0.0:
+                        self._trip_edge_cooldown()
+                    if not explicit_provider:
+                        fallback = self._offline_fallback_provider(provider)
+                        if fallback:
+                            try:
+                                return self._synthesize_with_provider(
+                                    fallback,
+                                    replace(request, provider=fallback, voice=""),
+                                    single_attempt=True,
+                                    requested_voice="",
+                                )
+                            except SpeechError:
+                                pass
+                else:
+                    should_trip = False
+                    with self._edge_lock:
+                        self._edge_consecutive_failures += 1
+                        if self._edge_consecutive_failures >= max(1, int(EDGE_FAILURE_THRESHOLD)):
+                            should_trip = True
+                    if should_trip:
+                        self._trip_edge_cooldown()
+            raise last
+
+        if provider == "edge" and not result.cached:
+            self._reset_edge_health(expected_epoch=start_epoch)
+        return result
 
     # ------------------------------------------------------------ 凭据
     def set_secret(self, provider: str, field: str, value: str) -> None:

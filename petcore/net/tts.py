@@ -35,6 +35,7 @@ from .errors import (
     AUTH,
     NETWORK,
     PROTOCOL,
+    RATE_LIMIT,
     TIMEOUT,
     NetworkError,
     NetworkTimeout,
@@ -264,6 +265,18 @@ def clean_voice(value: Any, *, default: str = "") -> str:
     return text[:64] if text else str(default or "")
 
 
+def is_loopback_endpoint(endpoint: str) -> bool:
+    """判断本地 TTS HTTP 端点是否指向本机回环地址，防止风控自动回退把文本发往外部网络。"""
+    text = str(endpoint or "").strip()
+    if not text:
+        return False
+    try:
+        host = (urlsplit(text).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
 def _clamp(value: Any, low: float, high: float, default: float = 0.0) -> float:
     try:
         number = float(value)
@@ -308,9 +321,17 @@ def _proxy_url() -> str | None:
 
 def _map_error(exc: BaseException) -> NetworkError:
     """异常 → 稳定分类；消息只带异常类型名（正文可能含令牌/签名 URL）。"""
+    status = getattr(exc, "status", None)
+    if isinstance(status, int):
+        if status in (403, 429):
+            return NetworkError(type(exc).__name__, reason=RATE_LIMIT)
+        if status == 401:
+            return NetworkError(type(exc).__name__, reason=AUTH)
+    name = type(exc).__name__.lower()
+    if "noaudio" in name or "ratelimit" in name or "throttl" in name:
+        return NetworkError(type(exc).__name__, reason=RATE_LIMIT)
     reason = classify_exception(exc)
     if reason is None:
-        name = type(exc).__name__.lower()
         module = type(exc).__module__.lower()
         if "timeout" in name:
             reason = TIMEOUT

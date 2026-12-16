@@ -1,3 +1,12 @@
+"""petcore 命令行与启动总路由器。
+
+所有 `python -m petcore ...` 调用都先进入本文件的 `main()`，按两条路径分流：
+1. 无头 CLI 子命令（`ai` / `settings` / `mods` / `mcp` / `--check` 等）：
+   函数内惰性导入对应子模块，绝不在顶层 `import PySide6`，保证零 Qt 极速退出。
+2. 正常桌面启动：解析数据目录 → 加载配置 → 检查桌面环境 → 惰性导入
+   `petcore.ui.app.run()` 并交由 Qt 主事件循环接管。
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -201,6 +210,11 @@ def _check(
     *,
     strict: bool = False,
 ) -> int:
+    """无头只读自检与构建门（`python -m petcore --check [--strict]`）。
+
+    汇总环境、目录、角色/后端、扩展、菜单模板、台词/配图与语音可用性并打印 JSON；
+    传 `--strict` 时任何关键随包资产缺失都会返回退出码 1，用于打包门禁。
+    """
     from .content.collect import collect_characters
     from .contracts import capabilities
     from .ui import menu_layout
@@ -363,9 +377,11 @@ def _resolve_root(args: argparse.Namespace) -> Path:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """CLI 与 GUI 统一入口：先分流各类无头子命令，最后才拉起桌面 GUI。"""
     _ensure_streams()
     raw = list(sys.argv[1:] if argv is None else argv)
 
+    # ── 阶段 1：统一 AI 控制面子命令（严格零 Qt、零网络库，惰性导入即用即退）──
     first = _first_positional(raw)
     ctl_commands = (
         "ai",
@@ -407,6 +423,7 @@ def main(argv: list[str] | None = None) -> int:
             from .ctl.mcp_server import main as ctl_main
         return ctl_main(forwarded)
 
+    # ── 阶段 2：配置 / 扩展 / 市场 / 更新 / 迁移 / 打包 / 自启等管理子命令 ──
     settings_index = _subcommand_index(raw, ("settings",))
     if settings_index is not None:
         from .settings_cli import main as settings_main
@@ -618,6 +635,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{field}: {getattr(report, field, 0)}")
         return 0
 
+    # ── 阶段 3：解析主启动参数、数据根与配置（`--check` 强制 persist=False 只读）──
     args, _extra = _parser().parse_known_args(raw)
     if args.version:
         print(__version__)
@@ -651,13 +669,15 @@ def main(argv: list[str] | None = None) -> int:
     mod_dirs = paths.mods_dirs(root, extra)
     if args.check:
         return _check(root, config, mod_dirs, args.out, strict=bool(args.strict))
+    # ── 阶段 4：桌面环境预检 → 惰性导入 `ui.app.run` 进入 Qt 主事件循环 ──
     logger.info("starting petcore %s", __version__)
-    from .platform.desktop import prepare_environment, startup_problem
+    from .platform.desktop import prepare_environment, show_startup_error, startup_problem
     prepare_environment()
     problem = startup_problem()
     if problem:
         logger.error(problem)
         print(problem, file=sys.stderr)
+        show_startup_error(problem)
         return 2
     from .ui.app import run
 

@@ -150,6 +150,8 @@
 
 ## PR 报告存档
 
+- [Windows Qt 启动兜底 / `edge-tts` 风控节流熔断 / 自定义 DLC 热加载修复与按类一条龙 / 未签名分发构建（2026-12-17）](PR-REPORT-PETCORE-QT-TTS-DLC-2026-12-17.md)：补齐 Windows Qt 环境变量消毒、`qwindows.dll` 预检与原生中文报错框；`edge-tts` 增加 403/429/`NoAudioReceived` 限流归类、槽位节流、指数冷却熔断与本机离线 SAPI/回环回退；修复 `CoreHost.load_user_mods` 遗漏自定义 DLC 路径导致 `fun.travel` 未加载的根因，新增 `ExtensionsPage.sync_contributions()`、轻量 `_read_mod_identity()` 本地/Setup 扫描（实测 7.8 s → 7.1 ms，提速 1106×）与 6 类 DLC 按类别一条龙启用；更新 `MerZlin/dsh-pet-mod` 正式清单（16 项）并完成 `dist-unsigned-2026-12-17/` 安装器与便携 ZIP 构建、冻结版坏环境变量自愈实机冒烟及 3975 全量/513 聚焦/3× 压测验收。**改 Windows Qt 启动链路、`SpeechService` 限流熔断或 `petcore/dlc/` 热加载与本地扫描前必读**。
+
 - [旅行青蛙玩法插件 `fun.travel`：10 位 AI 娘串门、6 篇明日方舟旁观见证与三页手账 UI（2026-12-15）](PR-REPORT-PETCORE-TRAVEL-FROG-MOD-2026-12-15.md)：新增零 Core 侵入功能扩展 `examples/petcore-mods/fun.travel/`（含对齐 ZipZipPipe 与这个刀子真甜设定的 10 位 AI 娘/梗伙伴 Q 版串门、6 篇明日方舟旁观见证、16 张 768×432 随包 WebP 插画、48 篇离线精编来信 + 可选 `HostPorts.api` 现写、轻量行囊与好友回访，以及浅/深/440px 窄窗 8/8 视觉验收通过的三页「旅行手账」弹窗）；严格留在项目路径未写入 C 盘，接入 `petcore.iss` 默认不勾选任务与 `--strict` 白名单 ZIP 验证。**修改 `fun.travel` 扩展、旅行词库、手账 UI 或新增示例扩展接线前必读**。
 
 - [拖动不中断动画、主分支手感多宠碰撞与减速推动、桌宠互聊及聚众神秘仪式（2026-12-14）](PR-REPORT-PETCORE-DRAG-SOCIAL-RITUAL-COLLISION-2026-12-14.md)：落地按宠开关 `drag_keep_animation`（轻拖保留当前动画、抛掷仍切空中动画）；将主分支扫掠 TOI 与 4 轮多体碰撞求解移植至 `petcore/engine/collision.py`（O(N) 扫掠盒预计算，`N=99` 全员移动中位 0.989 ms）并补齐拖拽无限质量拍飞与 `resolve_walk_step` 走路减速推动（等重 0.50×、最多 6 宠链式推动）；新增 `PetSocialCoordinator`（全局键 `pet_social_enabled`、175 组随包预制多轮对话 + AI 批量扩充 + 语义匹配吃东西/捂嘴笑等动画）及右键 `mysterious_ritual` 子菜单 / 设置页聚众围圈神秘仪式（全员干饭祭典 / 全员敲桌召唤 / 随机）；含 3529 例全量 petcore 回归（0 回归）、3×106 并发压测、全量微基准与 Windows 原生字体 6/6 截图验收。**改多宠碰撞、走路推动、拖动动画保留或桌宠互聊/神秘仪式前必读**。

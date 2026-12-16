@@ -705,6 +705,42 @@ class ModsPage(SettingsPage):
             except Exception as exc:
                 self._set_status(f"重新加载扩展失败：{exc}")
         self._refresh()
+        parent = self.parentWidget()
+        while parent is not None:
+            sync_fn = getattr(parent, "sync_contributions", None)
+            if callable(sync_fn):
+                try:
+                    sync_fn()
+                except RuntimeError:
+                    pass
+                break
+            parent = parent.parentWidget()
+
+    def sync_feature_flag(self) -> None:
+        """外部（如 DLC 安装弹窗）改动 ``allow_feature_mods`` 时静默同步勾选框基线。"""
+        config = getattr(self.host, "config", None)
+        if config is None:
+            return
+        value = bool(config.get("allow_feature_mods"))
+        self._initial_feature = value
+        self.feature_check.blockSignals(True)
+        try:
+            self.feature_check.setChecked(value)
+        finally:
+            self.feature_check.blockSignals(False)
+
+    def select_mod(self, mod_id: str) -> bool:
+        """在已安装扩展列表中高亮选中指定 ``mod_id``。"""
+        target = str(mod_id or "").strip()
+        if not target:
+            return False
+        for row in range(self.mods_list.count()):
+            item = self.mods_list.item(row)
+            if item is not None and str(item.data(Qt.ItemDataRole.UserRole) or "") == target:
+                self.mods_list.setCurrentRow(row)
+                self.mods_list.scrollToItem(item)
+                return True
+        return False
 
     def _set_enabled(self, enabled: bool) -> None:
         mod_id = self._selected_mod()

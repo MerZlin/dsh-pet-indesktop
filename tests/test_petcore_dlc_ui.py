@@ -416,3 +416,351 @@ def test_dlc_page_aboutme_one_stop_install_and_no_rollback_on_cancel(
         dialog.close()
         dialog.deleteLater()
         app.processEvents()
+
+
+def test_custom_dir_feature_mod_hot_reload_syncs_extensions_and_navigates(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    """回归：自定义 DLC 目录安装功能扩展后，CoreHost 真正加载、扩展管理实时同步、可直达子页。"""
+    import json
+    import zipfile
+
+    from petcore.dlc import installers as dlc_installers
+    from petcore.mods import loader as mod_loader
+    from petcore.mods import state as mods_state
+    from petcore.mods.feature import FeatureManager
+    from petcore.ui.settings.dlc_install_dialog import DlcInstallChoice
+    del dlc_installers
+
+    root = tmp_path / "root"
+    custom_dir = tmp_path / "CustomDlc"
+    custom_dir.mkdir()
+
+    # 1. 构建一个带设置页与右键菜单贡献的真实 feature_mod ZIP
+    mod_zip = tmp_path / "fun.customtravel-2.1.0.zip"
+    manifest = {
+        "schema": 1,
+        "id": "fun.customtravel",
+        "kind": "feature",
+        "name": "Custom Travel",
+        "name_zh": "旅行肥鱼测试",
+        "version": "2.1.0",
+        "api_version": "1",
+        "core_requires": ">=0.1.0,<2.0.0",
+        "author": "official",
+        "execution": "host-only",
+        "entrypoint": "host/__init__.py:create_host",
+        "capabilities": ["settings.read"],
+    }
+    host_code = (
+        "from petcore.contracts.contributions import Contribution\n"
+        "from petcore.contracts.feature import FeatureDefinition\n"
+        "from petcore.ui.settings.base import SettingsPage\n"
+        "class _Page(SettingsPage):\n"
+        "    title = '旅行青蛙'\n"
+        "    def __init__(self, host, parent=None):\n"
+        "        super().__init__(host, parent)\n"
+        "def create_host(_ctx):\n"
+        "    return FeatureDefinition(\n"
+        "        owner='fun.customtravel',\n"
+        "        contributions=(\n"
+        "            Contribution(kind='menu', id='open', data={'label': '旅行手账', 'command': 'open'}),\n"
+        "            Contribution(kind='settings_page', id='customtravel', data={'title': '旅行青蛙', 'group': 'addon'}),\n"
+        "        ),\n"
+        "        settings_factory=lambda host: _Page(host),\n"
+        "    )\n"
+    )
+    with zipfile.ZipFile(mod_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mod.json", json.dumps(manifest, ensure_ascii=False))
+        zf.writestr("host/__init__.py", host_code)
+    raw_bytes = mod_zip.read_bytes()
+    sha = hashlib.sha256(raw_bytes).hexdigest()
+
+    # 2. 预先把该扩展标为曾停用、且全局 allow_feature_mods=False，验证一条龙全部打通
+    mods_state.set_enabled(root, "fun.customtravel", False)
+
+    payload = {
+        "schema": 1,
+        "items": [
+            {
+                "id": "fun.customtravel",
+                "kind": "feature_mod",
+                "name": "旅行肥鱼测试",
+                "version": "2.1.0",
+                "filename": mod_zip.name,
+                "size": len(raw_bytes),
+                "sha256": sha,
+                "urls": [f"https://github.com/MerZlin/dsh-pet-mod/releases/download/v1/{mod_zip.name}"],
+                "meta": {"mod_id": "fun.customtravel"},
+            }
+        ],
+    }
+    index = dlc_model.parse_dlc_index(payload)
+
+    host = _host(root)
+    host.config.set("allow_feature_mods", False)
+    host.load_result = mod_loader.load_mods(root, allow_feature_mods=False)
+    host.features = FeatureManager(host)
+    host.settings_pages = lambda: host.features.settings_pages()
+    host.dlc_fetcher = lambda *_a, **_k: DlcIndexResult(
+        index=index, origin="https://github.com/MerZlin/dsh-pet-mod/dlc-index.json", fetched_at=time.time()
+    )
+    host.dlc_downloader = lambda item, dest, **_k: mod_zip
+
+    # 模拟 CoreHost.load_user_mods 的真实自定义目录放行逻辑（app.py 修复点）
+    def _reload_mods() -> None:
+        host.load_result = mod_loader.load_mods(
+            root, allow_feature_mods=bool(host.config.get("allow_feature_mods"))
+        )
+        host.features = FeatureManager(host)
+        registered = dlc_state.registered_feature_mod_paths(root)
+        user_roots = tuple(p.resolve() for p in (root / "mods",))
+        for mod in host.load_result.mods:
+            if mod.kind != "feature" or not mod.enabled:
+                continue
+            mod_path = mod.path.resolve()
+            if not (
+                any(mod_path == b or b in mod_path.parents for b in user_roots)
+                or mod_path in registered
+            ):
+                continue
+            host.features.load(
+                pack=mod.path,
+                owner=mod.id,
+                entrypoint=mod.manifest.entrypoint,
+                config={},
+            )
+        ext = dialog.page_for_key("mods")
+        if ext is not None and hasattr(ext, "sync_contributions"):
+            ext.sync_contributions()
+
+    host.reload_mods = _reload_mods
+    monkeypatch.setattr(
+        "petcore.ui.settings.page_dlc.prompt_dlc_install_location",
+        lambda *_a, **_k: DlcInstallChoice(
+            accepted=True,
+            base_dir=custom_dir,
+            remember_default=False,
+            activate_after_install=True,
+        ),
+    )
+
+    dialog = SettingsDialog(host)
+    try:
+        dlc_page = dialog.page_for_key("dlc")
+        ext_page = dialog.page_for_key("mods")
+        assert isinstance(dlc_page, DlcPage)
+        assert ext_page is not None
+        assert not ext_page.has_tab("extension:customtravel")
+
+        dlc_page.refresh(blocking=True, force=True)
+        dlc_page.select_item("fun.customtravel")
+        # 即使 allow_feature_mods=False，主按钮也可点（改由弹窗确认开启）
+        assert dlc_page.primary_button.isEnabled() is True
+
+        # 走阻塞安装模拟弹窗确认一条龙（开启权限 + 清禁用 + 自定义目录热加载 + 同步扩展页）
+        dlc_page.install_selected(
+            blocking=True, install_base_dir=custom_dir, activate_after_install=True
+        )
+
+        assert host.config.get("allow_feature_mods") is True
+        assert mods_state.is_enabled(root, "fun.customtravel") is True
+        assert "fun.customtravel" in host.features.features
+        assert ext_page.has_tab("extension:customtravel") is True
+        assert dlc_page.primary_button.text() == "前往扩展设置"
+        assert "旅行手账" in dlc_page.action_status.text()
+
+        # 点击「前往扩展设置」直达扩展管理里的「旅行青蛙」子页
+        dlc_page._on_primary_clicked()
+        assert ext_page.current_key() == "extension:customtravel"
+
+        # 取消设置窗不回滚已开启的 allow_feature_mods
+        dialog.reject()
+        assert host.config.get("allow_feature_mods") is True
+    finally:
+        dialog.close()
+        dialog.deleteLater()
+        app.processEvents()
+
+
+def test_dlc_one_stop_activation_for_model_runtime_and_standalone(
+    app, tmp_path: Path, monkeypatch
+) -> None:
+    from petcore.dlc import installers as dlc_installers
+
+    root = tmp_path / "root"
+    pkg_dir = tmp_path / "pkgs"
+    pkg_dir.mkdir()
+
+    # 1. standalone_dlc（声明 launch_exe）装完自动启动
+    game_zip = pkg_dir / "travel-standalone.zip"
+    import zipfile
+
+    with zipfile.ZipFile(game_zip, "w") as zf:
+        zf.writestr("TravelFeiyu/TravelFeiyu.exe", b"MZ")
+    game_raw = game_zip.read_bytes()
+    game_sha = hashlib.sha256(game_raw).hexdigest()
+
+    # 2. local_llm_model（装完自动设为当前模型，有运行时自动启动）
+    gguf_file = pkg_dir / "tiny.gguf"
+    gguf_file.write_bytes(b"GGUF-DATA")
+    gguf_sha = hashlib.sha256(b"GGUF-DATA").hexdigest()
+
+    payload = {
+        "schema": 1,
+        "items": [
+            {
+                "id": "travel-standalone",
+                "kind": "standalone_dlc",
+                "name": "旅行肥鱼独立版",
+                "version": "2.1.0",
+                "filename": game_zip.name,
+                "size": len(game_raw),
+                "sha256": game_sha,
+                "urls": [f"https://github.com/MerZlin/dsh-pet-mod/releases/download/v1/{game_zip.name}"],
+                "meta": {"launch_exe": "TravelFeiyu.exe"},
+            },
+            {
+                "id": "tiny-model",
+                "kind": "local_llm_model",
+                "name": "Tiny Model",
+                "version": "1.0.0",
+                "filename": "tiny.gguf",
+                "size": len(b"GGUF-DATA"),
+                "sha256": gguf_sha,
+                "urls": ["https://hf-mirror.com/org/repo/resolve/main/tiny.gguf"],
+                "meta": {"entry_file": "tiny.gguf", "alias": "tiny"},
+            },
+        ],
+    }
+    index = dlc_model.parse_dlc_index(payload)
+    launched: list[str] = []
+    started_models: list[str] = []
+
+    monkeypatch.setattr(
+        dlc_installers,
+        "launch_standalone_dlc",
+        lambda _root, item_id: (
+            launched.append(item_id)
+            or dlc_installers.DlcActionOutcome(True, f"已启动 {item_id}", item_id=item_id)
+        ),
+    )
+
+    host = _host(root)
+    host.dlc_fetcher = lambda *_a, **_k: DlcIndexResult(
+        index=index, origin="https://github.com/MerZlin/dsh-pet-mod/dlc-index.json", fetched_at=time.time()
+    )
+
+    def _download(item, dest, **_k):
+        if item.id == "tiny-model":
+            dest.mkdir(parents=True, exist_ok=True)
+            (dest / "tiny.gguf").write_bytes(b"GGUF-DATA")
+            return dest
+        return game_zip
+
+    host.dlc_downloader = _download
+    page = DlcPage(host)
+    try:
+        # 注入已就绪运行时与启动桩
+        from petcore.dlc.llm_service import LlmStatus
+
+        monkeypatch.setattr(page._llm, "resolve_runtime_binary", lambda *_a, **_k: tmp_path / "llama-server.exe")
+        monkeypatch.setattr(
+            page._llm,
+            "start",
+            lambda model_id, **_k: (
+                started_models.append(model_id)
+                or LlmStatus(state="running", model_id=model_id, model_name="Tiny Model")
+            ),
+        )
+
+        page.refresh(blocking=True, force=True)
+
+        # standalone_dlc 装完立即启动
+        page.select_item("travel-standalone")
+        page.install_selected(blocking=True, activate_after_install=True)
+        assert launched == ["travel-standalone"]
+        assert "已立即启动" in page.action_status.text()
+
+        # local_llm_model 装完设为默认并立即启动本地对话（取消设置不回滚）
+        page.select_item("tiny-model")
+        page.install_selected(blocking=True, activate_after_install=True)
+        assert host.config.get("local_llm_active_model_id") == "tiny-model"
+        assert page._initial_active_model == "tiny-model"
+        assert started_models == ["tiny-model"]
+        assert "启动本地对话" in page.action_status.text()
+    finally:
+        page.dispose()
+        page.deleteLater()
+
+
+def test_real_core_host_load_user_mods_accepts_custom_dlc_dir(app, tmp_path: Path) -> None:
+    """直接穿过真实的 CoreHost._feature_startup_tasks()，确保自定义 DLC 目录扩展不被静默跳过。"""
+    import json
+    import zipfile
+
+    from petcore.config import Config
+    from petcore.contracts.host import HostPorts
+    from petcore.dlc import installers as dlc_installers
+    from petcore.ui.app import CoreHost
+
+    root = tmp_path / "root"
+    custom_dir = tmp_path / "MyCustomDlc"
+    custom_dir.mkdir()
+
+    mod_zip = tmp_path / "fun.realhost-1.0.0.zip"
+    manifest = {
+        "schema": 1,
+        "id": "fun.realhost",
+        "kind": "feature",
+        "name": "Real Host Test",
+        "version": "1.0.0",
+        "api_version": "1",
+        "core_requires": ">=0.1.0,<2.0.0",
+        "author": "official",
+        "execution": "host-only",
+        "entrypoint": "host/__init__.py:create_host",
+        "capabilities": ["settings.read"],
+    }
+    code = (
+        "from petcore.contracts.feature import FeatureDefinition\n"
+        "def create_host(_ctx):\n"
+        "    return FeatureDefinition(owner='fun.realhost')\n"
+    )
+    with zipfile.ZipFile(mod_zip, "w") as zf:
+        zf.writestr("mod.json", json.dumps(manifest))
+        zf.writestr("host/__init__.py", code)
+    raw = mod_zip.read_bytes()
+    item = dlc_model.DlcItem(
+        id="fun.realhost",
+        kind=dlc_model.KIND_FEATURE_MOD,
+        name="Real Host Test",
+        version="1.0.0",
+        files=(
+            dlc_model.DlcFile(
+                filename=mod_zip.name,
+                size=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(),
+                urls=("https://github.com/MerZlin/dsh-pet-mod/releases/download/v1/fun.realhost-1.0.0.zip",),
+            ),
+        ),
+        meta={"mod_id": "fun.realhost"},
+    )
+    outcome = dlc_installers.install_dlc_item(
+        root, item, mod_zip, allow_feature=True, install_base_dir=custom_dir
+    )
+    assert outcome.ok is True
+
+    cfg = Config(root, {"allow_feature_mods": True})
+    core_host = CoreHost(app, cfg, root, ())
+    core_host.window = object()
+    core_host.ports = HostPorts()
+    try:
+        core_host.load_content()
+        _load_builtins, load_user_mods, _publish = core_host.feature_load_steps()
+        load_user_mods()
+        assert core_host.features is not None
+        assert "fun.realhost" in core_host.features.features
+    finally:
+        if core_host.features is not None:
+            core_host.features.stop()

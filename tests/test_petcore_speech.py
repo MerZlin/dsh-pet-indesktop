@@ -637,3 +637,195 @@ def test_truncated_audio_is_rejected(tmp_path) -> None:
     with pytest.raises(Exception) as info:
         _require_audio(path, "豆包", truncated=True)
     assert "不完整" in str(info.value)
+
+
+def test_edge_error_mapping_detects_rate_limit_and_no_audio() -> None:
+    class WSServerHandshakeError(Exception):
+        def __init__(self, status: int) -> None:
+            super().__init__(f"status={status}")
+            self.status = status
+
+    class NoAudioReceived(Exception):
+        pass
+
+    assert net_tts._map_error(WSServerHandshakeError(403)).reason == "rate_limit"
+    assert net_tts._map_error(WSServerHandshakeError(429)).reason == "rate_limit"
+    assert net_tts._map_error(WSServerHandshakeError(401)).reason == "auth"
+    assert net_tts._map_error(NoAudioReceived("empty")).reason == "rate_limit"
+
+
+def test_edge_pacing_spaces_uncached_calls_and_skips_cached(tmp_path) -> None:
+    now = [100.0]
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return now[0]
+
+    def fake_sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    synth = RecordingSynth(b"edge-mp3")
+    service = SpeechService(
+        tmp_path,
+        config=FakeConfig(speech_backend="edge", speech_fallback="sapi"),
+        credentials=FakeCredentials(),
+        synthesizer=synth,
+        edge_min_interval_s=1.5,
+        clock=fake_clock,
+        sleep=fake_sleep,
+    )
+    first = service.synthesize(SpeechRequest(text="第一句"))
+    assert first.cached is False
+    assert sleeps == []
+
+    # 0.4s 后发第二句未缓存台词：应补齐 1.1s 间隔
+    now[0] += 0.4
+    second = service.synthesize(SpeechRequest(text="第二句"))
+    assert second.cached is False
+    assert len(sleeps) == 1
+    assert abs(sleeps[0] - 1.1) < 1e-6
+
+    # 命中缓存不等待
+    cached = service.synthesize(SpeechRequest(text="第一句"))
+    assert cached.cached is True
+    assert len(sleeps) == 1
+
+
+def test_edge_rate_limit_trips_cooldown_falls_back_to_offline_sapi_and_recovers(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(speech_service, "RETRY_DELAY_S", 0.0)
+    monkeypatch.setattr(speech_service, "EDGE_COOLDOWN_STEPS_S", (30.0, 60.0))
+    now = [1000.0]
+    edge_should_fail = [False]
+    calls: list[tuple[str, str, str]] = []
+
+    def fake_synth(provider: str, request: SpeechRequest, out_path: Path) -> None:
+        calls.append((provider, request.voice, request.text))
+        if provider == "edge" and edge_should_fail[0]:
+            raise SpeechError("rate_limit", "403")
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_bytes(f"{provider}-audio".encode("utf-8"))
+
+    # 离线 SAPI 在无 Windows/comtypes 的环境也可测：强制放行 sapi 就绪
+    service = SpeechService(
+        tmp_path,
+        config=FakeConfig(speech_backend="edge", speech_fallback="sapi"),
+        credentials=FakeCredentials(),
+        synthesizer=fake_synth,
+        clock=lambda: now[0],
+        sleep=lambda _s: None,
+    )
+    orig_ready = service._ready
+    monkeypatch.setattr(service, "_ready", lambda pid: True if pid == "sapi" else orig_ready(pid))
+
+    # 1. 先缓存一句 edge 台词
+    warm = service.synthesize(SpeechRequest(text="已缓存句子"))
+    assert warm.provider == "edge" and warm.cached is False
+
+    # 2. 触发 edge 风控（rate_limit）：立刻停重试、进入 30s 冷却并当场回退离线 sapi
+    edge_should_fail[0] = True
+    calls.clear()
+    fb1 = service.synthesize(SpeechRequest(text="新句子一", voice="zh-CN-XiaoyiNeural"))
+    assert fb1.provider == "sapi"
+    assert [c[0] for c in calls] == ["edge", "sapi"]
+    assert 29.0 <= service.edge_cooldown_remaining() <= 30.0
+
+    # 3. 冷却期内：已缓存的 edge 句子仍优先播 edge 缓存（零联网）
+    calls.clear()
+    hit = service.synthesize(SpeechRequest(text="已缓存句子"))
+    assert hit.provider == "edge" and hit.cached is True
+    assert calls == []
+
+    # 4. 冷却期内：未缓存新句直接走 sapi，完全不再撞 edge
+    fb2 = service.synthesize(SpeechRequest(text="新句子二"))
+    assert fb2.provider == "sapi"
+    assert [c[0] for c in calls] == ["sapi"]
+
+    # 5. 冷却期满：恢复尝试 edge，若成功则重置冷却状态
+    now[0] += 31.0
+    edge_should_fail[0] = False
+    calls.clear()
+    recovered = service.synthesize(SpeechRequest(text="恢复句子"))
+    assert recovered.provider == "edge" and recovered.cached is False
+    assert service.edge_cooldown_remaining() == 0.0
+    assert [c[0] for c in calls] == ["edge"]
+
+
+def test_edge_rate_limit_never_auto_falls_back_to_paid_cloud(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(speech_service, "RETRY_DELAY_S", 0.0)
+    creds = FakeCredentials()
+    creds.set("speech.doubao", "api_key", "secret-key")
+    calls: list[str] = []
+
+    def fake_synth(provider: str, _request: SpeechRequest, _out_path: Path) -> None:
+        calls.append(provider)
+        raise SpeechError("rate_limit", "429")
+
+    service = SpeechService(
+        tmp_path,
+        config=FakeConfig(speech_backend="edge", speech_fallback="doubao"),
+        credentials=creds,
+        synthesizer=fake_synth,
+        clock=lambda: 500.0,
+        sleep=lambda _s: None,
+    )
+    with pytest.raises(SpeechError) as info:
+        service.synthesize(SpeechRequest(text="绝不能偷偷切豆包"))
+    assert info.value.reason == "rate_limit"
+    assert calls == ["edge"]
+
+    # 指向非本机远端地址的 local HTTP 也不允许作为风控自动回退目标
+    remote_local = SpeechService(
+        tmp_path,
+        config=FakeConfig(
+            speech_backend="edge",
+            speech_fallback="local",
+            speech_local_endpoint="https://example.com/tts",
+        ),
+        credentials=FakeCredentials(),
+        synthesizer=fake_synth,
+        clock=lambda: 500.0,
+        sleep=lambda _s: None,
+    )
+    calls.clear()
+    with pytest.raises(SpeechError) as info2:
+        remote_local.synthesize(SpeechRequest(text="绝不能自动发给远端 HTTP"))
+    assert info2.value.reason == "rate_limit"
+    assert calls == ["edge"]
+
+
+def test_click_talk_cancels_previous_speech_on_rapid_clicks() -> None:
+    import importlib.util
+
+    path = Path("petcore/builtin/features/fun.click-talk/host/factory.py").resolve()
+    spec = importlib.util.spec_from_file_location("test_click_talk_factory", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    events: list[tuple[str, str]] = []
+
+    class _FakeSpeech:
+        def cancel_owner(self, owner: str) -> None:
+            events.append(("cancel", owner))
+
+        def speak(self, req, *, owner="", **_k) -> str:
+            events.append(("speak", req.text))
+            return "tok"
+
+    class _FakeContext:
+        ports = type("P", (), {"speech": _FakeSpeech()})()
+
+    runtime = module.ClickTalkRuntime(_FakeContext())
+    cfg = FakeConfig(click_talk_enabled=True, click_talk_voice_enabled=True)
+    win = type("W", (), {"slot": 0})()
+    runtime._speak_text(cfg, win, "第一下")
+    runtime._speak_text(cfg, win, "第二下")
+    assert events == [
+        ("cancel", module.CLICK_TALK_OWNER),
+        ("speak", "第一下"),
+        ("cancel", module.CLICK_TALK_OWNER),
+        ("speak", "第二下"),
+    ]

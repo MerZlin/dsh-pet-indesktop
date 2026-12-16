@@ -124,6 +124,9 @@ class ClickTalkRuntime:
             )
 
         try:
+            cancel = getattr(speech, "cancel_owner", None)
+            if callable(cancel):
+                cancel(CLICK_TALK_OWNER)
             speech.speak(
                 SpeechRequest(text=text),
                 owner=CLICK_TALK_OWNER,

@@ -354,3 +354,128 @@ def test_custom_install_base_dir_lifecycle_and_safe_marker_uninstall(tmp_path: P
     ) == custom_base
     assert installers.default_install_base_dir(root, model.KIND_CHARACTER_PACK) == root / "mods"
     assert installers.default_install_base_dir(root, model.KIND_STANDALONE_DLC) == root / "dlc"
+
+
+def test_discover_setup_and_local_installed_mods_reflected_in_effective_map_and_badge(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from petcore import paths as pet_paths
+
+    root = tmp_path / "data"
+    install_mods = tmp_path / "app" / "mods"
+    setup_mod = install_mods / "ai.chat"
+    setup_mod.mkdir(parents=True)
+    (setup_mod / "mod.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "id": "ai.chat",
+                "kind": "feature",
+                "name": "AI chat",
+                "version": "1.6.0",
+                "api_version": "1",
+                "core_requires": ">=0.1.0,<1.0.0",
+                "author": "official",
+                "execution": "host-only",
+                "entrypoint": "host/__init__.py:create",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (setup_mod / ".trusted").write_text("official\n", encoding="utf-8")
+
+    local_mod = root / "mods" / "fun.travel"
+    local_mod.mkdir(parents=True)
+    (local_mod / "mod.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "id": "fun.travel",
+                "kind": "feature",
+                "name": "Travel",
+                "version": "2.0.0",
+                "api_version": "1",
+                "core_requires": ">=0.4.0,<1.0.0",
+                "author": "official",
+                "execution": "host-only",
+                "entrypoint": "host/__init__.py:create",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(pet_paths, "install_mods_dir", lambda: install_mods)
+
+    items = (
+        _make_item("ai.chat", model.KIND_FEATURE_MOD, "1.6.0", b"z1", meta={"mod_id": "ai.chat"}),
+        _make_item("fun.travel", model.KIND_FEATURE_MOD, "2.1.0", b"z2", meta={"mod_id": "fun.travel"}),
+        _make_item("tool.ocr", model.KIND_FEATURE_MOD, "1.0.0", b"z3", meta={"mod_id": "tool.ocr"}),
+    )
+    idx = model.DlcIndex(schema=1, items=items)
+    eff = state.effective_installed_map(root, index_items=items)
+
+    assert eff["ai.chat"]["source"] == "setup"
+    assert eff["ai.chat"]["version"] == "1.6.0"
+    assert eff["fun.travel"]["source"] == "local"
+    assert eff["fun.travel"]["version"] == "2.0.0"
+    assert "tool.ocr" not in eff
+
+    # ai.chat 随安装包已是最新 → 既不是新上架也不是可更新；
+    # fun.travel 本地 2.0.0 < 远端 2.1.0 → 计为可更新；tool.ocr 计为新上架。
+    assert model.evaluate_item_state(items[0], eff.get("ai.chat")).state == model.STATE_INSTALLED
+    assert model.evaluate_item_state(items[1], eff.get("fun.travel")).state == model.STATE_UPDATE
+    assert model.count_badge(idx, eff, set(), platform="win32") == (1, 1)
+
+
+def test_discover_local_installed_skips_full_content_tree_scan(tmp_path, monkeypatch):
+    """本地已装扫描只读 mod.json 元数据，绝不对角色包数千帧执行全树递归扫描。"""
+    from petcore import paths as pet_paths
+    from petcore.mods import manifest as mod_manifest
+
+    root = tmp_path / "data"
+    pack = root / "mods" / "character.shenshen"
+    pack.mkdir(parents=True)
+    (pack / "mod.json").write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "id": "character.shenshen",
+                "kind": "content",
+                "name": "Shenshen",
+                "version": "1.0.0",
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad = root / "mods" / "character.broken"
+    bad.mkdir(parents=True)
+    (bad / "mod.json").write_text("{not-json", encoding="utf-8")
+
+    monkeypatch.setattr(pet_paths, "install_mods_dir", lambda: None)
+
+    def _boom(*_args, **_kwargs):
+        raise AssertionError("discover_local_installed must not recursively scan content pack tree")
+
+    monkeypatch.setattr(mod_manifest, "_scan_content_pack", _boom)
+
+    items = (
+        _make_item(
+            "shenshen",
+            model.KIND_CHARACTER_PACK,
+            "1.0.0",
+            b"z1",
+            meta={"character": "shenshen"},
+        ),
+        _make_item(
+            "broken",
+            model.KIND_CHARACTER_PACK,
+            "1.0.0",
+            b"z2",
+            meta={"character": "broken"},
+        ),
+    )
+    discovered = state.discover_local_installed(root, index_items=items)
+    assert "shenshen" in discovered
+    assert discovered["shenshen"]["mod_id"] == "character.shenshen"
+    assert discovered["shenshen"]["version"] == "1.0.0"
+    assert "broken" not in discovered

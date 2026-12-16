@@ -145,3 +145,108 @@ def test_long_platform_diagnostics_are_not_clipped_in_narrow_settings(app, tmp_p
         assert label.height() >= label.heightForWidth(label.width())
     finally:
         page.close()
+
+
+def test_windows_prepare_environment_sanitizes_qt_vars(tmp_path):
+    from petcore.platform import desktop
+
+    bundled = tmp_path / "PySide6" / "plugins"
+    (bundled / "platforms").mkdir(parents=True)
+
+    # 1. 清除外部冲突的 QT_QPA_PLATFORM_PLUGIN_PATH 与非 Windows QPA
+    env = {
+        "QT_PLUGIN_PATH": r"C:\Anaconda3\Library\plugins",
+        "QT_QPA_PLATFORM_PLUGIN_PATH": r"C:\Anaconda3\Library\plugins\platforms",
+        "QT_QPA_PLATFORM": "xcb",
+    }
+    desktop.prepare_environment(env, platform="win32", plugin_dir=bundled)
+    assert env["QT_PLUGIN_PATH"] == str(bundled)
+    assert "QT_QPA_PLATFORM_PLUGIN_PATH" not in env
+    assert "QT_QPA_PLATFORM" not in env
+
+    # 2. 保留合法的 Windows QPA（含参数后缀）及匹配的平台插件目录
+    env2 = {
+        "QT_QPA_PLATFORM": "windows:darkmode=2",
+        "QT_QPA_PLATFORM_PLUGIN_PATH": str(bundled / "platforms"),
+    }
+    desktop.prepare_environment(env2, platform="win32", plugin_dir=bundled)
+    assert env2["QT_QPA_PLATFORM"] == "windows:darkmode=2"
+    assert env2["QT_QPA_PLATFORM_PLUGIN_PATH"] == str(bundled / "platforms")
+
+    env3 = {"QT_QPA_PLATFORM": "offscreen"}
+    desktop.prepare_environment(env3, platform="win32", plugin_dir=bundled)
+    assert env3["QT_QPA_PLATFORM"] == "offscreen"
+
+
+def test_windows_startup_problem_probes_qwindows_plugin(tmp_path, monkeypatch):
+    from petcore.platform import desktop
+
+    # 缺失 qwindows.dll 时给出中文诊断与精确路径
+    missing_dir = tmp_path / "missing_plugins"
+    msg = desktop.startup_problem(platform="win32", qpa="windows", plugins_dir=missing_dir)
+    assert "qwindows.dll" in msg
+    assert "_internal" in msg
+
+    # offscreen / minimal 跳过 qwindows 预检
+    assert desktop.startup_problem(platform="win32", qpa="offscreen", plugins_dir=missing_dir) == ""
+
+    # QPluginLoader.load() 失败时返回中文排查清单 + 原始错误详情
+    plugins = tmp_path / "plugins"
+    (plugins / "platforms").mkdir(parents=True)
+    (plugins / "platforms" / "qwindows.dll").write_bytes(b"MZ")
+
+    class _FailLoader:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+        def load(self) -> bool:
+            return False
+
+        def errorString(self) -> str:
+            return "Cannot load library qwindows.dll: WinError 4551"
+
+    fail_msg = desktop.startup_problem(
+        platform="win32",
+        qpa="windows",
+        plugins_dir=plugins,
+        plugin_loader=_FailLoader,
+    )
+    assert "WinError 4551" in fail_msg
+    assert "智能应用控制" in fail_msg
+
+    # load() 成功时调用 unload() 并返回空串
+    events: list[str] = []
+
+    class _OkLoader:
+        def __init__(self, path: str) -> None:
+            events.append(f"init:{path}")
+
+        def load(self) -> bool:
+            events.append("load")
+            return True
+
+        def unload(self) -> bool:
+            events.append("unload")
+            return True
+
+    assert (
+        desktop.startup_problem(
+            platform="win32",
+            qpa="windows",
+            plugins_dir=plugins,
+            plugin_loader=_OkLoader,
+        )
+        == ""
+    )
+    assert events[-2:] == ["load", "unload"]
+
+    # cli.main() 遇到 startup_problem 时调用 show_startup_error 并退出码 2
+    from petcore import cli
+
+    shown: list[str] = []
+    monkeypatch.setattr(desktop, "prepare_environment", lambda *_a, **_k: None)
+    monkeypatch.setattr(desktop, "startup_problem", lambda *_a, **_k: "模拟启动失败")
+    monkeypatch.setattr(desktop, "show_startup_error", lambda text, **_k: shown.append(text) or True)
+    code = cli.main(["--root", str(tmp_path / "data")])
+    assert code == 2
+    assert shown == ["模拟启动失败"]

@@ -28,6 +28,7 @@ from ...dlc import installers as dlc_installers
 from ...dlc import model as dlc_model
 from ...dlc import state as dlc_state
 from ...dlc.llm_service import LlmStatus, LocalLlmService
+from ...mods import state as mods_state
 from ...mods import url_install
 from ...net import aboutme_repo
 from ...net import dlc as net_dlc
@@ -276,9 +277,15 @@ class DlcPage(SettingsPage):
         self._result: net_dlc.DlcIndexResult | None = None
         self._items: list[dlc_model.DlcItem] = []
         self._state = dlc_state.sync_with_disk(self._root)
+        self._installed_map: dict[str, dict] = dlc_state.effective_installed_map(
+            self._root, self._state, index_items=self._items
+        )
         self._jobs: list[QThread] = []
         self._aboutme_job: _AboutmeOneStopJob | None = None
         self._pending_activate_char = False
+        self._pending_activate_after = False
+        self._pending_activate_item: dlc_model.DlcItem | None = None
+        self._pending_grant_feature_permission = False
         self._pending_aboutme_activate = False
         self._last_aboutme_char_id = ""
         self._last_aboutme_dir = ""
@@ -904,10 +911,13 @@ class DlcPage(SettingsPage):
         self._result = result
         self._items = list(result.index.items)
         self._state = dlc_state.sync_with_disk(self._root)
+        self._installed_map = dlc_state.effective_installed_map(
+            self._root, self._state, index_items=self._items
+        )
         # 在刷新前先算一次徽标用于提示，再把本次浏览过的条目标为已读。
         new_cnt, upd_cnt = dlc_model.count_badge(
             result.index,
-            self._state.installed,
+            self._installed_map,
             self._state.seen_set(),
             core_version=dlc_model.CORE_VERSION,
             platform=sys.platform,
@@ -942,10 +952,14 @@ class DlcPage(SettingsPage):
         self._refresh_llm_panel()
 
     # ------------------------------------------------------------ 列表与详情
+    def _installed_record(self, item_id: str) -> dict | None:
+        record = self._installed_map.get(item_id)
+        return record if isinstance(record, dict) else None
+
     def _state_for(self, item: dlc_model.DlcItem) -> dlc_model.DlcItemState:
         return dlc_model.evaluate_item_state(
             item,
-            self._state.installed.get(item.id),
+            self._installed_record(item.id),
             seen_ids=self._state.seen_set(),
             core_version=dlc_model.CORE_VERSION,
             platform=sys.platform,
@@ -989,6 +1003,9 @@ class DlcPage(SettingsPage):
     def _refresh_list(self) -> None:
         selected = self.selected_item_id()
         self._state = dlc_state.sync_with_disk(self._root)
+        self._installed_map = dlc_state.effective_installed_map(
+            self._root, self._state, index_items=self._items
+        )
         self.dlc_list.blockSignals(True)
         try:
             self.dlc_list.clear()
@@ -1027,8 +1044,9 @@ class DlcPage(SettingsPage):
             self.quark_link_button.setEnabled(False)
             return
         st = self._state_for(item)
-        record = self._state.installed.get(item.id)
+        record = self._installed_record(item.id)
         installed = isinstance(record, dict)
+        source_kind = str(record.get("source") or "") if installed else ""
         lines = [
             f"{item.name}（{item.id} · {item.kind_label}）",
             f"版本：v{item.version} · 总大小：{format_bytes(item.total_size)} · 状态：{st.label}",
@@ -1044,13 +1062,19 @@ class DlcPage(SettingsPage):
             if ram_min:
                 lines.append(f"硬件建议：至少 {ram_min} GB 可用内存")
         if installed:
-            lines.append(f"本地位置：{record.get('install_dir') or '(受管目录)'}")
+            loc = str(record.get("install_dir") or "(受管目录)")
+            origin_tag = (
+                "（随安装包安装）"
+                if source_kind == "setup"
+                else ("（本地已安装）" if source_kind == "local" else "")
+            )
+            lines.append(f"本地位置：{loc}{origin_tag}")
+            if item.kind in (dlc_model.KIND_FEATURE_MOD, dlc_model.KIND_CONTENT_MOD):
+                mod_id = str(record.get("mod_id") or item.meta.get("mod_id") or item.id)
+                hint = self._feature_entry_hint(mod_id)
+                if hint:
+                    lines.append(f"使用入口：{hint}")
         self.detail_label.setText("\n".join(lines))
-
-        allow_feature = True
-        config = self._config()
-        if item.kind == dlc_model.KIND_FEATURE_MOD and config is not None:
-            allow_feature = bool(config.get("allow_feature_mods"))
 
         if st.state == dlc_model.STATE_INSTALLED and item.kind == dlc_model.KIND_STANDALONE_DLC:
             self.primary_button.setText("启动")
@@ -1061,22 +1085,31 @@ class DlcPage(SettingsPage):
         elif st.state == dlc_model.STATE_INSTALLED and item.kind == dlc_model.KIND_CHARACTER_PACK:
             self.primary_button.setText("切换为当前角色")
             self.primary_button.setEnabled(not self._busy)
+        elif st.state == dlc_model.STATE_INSTALLED and item.kind in (
+            dlc_model.KIND_FEATURE_MOD,
+            dlc_model.KIND_CONTENT_MOD,
+        ):
+            mod_id = str(record.get("mod_id") or item.meta.get("mod_id") or item.id)
+            if not mods_state.is_enabled(self._root, mod_id):
+                self.primary_button.setText("立即启用")
+            else:
+                self.primary_button.setText("前往扩展设置")
+            self.primary_button.setEnabled(not self._busy)
         elif st.state == dlc_model.STATE_UPDATE:
             self.primary_button.setText(f"更新到 v{item.version}")
-            self.primary_button.setEnabled((allow_feature or item.kind != dlc_model.KIND_FEATURE_MOD) and not self._busy)
+            self.primary_button.setEnabled(not self._busy)
         else:
             verb = "下载并导入" if item.kind == dlc_model.KIND_CHARACTER_PACK else "下载并安装"
             self.primary_button.setText(verb)
-            self.primary_button.setEnabled(
-                st.downloadable and (allow_feature or item.kind != dlc_model.KIND_FEATURE_MOD) and not self._busy
-            )
+            self.primary_button.setEnabled(st.downloadable and not self._busy)
 
-        if item.kind == dlc_model.KIND_FEATURE_MOD and not allow_feature:
-            self.primary_button.setToolTip("请先在「扩展管理 → 允许功能扩展」勾选并保存")
-        else:
-            self.primary_button.setToolTip("")
-
+        self.primary_button.setToolTip("")
         self.uninstall_button.setEnabled(installed and not self._busy)
+        self.uninstall_button.setToolTip(
+            "随安装包投放的扩展：点击可从安装目录卸载（保留个人数据）"
+            if source_kind == "setup"
+            else ""
+        )
         self.open_dir_button.setEnabled(
             installed and bool(record.get("install_dir")) and Path(str(record.get("install_dir"))).exists()
         )
@@ -1090,6 +1123,102 @@ class DlcPage(SettingsPage):
         self._update_detail()
 
     # ------------------------------------------------------------ 安装 / 更新 / 卸载
+    def _feature_entry_hint(self, mod_id: str) -> str:
+        """根据已加载扩展实际注册的菜单与设置页贡献生成清晰入口提示。"""
+        target = str(mod_id or "").strip()
+        if not target:
+            return ""
+        parts: list[str] = []
+        features = getattr(self.host, "features", None)
+        if features is not None:
+            menu_labels: list[str] = []
+            try:
+                for feature, contribution in features.menu_contributions():
+                    if str(getattr(feature, "owner", "")) == target:
+                        label = str(contribution.data.get("label") or contribution.id)
+                        if label and label not in menu_labels:
+                            menu_labels.append(label)
+            except Exception:  # noqa: BLE001
+                pass
+            if menu_labels:
+                parts.append(f"右键桌宠 → 扩展 → {' / '.join(menu_labels[:3])}")
+            page_titles: list[str] = []
+            try:
+                for spec in features.settings_pages():
+                    if str(getattr(spec, "owner", "")) == target:
+                        title = str(getattr(spec, "title", "") or getattr(spec, "id", ""))
+                        if title and title not in page_titles:
+                            page_titles.append(title)
+            except Exception:  # noqa: BLE001
+                pass
+            if page_titles:
+                parts.append(f"设置 → 扩展管理 → 加装扩展 → {page_titles[0]}")
+        if not parts:
+            parts.append("设置 → 扩展管理")
+        return " · 或 ".join(parts)
+
+    def _navigate_to_mod(self, mod_id: str) -> bool:
+        parent = self.parentWidget()
+        while parent is not None:
+            nav = getattr(parent, "navigate_to_mod", None)
+            if callable(nav):
+                return bool(nav(mod_id))
+            parent = parent.parentWidget()
+        return False
+
+    def _commit_dialog_key(self, key: str, value) -> None:
+        parent = self.parentWidget()
+        while parent is not None:
+            commit = getattr(parent, "commit_external_key", None)
+            if callable(commit):
+                commit(key, value)
+                return
+            parent = parent.parentWidget()
+
+    def _activate_option_for_item(
+        self, item: dlc_model.DlcItem, *, allow_feature: bool
+    ) -> tuple[bool, str, bool, str]:
+        if item.kind == dlc_model.KIND_CHARACTER_PACK:
+            return True, "安装完成后立即切换为当前角色", True, ""
+        if item.kind == dlc_model.KIND_CONTENT_MOD:
+            return True, "安装完成后立即热加载启用", True, ""
+        if item.kind == dlc_model.KIND_FEATURE_MOD:
+            if allow_feature:
+                return True, "安装完成后立即启用并热加载", True, ""
+            custom_index = bool(self.index_url_edit.text().strip())
+            note = (
+                "当前使用自定义清单地址；请仅在信任该来源时勾选确认开启功能扩展权限。"
+                if custom_index
+                else "官方清单已校验 SHA-256；下载校验通过后才会自动开启「允许功能扩展」权限并热加载。"
+            )
+            return (
+                True,
+                "允许并立即启用此功能扩展（安装成功后开启「允许功能扩展」权限）",
+                True,
+                note,
+            )
+        if item.kind == dlc_model.KIND_LOCAL_LLM_MODEL:
+            has_runtime = self._llm.resolve_runtime_binary() is not None
+            label = (
+                "安装完成后设为当前本地模型并立即启动本地对话"
+                if has_runtime
+                else "安装完成后设为当前本地模型（待安装推理运行时后一键启动）"
+            )
+            return True, label, True, ""
+        if item.kind == dlc_model.KIND_LOCAL_LLM_RUNTIME:
+            has_model = bool(self._llm.available_models())
+            label = (
+                "安装完成后设为本地推理运行时并立即启动当前本地模型"
+                if has_model
+                else "安装完成后自动设为本地推理运行时"
+            )
+            return True, label, True, ""
+        if item.kind == dlc_model.KIND_STANDALONE_DLC:
+            if str(item.meta.get("launch_exe") or "").strip():
+                return True, "安装完成后立即启动", True, ""
+            return False, "", False, ""
+        return False, "", False, ""
+
     def _on_primary_clicked(self) -> None:
         item = self.selected_item()
         if item is None:
@@ -1108,13 +1237,64 @@ class DlcPage(SettingsPage):
             self._start_llm()
             return
         if st.state == dlc_model.STATE_INSTALLED and item.kind == dlc_model.KIND_CHARACTER_PACK:
-            record = self._state.installed.get(item.id) or {}
+            record = self._installed_record(item.id) or {}
             mod_id = str(record.get("mod_id") or "")
             char_id = mod_id.removeprefix("character.") or str(item.meta.get("character") or item.id)
             if self._activate_character(char_id):
                 self.action_status.setText(f"已切换当前角色为「{item.name}」（{char_id}）")
             else:
                 self.action_status.setText(f"未找到角色 {char_id}，请先重新加载扩展。")
+            return
+        if st.state == dlc_model.STATE_INSTALLED and item.kind in (
+            dlc_model.KIND_FEATURE_MOD,
+            dlc_model.KIND_CONTENT_MOD,
+        ):
+            record = self._installed_record(item.id) or {}
+            mod_id = str(record.get("mod_id") or item.meta.get("mod_id") or item.id)
+            if not mods_state.is_enabled(self._root, mod_id):
+                config = self._config()
+                need_global_perm = (
+                    item.kind == dlc_model.KIND_FEATURE_MOD
+                    and record.get("source") != "setup"
+                    and config is not None
+                    and not bool(config.get("allow_feature_mods"))
+                )
+                if need_global_perm:
+                    answer = QMessageBox.question(
+                        self,
+                        "开启功能扩展权限",
+                        f"启用「{item.name}」需要先开启全局「允许功能扩展」权限（同时会放行用户目录中其他已启用的功能扩展）。\n\n确定要开启并启用吗？",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if answer != QMessageBox.StandardButton.Yes:
+                        self.action_status.setText("已取消启用：未开启「允许功能扩展」权限。")
+                        return
+                    config.set("allow_feature_mods", True)
+                    try:
+                        config.save()
+                    except OSError:
+                        pass
+                    self._commit_dialog_key("allow_feature_mods", True)
+                    self.changed.emit()
+                mods_state.set_enabled(self._root, mod_id, True)
+                reload_mods = getattr(self.host, "reload_mods", None)
+                if callable(reload_mods):
+                    try:
+                        reload_mods()
+                    except Exception as exc:  # noqa: BLE001
+                        self.action_status.setText(f"已取消停用，但热加载失败：{exc}")
+                        self._refresh_list()
+                        return
+                hint = self._feature_entry_hint(mod_id)
+                self.action_status.setText(f"已启用「{item.name}」（入口：{hint}）")
+                self._refresh_list()
+                return
+            if self._navigate_to_mod(mod_id):
+                self.action_status.setText(f"已打开「{item.name}」的扩展设置。")
+            else:
+                hint = self._feature_entry_hint(mod_id)
+                self.action_status.setText(f"「{item.name}」已启用；入口：{hint}")
             return
         self.install_selected()
 
@@ -1152,21 +1332,21 @@ class DlcPage(SettingsPage):
             return
         config = self._config()
         allow_feature = bool(config.get("allow_feature_mods")) if config is not None else True
-        if item.kind == dlc_model.KIND_FEATURE_MOD and not allow_feature:
-            self.action_status.setText("请先在「扩展管理 → 允许功能扩展」勾选并保存。")
-            return
+        show_act, act_label, default_act, act_note = self._activate_option_for_item(
+            item, allow_feature=allow_feature
+        )
 
         default_base = self._effective_dlc_install_dir(item)
         if install_base_dir is not None:
             chosen_base = Path(install_base_dir)
-            activate_char = (
+            activate_choice = (
                 bool(activate_after_install)
                 if activate_after_install is not None
-                else (item.kind == dlc_model.KIND_CHARACTER_PACK)
+                else bool(show_act and default_act)
             )
         elif blocking:
             chosen_base = default_base
-            activate_char = bool(activate_after_install) if activate_after_install is not None else False
+            activate_choice = bool(activate_after_install) if activate_after_install is not None else False
         else:
             font_size = int(config.get("ui_font_size") or 13) if config else 13
             remember_label = (
@@ -1183,21 +1363,34 @@ class DlcPage(SettingsPage):
                 subdir=dlc_installers.target_subdir_for_item(item),
                 size_bytes=item.total_size,
                 version=item.version,
-                show_activate_option=(item.kind == dlc_model.KIND_CHARACTER_PACK),
-                default_activate=True,
+                show_activate_option=show_act,
+                default_activate=default_act,
+                activate_label=act_label,
+                activate_note=act_note,
                 remember_label=remember_label,
                 font_size=font_size,
             )
             if not choice.accepted:
                 return
             chosen_base = choice.base_dir
-            activate_char = (
+            activate_choice = (
                 choice.activate_after_install
                 if activate_after_install is None
                 else bool(activate_after_install)
             )
             if choice.remember_default:
                 self._apply_remembered_dir(item.kind, chosen_base)
+
+        grant_feature_perm = False
+        if item.kind == dlc_model.KIND_FEATURE_MOD and not allow_feature:
+            if activate_choice and config is not None:
+                # 下载与 SHA-256/manifest 校验全部通过后才在 `_on_install_done` 落盘开启全局权限，
+                # 避免下载失败或中途取消后残留已打开的全局权限。
+                grant_feature_perm = True
+                allow_feature = True
+            else:
+                self.action_status.setText("请先勾选开启「允许功能扩展」权限后再安装功能扩展。")
+                return
 
         connections = int(config.get("market_download_connections") or 4) if config else 4
         connections = max(1, min(8, connections))
@@ -1207,8 +1400,11 @@ class DlcPage(SettingsPage):
             if item.kind == dlc_model.KIND_LOCAL_LLM_MODEL
             else self._effective_models_dir()
         )
+        self._pending_activate_item = item
+        self._pending_activate_after = bool(activate_choice)
+        self._pending_grant_feature_permission = bool(grant_feature_perm)
         self._pending_activate_char = bool(
-            activate_char and item.kind == dlc_model.KIND_CHARACTER_PACK
+            activate_choice and item.kind == dlc_model.KIND_CHARACTER_PACK
         )
         target_preview = chosen_base / dlc_installers.target_subdir_for_item(item)
 
@@ -1279,16 +1475,120 @@ class DlcPage(SettingsPage):
             return
         self._busy = False
         activate_char = self._pending_activate_char
+        activate_after = self._pending_activate_after
+        installed_item = self._pending_activate_item
+        grant_feature_perm = self._pending_grant_feature_permission
         self._pending_activate_char = False
+        self._pending_activate_after = False
+        self._pending_activate_item = None
+        self._pending_grant_feature_permission = False
         message = outcome.message
         if outcome.ok:
-            if (
-                activate_char
-                and outcome.mod_id.startswith("character.")
-            ):
+            kind = installed_item.kind if installed_item is not None else ""
+            if activate_char and outcome.mod_id.startswith("character."):
                 char_id = outcome.mod_id.removeprefix("character.")
                 if self._activate_character(char_id):
                     message = f"{outcome.message}（已立即切换使用）"
+            elif kind in (dlc_model.KIND_FEATURE_MOD, dlc_model.KIND_CONTENT_MOD):
+                mod_id = outcome.mod_id or (
+                    str(installed_item.meta.get("mod_id") or installed_item.id)
+                    if installed_item is not None
+                    else outcome.item_id
+                )
+                if grant_feature_perm:
+                    config = self._config()
+                    if config is not None:
+                        config.set("allow_feature_mods", True)
+                        try:
+                            config.save()
+                        except OSError:
+                            pass
+                        self._commit_dialog_key("allow_feature_mods", True)
+                        self.changed.emit()
+                if activate_after and mod_id:
+                    mods_state.set_enabled(self._root, mod_id, True)
+                reload_error = ""
+                if activate_after and not outcome.restart_required:
+                    reload_mods = getattr(self.host, "reload_mods", None)
+                    if callable(reload_mods):
+                        try:
+                            reload_mods()
+                        except Exception as exc:  # noqa: BLE001
+                            reload_error = str(exc) or type(exc).__name__
+                self._refresh_general_characters()
+                if activate_after and not outcome.restart_required:
+                    if reload_error:
+                        message = f"{outcome.message}（已安装，但热加载失败：{reload_error}）"
+                    else:
+                        hint = self._feature_entry_hint(mod_id)
+                        message = f"{outcome.message}（已热加载启用；入口：{hint}，也可点「前往扩展设置」）"
+                elif not activate_after:
+                    message = f"{outcome.message}（已安装但未立即热加载；可随时在「扩展管理」启用）"
+            elif kind == dlc_model.KIND_LOCAL_LLM_MODEL:
+                self._refresh_llm_panel()
+                if activate_after:
+                    config = self._config()
+                    if config is not None:
+                        config.set("local_llm_active_model_id", outcome.item_id)
+                        try:
+                            config.save()
+                        except OSError:
+                            pass
+                        self._initial_active_model = outcome.item_id
+                        self._commit_dialog_key("local_llm_active_model_id", outcome.item_id)
+                    idx = self.local_model_combo.findData(outcome.item_id)
+                    if idx >= 0:
+                        self.local_model_combo.setCurrentIndex(idx)
+                    if self._llm.resolve_runtime_binary() is not None:
+                        status = self._start_llm()
+                        if status is not None and status.state in ("running", "starting"):
+                            message = f"{outcome.message}（已设为当前模型并启动本地对话）"
+                        else:
+                            err = getattr(status, "error", "") if status is not None else "启动失败"
+                            message = f"{outcome.message}（已设为当前模型，自动启动失败：{err}）"
+                    else:
+                        message = f"{outcome.message}（已设为当前模型；安装上方推理运行时即可一键启动）"
+            elif kind == dlc_model.KIND_LOCAL_LLM_RUNTIME:
+                if activate_after:
+                    # 清除旧的手动运行时路径覆盖，确保新安装的受管运行时真正生效。
+                    config = self._config()
+                    if config is not None and str(config.get("local_llm_runtime_path") or "").strip():
+                        config.set("local_llm_runtime_path", "")
+                        try:
+                            config.save()
+                        except OSError:
+                            pass
+                        self._initial_runtime_path = ""
+                        self._commit_dialog_key("local_llm_runtime_path", "")
+                        self.runtime_label.blockSignals(True)
+                        self.runtime_label.setText("")
+                        self.runtime_label.blockSignals(False)
+                self._refresh_llm_panel()
+                if (
+                    activate_after
+                    and self.local_model_combo.count() > 0
+                    and self._llm.status().state not in ("running", "starting")
+                ):
+                    status = self._start_llm()
+                    if status is not None and status.state in ("running", "starting"):
+                        message = f"{outcome.message}（已自动接管运行时并启动本地对话）"
+                    else:
+                        err = getattr(status, "error", "") if status is not None else "启动失败"
+                        message = f"{outcome.message}（已设为推理运行时，自动启动失败：{err}）"
+                elif activate_after:
+                    message = f"{outcome.message}（已自动设为本地推理运行时）"
+            elif kind == dlc_model.KIND_STANDALONE_DLC:
+                launch_rel = (
+                    str(installed_item.meta.get("launch_exe") or "").strip()
+                    if installed_item is not None
+                    else ""
+                )
+                if activate_after and launch_rel:
+                    launched = dlc_installers.launch_standalone_dlc(self._root, outcome.item_id)
+                    if launched.ok:
+                        message = f"{outcome.message}（已立即启动）"
+                    else:
+                        message = f"{outcome.message}（自动启动失败：{launched.message}）"
             else:
                 reload_mods = getattr(self.host, "reload_mods", None)
                 if callable(reload_mods) and not outcome.restart_required:
@@ -1344,14 +1644,36 @@ class DlcPage(SettingsPage):
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
-        outcome = dlc_installers.uninstall_dlc_item(
-            self._root,
-            item.id,
-            models_dir=self._effective_models_dir(),
-            uninstall_mod=getattr(self.host, "uninstall_mod", None),
-            reload_mods=getattr(self.host, "reload_mods", None),
-        )
-        self.action_status.setText(outcome.message)
+        record = self._installed_record(item.id)
+        if item.id in self._state.installed or item.id in self._state.local_models:
+            outcome = dlc_installers.uninstall_dlc_item(
+                self._root,
+                item.id,
+                models_dir=self._effective_models_dir(),
+                uninstall_mod=getattr(self.host, "uninstall_mod", None),
+                reload_mods=getattr(self.host, "reload_mods", None),
+            )
+            self.action_status.setText(outcome.message)
+        elif isinstance(record, dict) and record.get("mod_id"):
+            mod_id = str(record["mod_id"])
+            uninstall_mod = getattr(self.host, "uninstall_mod", None)
+            if callable(uninstall_mod):
+                _ok, msg = uninstall_mod(mod_id)
+                self.action_status.setText(msg)
+            else:
+                from ...mods import install as mod_install
+
+                install_dir = Path(str(record.get("install_dir") or ""))
+                if install_dir.is_dir():
+                    _ok, msg = mod_install.remove_at(install_dir, root=self._root)
+                    self.action_status.setText(msg)
+                    reload_mods = getattr(self.host, "reload_mods", None)
+                    if callable(reload_mods):
+                        reload_mods()
+                else:
+                    self.action_status.setText(f"未找到本地安装目录：{mod_id}")
+        else:
+            self.action_status.setText(f"未安装：{item.id}")
         self._refresh_general_characters()
         self._refresh_list()
         self._refresh_llm_panel()
@@ -1360,7 +1682,7 @@ class DlcPage(SettingsPage):
         item = self.selected_item()
         if item is None:
             return
-        record = self._state.installed.get(item.id)
+        record = self._installed_record(item.id)
         path = str(record.get("install_dir") or "") if isinstance(record, dict) else ""
         if path and Path(path).exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
@@ -1732,11 +2054,11 @@ class DlcPage(SettingsPage):
             config.set("local_llm_autostart", bool(checked))
         self.changed.emit()
 
-    def _start_llm(self) -> None:
+    def _start_llm(self) -> LlmStatus | None:
         model_id = str(self.local_model_combo.currentData() or "")
         if not model_id:
             self.llm_status_label.setText("请先从清单下载模型，或点「添加本地 GGUF…」绑定本地模型。")
-            return
+            return None
         runtime_text = self.runtime_label.text().strip()
         binary = Path(runtime_text) if runtime_text else None
         status = self._llm.start(
@@ -1746,6 +2068,7 @@ class DlcPage(SettingsPage):
             select_as_chat=self.auto_select_api_check.isChecked(),
         )
         self._render_llm_status(status)
+        return status
 
     def _stop_llm(self) -> None:
         status = self._llm.stop()

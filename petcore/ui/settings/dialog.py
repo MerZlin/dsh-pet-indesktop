@@ -454,6 +454,34 @@ class SettingsDialog(QDialog):
                 return entry.page
         return None
 
+    def navigate_to_mod(self, mod_id: str) -> bool:
+        """切换到「扩展管理」并直达指定扩展的专属子页（或列表项）。"""
+        target = str(mod_id or "").strip()
+        if not target:
+            return False
+        ext_page = self.page_for_key("mods")
+        if ext_page is None:
+            return False
+        has_owner = getattr(ext_page, "has_owner", None)
+        already_present = bool(has_owner(target)) if callable(has_owner) else False
+        if not already_present:
+            # 仅在当前导航缺少目标扩展子页、且现有扩展页没有未保存修改时才重建子页，
+            # 避免普通跳转丢弃用户在其他扩展设置页里的未保存草稿。
+            dirty_fn = getattr(ext_page, "dirty", None)
+            is_dirty = bool(dirty_fn()) if callable(dirty_fn) else False
+            sync_fn = getattr(ext_page, "sync_contributions", None)
+            if callable(sync_fn) and not is_dirty:
+                try:
+                    sync_fn()
+                except RuntimeError:
+                    pass
+        if not self.select_page("mods"):
+            return False
+        selector = getattr(ext_page, "select_owner", None)
+        if callable(selector):
+            return bool(selector(target))
+        return True
+
     def commit_external_key(self, key: str, value) -> None:
         """同步立即生效型操作（安装即切换角色 / 弹窗记住默认目录）的取消基线。"""
         name = str(key or "").strip()

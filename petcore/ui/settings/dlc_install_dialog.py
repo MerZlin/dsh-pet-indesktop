@@ -57,6 +57,8 @@ class DlcInstallLocationDialog(QDialog):
         license_note: str = "",
         show_activate_option: bool = False,
         default_activate: bool = True,
+        activate_label: str = "安装完成后立即切换为当前角色",
+        activate_note: str = "",
         remember_label: str = "将此目录设为默认安装位置",
         font_size: int = 13,
     ) -> None:
@@ -135,10 +137,17 @@ class DlcInstallLocationDialog(QDialog):
         root.addWidget(self.remember_check)
 
         self.activate_check = make_checkbox(self)
-        self.activate_check.setText("安装完成后立即切换为当前角色")
+        self.activate_check.setText(str(activate_label or "安装完成后立即切换为当前角色"))
         self.activate_check.setChecked(bool(default_activate))
         self.activate_check.setVisible(bool(show_activate_option))
         root.addWidget(self.activate_check)
+
+        self.activate_note_label: QLabel | None = None
+        if show_activate_option and str(activate_note or "").strip():
+            self.activate_note_label = QLabel(str(activate_note).strip(), self)
+            self.activate_note_label.setObjectName("settingHint")
+            self.activate_note_label.setWordWrap(True)
+            root.addWidget(self.activate_note_label)
 
         buttons_row = QWidget(self)
         btn_layout = QHBoxLayout(buttons_row)
@@ -222,6 +231,8 @@ def prompt_dlc_install_location(
     license_note: str = "",
     show_activate_option: bool = False,
     default_activate: bool = True,
+    activate_label: str = "安装完成后立即切换为当前角色",
+    activate_note: str = "",
     remember_label: str = "将此目录设为默认安装位置",
     font_size: int = 13,
 ) -> DlcInstallChoice:
@@ -237,6 +248,8 @@ def prompt_dlc_install_location(
         license_note=license_note,
         show_activate_option=show_activate_option,
         default_activate=default_activate,
+        activate_label=activate_label,
+        activate_note=activate_note,
         remember_label=remember_label,
         font_size=font_size,
     )
