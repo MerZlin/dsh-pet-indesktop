@@ -225,6 +225,12 @@ QToolButton#composer-record-button {
 }
 QToolButton#composer-record-button:hover { background: #f0f2f5; }
 QToolButton#composer-record-button[recording="true"] { background: #d34f48; }
+QToolButton#composer-model-button {
+    min-height: 28px; max-height: 30px; padding: 0 8px; border: none;
+    border-radius: 15px; background: #f2f4f8; color: #4b5563;
+    font-size: @F_10@; font-weight: 600;
+}
+QToolButton#composer-model-button:hover { background: #e6eaf1; color: #252a32; }
 QToolButton#send-button {
     width: 34px; height: 34px; border: none; border-radius: 17px;
     color: #ffffff; background: @ACCENT@;
@@ -397,6 +403,8 @@ QLabel#composer-hint { color: #7b8494; }
 QLabel#composer-partial { color: #9aa3b4; }
 QToolButton#composer-attach-button, QToolButton#composer-record-button { color: #c9d0da; }
 QToolButton#composer-attach-button:hover, QToolButton#composer-record-button:hover { background: #262b36; }
+QToolButton#composer-model-button { background: #232833; color: #c9d0da; }
+QToolButton#composer-model-button:hover { background: #2c3340; color: #e6e8ec; }
 QToolButton#send-button:disabled { background: #33405c; }
 QScrollBar::handle:vertical { background: #3a414f; }
 QScrollBar::handle:vertical:hover { background: #4b5364; }

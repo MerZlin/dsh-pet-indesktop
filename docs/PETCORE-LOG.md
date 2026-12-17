@@ -7594,9 +7594,29 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 
 - macOS 与 Linux 真机渲染效果未验证（本机仅测 Windows 原生 Qt 字体 1100×760 明/暗与 720×500 窄窗截图）。
 
+## L204 — 2026-11-23 — 重铸 petcore 架构与上手总手册及离线交互图
+
+**背景**：经过 `L001–L203` 多轮演进，`petcore/` 已增长至 287 个 `.py` 文件 / 89,619 行，旧版 `PETCORE-ARCHITECTURE.md` 呈按阶段追加形态，旧版 `PETCORE-ARCHITECTURE-MAP.*` 停留在 11-06 简表；开发者需要一份自顶向下、以当前真实代码为准、能快速上手并管住 AI 修改边界的统一架构手册与离线交互视图。本批为纯本地文档重构（按用户要求仅保留在本地工作区，不提交 git，豁免 PR 报告）。
+
+**改动**
+
+- 重写 [`docs/PETCORE-ARCHITECTURE-MAP.md`](PETCORE-ARCHITECTURE-MAP.md)：按「仓库五大疆域（含仅存 5 处 `import pet.*`）→ 五层架构与 9 条 AST 机械红线 → 五条端到端黄金运行链路（启动三拍装配、渲染物理与双碰撞、290 键配置/11 页设置/25 项菜单守卫、Core+Mod 加载与 `HostPorts` 22/27、AI 对话/本地模型/记忆/5 后端语音与联动）→ 核心引擎与三端 11 项能力矩阵 → 20 个扩展全表与分工判据 → 数据目录与七域迁移 → CLI 与打包门禁 → 12 条 AI 审查红线 → 15 场景改代码定位地图 → 诚实边界与四大巨型文件热点」重铸为 10 章总手册。
+- 重写 [`docs/PETCORE-ARCHITECTURE-MAP.html`](PETCORE-ARCHITECTURE-MAP.html)：零外部 CDN 的单文件离线交互总图，提供 6 个切换视图（五层透视点击、五条黄金链路步进追踪、`HostPorts`/贡献矩阵、20 扩展浏览器、数据真源树与三端能力矩阵、改代码定位表与可勾选 12 条 AI 审查单）。
+- 同步权威链接：[`docs/PETCORE-ARCHITECTURE.md`](PETCORE-ARCHITECTURE.md) 文首标明作为分阶段演进设计档案（保留历史锚点）；更新 [`docs/INDEX.md`](INDEX.md)、[`README.md`](../README.md)、[`petcore/README.md`](../petcore/README.md)、[`petcore/AGENTS.md`](../petcore/AGENTS.md) 的架构入口指向，并追加本 log 与索引条目。
+
+**验证**
+
+- 文档与结构守卫：`tests/test_petcore_docs.py` + `tests/test_petcore_architecture.py` + `tests/test_pr_report_discipline.py` 在 `QT_QPA_PLATFORM=offscreen` 下全绿通过（与前序基线一致覆盖全部 DOC/AST/纪律断言）。
+- 静态与离线完整性：校验手册与交互图中引用的 84 条仓库路径 0 缺失、HTML 0 外部 URL、`node --check` 校验内联脚本语法退出 0；新改写文档含零禁用外部品牌词（既有未改动文件 `docs/PETCORE-V43-V44-PARITY-2026-11-05.md` 的历史命中保持原样未动）。
+- 跳过说明：纯文档/离线 HTML 更新，无运行时 Python 代码改动，跳过 `pet/` 遗留全量套件。
+
+**未验证/风险**
+
+- `PETCORE-ARCHITECTURE-MAP.html` 为本地静态验证（内联 JS 语法 + 零外链检查），未在本机启动无头浏览器逐页截图；后续架构层级、端口或设置键发生变更时需同步维护该总手册与交互图。
+
 ## L205 — 2026-12-01 — 隐藏插件市场 + 官方「资源与 DLC」按需下载中心 + 本地模型托管一条龙
 
-**基线**：`9a4215b9`（`feat/petcore-vpet-architecture`）
+**基线**：`9a4215b9`（`feat/petcore-vpet-architecture`）  
 **关联**：[`PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md`](PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md)、[`decisions-official-dlc.md`](decisions-official-dlc.md)
 
 **改动**
@@ -7952,3 +7972,38 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 **未验证边界**
 
 - 本机 SAC 关闭（`0`），未签名产物在开启 SAC 的外部机器会被系统拦截（预期边界）；未实际交互运行 `dsh-pet-core-setup.exe` 以免覆盖本机既有安装；未在真实触发微软 403/429 风控的网络现场抓取真实 SAPI 回退录音（已通过单元测试与离线探针覆盖完整链路）；未在 macOS/Linux 真机复测。
+
+---
+
+## L219 · 2026-12-17 · AI 对话输入区模型切换按钮（一级模型列表 + 二级 API 服务商）与未签名 Setup 重建
+
+**关联**：[`PR-REPORT-PETCORE-CHAT-MODEL-SWITCH-2026-12-17.md`](PR-REPORT-PETCORE-CHAT-MODEL-SWITCH-2026-12-17.md)
+
+**改动（`git diff --numstat` 口径）**
+
+- **输入区模型切换按钮**（`petcore/ui/chat/widgets.py` +150/−1、`petcore/ui/chat/styles.py` +8/−0、`petcore/ui/chat/window.py` +27/−0）：
+  - 在 `ChatComposer` 工具栏发送键左侧新增 `composer-model-button`（胶囊按钮，显示当前有效模型短名 + ▾，长名按宽度省略）；桌面版与手机版共用该输入区；
+  - 两级菜单：一级列当前 API 服务的模型（跟随服务默认、本地候选、`/v1/models` 拉取结果、加载/失败提示、自定义模型、刷新模型列表、打开 API 设置），二级子菜单「切换 API 服务商」列 `ApiStore.services()` 已登记服务并勾选当前 `ai_service`；
+  - `ChatComposer` 新增 `model_selected`/`service_selected`/`model_menu_opened`/`model_refresh_requested`/`model_settings_requested` 信号与 `set_model_state`、`build_model_menu`、`show_notice`；`ChatWindow` 转发信号并同步标题栏 `provider_label`；浅色与深色 QSS 均新增按钮样式。
+- **模型/服务商数据与后台拉取**（新增 `petcore/ui/chat/model_switch.py` 201 行）：
+  - `resolve_chat_service` 优先 `ai_service` 且存在，否则 `ApiStore.services()` 第一个；`list_chat_services` 列出全部服务商；`build_menu_state` 合并默认模型/覆盖值/缓存模型；
+  - `ModelListWorker(QRunnable)` 经共享 `QThreadPool` 调用现有 `list_models(..., timeout=3.0)`，`ModelListSignals.finished` 回传 `(key, ok, models|reason)`；密钥只在主线程取出并作为参数传给 worker，不写日志/界面；失败原因映射中文文案；模型列表只存控制器内存、不落盘。
+- **控制器接线与配置落盘**（`petcore/ui/chat/controller.py` +169/−1）：
+  - 选择模型写 `ai_model`（空串=跟随服务默认）；选择服务商写 `ai_service` 并清空 `ai_model`；均经 `Config.set + save()` 原子落盘（值未变化不写盘），失败回滚内存值并在输入区提示；
+  - 落盘后遍历全部已打开对话窗同步按钮与 `provider_label`；打开菜单/刷新时按 `(service_id, base_url, models_path)` 缓存与在飞去重，已缓存/已失败不重复请求（点刷新可强制重拉）；无服务时菜单只给打开设置入口；切服务后立即异步拉取新服务模型。
+- **测试与约定**（新增 `tests/test_petcore_chat_model_switch.py` 369 行；`petcore/AGENTS.md` 新增输入区模型切换约定）：
+  - 覆盖按钮位置/文本/tooltip/明暗样式、异步拉取与缓存去重/刷新、选模型落盘与多宠窗口同步、二级服务商切换、失败保留本地候选与不循环重试、自定义模型、无服务配置入口、保存失败回滚提示、手机版按钮可见与宽度上限。
+- **未签名 Windows Setup 重建**（`dist-unsigned-2026-12-17b/`，gitignored）：
+  - `dsh-pet-core.exe`（16,773,374 B，`NotSigned`，SHA-256 `C56F54A5…67149`）、`dsh-pet-core-setup.exe`（357,085,691 B，`NotSigned`，SHA-256 `30B201D4…91716`，Inno Setup 6.7.3）；构建脚本内置 `--check --strict` 与洁净根复核均 exit 0、`diagnostics=[]`、`strict.problems=[]`、`frozen=True`。
+
+**验证**
+
+- 先写回归测试确认失败（导入缺失/断言红），实现后 `tests/test_petcore_chat_model_switch.py` **8 passed**；
+- `ruff check` 0 错误；聚焦聊天/架构/文档/设置守卫 **550 passed**；全量 `tests/test_petcore_*.py` + `test_pr_report_discipline.py` **3986 passed, 4 skipped**（326.11 s）；
+- 真实本机 HTTP `/v1/models` 服务 + 真实 `ApiStore`/`list_models`/Qt 窗口联调：一级菜单出现 `local-alpha`/`local-beta`，选择后 `config.json` 落盘 `ai_model=local-beta`，按钮与 `provider_label` 同步，`model<send` 顺序成立；
+- 真实源码进程 `python -m petcore --root <tmp>` 存活 6 s，`petcore.log` 启动链路正常、无 Qt 平台插件报错；冻结版洁净根 `--check --strict` exit 0；未签名安装包未实际交互安装。
+
+**未验证/边界**
+
+- 模型列表拉取完成时若菜单正打开，需重新打开菜单查看新列表；`/v1/models` 超时 3s、上限 200 项，与现有 `list_models` 口径一致；
+- 未在真实外部付费 API 现场验证切模型后的回复内容；未在本机交互式安装 `dsh-pet-core-setup.exe`；未在 macOS/Linux 复测。

@@ -150,6 +150,7 @@
 
 ## PR 报告存档
 
+- [AI 对话输入区模型切换按钮（两级菜单）/ 未签名 Setup 重建（2026-12-17）](PR-REPORT-PETCORE-CHAT-MODEL-SWITCH-2026-12-17.md)：在发送键左侧新增 `composer-model-button`，一级菜单列当前 API 服务 `/v1/models` 模型（首次打开/刷新时经共享 `QThreadPool` 异步拉取，3s 超时、最多 200 项、仅内存缓存），二级子菜单列 `ApiStore` 已登记服务商；选择写 `ai_model` / `ai_service` 并原子落盘、同步所有对话窗，保存失败回滚提示，桌面与手机共用 `ChatComposer`；含 8 例新回归、性能实测与 `dist-unsigned-2026-12-17b/` 未签名安装包。**改对话输入区、模型/服务商切换或排查模型列表不显示前必读**。
 - [Windows Qt 启动兜底 / `edge-tts` 风控节流熔断 / 自定义 DLC 热加载修复与按类一条龙 / 未签名分发构建（2026-12-17）](PR-REPORT-PETCORE-QT-TTS-DLC-2026-12-17.md)：补齐 Windows Qt 环境变量消毒、`qwindows.dll` 预检与原生中文报错框；`edge-tts` 增加 403/429/`NoAudioReceived` 限流归类、槽位节流、指数冷却熔断与本机离线 SAPI/回环回退；修复 `CoreHost.load_user_mods` 遗漏自定义 DLC 路径导致 `fun.travel` 未加载的根因，新增 `ExtensionsPage.sync_contributions()`、轻量 `_read_mod_identity()` 本地/Setup 扫描（实测 7.8 s → 7.1 ms，提速 1106×）与 6 类 DLC 按类别一条龙启用；更新 `MerZlin/dsh-pet-mod` 正式清单（16 项）并完成 `dist-unsigned-2026-12-17/` 安装器与便携 ZIP 构建、冻结版坏环境变量自愈实机冒烟及 3975 全量/513 聚焦/3× 压测验收。**改 Windows Qt 启动链路、`SpeechService` 限流熔断或 `petcore/dlc/` 热加载与本地扫描前必读**。
 
 - [旅行青蛙玩法插件 `fun.travel`：10 位 AI 娘串门、6 篇明日方舟旁观见证与三页手账 UI（2026-12-15）](PR-REPORT-PETCORE-TRAVEL-FROG-MOD-2026-12-15.md)：新增零 Core 侵入功能扩展 `examples/petcore-mods/fun.travel/`（含对齐 ZipZipPipe 与这个刀子真甜设定的 10 位 AI 娘/梗伙伴 Q 版串门、6 篇明日方舟旁观见证、16 张 768×432 随包 WebP 插画、48 篇离线精编来信 + 可选 `HostPorts.api` 现写、轻量行囊与好友回访，以及浅/深/440px 窄窗 8/8 视觉验收通过的三页「旅行手账」弹窗）；严格留在项目路径未写入 C 盘，接入 `petcore.iss` 默认不勾选任务与 `--strict` 白名单 ZIP 验证。**修改 `fun.travel` 扩展、旅行词库、手账 UI 或新增示例扩展接线前必读**。
@@ -164,9 +165,35 @@
 
 - [隐藏插件市场 / 官方资源与 DLC 下载中心 / 本地模型托管一条龙（2026-12-01）](PR-REPORT-OFFICIAL-DLC-AND-LOCAL-LLM-2026-12-01.md)：默认隐藏「插件市场」；设置侧栏新增「资源与 DLC」独立页（支持 `character_pack` / `local_llm` / `feature_mod` / `standalone_dlc` / `content_mod` 五类单包发现、更新、卸载与启动 5s 延迟静默角标）；「常规 → 数据」收敛为唯一入口「在线素材包与 DLC」；`LocalLlmService` 托管 `llama-server`（自动空闲端口/写 `api.json`/退出清理/`local_llm_autostart` 默认关/外挂 `.gguf` 绝不误删）；含 `MerZlin/Animations` 真机上传、GitHub HTTPS 实下载、真实 `Gemma-4-E4B` 流式对话与明暗 1100×700 / 720×520 原生截图。**改 `petcore/dlc/`、`petcore/net/dlc.py`、`page_dlc.py` 或插件市场入口前必读**。
 
+- [百战海克斯/遗物分栏与独立「海克斯抚琴益州」交付报告（2026-11-22）](PR-REPORT-FEIYU-FUQIN-HEX-2026-11-22.md)：百战成名「海克斯 / 遗物」左右双栏拆分，以及独立模式 `feiyu_fuqin_hex`（24 项海克斯池、全路线银/金/棱彩三阶段节点、公开图鉴与三阶敌军难度增幅、22 项真实 Noname 战斗场景实测）；**修改 `baizhan` 成长分栏或 `feiyu_fuqin_hex` 池/里程碑/缩放前必读**。
+
 - [API 页新增「本地模型指南」只读子页（2026-11-21）](PR-REPORT-API-LOCAL-MODEL-GUIDE-2026-11-21.md)：「API 与账户」新增可一键复制给 AI 的本地对话/语音模型启动与配置指南分页，含动态路径替换、搜索跳转与 720 px 窄窗分页宽度隔离；**修改 `ApiSettingsPage` 分页结构或本地模型指南文案前必读**。
 
 - [GitHub 公益加速镜像与自定义前缀选项（2026-11-20）](PR-REPORT-GITHUB-MIRROR-OPTIONS-2026-11-20.md)：`pack_mirror_policy` 新增 `gh-proxy.com` / `ghfast.top` / `ghproxy.net` / `ghproxy.cc` / 轮询与 `pack_mirror_custom_url` 自定义 HTTPS 前缀，覆盖素材包、aboutme 角色包、Core 更新包、市场包体与树目录安装五条链路（自动回退 + 清单不经第三方代理红线）；**修改 GitHub 下载源策略、镜像白名单或设置页「下载镜像」前必读**。
+
+- [孤城长夜据点与四人远征（2026-11-20）](PR-REPORT-FEIYU-LONGNIGHT-2026-11-20.md)：独立三国志怪模式、全队操控、压力伤病、标准/铁人损失与原素材UI；**修改孤城存档、远征结算、四人控制、军心或据点经济前必读**。
+
+- [百战难度与三玉隐藏终章（2026-11-20）](PR-REPORT-FEIYU-BAIZHAN-FINALE-2026-11-20.md)：三档难度、信物代价、可选四关终章、v1迁移与真实首领胜利；**修改百战难度、信物、四章推进或存档兼容前必读**。
+
+- [鲸鱼娘 COS 换肤与生图阻塞（2026-11-19）](PR-REPORT-FEIYU-WHALE-SKINS-2026-11-19.md)：66将76形态、原生换肤与18项实机检查；**当前0/76成品，修改换肤接口或恢复Gemini批量制作前必读**。
+
+- [百战成名三章Roguelike（2026-11-18）](PR-REPORT-FEIYU-BAIZHAN-2026-11-18.md)：独立模式、个人牌堆、无限技能、海克斯、队友与原素材UI，含纯状态及真实引擎验证；**修改百战征程、牌堆归属、技能筛选或海克斯结算前必读**。 难度与隐藏终章的后续规则见[终章报告](PR-REPORT-FEIYU-BAIZHAN-FINALE-2026-11-20.md)。
+
+- [抚琴益州地狱后六关试炼（2026-11-18）](PR-REPORT-FEIYU-FUQIN-ENDGAME-2026-11-18.md)：通关接续、六级敌军强化、继承构筑、奖励与失败重试，含旧档兼容和真实引擎验收；**修改试炼关卡、强化曲线或恢复通关存档前必读**。
+
+- [抚琴益州原版风格过程UI（2026-11-18）](PR-REPORT-FEIYU-FUQIN-UI-2026-11-18.md)：原地图、城池布局、纸卷预览、事件/奖励/商店/武库与本地261张贴图，含实机与性能证据；**修改抚琴过程界面、导入UI素材或核对缩放和截图验收前必读**。
+
+- [肥鱼工坊名单与原生版本切换（2026-11-18）](PR-REPORT-FEIYU-WORKSHOP-VERSIONS-2026-11-18.md)：移除练习及5个一将适配副本，15家族合并入口、原生切换与抚琴存档保护；**修改工坊名单、版本切换或恢复相关验收前必读**。
+
+- [Q萌群英双版武将与铁盆（2026-11-18）](PR-REPORT-FEIYU-CHIBI-2026-11-18.md)：29个新增角色、108项技能场景与29将自然终局、空牌堆AI/Doro裁切修正及0.4.0包；女管理员规则身份已更正，立绘重绘待生图环境；**核对群鱼、AI娘、MyGO与女管理员修正及实测边界前必读**。
+
+- [抚琴益州与蓝色大肥鱼（2026-11-18）](PR-REPORT-FEIYU-FUQIN-2026-11-18.md)：全武将自选征程、Q版立绘、饭标记技能、Deep语音、真实流程与原版资料缺项；**核对0.3.0交付和存档边界前必读；过程画面以[UI续作报告](PR-REPORT-FEIYU-FUQIN-UI-2026-11-18.md)为准**。
+
+- [一将成名武将补全（2026-11-17）](PR-REPORT-FEIYU-YJCM-2026-11-17.md)：66位映射、威曹彰、五项独立适配、实机场景/对局及威董卓素材缺项；**核对本批交付、版本边界与原版特效状态前必读**。
+
+- [肥鱼三国杀无名杀基础版（2026-11-17）](PR-REPORT-FEIYU-SANGUOSHA-NONAME-2026-11-17.md)：直接构建上游游戏与decadeUI、自定义武将真实对局、独立EXE和性能证据；**核对新主线交付与未通过边界前必读**。
+- [肥鱼三国杀独立基础演练（2026-11-17）](PR-REPORT-FEIYU-SANGUOSHA-FOUNDATION-2026-11-17.md)：独立 Godot 两人演练、原版头像/配音、全部宝玉兑换范围、真实测试/性能/导出及桌宠文件隔离证据；**继续游戏开发、核对已实现范围或准备桌宠接入前必读**。
+- [肥鱼三国杀资源与复刻项目核查（2026-11-17）](FEIYU-SANGUOSHA-RESOURCE-RESEARCH-2026-11-17.md)：官方公开加载链、五个复刻仓库、指定 12 将源码定位、53 份战斗贴图及精确复刻缺项；**寻找原版素材、核对武将来源或决定复用开源实现前必读**。
 
 - [本地 GGUF 对话 / GPT-SoVITS 语音协议 / aboutme 目录 URL（2026-11-15）](PR-REPORT-LOCAL-MODEL-VOICE-URL-2026-11-15.md)：Gemma-4-E4B 在 llama.cpp 上的实测（7.4–8.5 tok/s、冷首轮 8.6–22.4 s、2.44–2.93 GB RSS）、慢首字触发 `cannot read from timed out object` 的 SSE 读缓冲修复、`gpt_sovits` 协议与 4 个新键、GitHub 角色目录 URL 安装 + 打开/填入按钮；**接本地模型/自训语音或改 `petcore/api/chat.py` 读取器前必读**。
 
@@ -406,6 +433,23 @@
 
 ---
 
+## 独立游戏：肥鱼三国杀
+
+- [开源基础选型决策](decisions-feiyu-sanguosha-base.md)：按用户要求改用无名杀＋decadeUI，Godot原型暂停；**继续独立游戏开发或引用旧架构前必读**。
+- [基于无名杀的独立游戏入口](../games/feiyu_sanguosha_noname/README.md)：完整本机运行包、构建/同步/验证与源码目录；**运行或修改新主线前必读**。
+- [一将成名目标武将清单](../games/feiyu_sanguosha_noname/TARGET-ROSTER.md)：66位搜索名、引擎ID、兑换证据、复用/新增/适配及待核边界；**选将或修改本批角色映射前必读**。
+- [肥鱼工坊自定义武将指南](../games/feiyu_sanguosha_noname/CUSTOM-GENERALS.md)：角色JSON、技能JS和编辑保存边界；**新增或修改自定义武将前必读**。
+- [Q萌群英完整技能清单](../games/feiyu_sanguosha_noname/extension/CHIBI-ROSTER.md)：15位角色的神群30版本、体力、搜索ID与实际技能说明；**选将或调整本批平衡设计前必读**。
+- [Q萌群英立绘图鉴](../games/feiyu_sanguosha_noname/extension/CHIBI-GALLERY.html)：离线浏览完整Q版立绘、神群筛选与名称技能搜索；**查看本批美术与用户可见描述时使用**。
+- [无名杀基础版第三方声明](../games/feiyu_sanguosha_noname/THIRD_PARTY_NOTICES.md)：直接使用的上游源码、GPL、Electron与素材范围；**构建分发或复用源码前必读**。
+
+
+| 文档 | 一句话内容 | 何时必读 |
+|---|---|---|
+| [`FEIYU-SANGUOSHA-PLAN-2026-11-17.md`](FEIYU-SANGUOSHA-PLAN-2026-11-17.md) | 肥鱼版三国杀独立 Windows 离线游戏计划：Godot 技能内核、五类 PVE 与三种 1v1、全部宝玉可兑换武将及模式敌人、原版素材、离线养成设计与 M0–M6 验收边界；基础演练已开始开发。 | 开展三国杀规则/素材核验、开发独立游戏、拆分武将与玩法任务或接入桌宠 Mod 前必读；完整宝玉兑换目录、模式精确规则与素材仍待 M0 分批核验，不能把测试全解锁当正式养成策略。 |
+| [`../games/feiyu_sanguosha/README.md`](../games/feiyu_sanguosha/README.md) | 独立 Godot 工程的运行、操作、存档、测试、导出和已实现范围。 | 运行演练版、修改游戏、复跑验证或构建独立包前必读；完整目标以计划为准。 |
+| [`../games/feiyu_sanguosha/THIRD_PARTY_NOTICES.md`](../games/feiyu_sanguosha/THIRD_PARTY_NOTICES.md) | Godot 许可和本地原版头像/配音来源、分发边界；链接引擎完整许可。 | 下载或打包游戏素材、导出或分发游戏前必读。 |
+
 ## 调研与设计稿（尚未进入实现）
 
 | 文档 | 一句话内容 | 何时必读 |
@@ -469,12 +513,12 @@
 
 | 文档 | 一句话内容 | 何时必读 |
 |---|---|---|
-| [`PETCORE-ARCHITECTURE.md`](PETCORE-ARCHITECTURE.md) | `petcore` 的分层、契约、启动路径、数据目录与 VPet 对应关系。 | 改 `petcore/` 任何模块、判断 core 与 mod 边界前必读；**先看架构图** [`PETCORE-ARCHITECTURE-MAP.html`](PETCORE-ARCHITECTURE-MAP.html) 可快速建立全局印象。 |
-| [`PETCORE-ARCHITECTURE-MAP.html`](PETCORE-ARCHITECTURE-MAP.html) | **单页架构地图（离线 HTML）**：分层总图、启动路径、插件流水线、10 个贡献类型的真实消费点、27 个 `HostPorts` 的注入状态、线程模型，以及「小游戏 mod 加新 UI/功能/数据」的可行性、三条 UI 路线、骨架与已知坑。 | 第一次向协作者/新同事解释 core-mod 边界、评估一个新 mod 该用哪种 UI 与数据方案、或需要一张能点开的全局图时打开；字段细节仍以 `PETCORE-MOD-FORMAT.md` 为准。 |
-| [`PETCORE-ARCHITECTURE-MAP.md`](PETCORE-ARCHITECTURE-MAP.md) | **架构说明的 Markdown 版**（与离线 HTML 同名同内容）：仓库结构、两条运行时对照、扩展与打包位置、线程模型与 10 个贡献类型的消费点。 | 需要把架构地图贴进 Issue/PR/文档、或在纯文本环境阅读时；在 core-mod 边界上评审新 mod 的 UI/数据方案时与 `.html` 版并列使用，改图后两份同步。 |
+| [`PETCORE-ARCHITECTURE-MAP.md`](PETCORE-ARCHITECTURE-MAP.md) | **现行架构与上手总手册（2026-11-23 重铸）**：仓库五大疆域、五层架构与 9 条 AST 红线（含全仓仅 5 处 `import pet.*`）、五条端到端黄金链路、290 配置键/25 菜单覆盖、`HostPorts` 22/27 与 20 个扩展全表、数据与七域迁移树、12 条 AI 审查红线与 15 场景改代码定位地图。 | **想从头看懂项目全貌、审查 AI 改动不越界、或快速定位改哪几个文件时先读本文**；需要点开交互筛选与逐步追踪时打开同名 `.html`。 |
+| [`PETCORE-ARCHITECTURE-MAP.html`](PETCORE-ARCHITECTURE-MAP.html) | **离线交互式架构总图（2026-11-23 重铸）**：零 CDN 单文件 SPA，含五层可点击透视图、五条黄金链路步进追踪器、`HostPorts`/贡献矩阵、20 扩展生态浏览器、数据真源树与三端能力矩阵、改代码定位器及可勾选 AI 审查单。 | 第一次接手/向协作者讲清架构、需要逐层点击看入口与红线、或逐条核对 AI 改动清单时直接用浏览器打开。 |
+| [`PETCORE-ARCHITECTURE.md`](PETCORE-ARCHITECTURE.md) | `petcore` **分阶段演进设计档案**（2026-10-20 起 `§1–§27` 历史阶段实现细节与旧锚点）。 | 查阅某个历史阶段（P0–P8 / §23 对话占用等）的演进背景时；**看当前整体架构与上手入口请读上面的 `PETCORE-ARCHITECTURE-MAP.md` / `.html`**。 |
 | [`INTEROP-ARCHITECTURE.md`](INTEROP-ARCHITECTURE.md) | 桌宠 × DSH × QQ 互通的进程拓扑、通道契约、会话 schema 2、分层人格记忆（相关度渲染/可见性矩阵/外部只读镜像）、插件边界与未验证项（2026-11-02 基线）。 | 改 DSH 桥接/通道、QQ 互通、会话存储、记忆服务或 WebhookPort 前必读。 |
-| [`PETCORE-MOD-FORMAT.md`](PETCORE-MOD-FORMAT.md) | `mod.json` 字段、校验、发现/启停、安装与能力模型（**字段级参考**）。 | 新增/修改 mod 包、改加载器或安装流程前必读；**动手写一个 mod 先看 [PETCORE-MOD-DEVELOPMENT.md](PETCORE-MOD-DEVELOPMENT.md)**（建包、接线、安装、排错的完整流程）。 |
-| [`PETCORE-MOD-DEVELOPMENT.md`](PETCORE-MOD-DEVELOPMENT.md) | **从零做一个 mod 的动手指南（0.5.0 基线）**：三类产物与今天做不到的事、数据目录/扫描顺序/授信闸门、最小可运行骨架（manifest+factory+runtime+设置页）、真正生效的三个接线点（menu / settings_page / chat_view）及其精确生命周期、22 个已注入端口与 5 个恒为 `None`、线程铁律、配置/数据/原子写、自建窗口与小游戏、本地安装/重载/排错闭环、ZIP 分发与角色包、提交 checklist。 | **第一次写 petcore 扩展、判断「这个功能该做成什么」、排查「装了为什么没生效 / 改代码为什么没更新」时先读这篇**；字段级细节再查 `PETCORE-MOD-FORMAT.md`，角色包规格查 `PETCORE-CHARACTER-PACKS.md`。 |
+| [`PETCORE-MOD-FORMAT.md`](PETCORE-MOD-FORMAT.md) | `mod.json` 字段、校验、发现/启停、安装与能力模型（**字段级参考**）。 | 新增/修改 mod 包、改加载器或安装流程前必读；**动手写一个 mod 先看 [PETCORE-MOD-DEVELOPMENT.md](PETCORE-MOD-DEVELOPMENT.md)**（建包、接线、安装、排错的完整流程）。接入肥鱼版三国杀启动型 Mod 前另读 [独立游戏计划](FEIYU-SANGUOSHA-PLAN-2026-11-17.md) 的 M6 边界。 |
+| [`PETCORE-MOD-DEVELOPMENT.md`](PETCORE-MOD-DEVELOPMENT.md) | **从零做一个 mod 的动手指南（0.5.0 基线）**：三类产物与今天做不到的事、数据目录/扫描顺序/授信闸门、最小可运行骨架（manifest+factory+runtime+设置页）、真正生效的三个接线点（menu / settings_page / chat_view）及其精确生命周期、22 个已注入端口与 5 个恒为 `None`、线程铁律、配置/数据/原子写、自建窗口与小游戏、本地安装/重载/排错闭环、ZIP 分发与角色包、提交 checklist。 | **第一次写 petcore 扩展、判断「这个功能该做成什么」、排查「装了为什么没生效 / 改代码为什么没更新」时先读这篇**；字段级细节再查 `PETCORE-MOD-FORMAT.md`，角色包规格查 `PETCORE-CHARACTER-PACKS.md`。接入肥鱼版三国杀前另读 [独立游戏计划](FEIYU-SANGUOSHA-PLAN-2026-11-17.md)，保持游戏独立运行与存档边界。 |
 | [`PETCORE-MARKET.md`](PETCORE-MARKET.md) | 插件市场 v1：静态索引契约、来源与缓存、下载校验、安装/更新/回滚、生效语义、npm 结论与信任边界。 | 改 `petcore/market/`、市场设置页、索引仓库，或排查「插件装不上 / 更新或回滚失败 / 索引过期」时必读。 |
 | [`PETCORE-MOD-AI-GUIDE.md`](PETCORE-MOD-AI-GUIDE.md) | **给 AI 看的、自包含的 mod 开发说明（0.5.0 基线）**：可直接整份交付；含包结构、`mod.json`、三个生效接线点与 `chat_view` 时序、22/5 端口清单、线程与 Qt 打包边界、配置/数据、自建窗口、错误对照表、安装命令，以及一段可直接粘贴的生成提示词。 | 想让**用户的 AI**（或新同事）从零写出一个能装的 petcore 扩展时，把这篇整份交给它；细节再回查 `PETCORE-MOD-FORMAT.md` / `PETCORE-MOD-DEVELOPMENT.md`。 |
 | [`PETCORE-AI-INTERFACE.md`](PETCORE-AI-INTERFACE.md) | **统一 AI 控制面接口规范（Phase 1 + Phase 2/3 路线）**：`petcore ai`/`catalog`/`anim-groups`/`menu`/`settings` 全命令与 Schema、`animation-groups.json` 与 `menu-catalog.json` 存储契约、热重载口径与只读/密钥红线。 | 给外部 AI 接入桌宠自定义能力、扩展 `petcore/ctl/` 或规划 Phase 2（人格卡/待办/记忆/表情包/API 非密钥规格）前必读。 |

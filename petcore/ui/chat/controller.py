@@ -16,11 +16,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from PySide6.QtCore import QObject, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QThread, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import QMessageBox
 
 from ...chat.session_store import ChatSession, SessionStore
 from ...contracts.speech import SpeechError, SpeechRequest
+from . import model_switch
 from .dsh_controller import DshHub
 from .speech_text import clean_for_speech
 from .styles import safe_accent
@@ -115,6 +116,10 @@ class ChatController(QObject):
         #: 逐条朗读的代数（按窗口）：新请求/停止只作废本窗口的旧回调。
         self._speech_seq: dict[tuple[str, int], int] = {}
         self._dsh_hub: DshHub | None = None
+        self._model_lists: dict[tuple[str, str, str], tuple[str, ...]] = {}
+        self._model_errors: dict[tuple[str, str, str], str] = {}
+        self._model_loading: set[tuple[str, str, str]] = set()
+        self._model_signals: dict[tuple[str, str, str], object] = {}
         self._asr = getattr(host, "asr", None)
         if self._asr is not None:
             self._asr.recording_changed.connect(self._on_asr_recording)
@@ -927,6 +932,21 @@ class ChatController(QObject):
         window.closed.connect(lambda s=key: self._on_closed(s))
         window.pin_toggled.connect(self._on_pin_toggled)
         window.dark_toggled.connect(self._on_dark_toggled)
+        window.model_selected.connect(
+            lambda model, s=state: self._on_model_selected(s, model)
+        )
+        window.service_selected.connect(
+            lambda service_id, s=state: self._on_service_selected(s, service_id)
+        )
+        window.model_menu_opened.connect(
+            lambda s=state: self._on_model_menu_opened(s)
+        )
+        window.model_refresh_requested.connect(
+            lambda s=state: self._on_model_refresh_requested(s)
+        )
+        window.model_settings_requested.connect(
+            lambda s=state: self._open_model_settings(s)
+        )
         window.settings_requested.connect(
             lambda s=state: self._open_chat_settings(s)
         )
@@ -980,6 +1000,7 @@ class ChatController(QObject):
         except OSError:
             pass
         window.load_messages(state.session.messages)
+        window.set_model_state(self._model_menu_state())
         state.window = window
         return window
 
@@ -1601,6 +1622,153 @@ class ChatController(QObject):
                 config.save()
         except OSError:
             logger.warning("chat dark mode save failed", exc_info=True)
+
+    # ------------------------------------------------------------ 模型切换
+    def _model_menu_state(self):
+        config = self._config()
+        service = model_switch.resolve_chat_service(self.host, config)
+        if service is None:
+            return model_switch.build_menu_state(self.host, config)
+        key = model_switch.model_cache_key(service)
+        return model_switch.build_menu_state(
+            self.host,
+            config,
+            cached_models=self._model_lists.get(key, ()),
+            loading=key in self._model_loading,
+            error=self._model_errors.get(key, ""),
+        )
+
+    def _sync_model_states(self) -> None:
+        state = self._model_menu_state()
+        for chat_state in list(self._states.values()):
+            window = chat_state.window
+            if window is None:
+                continue
+            try:
+                window.set_model_state(state)
+            except RuntimeError:
+                logger.debug("chat window is already gone", exc_info=True)
+
+    def _show_model_notice(self, state: _ChatState, message: str) -> None:
+        window = state.window
+        if window is None:
+            return
+        try:
+            window.show_model_notice(message)
+        except (AttributeError, RuntimeError):
+            pass
+
+    def _save_model_config(self, state: _ChatState, updates: dict) -> bool:
+        config = self._config()
+        if config is None:
+            return False
+        previous = {key: config.get(key) for key in updates}
+        changed = False
+        for key, value in updates.items():
+            if config.get(key) != value:
+                config.set(key, value)
+                changed = True
+        if not changed:
+            return True
+        try:
+            config.save()
+        except Exception:  # noqa: BLE001 - 写盘失败要回滚内存并让用户看到
+            logger.warning("chat model preference save failed", exc_info=True)
+            for key, value in previous.items():
+                config.set(key, value)
+            self._show_model_notice(state, "模型设置保存失败，请稍后重试")
+            return False
+        return True
+
+    def _on_model_selected(self, state: _ChatState, model: str) -> None:
+        value = str(model or "").strip()
+        if self._save_model_config(state, {"ai_model": value}):
+            self._sync_model_states()
+
+    def _on_service_selected(self, state: _ChatState, service_id: str) -> None:
+        target = str(service_id or "").strip()
+        if not target:
+            return
+        option = model_switch.service_option_for(self.host, self._config(), target)
+        if option is None:
+            self._show_model_notice(state, "所选 API 服务已不在设置列表中")
+            return
+        if not self._save_model_config(
+            state, {"ai_service": target, "ai_model": ""}
+        ):
+            return
+        self._sync_model_states()
+        service = model_switch.resolve_chat_service(self.host, self._config())
+        if service is not None:
+            key = model_switch.model_cache_key(service)
+            if key not in self._model_lists and key not in self._model_errors:
+                self._start_model_fetch(service, state=state)
+
+    def _on_model_menu_opened(self, state: _ChatState) -> None:
+        service = model_switch.resolve_chat_service(self.host, self._config())
+        if service is None:
+            self._sync_model_states()
+            return
+        key = model_switch.model_cache_key(service)
+        if key in self._model_lists or key in self._model_errors or key in self._model_loading:
+            self._sync_model_states()
+            return
+        self._start_model_fetch(service, state=state)
+
+    def _on_model_refresh_requested(self, state: _ChatState) -> None:
+        service = model_switch.resolve_chat_service(self.host, self._config())
+        if service is None:
+            self._sync_model_states()
+            return
+        self._start_model_fetch(service, force=True, state=state)
+
+    def _start_model_fetch(
+        self, service, *, force: bool = False, state: _ChatState | None = None
+    ) -> None:
+        key = model_switch.model_cache_key(service)
+        if key in self._model_loading:
+            return
+        if not force and (key in self._model_lists or key in self._model_errors):
+            return
+        if force:
+            self._model_errors.pop(key, None)
+        self._model_loading.add(key)
+        self._sync_model_states()
+        signals = model_switch.ModelListSignals()
+        self._model_signals[key] = signals
+        signals.finished.connect(self._on_model_fetch_done)
+        api_key = model_switch.api_key_for(self.host, service.service_id)
+        worker = model_switch.ModelListWorker(key, service, api_key, signals)
+        QThreadPool.globalInstance().start(worker)
+
+    def _on_model_fetch_done(self, payload) -> None:
+        try:
+            key, ok, value = payload
+        except Exception:  # noqa: BLE001 - 非预期载荷直接忽略
+            return
+        self._model_signals.pop(key, None)
+        self._model_loading.discard(key)
+        if ok:
+            self._model_lists[key] = tuple(str(name) for name in value)
+            self._model_errors.pop(key, None)
+        else:
+            self._model_errors[key] = model_switch.model_error_text(value)
+        self._sync_model_states()
+
+    def _open_model_settings(self, state: _ChatState) -> None:
+        opener = getattr(self.host, "open_settings", None)
+        if not callable(opener):
+            return
+        window = self._pet_window(state.slot)
+        try:
+            opener("api", window=window)
+        except TypeError:
+            try:
+                opener("api")
+            except Exception:  # noqa: BLE001 - 设置入口失败不拖垮对话窗
+                logger.warning("open api settings failed", exc_info=True)
+        except Exception:  # noqa: BLE001
+            logger.warning("open api settings failed", exc_info=True)
 
     def _refresh_history(self, state: _ChatState) -> None:
         if state.window is None:

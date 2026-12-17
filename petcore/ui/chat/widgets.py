@@ -14,12 +14,13 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QImage, QImageReader, QMouseEvent, QPixmap
+from PySide6.QtGui import QFontMetrics, QGuiApplication, QImage, QImageReader, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMenu,
     QPlainTextEdit,
@@ -892,6 +893,11 @@ class ChatComposer(QFrame):
     notice = Signal(str)  # 附件超限等需要明确提示用户的事件
     record_requested = Signal()
     record_stopped = Signal()
+    model_selected = Signal(str)
+    service_selected = Signal(str)
+    model_menu_opened = Signal()
+    model_refresh_requested = Signal()
+    model_settings_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -900,6 +906,15 @@ class ChatComposer(QFrame):
         self._busy = False
         self._ime_composing = False  # 输入法组合中（防止回车误发送）
         self.attachment_paths: list[Path] = []
+        self._model_service_id = ""
+        self._model_service_name = ""
+        self._model_default = ""
+        self._model_override = ""
+        self._model_models: tuple[str, ...] = ()
+        self._model_services: tuple = ()
+        self._model_loading = False
+        self._model_error = ""
+        self._model_menu: QMenu | None = None
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 7, 9, 7)
         root.setSpacing(3)
@@ -954,6 +969,13 @@ class ChatComposer(QFrame):
         self.hint.setObjectName("composer-hint")
         footer.addWidget(self.hint)
         footer.addStretch(1)
+        self.model_button = QToolButton(self.toolbar)
+        self.model_button.setObjectName("composer-model-button")
+        self.model_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.model_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.model_button.setMaximumWidth(160)
+        self.model_button.clicked.connect(self._open_model_menu)
+        footer.addWidget(self.model_button)
         self.send = QToolButton(self)
         self.send.setObjectName("send-button")
         self.send.setProperty("modernDark", True)  # 强调色底 → 浅色图标
@@ -966,7 +988,131 @@ class ChatComposer(QFrame):
         root.addWidget(self.toolbar)
         self.input.textChanged.connect(self._update_enabled)
         self.input.textChanged.connect(self._on_input_text_changed)
+        self._refresh_model_button()
         self._update_enabled()
+
+    # ---------------------------------------------------------------- 模型切换
+    def set_model_state(self, state) -> None:
+        """更新当前服务/模型/服务商菜单状态（由 ChatController 统一推送）。"""
+        self._model_service_id = str(getattr(state, "service_id", "") or "")
+        self._model_service_name = str(getattr(state, "service_name", "") or "")
+        self._model_default = str(getattr(state, "default_model", "") or "")
+        self._model_override = str(getattr(state, "override", "") or "")
+        self._model_models = tuple(getattr(state, "models", ()) or ())
+        self._model_services = tuple(getattr(state, "services", ()) or ())
+        self._model_loading = bool(getattr(state, "loading", False))
+        self._model_error = str(getattr(state, "error", "") or "")
+        self._refresh_model_button()
+
+    def _refresh_model_button(self) -> None:
+        full = self._model_override or self._model_default
+        if not full:
+            full = "未配置模型" if not self._model_service_id else "默认模型"
+        phone = False
+        window = self.window()
+        if window is not None:
+            try:
+                phone = bool(window.property("phoneLayout"))
+            except RuntimeError:
+                phone = False
+        max_width = 110 if phone else 160
+        self.model_button.setMaximumWidth(max_width)
+        metrics = QFontMetrics(self.model_button.font())
+        shown = metrics.elidedText(
+            full, Qt.TextElideMode.ElideMiddle, max(40, max_width - 24)
+        )
+        self.model_button.setText(f"{shown} ▾")
+        tip = "切换模型"
+        if self._model_service_name:
+            tip += f" · {self._model_service_name}"
+        tip += f" · {full}"
+        if not self._model_override and self._model_default:
+            tip += "（跟随服务默认）"
+        self.model_button.setToolTip(tip)
+        self.model_button.setAccessibleName(f"切换模型，当前 {full}")
+
+    def _prompt_custom_model(self) -> None:
+        current = self._model_override or self._model_default
+        text, ok = QInputDialog.getText(
+            self, "自定义模型", "输入模型名称（留空跟随服务默认）：", text=current
+        )
+        if ok:
+            self.model_selected.emit(str(text or "").strip())
+
+    def build_model_menu(self) -> QMenu:
+        menu = QMenu(self)
+        if not self._model_service_id:
+            unavailable = menu.addAction("还没有可用的 API 服务")
+            unavailable.setEnabled(False)
+            menu.addSeparator()
+            settings = menu.addAction("打开 API 与模型设置")
+            settings.triggered.connect(
+                lambda _checked=False: self.model_settings_requested.emit()
+            )
+            return menu
+        default_label = self._model_default or "未设置"
+        follow = menu.addAction(f"跟随服务默认（{default_label}）")
+        follow.setCheckable(True)
+        follow.setChecked(not self._model_override)
+        follow.triggered.connect(lambda _checked=False: self.model_selected.emit(""))
+        names = list(self._model_models)
+        if self._model_override and self._model_override not in names:
+            names.insert(0, self._model_override)
+        for name in names:
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(self._model_override == name)
+            action.triggered.connect(
+                lambda _checked=False, model=name: self.model_selected.emit(model)
+            )
+        if self._model_loading:
+            loading = menu.addAction("正在获取模型列表…")
+            loading.setEnabled(False)
+        if self._model_error:
+            failed = menu.addAction(f"获取模型列表失败：{self._model_error}")
+            failed.setEnabled(False)
+        custom = menu.addAction("自定义模型…")
+        custom.triggered.connect(lambda _checked=False: self._prompt_custom_model())
+        menu.addSeparator()
+        refresh = menu.addAction("刷新模型列表")
+        refresh.setEnabled(not self._model_loading)
+        refresh.triggered.connect(
+            lambda _checked=False: self.model_refresh_requested.emit()
+        )
+        submenu = menu.addMenu("切换 API 服务商")
+        services = [opt for opt in self._model_services if getattr(opt, "service_id", "")]
+        for option in services:
+            action = submenu.addAction(f"{option.label}（{option.service_id}）")
+            action.setCheckable(True)
+            action.setChecked(option.service_id == self._model_service_id)
+            action.triggered.connect(
+                lambda _checked=False, sid=option.service_id: self.service_selected.emit(sid)
+            )
+        if not services:
+            empty = submenu.addAction("没有已登记的服务")
+            empty.setEnabled(False)
+        settings = menu.addAction("打开 API 与模型设置")
+        settings.triggered.connect(
+            lambda _checked=False: self.model_settings_requested.emit()
+        )
+        return menu
+
+    def _open_model_menu(self) -> None:
+        self.model_menu_opened.emit()
+        menu = self.build_model_menu()
+        self._model_menu = menu
+        menu.adjustSize()
+        hint = menu.sizeHint()
+        pos = self.model_button.mapToGlobal(QPoint(0, 0))
+        x = pos.x()
+        y = pos.y() - hint.height() - 4
+        screen = QGuiApplication.screenAt(pos) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            x = max(area.left(), min(x, area.right() - hint.width() + 1))
+            if y < area.top():
+                y = pos.y() + self.model_button.height() + 4
+        menu.exec(QPoint(x, y))
 
     def choose_attachments(self) -> None:
         paths, _selected = QFileDialog.getOpenFileNames(
@@ -1065,6 +1211,9 @@ class ChatComposer(QFrame):
         prefix = "" if not current or current.endswith((" ", "\n")) else " "
         self.input.insertPlainText(prefix + value)
         self.input.setFocus()
+
+    def show_notice(self, message: str) -> None:
+        self._flash_notice(str(message or ""))
 
     def _flash_notice(self, message: str) -> None:
         """超限提示：发出信号并在输入区底部提示栏短暂显示。"""

@@ -160,7 +160,6 @@
   （防止「清空缓存」误删大模型）；`local_llm_autostart` 默认 **`False`**；移除手工绑定的外部 `.gguf` 只删索引记录、
   绝不删除原文件；启动带 `--jinja` 与可选 `--reasoning off`，`CoreHost.quit_app()` 与 `aboutToQuit` 双路径均调用
   `local_llm.shutdown()` 清理子进程；Windows SAC（4551/3077）拦截给出可读报错。详见 `docs/decisions-official-dlc.md`。
-  契约见 `docs/PETCORE-MARKET.md`，改市场、索引格式或下载链路前必读。
 - **彩蛋/音效**：`easter_egg` 菜单 → `window.show_easter_egg()`；点击音效走
   `media/click_sound.py` 的 `click_sound_pack`（默认/duck/文件/文件夹），碰撞与碰边
   复用同一入口；不许回到硬编码 `click.wav`。
@@ -505,6 +504,13 @@
   `docs/PETCORE-MOD-AI-GUIDE.md`）。工厂只在 GUI 线程、首次切到该页时调用一次；
   视图实现 `activate/deactivate/set_dark/shutdown`（后两个可选）。`ChatPort.show_view`
   复用**用户正在用的那扇**对话窗，不许另开一扇。视图不做默认页，每次开窗回到 AI。
+- **输入区模型切换**：发送键左侧的 `composer-model-button` 由 `ChatComposer` 自绘
+  两级菜单（桌面与手机版共用）。一级列当前 API 服务的模型（`/v1/models` 仅在首次
+  打开菜单或点刷新时经共享 `QThreadPool` 拉取，3s 超时、最多 200 项、不落盘），
+  选择写 `ai_model`（空串=跟随服务默认）；二级子菜单列 `ApiStore.services()` 已
+  登记服务商，选择写 `ai_service` 并清空 `ai_model`。两个入口都经 `ChatController`
+  落盘并同步所有已打开窗口的按钮与标题栏 `provider_label`；保存失败回滚内存并
+  在输入区提示，不新增配置键。
 - **深色模式只作用于对话窗**：`chat_dark_mode`（全局）+ `styles.DARK_OVERRIDES`
   追加在浅色表之后（浅色路径字节不变）；图标要按 `tool_icon(..., dark=True)` 换墨色；
   原生子窗口（WebView）不吃圆角裁剪，靠 `CHAT_VIEW_INSET=12` 让位。
@@ -957,7 +963,7 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python -m pytest \
 | 想知道什么 | 读什么 |
 |---|---|
 | 最终要做成什么样 | [`../docs/PETCORE-SPEC.md`](../docs/PETCORE-SPEC.md) |
-| 分层、启动路径、数据目录 | [`../docs/PETCORE-ARCHITECTURE.md`](../docs/PETCORE-ARCHITECTURE.md) |
+| 分层、黄金链路、端口、定位与数据目录 | [`../docs/PETCORE-ARCHITECTURE-MAP.md`](../docs/PETCORE-ARCHITECTURE-MAP.md) / [`MAP.html`](../docs/PETCORE-ARCHITECTURE-MAP.html)（阶段演进档案：[`PETCORE-ARCHITECTURE.md`](../docs/PETCORE-ARCHITECTURE.md)） |
 | mod 格式与加载 | [`../docs/PETCORE-MOD-FORMAT.md`](../docs/PETCORE-MOD-FORMAT.md) |
 | **让用户的 AI 代写 mod**（自包含提示词） | [`../docs/PETCORE-MOD-AI-GUIDE.md`](../docs/PETCORE-MOD-AI-GUIDE.md) |
 | 角色包与素材 | [`../docs/PETCORE-CHARACTER-PACKS.md`](../docs/PETCORE-CHARACTER-PACKS.md) |

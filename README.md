@@ -223,7 +223,7 @@ ad-hoc 签名与严格签名检查，不能把 ad-hoc 当成 Developer ID 公证
 | [文档索引](docs/INDEX.md) | 查找现行契约、历史快照与交付报告 |
 | [工程约定](AGENTS.md)、[petcore 约定](petcore/AGENTS.md) | 修改前必读；线程、分层、设置、测试和交付纪律 |
 | [petcore 开发者上手](petcore/README.md) | 目录、CLI、菜单项、mod 与角色包开发 |
-| [最终规格](docs/PETCORE-SPEC.md)、[架构](docs/PETCORE-ARCHITECTURE.md)、[路线图](docs/PETCORE-ROADMAP.md) | 契约、分层及计划；实现状态须对照日志 |
+| [最终规格](docs/PETCORE-SPEC.md)、[架构总手册](docs/PETCORE-ARCHITECTURE-MAP.md)（[交互架构图](docs/PETCORE-ARCHITECTURE-MAP.html) / [演进档案](docs/PETCORE-ARCHITECTURE.md)）、[路线图](docs/PETCORE-ROADMAP.md) | 契约、分层、黄金链路及计划；实现状态须对照日志 |
 | [POSIX 桌面说明](docs/PETCORE-POSIX.md) | 平台接缝、历史缺陷映射、构建和原生验收 |
 | [扩展开发](docs/PETCORE-MOD-DEVELOPMENT.md)、[mod 格式](docs/PETCORE-MOD-FORMAT.md)、[角色包](docs/PETCORE-CHARACTER-PACKS.md) | 扩展作者的接线与数据契约 |
 | [变更日志索引](docs/PETCORE-LOG-INDEX.md) | 先查批次，再读对应 LNNN，避免把旧快照当作当前结论 |

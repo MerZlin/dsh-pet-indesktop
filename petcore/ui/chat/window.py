@@ -105,6 +105,12 @@ class ChatWindow(QDialog):
     settings_requested = Signal()
     #: 标题栏手机图标 / 手机版菜单：切换对话窗布局（desktop/phone）。
     layout_requested = Signal(str)
+    #: 输入区模型按钮：一级模型列表 / 二级 API 服务商 / 菜单与设置入口。
+    model_selected = Signal(str)
+    service_selected = Signal(str)
+    model_menu_opened = Signal()
+    model_refresh_requested = Signal()
+    model_settings_requested = Signal()
 
     def __init__(
         self,
@@ -374,6 +380,17 @@ class ChatWindow(QDialog):
         return self._bg_pixmap is not None
 
     # ---------------------------------------------------------------- 外观
+    def set_model_state(self, state) -> None:
+        """同步输入区模型按钮与标题栏模型标签（不落盘，由 controller 负责）。"""
+        self.composer.set_model_state(state)
+        current = str(getattr(state, "current_model", "") or "")
+        self._provider = current
+        self.provider_label.setText(current)
+        self.provider_label.setToolTip(current)
+
+    def show_model_notice(self, message: str) -> None:
+        self.composer.show_notice(str(message or ""))
+
     def set_font_size(self, size: int) -> None:
         self._font_size = clamp_font_size(size)
         self._style()
@@ -928,6 +945,7 @@ class ChatWindow(QDialog):
         self.composer.setGraphicsEffect(composer_shadow)
         composer_card_layout.addWidget(self.composer)
         self.input = self.composer.input
+        self.model_button = self.composer.model_button
         self.send_button = self.composer.send
         self.send = self.send_button
         ai_layout.addWidget(self.composer_card)
@@ -1208,6 +1226,15 @@ class ChatWindow(QDialog):
         self.composer.send_requested.connect(self._on_send_requested)
         self.composer.record_requested.connect(self.record_requested)
         self.composer.record_stopped.connect(self.record_stopped)
+        self.composer.model_selected.connect(self.model_selected.emit)
+        self.composer.service_selected.connect(self.service_selected.emit)
+        self.composer.model_menu_opened.connect(self.model_menu_opened.emit)
+        self.composer.model_refresh_requested.connect(
+            self.model_refresh_requested.emit
+        )
+        self.composer.model_settings_requested.connect(
+            self.model_settings_requested.emit
+        )
 
     # ---------------------------------------------------------------- 侧栏
     def is_showing_archived(self) -> bool:

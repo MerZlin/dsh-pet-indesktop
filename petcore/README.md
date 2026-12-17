@@ -18,8 +18,9 @@
   30 分钟内存观察已取消。详细范围见 [Linux 报告](../docs/PR-REPORT-PETCORE-POSIX-2026-11-07.md)
   与 [Mac 报告](../docs/PR-REPORT-PETCORE-MACOS-2026-11-08.md)。
 
-较早阶段的数字保留在各批报告中，不作为当前全绿结论。规格和进度分别查看
-[SPEC](../docs/PETCORE-SPEC.md)、[日志索引](../docs/PETCORE-LOG-INDEX.md)。
+较早阶段的数字保留在各批报告中，不作为当前全绿结论。全仓分层、黄金链路与改代码定位先看
+[架构总手册](../docs/PETCORE-ARCHITECTURE-MAP.md)（[交互架构图](../docs/PETCORE-ARCHITECTURE-MAP.html)）；
+规格和进度分别查看 [SPEC](../docs/PETCORE-SPEC.md)、[日志索引](../docs/PETCORE-LOG-INDEX.md)。
 
 ## 1. 环境
 

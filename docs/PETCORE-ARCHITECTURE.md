@@ -1,10 +1,11 @@
-# petcore 架构
+# petcore 架构（分阶段演进设计档案）
 
-> 基线：分支 `feat/petcore-vpet-architecture`，2026-10-20。本文描述首版 core 的分层、契约与边界，不代替实现。
+> [!NOTE]
+> **现行架构总手册已重铸收口**：自顶向下的全仓鸟瞰、五层依赖与 AST 红线、五条端到端黄金运行链路、`HostPorts` (22/27) 契约、20 个扩展全表与改代码定位地图（2026-11-23 基线）请读 [`PETCORE-ARCHITECTURE-MAP.md`](PETCORE-ARCHITECTURE-MAP.md) 与离线交互图 [`PETCORE-ARCHITECTURE-MAP.html`](PETCORE-ARCHITECTURE-MAP.html)。
 >
-> 需要一张能点开的全局图（分层、启动路径、插件流水线、端口注入状态、小游戏 mod 可行性）：
-> [`PETCORE-ARCHITECTURE-MAP.html`](PETCORE-ARCHITECTURE-MAP.html)。图是导读，本文与
-> [`PETCORE-MOD-FORMAT.md`](PETCORE-MOD-FORMAT.md) 才是字段与契约的真源。
+> 本文保留自 2026-10-20 起的各阶段设计记录与既有章节锚点（`§1–§27`），作为演进历史档案。
+
+> 原始阶段基线：分支 `feat/petcore-vpet-architecture`，2026-10-20；字段与扩展契约真源见 [`PETCORE-MOD-FORMAT.md`](PETCORE-MOD-FORMAT.md)。
 
 ## 1. 目标
 
