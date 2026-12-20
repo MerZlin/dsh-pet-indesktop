@@ -46,6 +46,19 @@ _QSS = """
 QDialog#settingsDialog, QDialog#dlcInstallDialog, QDialog#animGroupsPreviewDialog, QDialog#animGroupsEditorDialog {
     background: %(page)s;
 }
+QMessageBox#settingsImportDialog {
+    background: %(page)s;
+}
+QMessageBox#settingsImportDialog QLabel {
+    color: %(label)s;
+}
+QMessageBox#settingsImportDialog QTextEdit {
+    color: %(label)s;
+    background: %(input_bg)s;
+}
+QPushButton#importConfigButton:focus, QMessageBox#settingsImportDialog QPushButton:focus {
+    border-color: %(accent)s;
+}
 QWidget#sidebarPanel {
     background: %(sidebar)s;
 }

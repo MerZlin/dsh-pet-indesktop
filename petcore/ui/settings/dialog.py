@@ -3,12 +3,14 @@ from __future__ import annotations
 import copy
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -23,8 +25,9 @@ from PySide6.QtWidgets import (
 )
 
 from ... import __version__
-from ... import settings_reset
+from ... import paths, settings_import, settings_reset
 from ...config import ScopedConfig
+from ...settings_schema import SETTINGS
 from ..icons import MENU_ICON_SIZE, SIDEBAR_ICON_SIZE, icon as menu_icon
 from ..placement import place_beside_pet
 from .base import make_button, page_search_texts, reveal_text
@@ -289,8 +292,10 @@ class SettingsDialog(QDialog):
 
     def _load_pages(self) -> None:
         pages: list[tuple[str, QWidget, tuple[str, ...], str]] = []
+        general = GeneralPage(self.host)
+        general.import_config_requested.connect(self._import_config)
         for page in (
-            GeneralPage(self.host),
+            general,
             AppearancePage(self.host),
             InteractionPage(self.host),
             VoicePage(self.host),
@@ -604,6 +609,89 @@ class SettingsDialog(QDialog):
             return
         super().accept()
 
+    def _import_box(self, text: str) -> QMessageBox:
+        box = QMessageBox(self)
+        box.setObjectName("settingsImportDialog")
+        box.setWindowTitle("导入旧配置")
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(text)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        return box
+
+    def _import_notice(self, text: str) -> None:
+        box = self._import_box(text)
+        box.addButton("知道了", QMessageBox.ButtonRole.AcceptRole)
+        box.open()
+
+    def _import_config(self) -> None:
+        roots = paths.legacy_data_roots()
+        initial = next((root for root in roots if (root / "config.json").is_file()), self.config.root)
+        picker = QFileDialog(self, "导入旧配置", str(initial), "桌宠配置 (*.json)")
+        picker.setFileMode(QFileDialog.FileMode.ExistingFile)
+        picker.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        picker.fileSelected.connect(self._preview_import)
+        picker.open()
+
+    def _preview_import(self, path: str) -> None:
+        if self._disposed or not path:
+            return
+        try:
+            plan = settings_import.preview_import(self.config, Path(path))
+        except ValueError as exc:
+            self._import_notice(str(exc))
+            return
+        except OSError:
+            self._import_notice("无法读取旧配置，请检查文件位置和读取权限。")
+            return
+        if not plan.changes:
+            self._import_notice(f"没有需要更新的设置。已相同 {plan.unchanged} 项，跳过 {plan.skipped} 项。")
+            return
+        shared = sum(SETTINGS[key].scope == "global" for key in plan.changes)
+        files = "、".join(source.name for source in plan.sources)
+        box = self._import_box(
+            f"从 {files} 导入全局 {shared} 项、本宠 {len(plan.changes) - shared} 项。\n"
+            f"已相同 {plan.unchanged} 项，跳过 {plan.skipped} 项。"
+        )
+        box.setInformativeText(
+            "全局设置影响所有桌宠。保留当前角色、位置、会话与密钥。\n"
+            "备份位置为数据目录下的 config-import-backup-…\n"
+            "将保存本窗口的修改，用导入值覆盖对应设置并关闭窗口。"
+        )
+        details = [
+            f"{'全局' if SETTINGS[key].scope == 'global' else '本宠'} · {SETTINGS[key].label_zh}"
+            + ("（重启生效）" if SETTINGS[key].restart_required else "")
+            for key in sorted(plan.changes)
+        ]
+        box.setDetailedText("\n".join(details))
+        # 未安装 Qt 翻译包时内置按钮为英文，展开和折叠后 Qt 都会重设文案。
+        for button in box.buttons():
+            if box.buttonRole(button) == QMessageBox.ButtonRole.ActionRole:
+                button.setText("查看项目")
+                button.clicked.connect(
+                    lambda _checked, b=button: b.setText(
+                        "收起项目" if box.findChild(QTextEdit).isVisible() else "查看项目"
+                    )
+                )
+        confirm = box.addButton("导入并保存", QMessageBox.ButtonRole.AcceptRole)
+        cancel = box.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel)
+        box.setEscapeButton(cancel)
+        box.finished.connect(
+            lambda _: self._save_import(plan) if box.clickedButton() is confirm else None
+        )
+        box.open()
+
+    def _save_import(self, plan: settings_import.ImportPlan) -> None:
+        if self._disposed or not self._save_pages():
+            return
+        try:
+            backup = settings_import.apply_import(self.config, plan, opened=self._snapshot)
+        except (OSError, ValueError, TypeError):
+            self._import_notice("导入未完成，请检查数据目录的写入权限和可用空间后重试。")
+            return
+        logger.info("imported settings count=%d backup=%s", len(plan.changes), backup.name)
+        self._finish_settings_command(any(SETTINGS[key].scope == "global" for key in plan.changes))
+
     # ------------------------------------------------------------ 重置（命令）
 
     def _confirm_reset(self, scope: str) -> bool:
@@ -650,32 +738,27 @@ class SettingsDialog(QDialog):
             QMessageBox.warning(self, "重置设置", f"无法写入配置：{exc}")
             return
         logger.info("settings reset applied: scope=%s keys=%d", scope, len(changed))
+        self._finish_settings_command(scope == settings_reset.SCOPE_GLOBAL)
+
+    def _finish_settings_command(self, global_changed: bool) -> None:
+        """导入或重置已落盘，关闭时不让旧控件再写一次。"""
         root = self.root_host
-        if scope == settings_reset.SCOPE_GLOBAL:
+        if global_changed:
             pets = getattr(root, "pets", None)
             sync = getattr(pets, "sync_shared_settings", None)
             if callable(sync):
                 try:
                     sync()
                 except Exception:  # noqa: BLE001 - 子宠同步失败不该掩盖重置结果
-                    logger.warning("sync shared settings after reset failed", exc_info=True)
-        apply_live = getattr(root, "apply_live_settings", None)
-        if callable(apply_live):
-            try:
-                apply_live()
-            except Exception:  # noqa: BLE001 - 实时应用失败仍要关闭窗口
-                logger.warning("apply live settings after reset failed", exc_info=True)
-        if scope == settings_reset.SCOPE_GLOBAL:
+                    logger.warning("sync shared settings failed", exc_info=True)
+        self._apply_live()
+        if global_changed:
             reload_menu = getattr(root, "reload_menu", None)
             if callable(reload_menu):
                 try:
                     reload_menu()
                 except Exception:  # noqa: BLE001
-                    logger.warning("reload menu after reset failed", exc_info=True)
-        self._close_after_reset()
-
-    def _close_after_reset(self) -> None:
-        """重置已经落盘：关闭**不能**再走 ``_commit``（旧控件值会把默认值写回去）。"""
+                    logger.warning("reload menu failed", exc_info=True)
         self._live_timer.stop()
         self.done(QDialog.DialogCode.Accepted)
 

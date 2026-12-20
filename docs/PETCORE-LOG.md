@@ -8014,3 +8014,10 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 - `tests/test_petcore_ai_memory.py` +60、`tests/test_petcore_interop_memory.py` +118。新会话按钮至请求、旧卡、改称、原文查找、通道、预算和容量回归。索引各 +1，本日志 +7，新增[报告](PR-REPORT-PETCORE-MEMORY-RECALL-2026-12-21.md)列出全部统计。
 - `python -m pytest -q` 记忆、扩展、快速对话等八文件 157 passed，`python -m ruff check pet tests scripts petcore examples/petcore-mods/ai.chat` 通过。Windows 原生 Qt + 本地 Gemma 三次新会话均答对。
 - 不改卡格式，不读归档。已被归档的内容无法重新召回，其他模型表现未经验证。L220–L226 为本机另批工作预留。
+
+## L228 · 2026-12-21 · 设置中导入旧配置
+
+- 新增 `petcore/settings_import.py` +138。识别现有偏好、旧名和报时百分比，忽略失效值、身份、状态、程序授权与凭据。预览不写，确认后按作用域在目录锁内合并、备份和保存。
+- `petcore/ui/settings/` 下 `pages_core.py` +12、`dialog.py` +99/−16、`style.py` +13。常规页可搜索，异步选文件，确认默认取消，支持展开项目。导入和重置共享刷新和关闭逻辑。
+- 新增 `tests/test_petcore_settings_import.py` +268。`python -m pytest -q tests/test_petcore_settings_import.py` 16 passed。Windows Qt 验证浅深色、取消不写入、确认落盘和备份。Ruff 通过，全仓 12182 passed、24 skipped、仅 7 项确认的基线失败，满载三轮各 121 passed。索引各 +1，本日志 +7，新增[报告](PR-REPORT-PETCORE-SETTINGS-IMPORT-2026-12-21.md) +61。
+- 旧版主宠分档会随 `config.json` 一起预览，其他宠需单独选择。未做跨系统实机验证，重启级设置仍需重启。

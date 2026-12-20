@@ -116,6 +116,7 @@ def _percent(scale: float) -> int:
 
 
 class GeneralPage(SettingsPage):
+    import_config_requested = Signal()
     title = "常规"
 
     def __init__(self, host, parent=None):
@@ -183,6 +184,16 @@ class GeneralPage(SettingsPage):
         self._cache_root = paths.cache_root() or self._data_root
         self._pointer_path = paths.pointer_path()
         self._roots_job: RootsMoveJob | None = None
+
+        self.import_config_button = make_button("选择文件…", self)
+        self.import_config_button.setObjectName("importConfigButton")
+        self.import_config_button.clicked.connect(self.import_config_requested)
+        data_card.add_row(
+            "导入旧配置",
+            self.import_config_button,
+            "选择旧版 config.json 或单宠配置。只导入仍适用的设置，确认前可查看变更。",
+            search_keys=("导入旧配置", "导入设置", "迁移设置", "同步旧设置", "config-slot", "config-pet"),
+        )
 
         self.data_dir_label = self._path_label(self._data_root, data_card)
         self.data_change_button = make_button("更改位置…", self)
@@ -446,6 +457,7 @@ class GeneralPage(SettingsPage):
 
     def _set_roots_busy(self, busy: bool) -> None:
         for widget in (
+            self.import_config_button,
             self.data_change_button,
             self.data_open_button,
             self.cache_change_button,
