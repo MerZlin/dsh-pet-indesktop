@@ -111,6 +111,66 @@ def test_runtime_global_memory_prefix(tmp_path: Path) -> None:
     assert store.count("character") == 0
 
 
+@pytest.mark.parametrize("quick", [False, True])
+def test_new_chat_sends_owner_name_without_replaying_the_question(
+    qt_app, tmp_path: Path, quick: bool
+) -> None:
+    """真实新会话、收件箱、记忆端口和扩展，只在 API 出口截获请求。"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+
+    from petcore.ui.chat import ChatController, QuickChatController
+    from petcore.ui.memory_service import MemoryService
+    from petcore.ui.ports import QtScheduler
+
+    context = ai_mod._context(tmp_path)
+    host, ports = context.host, context.ports
+    host.root = tmp_path
+    host.memory = ports.memory = MemoryService(host, tmp_path)
+    host.chat = ports.chat = ChatController(host, tmp_path)
+    host.quick_chat = ports.quick_chat = QuickChatController(host)
+    ports.scheduler = QtScheduler()
+    runtime = ai_mod._create_host(context).runtime_factory(context)
+    runtime.start()
+    owner = "ai.chat"
+    assert host.chat.open(owner, pet_slot=0)
+    window = host.chat.window_for(owner, 0)
+    try:
+        window.input.setPlainText("我叫小林")
+        QTest.keyClick(window.input, Qt.Key.Key_Return)
+        assert ai_mod._wait_until(qt_app, lambda: "答案" in window.transcript_text(), 10)
+        for text in ("第一次看海", "下次一起吃饭吧", "你知道我的名字吗？", "记得我叫什么吗？"):
+            host.chat.append_to_session(owner, "user", text, pet_slot=0)
+        window.new_session_button.click()
+        assert not host.chat.history(owner, pet_slot=0)
+        query = "我叫什么？"
+        if quick:
+            assert host.quick_chat.open(owner, pet_slot=0)
+            bubble = host.quick_chat.bubble_for(owner, 0)
+            bubble.input.setText(query)
+            QTest.keyClick(bubble.input, Qt.Key.Key_Return)
+        else:
+            window.input.setPlainText(query)
+            QTest.keyClick(window.input, Qt.Key.Key_Return)
+        assert ai_mod._wait_until(
+            qt_app,
+            lambda: any(m["role"] == "assistant" and m["content"] == "答案"
+                        for m in host.chat.history(owner, pet_slot=0)),
+            10,
+        )
+        messages = ports.api.requests[-1]["messages"]
+        assert [m["content"] for m in messages if m["role"] != "system"] == [query]
+        system = "\n".join(m["content"] for m in messages if m["role"] == "system")
+        assert "我叫小林" in system
+        assert query not in system
+    finally:
+        runtime.stop()
+        host.memory.stop()
+        host.quick_chat.close(owner, pet_slot=0)
+        window.close()
+        window.deleteLater()
+
+
 def test_settings_page_memory_switches(qt_app, tmp_path: Path) -> None:
     context = ai_mod._context(tmp_path)
     definition = ai_mod._create_host(context)

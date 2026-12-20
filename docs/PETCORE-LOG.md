@@ -8007,3 +8007,10 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 
 - 模型列表拉取完成时若菜单正打开，需重新打开菜单查看新列表；`/v1/models` 超时 3s、上限 200 项，与现有 `list_models` 口径一致；
 - 未在真实外部付费 API 现场验证切模型后的回复内容；未在本机交互式安装 `dsh-pet-core-setup.exe`；未在 macOS/Linux 复测。
+
+## L227 · 2026-12-21 · 新对话记忆召回
+
+- `petcore/interop/memory.py` +156/−124。完整和快速对话都先收件后检索。过滤本轮回声、降低历史问句权重，优先选可见自述，明确用户称呼，按排名分配字数，避免短姓名被压缩淘汰、助手首次回复被置顶。
+- `tests/test_petcore_ai_memory.py` +60、`tests/test_petcore_interop_memory.py` +118。新会话按钮至请求、旧卡、改称、原文查找、通道、预算和容量回归。索引各 +1，本日志 +7，新增[报告](PR-REPORT-PETCORE-MEMORY-RECALL-2026-12-21.md)列出全部统计。
+- `python -m pytest -q` 记忆、扩展、快速对话等八文件 157 passed，`python -m ruff check pet tests scripts petcore examples/petcore-mods/ai.chat` 通过。Windows 原生 Qt + 本地 Gemma 三次新会话均答对。
+- 不改卡格式，不读归档。已被归档的内容无法重新召回，其他模型表现未经验证。L220–L226 为本机另批工作预留。

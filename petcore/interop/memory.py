@@ -4,7 +4,7 @@
 
 - 跨进程只追加 ``inbox.jsonl``，只有本模块的 ``ingest`` 改卡；
 - 卡内条目有重要度、情绪浓度、清晰度、pin、召回次数；
-- 渲染按分区优先级和字数预算裁剪，全量档案只追加、永不进提示词；
+- 渲染按相关度分配条数和字数预算，再分区排版，全量档案永不进提示词；
 - 去重键 = 日期 + 发送者 + 文本（同一天同一句只入卡一次）。
 
 所有函数都是纯逻辑/文件 IO，零 Qt、零网络。
@@ -65,6 +65,7 @@ _QUESTION_WORDS = (
     "呢",
     "几",
     "什么",
+    "啥",
     "谁",
     "哪",
     "怎么",
@@ -555,8 +556,15 @@ class MemoryStore:
                 pass
             platform = str(record.get("platform") or "pet")
             created_at = float(record.get("at") or time.time())
+            # 「第一次见面」不能把助手回复变成置顶的用户事实，也不能合并进用户原话。
+            kind = str(record.get("kind") or "event")
+            is_reply = kind == "reply"
+            if is_reply:
+                first = False
+            elif first:
+                kind = "first"
             normalized = normalize_text(text)
-            duplicate = next(
+            duplicate = None if is_reply else next(
                 (
                     item
                     for item in card.entries
@@ -576,12 +584,14 @@ class MemoryStore:
                     duplicate.pinned = True
                 if str(record.get("scope") or "") == "shared":
                     duplicate.scope = "shared"
-                if len(text) > len(duplicate.text):
+                # 去标点后「我叫小林？」与「我叫小林」相同，合并时保留陈述句。
+                was_question = duplicate.text.endswith(("?", "？"))
+                is_question = text.endswith(("?", "？"))
+                if (not is_question, len(text)) > (not was_question, len(duplicate.text)):
                     duplicate.text = text
                     duplicate.title = text[:MAX_TITLE]
                 changed += 1
                 continue
-            is_reply = str(record.get("kind") or "") == "reply"
             if (
                 not is_reply
                 and bool(record.get("is_owner"))
@@ -610,7 +620,7 @@ class MemoryStore:
                     if str(record.get("scope") or "") in SCOPES
                     else (platform if platform in SCOPES else "pet")
                 ),
-                kind="first" if first else str(record.get("kind") or "event"),
+                kind=kind,
                 title=text[:MAX_TITLE],
                 text=text,
                 importance=score,
@@ -645,8 +655,11 @@ class MemoryStore:
             card.peak_level = 0
             return
         card.peak_level = max(card.peak_level, 2)
+        # 短自报姓名常因「太短」首先出局。每个私聊域只保护当前一条，不改置顶状态。
+        names = _latest_names(card.entries)
+
         def score(item):
-            return (item.importance, item.last_seen_at)
+            return (names.get(item.scope) is item, item.importance, item.last_seen_at)
 
         pinned = sorted(
             (item for item in card.entries if item.pinned), key=score, reverse=True
@@ -733,21 +746,7 @@ class MemoryStore:
         share_channels: bool = True,
     ) -> list[MemoryEntry]:
         card = self.load_card()
-        allowed = _visible_scopes(scope, share_channels=share_channels)
-        entries = [
-            item
-            for item in card.entries
-            if item.scope in allowed
-            and not item.superseded_by
-            and item.kind != "reply"
-        ]
-        terms = _terms(query)
-        now = time.time()
-
-        def rank(item: MemoryEntry):
-            return _entry_score(item, terms, query, now)
-
-        entries.sort(key=rank, reverse=True)
+        entries, _ = _ranked_entries(card, scope, query, share_channels)
         result = entries[: max(1, int(limit))]
         for item in result:
             item.recall_count += 1
@@ -766,23 +765,9 @@ class MemoryStore:
         share_channels: bool = True,
     ) -> str:
         card = self.load_card()
-        allowed = _visible_scopes(scope, share_channels=share_channels)
-        now = time.time()
-        terms = _terms(query)
-        candidates = [
-            item
-            for item in card.entries
-            if item.scope in allowed
-            and not item.superseded_by
-            and item.kind != "reply"
-        ]
-        scored = [(item, _entry_score(item, terms, query, now)) for item in candidates]
-        scored.sort(key=lambda pair: pair[1], reverse=True)
-        scores = {item.id: score for item, score in scored}
-        selected = _select_for_render(
-            _dedupe_by_text([item for item, _ in scored]), max_entries
-        )
-        text = _compose_render(selected, scores, max_chars)
+        entries, name = _ranked_entries(card, scope, query, share_channels, for_prompt=True)
+        selected = _select_for_render(_dedupe_by_text(entries), max_entries)
+        text = _compose_render(selected, max_chars, name)
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
             (self.directory / f"prompt-{scope}.md").write_text(text + "\n", encoding="utf-8")
@@ -1257,22 +1242,6 @@ def _terms(query: str) -> list[str]:
     return list(dict.fromkeys(terms))[:48]
 
 
-def _sections(entries: list[MemoryEntry]):
-    """分区顺序 = 排版顺序；条目顺序由调用方按相关度排好，这里不再重排。"""
-    def pick(predicate):
-        return [item for item in entries if predicate(item)]
-    return [
-        ("最初", pick(lambda item: item.first or item.kind == "first"), 1),
-        ("锚点", pick(lambda item: item.pinned and not (item.first or item.kind == "first")), 5),
-        ("和主人", pick(lambda item: item.source in {"qq-owner", "pet-owner"} or item.importance >= 65), 8),
-        ("桌宠", pick(lambda item: item.platform == "pet" and item.importance < 65), 4),
-        ("DSH", pick(lambda item: item.platform == "dsh"), 4),
-        ("QQ", pick(lambda item: item.platform == "qq"), 4),
-        ("最近", pick(lambda item: not item.first and not item.pinned), 8),
-        ("模糊", pick(lambda item: item.clarity in {"fuzzy", "trace"}), 4),
-    ]
-
-
 def _visible_scopes(scope: str, *, share_channels: bool = True) -> set[str]:
     """通道可见性矩阵。
 
@@ -1299,6 +1268,85 @@ def _looks_like_question(text: str) -> bool:
     return len(value) <= 40 and any(word in value for word in _QUESTION_WORDS)
 
 
+# 「我是谁」「怎么称呼我」与「我叫小林」可以没有一个相同的二元词。
+# 只认明确自报/指定称呼的短分句，保留原文，不能把提问、转述或助手名字推断为事实。
+_NAME_QUERY = re.compile(
+    r"我叫(?:什么|啥)|我是谁|(?:记得|认识)我(?:吗|么)|我的?(?:名字|姓名|昵称|称呼)|"
+    r"(?:怎么|如何)(?:叫|称呼)我|(?:叫|称呼)我(?:什么|啥)|我姓(?:什么|啥)"
+)
+_NAME_STATEMENT = re.compile(
+    r"(?:^|[，,。！!；;\n])\s*(?:(?:请你?|帮我)?(?:记住|记下|别忘了)[：:\s]*)?"
+    r"(?:以后|现在|从现在起)?(?:请你?|你可以|你就|你|就|可以)?"
+    r"(?:(?:我|主人|用户)(?:叫做?|的?(?:名字|姓名|昵称)(?:是|叫做?|为|[：:]))|叫我|称呼我为?)"
+    r"\s*[「『“\"']?(?!什么|啥|谁|你|他|她|它|了|个|外卖|怎么|干|起床|不|别|人来)"
+    r"(?P<name>[\w·-]{1,4}?|[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,23}(?: [a-zA-Z.-]{1,24})?)"
+    r"(?<!吗)(?<!呢)[」』”\"']?\s*(?:就好|就行)?[吧呀啊哦啦]?(?=$|[，,。！!；;\n])"
+)
+
+
+def _owner_name(text: str) -> str:
+    if "叫" not in text and "名" not in text and "称" not in text:
+        return ""
+    match = _NAME_STATEMENT.search(text)
+    return match["name"] if match else ""
+
+
+def _name_priority(item: MemoryEntry) -> tuple[bool, float, float]:
+    # 只读镜像的导入时间可能晚于本地自述；读取/召回也不代表改名。
+    return not item.origin, item.created_at, item.updated_at
+
+
+def _latest_names(entries: list[MemoryEntry]) -> dict[str, MemoryEntry]:
+    latest: dict[str, MemoryEntry] = {}
+    for item in entries:
+        if item.scope == "qq" or item.superseded_by or item.kind == "reply":
+            continue
+        if _owner_name(item.text):
+            current = latest.get(item.scope)
+            if current is None or _name_priority(item) > _name_priority(current):
+                latest[item.scope] = item
+    return latest
+
+
+def _ranked_entries(
+    card: MemoryCard, scope: str, query: str, share_channels: bool, *, for_prompt: bool = False
+) -> tuple[list[MemoryEntry], str]:
+    """按可见范围召回。若本轮问称呼，首条为有效的自述，同时返回其中的称呼。"""
+    allowed = _visible_scopes(scope, share_channels=share_channels)
+    entries = [
+        item for item in card.entries
+        if item.scope in allowed and not item.superseded_by and item.kind != "reply"
+    ]
+    # 发送回调前控制器已把本轮写入卡。原话已有 user 消息，不能再占一个 system 名额。
+    query = str(query or "").strip()
+    if query and (for_prompt or _looks_like_question(query)):
+        body = redact(query)
+        entries = [
+            item for item in entries
+            if item.text != body or (item.kind != "message" and not _looks_like_question(item.text))
+        ]
+    name = ""
+    introducing = _owner_name(query)
+    use_name_context = for_prompt if introducing else bool(_NAME_QUERY.search(query))
+    current = None
+    if scope in {"pet", "dsh"} and use_name_context:
+        # 旧称呼仍可在管理页查看，避免在同一回答中给出互相矛盾的称呼。
+        others = []
+        for item in entries:
+            value = _owner_name(item.text)
+            if not value:
+                others.append(item)
+            elif not introducing and (current is None or _name_priority(item) > _name_priority(current)):
+                current, name = item, value
+        entries = others
+    terms = _terms(query)
+    now = time.time()
+    entries.sort(key=lambda item: _entry_score(item, terms, query, now), reverse=True)
+    if current is not None:
+        entries.insert(0, current)
+    return entries, name
+
+
 def _entry_score(
     entry: MemoryEntry,
     terms: list[str],
@@ -1310,20 +1358,17 @@ def _entry_score(
     旧实现按固定分区选前 N 条，普通用户事实（重要度 58，落在「桌宠」区）
     永远输给置顶/高重要度旧条目；这里让查询相关度真正参与选择。
     """
-    text = entry.text
+    text = entry.text.lower()
     relevance = 0.0
     if terms:
         hits = sum(1 for term in terms if term and term in text)
         relevance = hits / max(1, len(terms))
-        if query and query in text:
+        if query and query.lower() in text:
             relevance = min(1.0, relevance + 0.25)
-    # 问句不是事实：它和当前问题字面最像，却会把「星期四上课」挤掉。
-    if _looks_like_question(text):
-        relevance *= 0.35
     age_days = max(0.0, (now - float(entry.created_at or now)) / 86400.0)
     recency = 0.5 ** (age_days / 30.0)
     importance = max(0, min(100, int(entry.importance))) / 100.0
-    return (
+    score = (
         2.2 * relevance
         + 0.9 * recency
         + 0.7 * importance
@@ -1331,6 +1376,8 @@ def _entry_score(
         + (0.35 if (entry.first or entry.kind == "first") else 0.0)
         + min(5, int(entry.recall_count)) * 0.03
     )
+    # 历史问句的新近度和重要度也不能盖过陈述事实。
+    return score * 0.35 if terms and _looks_like_question(text) else score
 
 
 def _dedupe_by_text(ordered: list[MemoryEntry]) -> list[MemoryEntry]:
@@ -1364,21 +1411,13 @@ def _wants_section_slot(item: MemoryEntry) -> bool:
 def _select_for_render(ordered: list[MemoryEntry], max_entries: int) -> list[MemoryEntry]:
     """按分数取 top-K；``first`` 在 K≥2 时保底一条，其余全部让位给相关度。"""
     limit = int(max_entries or 0)
-    if limit <= 0:
-        return list(ordered)
-    chosen: list[MemoryEntry] = []
-    chosen_ids: set[str] = set()
-    first = next((item for item in ordered if item.first or item.kind == "first"), None)
-    if first is not None and limit >= 2:
-        chosen.append(first)
-        chosen_ids.add(first.id)
-    for item in ordered:
-        if len(chosen) >= limit:
-            break
-        if item.id in chosen_ids:
-            continue
-        chosen.append(item)
-        chosen_ids.add(item.id)
+    if limit <= 0 or len(ordered) <= limit:
+        return ordered
+    chosen = ordered[:limit]
+    if limit >= 2:
+        first = next((item for item in ordered if item.first or item.kind == "first"), None)
+        if first is not None and first not in chosen:
+            chosen[-1] = first
     return chosen
 
 
@@ -1387,56 +1426,49 @@ _MEMORY_HEADER = (
     "若与当前对话冲突，以当前说法为准）："
 )
 
+_SECTIONS = (
+    ("最初", 1, lambda item: item.first or item.kind == "first"),
+    ("锚点", 5, lambda item: item.pinned and not (item.first or item.kind == "first")),
+    ("和主人", 8, lambda item: item.source in {"qq-owner", "pet-owner"} or item.importance >= 65),
+    ("桌宠", 4, lambda item: item.platform == "pet" and item.importance < 65),
+    ("DSH", 4, lambda item: item.platform == "dsh"),
+    ("QQ", 4, lambda item: item.platform == "qq"),
+    ("最近", 8, lambda item: not item.first and not item.pinned),
+    ("模糊", 4, lambda item: item.clarity in {"fuzzy", "trace"}),
+)
+
 
 def _compose_render(
-    selected: list[MemoryEntry],
-    scores: dict[str, float],
-    max_chars: int,
+    selected: list[MemoryEntry], max_chars: int, name: str
 ) -> str:
-    """按分区排版；超预算时先丢最低分的已输出条目，再重排。"""
-    budget = max(400, int(max_chars))
-    items = list(selected)
-    while items:
-        text, emitted = _render_sections(items, budget)
-        if len(text) <= budget:
-            return text
-        if not emitted:
-            return ""
-        drop = min(emitted, key=lambda item: scores.get(item.id, 0.0))
-        items = [item for item in items if item.id != drop.id]
-    return ""
-
-
-def _render_sections(
-    items: list[MemoryEntry], budget: int
-) -> tuple[str, list[MemoryEntry]]:
-    used = len(_MEMORY_HEADER) + 1
-    lines: list[str] = []
-    used_ids: set[str] = set()
-    emitted: list[MemoryEntry] = []
-    for title, group, per_section in _sections(items):
-        chosen_items: list[MemoryEntry] = []
-        chosen_lines: list[str] = []
-        for item in group:
-            if item.id in used_ids:
+    """按排名给完整条目预留字数（含分区标题），分区顺序仅决定最终排版。"""
+    header = _MEMORY_HEADER
+    if name and selected:
+        # 默认「桌宠」分区里的“我叫…”会被模型误解为助手自述。
+        block = f"\n【用户称呼】\n- 用户（主人）的称呼是「{name}」。"
+        quote = f"用户原话：“{selected[0].text}”"
+        if len(header + block) <= max_chars:
+            header += block
+            if len(header + quote) <= max_chars:
+                header += quote
+            selected = selected[1:]
+    remaining = int(max_chars) - len(header)
+    groups: dict[str, list[str]] = {}
+    for item in selected:
+        if len(item.text) + 3 > remaining:
+            continue
+        for title, limit, matches in _SECTIONS:
+            lines = groups.get(title, [])
+            if len(lines) >= limit or not matches(item):
                 continue
-            line = f"- {item.text}"
-            if used + len(line) + 1 > budget:
-                break
-            chosen_items.append(item)
-            chosen_lines.append(line)
-            if len(chosen_items) >= per_section:
-                break
-        while chosen_lines:
-            block = f"\n【{title}】\n" + "\n".join(chosen_lines)
-            if used + len(block) <= budget:
-                lines.append(block)
-                used += len(block)
-                for item in chosen_items:
-                    used_ids.add(item.id)
-                    emitted.append(item)
-                break
-            chosen_lines.pop()
-            chosen_items.pop()
-    text = _MEMORY_HEADER + "".join(lines) if lines else ""
-    return text, emitted
+            line = f"\n- {item.text}"
+            cost = len(line) + (0 if lines else len(f"\n【{title}】"))
+            if cost <= remaining:
+                groups.setdefault(title, []).append(line)
+                remaining -= cost
+            break
+    if not groups and header == _MEMORY_HEADER:
+        return ""
+    return header + "".join(
+        f"\n【{title}】" + "".join(groups[title]) for title, _, _ in _SECTIONS if title in groups
+    )

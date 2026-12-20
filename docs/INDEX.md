@@ -150,6 +150,7 @@
 
 ## PR 报告存档
 
+- [新对话中的用户称呼与记忆召回（2026-12-21）](PR-REPORT-PETCORE-MEMORY-RECALL-2026-12-21.md) 记录提问挤掉事实的复现、分区字数预算和 Gemma 实测。排查新会话忘记名字、混淆说话人时阅读。
 - [AI 对话输入区模型切换按钮（两级菜单）/ 未签名 Setup 重建（2026-12-17）](PR-REPORT-PETCORE-CHAT-MODEL-SWITCH-2026-12-17.md)：在发送键左侧新增 `composer-model-button`，一级菜单列当前 API 服务 `/v1/models` 模型（首次打开/刷新时经共享 `QThreadPool` 异步拉取，3s 超时、最多 200 项、仅内存缓存），二级子菜单列 `ApiStore` 已登记服务商；选择写 `ai_model` / `ai_service` 并原子落盘、同步所有对话窗，保存失败回滚提示，桌面与手机共用 `ChatComposer`；含 8 例新回归、性能实测与 `dist-unsigned-2026-12-17b/` 未签名安装包。**改对话输入区、模型/服务商切换或排查模型列表不显示前必读**。
 - [Windows Qt 启动兜底 / `edge-tts` 风控节流熔断 / 自定义 DLC 热加载修复与按类一条龙 / 未签名分发构建（2026-12-17）](PR-REPORT-PETCORE-QT-TTS-DLC-2026-12-17.md)：补齐 Windows Qt 环境变量消毒、`qwindows.dll` 预检与原生中文报错框；`edge-tts` 增加 403/429/`NoAudioReceived` 限流归类、槽位节流、指数冷却熔断与本机离线 SAPI/回环回退；修复 `CoreHost.load_user_mods` 遗漏自定义 DLC 路径导致 `fun.travel` 未加载的根因，新增 `ExtensionsPage.sync_contributions()`、轻量 `_read_mod_identity()` 本地/Setup 扫描（实测 7.8 s → 7.1 ms，提速 1106×）与 6 类 DLC 按类别一条龙启用；更新 `MerZlin/dsh-pet-mod` 正式清单（16 项）并完成 `dist-unsigned-2026-12-17/` 安装器与便携 ZIP 构建、冻结版坏环境变量自愈实机冒烟及 3975 全量/513 聚焦/3× 压测验收。**改 Windows Qt 启动链路、`SpeechService` 限流熔断或 `petcore/dlc/` 热加载与本地扫描前必读**。
 

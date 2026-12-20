@@ -213,6 +213,124 @@ def test_render_uses_query_relevance_within_top_k(tmp_path: Path) -> None:
     assert len([line for line in text.splitlines() if line.startswith("- ")]) <= 3
 
 
+@pytest.mark.parametrize(
+    ("fact", "query"),
+    [
+        ("我叫小林", "你还记不记得我的名字呀？"),
+        ("请记住，我的名字是阿青。", "我是谁"),
+        ("以后叫我 Maple 吧", "你应该怎么称呼我？"),
+        ("主人叫小杨", "我叫啥？"),
+        ("用户姓名：李华", "我叫什么名字"),
+        ("你好，我叫星星，你呢？", "你还记得我叫什么吗"),
+        ("以后你叫我小月就好", "你还记得我吗？"),
+    ],
+)
+def test_name_recall_with_one_slot_and_old_card(tmp_path: Path, fact: str, query: str) -> None:
+    store = MemoryStore(tmp_path, "m")
+    _remember(store, fact, at=time.time() - 180 * 86400, kind="message")
+    for text in (
+        "第一次一起出门", "你叫什么名字？", "我的名字是什么", "我叫你帮个忙", "我叫了外卖",
+        "我叫个外卖", "叫我干嘛", "以后叫我起床", "我叫朋友来吃饭", "我叫小雨吗", query,
+    ):
+        _remember(store, text, kind="message")
+    store.ingest()
+
+    reopened = MemoryStore(tmp_path, "m")
+    prompt = reopened.render(query=query, max_entries=1)
+    assert fact in prompt
+    assert "用户称呼" in prompt
+    assert prompt.count("\n- ") == 1
+    assert reopened.recall(query, limit=1)[0].text == fact
+
+
+def test_name_question_does_not_invent_a_name_or_override_an_introduction(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path, "m")
+    for text in ("你叫小林", "我叫你小林吧", "别叫我小明", "我叫什么来着？", "你知道我叫啥吗"):
+        _remember(store, text, kind="message")
+    store.ingest()
+    assert "用户称呼" not in store.render(query="我是谁？")
+    _remember(store, "我的名字是阿晨", kind="message")
+    _remember(store, "我的名字是小羽", kind="message")
+    store.ingest()
+    assert "阿晨" not in store.render(query="我的名字是小羽", max_entries=3)
+    # 端口也可按原文主动查找。新消息的去回声规则只适用于提示词。
+    assert store.recall("我的名字是阿晨", limit=1)[0].text == "我的名字是阿晨"
+
+
+@pytest.mark.parametrize(
+    ("fact", "name"),
+    [("以后叫我小羽吧", "小羽"), ("我的名字叫小K", "小K"), ("叫我 Maple 就好", "Maple")],
+)
+def test_name_is_attributed_to_user_in_third_person(tmp_path: Path, fact: str, name: str) -> None:
+    store = MemoryStore(tmp_path, "m")
+    _remember(store, fact, kind="message")
+    store.ingest()
+    assert f"用户（主人）的称呼是「{name}」" in store.render(query="你应该怎么称呼我？")
+
+
+def test_confirmation_question_cannot_replace_a_stored_fact(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path, "m")
+    _remember(store, "我叫小林", kind="message")
+    _remember(store, "我叫小林？", kind="message")
+    store.ingest()
+    assert "用户称呼" in store.render(query="我是谁？")
+
+
+def test_new_address_wins_without_rewriting_old_or_crossing_scopes(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path, "m")
+    now = time.time()
+    _remember(store, "我叫阿晨", importance=100, at=now - 3)
+    _remember(store, "叫我小羽吧", at=now - 2)
+    _remember(store, "我叫群友", scope="qq", platform="qq", at=now - 1)
+    _remember(store, "我叫小风", kind="reply")
+    _remember(store, "我叫小安", scope="dsh", platform="dsh")
+    store.ingest()
+    query = "我叫什么？"
+    prompt = store.render("pet", query=query, share_channels=False, max_entries=3)
+    assert "小羽" in prompt
+    assert all(word not in prompt for word in ("阿晨", "小风", "群友", "小安"))
+    assert "小羽" not in store.render("qq", query=query)
+    assert "小安" in store.render("pet", query=query, max_entries=1)
+    assert len(store.entries()) == 4
+    for entry in store.entries(scope="pet"):
+        assert store.delete_entry(entry.id)
+    assert not store.render("pet", query=query, share_channels=False)
+
+
+def test_current_question_and_previous_questions_do_not_outscore_facts(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path, "m")
+    _remember(store, "我最喜欢喝的是红茶", kind="explicit", at=time.time() - 30 * 86400)
+    for text in ("你知道我最喜欢喝什么吗？", "我最喜欢喝什么？"):
+        _remember(store, text, kind="message")
+    store.ingest()
+    prompt = store.render(query="我最喜欢喝什么？", max_entries=1)
+    assert "红茶" in prompt
+    assert "我最喜欢喝什么？" not in store.render(query="我最喜欢喝什么？")
+
+
+def test_budget_preserves_best_match_before_section_layout(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path, "m")
+    _remember(store, "第一次" + "看" * 335)
+    _remember(store, "我叫小林")
+    store.ingest()
+    prompt = store.render(query="我叫什么", max_entries=2, max_chars=400)
+    assert len(prompt) <= 400
+    assert "我叫小林" in prompt
+
+
+def test_compaction_keeps_short_self_introduction_and_excludes_first_reply(tmp_path: Path) -> None:
+    store = MemoryStore(tmp_path, "m", max_entries=50)
+    _remember(store, "我叫阿白", kind="message", at=time.time() - 90 * 86400)
+    for index in range(55):
+        _remember(store, f"今天的第{index}条普通消息", kind="message")
+    _remember(store, "第一次见面，我叫小黑", kind="reply")
+    store.ingest()
+    assert len(store.load_card().entries) == 50
+    prompt = store.render(query="我的名字是？", max_entries=3)
+    assert "小黑" not in prompt
+    assert "我叫阿白" in prompt
+
+
 def test_render_shares_owner_channels_but_keeps_qq_isolated(tmp_path: Path) -> None:
     store = MemoryStore(tmp_path, "m")
     _remember(store, "AI 里说的事实", scope="pet", platform="pet", importance=80)
