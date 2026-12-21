@@ -8084,3 +8084,15 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - `scripts/build_petcore.ps1` +11/−2 使用暂存素材，成品自检要求自动模式识别出 38 段 WebP 和 68 段 WebM。`petcore/paths.py` +1、`content/legacy.py` +9/−1、`media/provision.py` +3 让随包选片在覆盖安装和空闲后保持一致。`tests/test_petcore_candidate_packaging.py` +43、`test_petcore_legacy.py` +26、`test_petcore_provision_idle.py` +9。两索引各 +1，打包文档 +8，本日志 +7，新增[报告](PR-REPORT-PETCORE-MIXED-BUILD-2026-12-21.md) +61。
 - `python -m pytest -q tests/test_petcore_candidate_packaging.py` 12 passed。Windows 11 暂存目录 9,196 个文件与旧包帧目录逐个同名同摘要，`python -m petcore --check --strict --frameseq auto` 通过。
 - 复用原编码档和播放逻辑。未比较各播放后端的常驻内存，未覆盖用户当前安装。更换动画库时需同步清单和数量校验。
+
+## L230 · 2026-12-22 · 致谢 3D 纪念品陈列柜
+
+- `page_thanks.py` +27/−5 和 `style.py` +2/−1 接入分页。新增 `souvenirs/` 七个模块共 +1024，四件展品清单 +23、七份图像。复用随包社区资源，原名单仍默认打开，切换物品复用 GPU 缓冲。
+- `tests/test_petcore_souvenirs.py` +188。实机 Windows 的 GL 3.3 画布连续旋转 120 帧间隔均值 16.686 ms，空闲约 3 秒无绘制。`scripts/build_petcore.ps1` 隔离候选包严格检查通过。
+- 两索引各 +1，本日志 +6。联合复跑 656 通过，基线 6 项失败另记。逐文件增删、`pytest`、Ruff、原生截图与内存结果见[报告](PR-REPORT-PETCORE-SOUVENIRS-2026-12-22.md)。原始拼版分辨率有限，后续可替换高清图和遮罩，未验证原生 macOS/Linux。
+
+## L231 · 2026-12-22 · 高清纪念品与按需独立检视
+
+- 高清原画和重绘背景替换初版拼图，拍立得和小卡背面加花体签名及「张墨林赠」，徽章加入闪钻与镭射。自动旋转和镭射仅检视时生效。
+- `petcore/cli.py` +4，新增 `session.py` +136 隔离图形进程。致谢显示合并同账号行，补充形象和声音来源。逐文件增删与命令见[报告第七节](PR-REPORT-PETCORE-SOUVENIRS-2026-12-22.md)。
+- 10 次开关后无子进程，主进程未加载 GL 画布。相关 pytest 699 通过，Windows 纪念品 10 通过。全量 6 项基线失败。未做 macOS/Linux 实机验证，关闭后仍有少量 Qt 工作集。

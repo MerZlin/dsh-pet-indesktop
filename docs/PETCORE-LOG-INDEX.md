@@ -265,3 +265,5 @@
 | L227 | 2026-12-21 | 新对话记忆召回 | 排除本轮问题，优先带入可见的最新称呼并明确说话人，按排名分配字数。 | memory, recall, user name, top-K |
 | L228 | 2026-12-21 | 设置中导入旧配置 | 从常规页选择旧版 JSON，分全局和本宠预览有效差异，确认后备份并写入。 | settings import, config-slot, backup, Qt |
 | L229 | 2026-12-21 | Windows 混合动画打包 | 按 12 月 20 日安装包的清单准备 38 段 WebP，成品自检另外 68 段走 WebM。 | packaging, frameseq, WebP, WebM |
+| L230 | 2026-12-22 | 致谢纪念品 | 四件周边可旋转检视，票面随视角变色，支持软件绘制。 | souvenirs, foil, OpenGL, 致谢 |
+| L231 | 2026-12-22 | 高清纪念品和独立检视 | 原画合成、旋转和镭射开关、签名赠言、平台合并与声音鸣谢。 | souvenir, memory, credits, QProcess |

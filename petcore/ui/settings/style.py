@@ -63,7 +63,7 @@ DARK = {
 }
 
 _QSS = """
-QDialog#settingsDialog, QDialog#dlcInstallDialog, QDialog#animGroupsPreviewDialog, QDialog#animGroupsEditorDialog {
+QDialog#settingsDialog, QDialog#souvenirInspector, QDialog#dlcInstallDialog, QDialog#animGroupsPreviewDialog, QDialog#animGroupsEditorDialog {
     background: %(page)s;
 }
 QMessageBox#settingsImportDialog {
@@ -76,6 +76,16 @@ QMessageBox#settingsImportDialog QTextEdit {
     color: %(label)s;
     background: %(input_bg)s;
 }
+QDialog#souvenirInspector QCheckBox {
+    color: %(label)s;
+    font-size: %(base)spx;
+    padding: 3px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+}
+QDialog#souvenirInspector QCheckBox:disabled { color: %(disabled)s; }
+QDialog#souvenirInspector QCheckBox:focus,
+QDialog#souvenirInspector QPushButton:focus,
 QPushButton#importConfigButton:focus, QMessageBox#settingsImportDialog QPushButton:focus {
     border-color: %(accent)s;
 }

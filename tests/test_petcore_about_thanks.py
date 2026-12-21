@@ -210,7 +210,7 @@ def test_author_rows_put_the_role_next_to_the_handle(app, tmp_path: Path, names)
             label.text() for label in labels
             if label.objectName() == "settingLabel" and label.text()
         ]
-        assert "@張墨林 · 桌宠独立端作者" in titles
+        assert titles.count("@張墨林 · 桌宠独立端作者") == 1
         assert "@浩瀚星空2005 · 初始动画素材作者" in titles
         assert "@MerZlin" in titles, "没有 role 的作者只显示 handle"
 
@@ -219,7 +219,8 @@ def test_author_rows_put_the_role_next_to_the_handle(app, tmp_path: Path, names)
             if label.objectName() == "settingHint" and label.text()
         ]
         assert "BiliBili" in hints, "平台作为小字副行"
-        assert "抖音" in hints
+        assert hints[0] == "BiliBili · 抖音"
+        assert "抖音" not in hints
         assert not any("桌宠软件框架" in label.text() for label in labels), "旧注释整段删除"
     finally:
         panel.dispose()

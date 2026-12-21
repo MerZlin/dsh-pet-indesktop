@@ -142,14 +142,14 @@ class ThanksPanel(QWidget):
     def _build_author_rows(self) -> None:
         card = self.authors_section.card()
         credits = self._load_credits()
+        # A shared display row must keep the same copy target, role and link.
+        rows: dict[tuple[str, str, str], list[str]] = {}
         for account in credits.author_accounts:
-            title = f"{account.handle} · {account.role}" if account.role else account.handle
-            row = self._text_row(
-                title,
-                account.platform,
-                copy_text=account.handle,
-                url=account.url,
-            )
+            key = account.handle, account.role, account.url
+            rows.setdefault(key, []).append(account.platform)
+        for (handle, role, url), platforms in rows.items():
+            title = f"{handle} · {role}" if role else handle
+            row = self._text_row(title, " · ".join(platforms), copy_text=handle, url=url)
             card.add_widget(row)
 
     def _build_special_rows(self) -> None:

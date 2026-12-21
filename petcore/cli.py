@@ -380,6 +380,10 @@ def main(argv: list[str] | None = None) -> int:
     """CLI 与 GUI 统一入口：先分流各类无头子命令，最后才拉起桌面 GUI。"""
     _ensure_streams()
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["--souvenir-viewer"]:
+        from .ui.settings.souvenirs.session import run_viewer
+
+        return run_viewer(raw[1:])
     if raw[:1] == ["--sync-setup-mods"]:
         from .mods.setup_sync import run
 

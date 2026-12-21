@@ -65,7 +65,8 @@ def test_parse_credits_falls_back_to_default_static_entries() -> None:
         "",
         "初始动画素材作者",
     ]
-    assert len(credits.special_thanks) == 17
+    assert len(credits.special_thanks) == 18
+    assert [item.name for item in credits.special_thanks].count("@lilin猫猫头") == 1
     assert "@浩瀚星空2005" not in [item.name for item in credits.special_thanks]
 
 

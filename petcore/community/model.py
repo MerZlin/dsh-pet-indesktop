@@ -100,6 +100,7 @@ DEFAULT_SPECIAL_THANKS: tuple[SpecialThanks, ...] = (
     SpecialThanks("bilibili", "@这个刀子真甜", "", "桌宠形象来源"),
     SpecialThanks("bilibili", "@上善无形", "", "桌宠形象来源"),
     SpecialThanks("bilibili", "@ZipZipPipe", "", "桌宠形象来源"),
+    SpecialThanks("bilibili", "@lilin猫猫头", "", "Deep！Seek！声音来源"),
     SpecialThanks("bilibili", "@邦多利素世", "", "冬装大肥鱼形象作者"),
     SpecialThanks("bilibili", "@炎圣人但丁", "", "新动画素材制作者"),
     SpecialThanks("bilibili", "@玄秋沐雨", "", "手机版大肥鱼作者"),
