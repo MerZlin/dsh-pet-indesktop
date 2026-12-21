@@ -1,4 +1,4 @@
-"""旅行青蛙运行时（零顶层 Qt、零网络库导入；所有定时与展示回宿主线程）。"""
+"""旅行肥鱼运行时（零顶层 Qt、零网络库导入；所有定时与展示回宿主线程）。"""
 
 from __future__ import annotations
 
@@ -402,7 +402,7 @@ class TravelRuntime:
     ) -> tuple[bool, str]:
         prefs = self.preferences()
         if not prefs["enabled"]:
-            return False, "旅行青蛙当前已停用，请先在设置页启用。"
+            return False, "旅行肥鱼当前已停用，请先在设置页启用。"
         pet = self.pet(slot)
         resolved_slot = int(pet.slot) if pet is not None else int(slot or 0)
         if self.store().active_trip(resolved_slot) is not None:

@@ -1,4 +1,4 @@
-"""旅行青蛙五页手账浮窗（小屋 / 出发 / 杂货 / 明信片 / 图鉴），适配明暗主题与 440px 窄窗。"""
+"""旅行肥鱼五页手账浮窗（小屋 / 出发 / 杂货 / 明信片 / 图鉴），适配明暗主题与 440px 窄窗。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -632,6 +632,69 @@ class _DestTile(QFrame):
         super().mousePressEvent(event)
 
 
+class _MarketArt(QWidget):
+    """两端共用的手绘底图。背包格使用独立的可聚焦按钮。"""
+    def __init__(self, runtime, name, height, parent):
+        super().__init__(parent)
+        self.setFixedHeight(height)
+        self.art = QPixmap(str(runtime.resolve_resource_image(f"images/market/{name}.webp")))
+        self.title = "肥鱼杂货铺" if name == "awning" else ""
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            p.drawPixmap(self.rect(), self.art)
+            if self.title:
+                font = QFont(self.font())
+                font.setPixelSize(19)
+                font.setBold(True)
+                p.setFont(font)
+                p.setPen(QColor("#71442a"))
+                p.drawText(self.rect().translated(0, 10), Qt.AlignmentFlag.AlignCenter, self.title)
+
+
+class _ItemTile(QPushButton):
+    def __init__(self, parent, *, slot=False):
+        super().__init__(parent)
+        self.slot = slot
+        self.caption = ""
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(82 if slot else 100)
+        self.setCheckable(not slot)
+
+    def show_item(self, name, icon, caption, selected=False):
+        self.setText(name)
+        self.setIcon(icon)
+        self.caption = caption
+        self.setChecked(selected)
+        self.setAccessibleName(f"{name} {caption}")
+        self.update()
+
+    def paintEvent(self, event):
+        with QPainter(self) as p:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            active = self.isChecked() or self.hasFocus()
+            if not self.slot or active or self.underMouse():
+                p.setPen(QPen(QColor("#247459" if active else "#cf9a62"), 2 if active else 1))
+                p.setBrush(QColor("#e3f3da" if active else "#fff0cc" if self.underMouse() else "#fff9e9"))
+                p.drawRoundedRect(self.rect().adjusted(2, 2, -2, -2), 10, 10)
+            width = self.width()
+            side = 40 if self.slot else 50
+            self.icon().paint(p, (width-side)//2, 4 if self.underMouse() else 6, side, side)
+            p.setPen(QColor("#543526"))
+            font = QFont(self.font())
+            font.setBold(True)
+            font.setPixelSize(12)
+            p.setFont(font)
+            label = p.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, max(10,width-9))
+            p.drawText(0, side+4, width, 19, Qt.AlignmentFlag.AlignCenter, label)
+            font.setPixelSize(11)
+            p.setFont(font)
+            p.setPen(QColor("#247459" if active else "#97542c"))
+            p.drawText(0, side+22, width, 17, Qt.AlignmentFlag.AlignCenter, self.caption)
+
+
 class TravelJournalDialog(QDialog):
     """非模态旅行手账窗口：小屋 / 出发 / 杂货 / 明信片 / 图鉴。"""
 
@@ -655,7 +718,9 @@ class TravelJournalDialog(QDialog):
         self._selected_target_id = ""
         self._postcard_filter = "all"  # "all" | "favorite" | "visit" | "party" | "anecdote" | "witness"
         self._album_subtab = "stamps"  # "stamps" | "titles" | "pantry"
-        self._shop_subtab = "furniture"  # "furniture" | "bag"
+        self._shop_subtab = "bag"
+        self._shop_selection = {}
+        self._bag_tab = "snack"
         self._decorate_open = False
         self._decorate_slot = "rug_toy"
         self._wall_picker_open = False
@@ -899,23 +964,21 @@ class TravelJournalDialog(QDialog):
         layout.setContentsMargins(0, 2, 2, 6)
         layout.setSpacing(10)
 
-        # 复古福引摇奖机卡片
-        lot_card = QFrame(container)
-        lot_card.setObjectName("journalCard")
-        lot_l = QVBoxLayout(lot_card)
-        lot_l.setContentsMargins(12, 10, 12, 10)
-        lot_l.setSpacing(8)
-
-        lot_head = QHBoxLayout()
-        lot_title = QLabel("复古福引摇奖机", lot_card)
-        lot_title.setObjectName("sectionHeading")
-        self.shop_balance_lbl = QLabel("🍀 0 · 🎟️ 0", lot_card)
+        layout.addWidget(_MarketArt(self.runtime, "awning", 84, container))
+        top = QHBoxLayout()
+        self.shop_balance_lbl = QLabel(container)
         self.shop_balance_lbl.setObjectName("accentTag")
-        lot_head.addWidget(lot_title)
-        lot_head.addStretch(1)
-        lot_head.addWidget(self.shop_balance_lbl)
-        lot_l.addLayout(lot_head)
-
+        top.addWidget(self.shop_balance_lbl)
+        top.addStretch(1)
+        self.shop_return = QPushButton("回去打包", container)
+        self.shop_return.setObjectName("ghostBtn")
+        self.shop_return.clicked.connect(lambda: self.switch_tab(1))
+        top.addWidget(self.shop_return)
+        layout.addLayout(top)
+        lot_card = QWidget(container)
+        lot_l = QVBoxLayout(lot_card)
+        lot_l.setContentsMargins(8, 8, 8, 8)
+        self.lottery_card = lot_card
         self.lottery_pity_lbl = QLabel("", lot_card)
         self.lottery_pity_lbl.setObjectName("mutedText")
         self.lottery_pity_lbl.setWordWrap(True)
@@ -933,13 +996,12 @@ class TravelJournalDialog(QDialog):
         self.lottery_result_lbl.setWordWrap(True)
         self.lottery_result_lbl.hide()
         lot_l.addWidget(self.lottery_result_lbl)
-        layout.addWidget(lot_card)
 
         # 货架子切换
         sub_row = QHBoxLayout()
         sub_row.setSpacing(6)
         self._shop_sub_btns: dict[str, QPushButton] = {}
-        for key, text in (("furniture", "家具与玩具"), ("bag", "特供便当与车票")):
+        for key, text in (("bag", "便当"), ("charm", "护符"), ("furniture", "家具"), ("lottery", "福引")):
             btn = QPushButton(text, container)
             btn.setObjectName("pillButton")
             btn.setCheckable(True)
@@ -949,12 +1011,42 @@ class TravelJournalDialog(QDialog):
             sub_row.addWidget(btn, 1)
         layout.addLayout(sub_row)
 
-        self.shop_grid_holder = QWidget(container)
-        self.shop_grid = QGridLayout(self.shop_grid_holder)
-        self.shop_grid.setContentsMargins(0, 0, 0, 0)
-        self.shop_grid.setSpacing(8)
-        layout.addWidget(self.shop_grid_holder)
-
+        layout.addWidget(lot_card)
+        self.shop_counter = QFrame(container)
+        self.shop_counter.setObjectName("journalSubCard")
+        counter = QHBoxLayout(self.shop_counter)
+        self.shop_detail = QLabel(self.shop_counter)
+        self.shop_detail.setObjectName("letterBody")
+        self.shop_detail.setWordWrap(True)
+        self.shop_detail.setMinimumWidth(0)
+        counter.addWidget(self.shop_detail, 1)
+        self.shop_buy = QPushButton(self.shop_counter)
+        self.shop_buy.setObjectName("primaryBtn")
+        self.shop_buy.clicked.connect(self._purchase_selected)
+        counter.addWidget(self.shop_buy)
+        layout.addWidget(self.shop_counter)
+        self.shop_tiles = {}
+        self.shop_shelves = {}
+        cat = self.runtime.catalog()
+        self._goods = {
+            "bag": [i for i in cat.shop_bag_items() if i.slot_type == "snack"],
+            "charm": [i for i in cat.shop_bag_items() if i.slot_type == "charm"],
+            "furniture": [i for i in cat.furniture if i.source in ("shop", "lottery")],
+        }
+        for key, items in self._goods.items():
+            holder = QWidget(container)
+            self.shop_shelves[key] = holder
+            grid = QGridLayout(holder)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setSpacing(4)
+            for i, item in enumerate(items):
+                tile = _ItemTile(holder)
+                tile.clicked.connect(lambda _, iid=item.id: self._select_goods(iid))
+                self.shop_tiles[item.id] = tile
+                grid.addWidget(tile, (i//3)*2, i%3)
+                if i%3 == 0:
+                    grid.addWidget(_MarketArt(self.runtime, "shelf", 15, holder), (i//3)*2+1, 0, 1, 3)
+            layout.addWidget(holder)
         layout.addStretch(1)
         scroll.setWidget(container)
         return scroll
@@ -997,64 +1089,57 @@ class TravelJournalDialog(QDialog):
         bag_head.addWidget(random_bag_btn)
         bag_layout.addLayout(bag_head)
 
-        snack_lbl = QLabel("便携零食（影响目的地倾向）", bag_card)
-        snack_lbl.setObjectName("mutedText")
-        bag_layout.addWidget(snack_lbl)
-        snack_grid = QGridLayout()
-        snack_grid.setSpacing(6)
-        self._snack_btns: dict[str, QPushButton] = {}
-        for idx, item in enumerate(cat.snacks()):
-            btn = QPushButton(item.name, bag_card)
-            btn.setObjectName("pillButton")
-            btn.setCheckable(True)
-            btn.setToolTip(item.hint)
-            btn.setAccessibleName(f"零食：{item.name}")
-            if item.image_rel:
-                icon = self._item_icon(item.image_rel)
-                if not icon.isNull():
-                    btn.setIcon(icon)
-                    btn.setIconSize(QSize(16, 16))
-            btn.setMinimumWidth(0)
-            btn.clicked.connect(lambda _c=False, iid=item.id: self._select_snack(iid))
-            self._snack_btns[item.id] = btn
-            snack_grid.addWidget(btn, idx // 2, idx % 2)
-        bag_layout.addLayout(snack_grid)
-
-        more_bento_btn = QPushButton("去杂货铺选购更多特色便当 →", bag_card)
-        more_bento_btn.setObjectName("ghostBtn")
-        more_bento_btn.setAccessibleName("前往杂货铺选购特色便当")
-        more_bento_btn.clicked.connect(self._jump_to_shop_bag)
-        bag_layout.addWidget(more_bento_btn, 0, Qt.AlignmentFlag.AlignRight)
-
-        charm_lbl = QLabel("幸运护身符（可选）", bag_card)
-        charm_lbl.setObjectName("mutedText")
-        bag_layout.addWidget(charm_lbl)
-        charm_grid = QGridLayout()
-        charm_grid.setSpacing(6)
-        self._charm_btns: dict[str, QPushButton] = {}
-        charms = list(cat.charms())
-        for idx, item in enumerate(charms):
-            btn = QPushButton(item.name, bag_card)
-            btn.setObjectName("pillButton")
-            btn.setCheckable(True)
-            btn.setToolTip(item.hint)
-            btn.setAccessibleName(f"护身符：{item.name}")
-            btn.clicked.connect(lambda _c=False, iid=item.id: self._select_charm(iid))
-            self._charm_btns[item.id] = btn
-            charm_grid.addWidget(btn, idx // 2, idx % 2)
-        none_charm = QPushButton("轻装不带", bag_card)
-        none_charm.setObjectName("pillButton")
-        none_charm.setCheckable(True)
-        none_charm.setAccessibleName("不带护身符")
-        none_charm.clicked.connect(lambda _c=False: self._select_charm(""))
-        self._charm_btns[""] = none_charm
-        charm_grid.addWidget(none_charm, len(charms) // 2, len(charms) % 2)
-        bag_layout.addLayout(charm_grid)
-
+        pack = _MarketArt(self.runtime, "pack", 162, bag_card)
+        slots = QHBoxLayout(pack)
+        slots.setContentsMargins(0, 0, 0, 0)
+        slots.setSpacing(0)
+        slots.addStretch(18)
+        self.bag_slots = {}
+        self.bag_tabs = {}
+        self.bag_grids = {}
+        tab_row = QHBoxLayout()
+        bag_layout.addWidget(pack)
+        bag_layout.addLayout(tab_row)
+        self._snack_btns = {}
+        self._charm_btns = {}
+        for key, title, items, buttons in (
+            ("snack", "食物", cat.snacks(), self._snack_btns),
+            ("charm", "护身符", cat.charms(), self._charm_btns),
+        ):
+            slot = _ItemTile(pack, slot=True)
+            slot.clicked.connect(lambda _, k=key: self._unpack(k))
+            self.bag_slots[key] = slot
+            if key == "charm":
+                slots.addStretch(4)
+            # 槽位对齐背包插画的内衬。
+            column = QVBoxLayout()
+            column.addSpacing(51)
+            column.addWidget(slot)
+            column.addStretch()
+            slots.addLayout(column, 30)
+            tab = QPushButton(title, bag_card)
+            tab.setObjectName("pillButton")
+            tab.setCheckable(True)
+            tab.clicked.connect(lambda _, k=key: self._set_bag_tab(k))
+            self.bag_tabs[key] = tab
+            tab_row.addWidget(tab, 1)
+            grid = QGridLayout()
+            grid.setSpacing(4)
+            self.bag_grids[key] = grid
+            for item in items:
+                tile = _ItemTile(bag_card)
+                tile.clicked.connect(lambda _, it=item: self._pack_item(it))
+                buttons[item.id] = tile
+            bag_layout.addLayout(grid)
+        slots.addStretch(18)
+        shop = QPushButton("去补货", bag_card)
+        shop.setObjectName("ghostBtn")
+        shop.clicked.connect(self._jump_to_shop_bag)
+        tab_row.addWidget(shop)
         self.bag_hint_label = QLabel("", bag_card)
         self.bag_hint_label.setObjectName("mutedText")
         self.bag_hint_label.setWordWrap(True)
-        bag_layout.addWidget(self.bag_hint_label)
+        bag_layout.insertWidget(2, self.bag_hint_label)
         layout.addWidget(bag_card)
 
         # ② 选择去向
@@ -1191,7 +1276,7 @@ class TravelJournalDialog(QDialog):
         go_layout.addLayout(footer)
         layout.addWidget(go_card)
 
-        # ④ 桌边留粮（经典旅行青蛙自动出发）
+        # ④ 桌边留粮（经典旅行肥鱼自动出发）
         bento_card = QFrame(container)
         bento_card.setObjectName("journalCard")
         bl = QVBoxLayout(bento_card)
@@ -1812,7 +1897,6 @@ class TravelJournalDialog(QDialog):
             self.wall_picker_card.hide()
 
     def _refresh_shop_view(self, home: dict[str, Any]) -> None:
-        cat = self.runtime.catalog()
         clovers = int(home.get("clovers", 0) or 0)
         tickets = int(home.get("tickets", 0) or 0)
         stats = home.get("stats") or {}
@@ -1836,121 +1920,108 @@ class TravelJournalDialog(QDialog):
             btn.setChecked(key == self._shop_subtab)
             btn.blockSignals(False)
 
-        _clear_layout(self.shop_grid)
-        owned_furn = set(home.get("owned_furniture") or [])
+        key = self._shop_subtab
+        self.lottery_card.setVisible(key == "lottery")
+        self.shop_counter.setVisible(key != "lottery")
+        for name, holder in self.shop_shelves.items():
+            holder.setVisible(name == key)
+        goods = self._goods.get(key, [])
+        if not goods:
+            return
+        selected = self._shop_selection.setdefault(key, goods[0].id)
+        owned = set(home.get("owned_furniture", []))
+        placed = set((home.get("placed_furniture") or {}).values())
+        for it in goods:
+            furniture = key == "furniture"
+            limited = furniture and it.source == "lottery"
+            have = furniture and it.id in owned
+            price = f"{it.price} 三叶草"
+            if have:
+                price = "已摆放" if it.id in placed else "已拥有"
+            elif limited:
+                price = "金球限定"
+            note = it.description if furniture else it.hint
+            tile = self.shop_tiles[it.id]
+            tile.show_item(it.name, self._item_icon(it.image_rel), price, it.id == selected)
+            tile.setToolTip(note)
+            if it.id != selected:
+                continue
+            stock = "" if furniture else f"  ·  库存 {home_engine.bag_item_count(home,it) or 0}"
+            self.shop_detail.setText(f"{it.name}{stock}\n{note}")
+            affordable = clovers >= it.price
+            self.shop_buy.setEnabled(have or limited or affordable)
+            self.shop_buy.setText("去摆放" if have else "去福引" if limited else f"购买 · {it.price}" if affordable else f"还差 {it.price-clovers} 草")
 
-        if self._shop_subtab == "furniture":
-            items = [item for item in cat.furniture if item.source in ("shop", "lottery")]
-            for idx, item in enumerate(items):
-                card = QFrame(self.shop_grid_holder)
-                card.setObjectName("journalCard")
-                card.setMinimumWidth(0)
-                cl = QVBoxLayout(card)
-                cl.setContentsMargins(8, 8, 8, 8)
-                cl.setSpacing(6)
+    def _select_goods(self, iid):
+        self._shop_selection[self._shop_subtab] = iid
+        self._refresh_shop_view(self.runtime.home_state())
+        self._sync_scroll_areas()
 
-                top = QHBoxLayout()
-                top.setSpacing(6)
-                thumb = _SpriteThumbLabel(38, card)
-                thumb.set_sprite(
-                    self.runtime.resolve_resource_image(item.image_rel), "🖼️"
-                )
-                top.addWidget(thumb)
-
-                info = QVBoxLayout()
-                info.setSpacing(2)
-                nl = QLabel(item.name, card)
-                nl.setObjectName("sectionHeading")
-                nl.setWordWrap(True)
-                nl.setMinimumWidth(0)
-                slot_tag = QLabel(
-                    f"{catalog_mod.slot_label(item.slot)}·"
-                    + ("金球限定" if item.source == "lottery" else f"{item.price}🍀"),
-                    card,
-                )
-                slot_tag.setObjectName(
-                    "stampTag" if item.source == "lottery" else "accentTag"
-                )
-                slot_tag.setMinimumWidth(0)
-                info.addWidget(nl)
-                info.addWidget(slot_tag, 0, Qt.AlignmentFlag.AlignLeft)
-                top.addLayout(info, 1)
-                cl.addLayout(top)
-
-                desc = QLabel(item.description, card)
-                desc.setObjectName("mutedText")
-                desc.setWordWrap(True)
-                desc.setMinimumWidth(0)
-                cl.addWidget(desc)
-
-                if item.id in owned_furn:
-                    btn = QPushButton("已拥有 · 去摆放", card)
-                    btn.setObjectName("secondaryBtn")
-                    btn.clicked.connect(
-                        lambda _c=False, s=item.slot: self._jump_to_decorate(s)
-                    )
-                elif item.source == "lottery":
-                    btn = QPushButton("摇奖机金球限定", card)
-                    btn.setObjectName("pillButton")
-                    btn.setEnabled(False)
-                else:
-                    btn = QPushButton(f"购买 ({item.price}🍀)", card)
-                    btn.setObjectName("primaryBtn")
-                    btn.setEnabled(clovers >= item.price)
-                    btn.clicked.connect(
-                        lambda _c=False, fid=item.id: self._on_buy_furniture(fid)
-                    )
-                btn.setMinimumWidth(0)
-                cl.addWidget(btn)
-                self.shop_grid.addWidget(card, idx // 2, idx % 2)
+    def _purchase_selected(self):
+        key = self._shop_subtab
+        item = next(i for i in self._goods[key] if i.id == self._shop_selection[key])
+        if key != "furniture":
+            self._on_buy_bag_item(item.id)
+        elif item.id in self.runtime.home_state().get("owned_furniture", []):
+            self._jump_to_decorate(item.slot)
+        elif item.source == "lottery":
+            self._set_shop_subtab("lottery")
         else:
-            bag_items = list(cat.shop_bag_items())
-            for idx, item in enumerate(bag_items):
-                card = QFrame(self.shop_grid_holder)
-                card.setObjectName("journalCard")
-                card.setMinimumWidth(0)
-                cl = QVBoxLayout(card)
-                cl.setContentsMargins(8, 8, 8, 8)
-                cl.setSpacing(6)
+            self._on_buy_furniture(item.id)
 
-                cnt = home_engine.bag_item_count(home, item) or 0
-                head = QHBoxLayout()
-                head.setSpacing(6)
-                if item.image_rel:
-                    thumb = _SpriteThumbLabel(38, card)
-                    thumb.set_sprite(
-                        self.runtime.resolve_resource_image(item.image_rel), "🍱"
-                    )
-                    head.addWidget(thumb)
-                info_col = QVBoxLayout()
-                info_col.setSpacing(2)
-                nl = QLabel(item.name, card)
-                nl.setObjectName("sectionHeading")
-                nl.setWordWrap(True)
-                nl.setMinimumWidth(0)
-                badge = QLabel(f"库存 ×{cnt}", card)
-                badge.setObjectName("accentTag" if cnt > 0 else "mutedText")
-                badge.setMinimumWidth(0)
-                info_col.addWidget(nl)
-                info_col.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
-                head.addLayout(info_col, 1)
-                cl.addLayout(head)
+    def _set_bag_tab(self, key):
+        self._bag_tab = key
+        self._refresh_bag(self.runtime.home_state())
+        self._sync_scroll_areas()
 
-                desc = QLabel(item.hint, card)
-                desc.setObjectName("mutedText")
-                desc.setWordWrap(True)
-                desc.setMinimumWidth(0)
-                cl.addWidget(desc)
+    def _unpack(self, key):
+        if key == "snack":
+            self._selected_snack = ""
+        else:
+            self._selected_charm = ""
+        self._bag_tab = key
+        self.refresh()
 
-                btn = QPushButton(f"购买 ×1 ({item.price}🍀)", card)
-                btn.setObjectName("primaryBtn")
-                btn.setMinimumWidth(0)
-                btn.setEnabled(clovers >= item.price)
-                btn.clicked.connect(
-                    lambda _c=False, iid=item.id: self._on_buy_bag_item(iid)
-                )
-                cl.addWidget(btn)
-                self.shop_grid.addWidget(card, idx // 2, idx % 2)
+    def _pack_item(self, item):
+        if not home_engine.bag_item_available(self.runtime.home_state(), item):
+            if item.price and not item.lottery_only:
+                self._shop_selection["bag" if item.slot_type == "snack" else "charm"] = item.id
+                self._jump_to_shop_bag()
+            else:
+                self._show_toast(item.hint)
+            return
+        if item.slot_type == "snack":
+            self._select_snack(item.id)
+        else:
+            self._select_charm(item.id)
+
+    def _refresh_bag(self, home):
+        cat = self.runtime.catalog()
+        for key, items, buttons, selected in (
+            ("snack", cat.snacks(), self._snack_btns, self._selected_snack),
+            ("charm", cat.charms(), self._charm_btns, self._selected_charm),
+        ):
+            active = key == self._bag_tab
+            self.bag_tabs[key].setChecked(active)
+            item = cat.bag_item_by_id(selected)
+            self.bag_slots[key].show_item(
+                item.name if item else ("＋ 食物" if key == "snack" else "＋ 护身符"),
+                self._item_icon(item.image_rel) if item else QIcon(),
+                "点击取出" if item else ("请选择" if key == "snack" else "可选"),
+            )
+            grid = self.bag_grids[key]
+            for i, it in enumerate(items):
+                tile = buttons[it.id]
+                if grid.indexOf(tile) < 0:
+                    grid.addWidget(tile, i//3, i%3)
+                tile.setVisible(active)
+                if active:
+                    count = home_engine.bag_item_count(home, it)
+                    caption = "常备" if count is None else f"库存 ×{count}" if count else "去补货" if it.price else "福引限定"
+                    tile.show_item(it.name, self._item_icon(it.image_rel), "✓ 已装入" if it.id == selected else caption, it.id == selected)
+                    tile.setToolTip(it.hint)
+        self.depart_btn.setEnabled(bool(self._selected_snack))
+        self.set_bento_btn.setEnabled(bool(self._selected_snack))
 
     def _refresh_home_view(
         self, prefs: dict[str, Any], state: dict[str, Any], home: dict[str, Any]
@@ -1959,56 +2030,14 @@ class TravelJournalDialog(QDialog):
 
         # 若当前选中的消耗品已用完，自动回落到免费基础项
         cur_snack = cat.bag_item_by_id(self._selected_snack)
-        if cur_snack is None or not home_engine.bag_item_available(home, cur_snack):
+        if self._selected_snack and (cur_snack is None or not home_engine.bag_item_available(home, cur_snack)):
             self._selected_snack = "fish_biscuits"
         if self._selected_charm:
             cur_charm = cat.bag_item_by_id(self._selected_charm)
             if cur_charm is None or not home_engine.bag_item_available(home, cur_charm):
                 self._selected_charm = "clover_bookmark"
 
-        # 同步行囊按钮与库存显示（基础免费 + 经典便当常驻，新增节令/家常便当有库存或被选中时显示）
-        _always_shown_snacks = frozenset({"starry_omurice", "deluxe_crab_bento"})
-        for iid, btn in self._snack_btns.items():
-            item = cat.bag_item_by_id(iid)
-            if item is None:
-                continue
-            cnt = home_engine.bag_item_count(home, item)
-            avail = home_engine.bag_item_available(home, item)
-            visible = (
-                item.free_default
-                or item.id in _always_shown_snacks
-                or (cnt or 0) > 0
-                or iid == self._selected_snack
-            )
-            btn.setVisible(visible)
-            short_name = item.name if len(item.name) <= 6 else item.name[:6] + "…"
-            btn.setText(
-                item.name
-                if cnt is None
-                else (f"{short_name}×{cnt}" if cnt > 0 else f"{short_name}·缺")
-            )
-            btn.setToolTip(
-                f"{item.name}"
-                + ("" if cnt is None else f"（库存 {cnt}）")
-                + f"\n{item.hint}"
-            )
-            btn.setEnabled(avail)
-            btn.setChecked(iid == self._selected_snack and avail)
-
-        for iid, btn in self._charm_btns.items():
-            if not iid:
-                btn.setChecked(self._selected_charm == "")
-                continue
-            item = cat.bag_item_by_id(iid)
-            if item is None:
-                continue
-            cnt = home_engine.bag_item_count(home, item)
-            avail = home_engine.bag_item_available(home, item)
-            btn.setText(
-                item.name if cnt is None else f"{item.name} ({f'×{cnt}' if cnt > 0 else '缺货'})"
-            )
-            btn.setEnabled(avail)
-            btn.setChecked(iid == self._selected_charm and avail)
+        self._refresh_bag(home)
 
         hints = []
         snack = cat.bag_item_by_id(self._selected_snack)
@@ -2851,7 +2880,9 @@ class TravelJournalDialog(QDialog):
 
     def _set_shop_subtab(self, key: str) -> None:
         self._shop_subtab = key
-        self.refresh()
+        self.pages.widget(2).verticalScrollBar().setValue(0)
+        self._refresh_shop_view(self.runtime.home_state())
+        self._sync_scroll_areas()
 
     def _on_buy_furniture(self, item_id: str) -> None:
         _ok, msg = self.runtime.buy_furniture(item_id)
@@ -2881,8 +2912,8 @@ class TravelJournalDialog(QDialog):
             if not pm.isNull():
                 icon = QIcon(
                     pm.scaled(
-                        24,
-                        24,
+                        112,
+                        112,
                         Qt.AspectRatioMode.KeepAspectRatio,
                         Qt.TransformationMode.SmoothTransformation,
                     )
@@ -2899,7 +2930,8 @@ class TravelJournalDialog(QDialog):
         self.refresh()
 
     def _jump_to_shop_bag(self) -> None:
-        self._shop_subtab = "bag"
+        self._shop_subtab = "bag" if self._bag_tab == "snack" else "charm"
+        self.pages.widget(2).verticalScrollBar().setValue(0)
         self.switch_tab(2)
         self.refresh()
 
@@ -2944,10 +2976,12 @@ class TravelJournalDialog(QDialog):
 
     def _select_snack(self, item_id: str) -> None:
         self._selected_snack = item_id
+        self._bag_tab = "snack"
         self.refresh()
 
     def _select_charm(self, item_id: str) -> None:
         self._selected_charm = item_id
+        self._bag_tab = "charm"
         self.refresh()
 
     def _randomize_bag(self) -> None:

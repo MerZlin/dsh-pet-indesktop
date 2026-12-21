@@ -265,7 +265,36 @@ if ($Installer) {
         throw "missing tools/InnoSetup/ISCC.exe; run scripts/setup_packaging.ps1 first"
     }
     $version = (& $python -c "import petcore; print(petcore.__version__)").Trim()
+    # Stage the same release as DLC. Never package the mod source template (no runtime).
+    $bongoZip = Join-Path $root "artifacts/bongo-wardrobe-1.9.4/fun.bongo-feiyu-1.9.4.zip"
+    if (-not (Test-Path -LiteralPath $bongoZip)) {
+        $bongoZip = Join-Path $distRoot "fun.bongo-feiyu-1.9.4.zip"
+        Invoke-WebRequest -Uri "https://github.com/MerZlin/dsh-pet-mod/releases/download/bongo-feiyu-v1.9.4/fun.bongo-feiyu-1.9.4.zip" -OutFile $bongoZip
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $bongoZip).Hash -ne "47ee36a83c9c57eb20ad90523e8fd3c9d469d432683518ae685fd9bcab007b2d") {
+        throw "Bongo Feiyu archive hash mismatch"
+    }
+    $bongoDir = Join-Path $workRoot ("bongo-" + [guid]::NewGuid().ToString('N'))
+    Expand-Archive -LiteralPath $bongoZip -DestinationPath $bongoDir
+    $bongo = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $bongoDir 'mod.json') | ConvertFrom-Json
+    if ($bongo.id -ne 'fun.bongo-feiyu' -or $bongo.version -ne '1.9.4' -or
+        -not (Test-Path -LiteralPath (Join-Path $bongoDir 'runtime/Bongo Cat Mver.exe'))) {
+        throw "Invalid Bongo Feiyu release"
+    }
+    # Bind temporary upgrade files to the installed build, independently of the input directory.
+    $inventory = Join-Path $distRoot 'dsh-pet-core/_internal/setup-mods.json'
+    $makeInventory = @'
+import json, sys
+from pathlib import Path
+from petcore.mods.setup_sync import build_inventory
+packs = [p.parent for p in Path('examples/petcore-mods').glob('*/mod.json')]
+index = build_inventory([*packs, Path(sys.argv[1])])
+Path(sys.argv[2]).write_text(json.dumps(index, sort_keys=True), encoding='utf-8')
+'@
+    & $python -c $makeInventory $bongoDir $inventory
+    if ($LASTEXITCODE -ne 0) { throw "Cannot generate setup mod inventory" }
     $isccArgs = @(
+        "/DBongoDir=$bongoDir"
         "/DMyAppVersion=$version"
         "/DMySourceDist=$distRoot\dsh-pet-core"
         "/DMyOutputDir=$distRoot"

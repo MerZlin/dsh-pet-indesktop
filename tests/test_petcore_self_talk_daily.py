@@ -681,3 +681,78 @@ def test_settings_page_daily_rows_write_and_discard(tmp_path: Path) -> None:
         assert host.config.get("self_talk_daily_sequence") is False
     finally:
         page.close()
+
+
+def test_state_pool_replaces_daily_champion_and_preserves_main_cursor(tmp_path):
+    window = SimpleNamespace(bubble_state_key="sleep")
+    cfg = Config(tmp_path, {"self_talk_enabled": True, "self_talk_daily_enabled": True,
+        "self_talk_champion_enabled": True, "self_talk_champion_chance": 100,
+        "self_talk_state_pools": {"sleep": {"mode": "custom", "lines": ["梦见了小鱼干"]}}})
+    pet = SimpleNamespace(slot=0, config=cfg, window=window)
+    presentation = _Presentation()
+    ports = SimpleNamespace(presentation=presentation, pets=SimpleNamespace(pets=lambda: [pet]),
+        scheduler=SimpleNamespace(call_later=lambda *_: "tick"),
+        storage=SimpleNamespace(data_dir=lambda owner: tmp_path / owner))
+    rt = factory.SelfTalkRuntime(SimpleNamespace(ports=ports))
+    rt._speak(0)
+    assert presentation.said == ["梦见了小鱼干"]
+    assert not presentation.sequences
+    assert not (tmp_path / "fun.self-talk").exists()
+    window.bubble_state_key = "eat"
+    cfg.set("self_talk_state_pools", {"eat": {"mode": "custom", "lines": []}})
+    presentation.ok = False
+    rt._speak(0)
+    rejected = presentation.said.pop()
+    presentation.ok = True
+    rt._rng.seed(17)
+    count = len(factory.state_lines("eat"))
+    for _ in range(count + 1):
+        rt._speak(0)
+    assert rejected == presentation.said[1]
+    assert len(set(presentation.said[1:-1])) == count
+    assert presentation.said[-1] != presentation.said[-2]
+    assert all(line in factory.state_lines("eat") for line in presentation.said[1:])
+    cfg.set("self_talk_state_pools", {"eat": {"mode": "main"}})
+    cfg.set("self_talk_daily_enabled", False)
+    cfg.set("self_talk_champion_enabled", False)
+    cfg.set("self_talk_texts", ["主池内容"])
+    rt._speak(0)
+    assert presentation.said[-1] == "主池内容"
+
+
+def test_state_library_covers_every_loop_with_distinct_lines():
+    from petcore.engine.action_loop import STATE_LABELS
+
+    seen = set()
+    for key in STATE_LABELS:
+        lines = factory.state_lines(key)
+        assert len(lines) == len(set(lines)) >= 24
+        assert all(line and line == line.strip() for line in lines)
+        assert seen.isdisjoint(lines)
+        seen.update(lines)
+
+
+def test_state_pool_editor_roundtrip_and_cancel(tmp_path):
+    app = _app()
+    host = _host(tmp_path)
+    page = factory.SelfTalkPage(host)
+    try:
+        assert page.pool_state.count() == 11
+        page.pool_state.setCurrentIndex(page.pool_state.findData("dance"))
+        page.pool_mode.setCurrentIndex(page.pool_mode.findData("custom"))
+        page.pool_editor.setPlainText("再跳一支舞\n再跳一支舞\n给我打个拍子")
+        page.pool_mode.setCurrentIndex(page.pool_mode.findData("main"))
+        page.pool_state.setCurrentIndex(0)
+        page.confirm_save()
+        host.config.save()
+        saved = Config.load(tmp_path).get("self_talk_state_pools")
+        assert saved == {"dance": {"mode": "main", "lines": ["再跳一支舞", "给我打个拍子"]}}
+        page.pool_state.setCurrentIndex(page.pool_state.findData("dance"))
+        page.pool_mode.setCurrentIndex(page.pool_mode.findData("custom"))
+        assert page.pool_editor.toPlainText().splitlines() == saved["dance"]["lines"]
+        page.discard_changes()
+        app.processEvents()
+        assert host.config.get("self_talk_state_pools") == saved
+        assert not page.dirty()
+    finally:
+        page.close()

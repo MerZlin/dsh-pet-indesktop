@@ -180,6 +180,7 @@ class PetSocialCoordinator(QObject):
                 and not window.motion.thrown
                 and not window.probe_active
                 and not window._drive_active
+                and not getattr(window, "pet_state", "")
                 and not window._work_lock_active()
                 and window.behavior_hold_owner is None
             )

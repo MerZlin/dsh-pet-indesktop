@@ -1,4 +1,4 @@
-"""旅行青蛙原子持久化存储（零 Qt、零网络）。"""
+"""旅行肥鱼原子持久化存储（零 Qt、零网络）。"""
 
 from __future__ import annotations
 

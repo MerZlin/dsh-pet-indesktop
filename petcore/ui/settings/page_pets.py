@@ -31,7 +31,7 @@ from ...net.github_mirrors import read_mirror_config
 from ...storage import social_scripts as social_store
 from ..download_progress import DownloadPanel
 from ..social_generator import SocialScriptGenerateJob
-from .base import SettingsPage, make_button, make_checkbox, make_slider, make_spin
+from .base import SettingsPage, make_button, make_checkbox, make_slider, make_spin, register_search_terms
 from .dlc_install_dialog import prompt_dlc_install_location
 
 #: 下载线程不能挂在设置页上：用户关窗时线程可能还在跑，父对象销毁会崩。
@@ -143,10 +143,12 @@ class PetsPage(SettingsPage):
         manage_card.add_widget(self.list_widget)
 
         spawn_button = make_button("生成子宠", self)
+        register_search_terms(spawn_button, "生小肥鱼")
         spawn_button.clicked.connect(self._spawn)
         remove_button = make_button("收回选中", self)
         remove_button.clicked.connect(self._remove_selected)
         clear_button = make_button("收回所有子宠", self)
+        register_search_terms(clear_button, "退出子肥鱼")
         clear_button.clicked.connect(self._clear_secondary)
         manage_card.add_buttons([spawn_button, remove_button, clear_button])
 

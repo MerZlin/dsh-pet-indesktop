@@ -320,3 +320,59 @@ def test_drag_keep_animation_settings_row_live_and_cancelable(app, tmp_path: Pat
         assert box.isChecked() is False
     finally:
         dialog.close()
+
+
+def test_click_and_drag_keep_search_and_save(app, tmp_path):
+    from tests.test_petcore_settings import _host
+
+    host = _host(tmp_path)
+    dialog = SettingsDialog(host)
+    try:
+        page = next(e.page for e in dialog._pages if e.key == "interaction")
+        for term in ("拖动时不打断动画", "拖动时不中断当前动画", "点击不打断当前动画", "点击保持动画"):
+            dialog.search.setText("设置状态")
+            app.processEvents()
+            dialog.search.setText(term)
+            app.processEvents()
+            assert dialog.stack.currentWidget() is page
+            assert page.tab_container.currentKey() == "click", term
+        box = page._checks["click_keep_animation"]
+        assert not box.isChecked()
+        box.setChecked(True)
+        assert host.config.get("click_keep_animation") is True
+        page.discard_changes()
+        assert not box.isChecked()
+        box.setChecked(True)
+        page.confirm_save()
+        host.config.save()
+        assert Config.load(tmp_path).get("click_keep_animation") is True
+        assert spec_for("click_keep_animation").scope == "pet"
+        assert Config(tmp_path / "bad", {"click_keep_animation": "yes"}).get("click_keep_animation") is False
+    finally:
+        dialog.close()
+
+
+def test_menu_labels_reveal_real_settings_and_second_result(app, tmp_path):
+    from petcore.engine.menu_catalog import CORE_MENU_ITEM_MAP
+    from petcore.ui.settings.base import reveal_text
+    from petcore.ui.settings.coverage import CORE_MENU_SETTINGS_COVERAGE
+    from tests.test_petcore_settings import _host
+
+    dialog = SettingsDialog(_host(tmp_path))
+    try:
+        pages = {e.key: e.page for e in dialog._pages}
+        missing = [key for key, (page, _) in CORE_MENU_SETTINGS_COVERAGE.items()
+                   if not reveal_text(pages[page], CORE_MENU_ITEM_MAP[key].label)]
+        assert missing == []
+        app.processEvents()
+        dialog.search.setText("切换到动画")
+        app.processEvents()
+        assert pages["interaction"].tab_container.currentKey() == "animation"
+        dialog.search.setText("灵动岛")
+        app.processEvents()
+        index = next(i for i, e in enumerate(dialog._pages) if e.key == "appearance")
+        dialog.nav.setCurrentRow(index)
+        app.processEvents()
+        assert pages["appearance"].tab_container.currentKey() == "island"
+    finally:
+        dialog.close()

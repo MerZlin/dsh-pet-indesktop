@@ -1,4 +1,4 @@
-"""旅行青蛙扩展入口工厂。"""
+"""旅行肥鱼扩展入口工厂。"""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def create_host(_context):
                 kind="settings_page",
                 id="travel",
                 data={
-                    "title": "旅行青蛙",
+                    "title": "旅行肥鱼",
                     "order": 655,
                     "icon": "sparkles",
                 },

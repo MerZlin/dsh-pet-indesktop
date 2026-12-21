@@ -359,8 +359,7 @@ class SettingsDialog(QDialog):
                 values.extend(str(item) for item in (getter() or ()))
             except Exception:
                 values = []
-        # 行级文案（选项标题 + 说明）也进搜索口径：只搜页面标题等于搜不到功能。
-        values.extend(page_search_texts(page))
+        # 只保留页面别名。动态行与选项由 _apply_filter 按当前内容获取。
         return tuple(dict.fromkeys(value for value in values if value))
 
     def _apply_filter(self, text: str) -> None:
@@ -392,12 +391,15 @@ class SettingsDialog(QDialog):
         if not 0 <= current < len(self._pages) or self.nav.item(current).isHidden():
             current = first_visible
             self.nav.setCurrentRow(current)
-        if needle and 0 <= current < len(self._pages):
+        elif needle:
             reveal_text(self._pages[current].page, needle)
 
     def _select_row(self, row: int) -> None:
         if 0 <= row < len(self._pages):
-            self.stack.setCurrentWidget(self._pages[row].page)
+            page = self._pages[row].page
+            self.stack.setCurrentWidget(page)
+            if self.search.text().strip():
+                reveal_text(page, self.search.text())
 
     def select_page(self, key: str) -> bool:
         """选中页面（可选 ``页键#行文案``）；命中返回 True。

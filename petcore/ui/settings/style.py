@@ -20,6 +20,16 @@ LIGHT = {
     "input_bg": "#ffffff",
     "input_border": "#d8dbe0",
     "disabled": "#9a9aa3",
+    "badge_ok_bg": "#e8f3ec",
+    "badge_ok_fg": "#3f6d57",
+    "badge_off_bg": "#f7eaea",
+    "badge_off_fg": "#925254",
+    "badge_update_bg": "#eaf1f8",
+    "badge_update_fg": "#466b95",
+    "badge_new_bg": "#f7f0e3",
+    "badge_new_fg": "#876a39",
+    "badge_neutral_bg": "#eceef1",
+    "badge_neutral_fg": "#676d78",
 }
 
 DARK = {
@@ -40,6 +50,16 @@ DARK = {
     "input_bg": "#242429",
     "input_border": "#3f3f48",
     "disabled": "#77777f",
+    "badge_ok_bg": "#263a32",
+    "badge_ok_fg": "#a8cfb8",
+    "badge_off_bg": "#3b2c2d",
+    "badge_off_fg": "#d4a3a3",
+    "badge_update_bg": "#283849",
+    "badge_update_fg": "#a9c3de",
+    "badge_new_bg": "#3a3328",
+    "badge_new_fg": "#cbb38b",
+    "badge_neutral_bg": "#33343c",
+    "badge_neutral_fg": "#a3a4ad",
 }
 
 _QSS = """

@@ -30,6 +30,7 @@
       "visible": true,
       "section": "pet",
       "children": [
+        {"type": "action", "id": "pet_state", "visible": true},
         {"type": "action", "id": "drag_physics", "visible": true},
         {"type": "action", "id": "no_move", "visible": true},
         {"type": "action", "id": "keyboard_move", "visible": true},

@@ -418,7 +418,8 @@ def page_search_texts(page: QWidget) -> list[str]:
     用户照着菜单上的字搜却得到「没有匹配」（审计 AUD-29）。动画清单是
     ``QTreeWidget``，只扫 ``QListWidget`` 会让分类名与动画名永远搜不到。
     """
-    texts = list(page_label_texts(page))
+    texts = [label.text().strip() for label in page.findChildren(QLabel)
+             if not label.isHidden() and label.text().strip()]
     seen: set[str] = set()
 
     def add(text: str) -> None:
@@ -430,7 +431,7 @@ def page_search_texts(page: QWidget) -> list[str]:
     for widget in page.findChildren(QWidget):
         for key in _search_keys(widget):
             add(key)
-        if isinstance(widget, QAbstractButton):
+        if isinstance(widget, QAbstractButton) and not widget.isHidden():
             add(widget.text())
             add(widget.accessibleName())
     for combo in page.findChildren(QComboBox):
@@ -519,7 +520,7 @@ def _match_targets(page: QWidget, needle: str) -> list[tuple[str, object, object
         if isinstance(widget, QLabel):
             text = widget.text()
         elif isinstance(widget, QAbstractButton):
-            text = widget.text() or widget.accessibleName()
+            text = " ".join((widget.text(), widget.accessibleName()))
         if text and needle in text.strip().lower() and not widget.isHidden():
             add_widget(widget)
         if any(needle in item.lower() for item in _search_keys(widget)):

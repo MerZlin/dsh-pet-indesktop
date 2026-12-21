@@ -8,9 +8,10 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QRect, QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QFileDialog,
     QHBoxLayout,
@@ -20,6 +21,9 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QSizePolicy,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QWidget,
 )
 
@@ -39,10 +43,107 @@ from ..download_progress import DownloadPanel, format_bytes
 from ..external_links import DLC_INDEX_FALLBACKS, DLC_INDEX_URL, WATT_TOOLKIT_URL
 from .base import SettingsPage, make_button, make_checkbox, register_search_terms
 from .dlc_install_dialog import prompt_dlc_install_location
+from .style import DARK, LIGHT, is_dark
 
 FILTER_ALL = ""
 PROGRESS_INTERVAL_S = 0.1
 _ORPHAN_JOBS: set[QThread] = set()
+_DLC_ROLE_STATE = int(Qt.ItemDataRole.UserRole) + 1
+_DLC_ROLE_BADGE = int(Qt.ItemDataRole.UserRole) + 2
+_DLC_ROLE_TEXT = int(Qt.ItemDataRole.UserRole) + 3
+
+
+def _badge_palette(state: str, dark: bool) -> tuple[str, str]:
+    colors = DARK if dark else LIGHT
+    if state == dlc_model.STATE_INSTALLED:
+        return colors["badge_ok_bg"], colors["badge_ok_fg"]
+    if state == dlc_model.STATE_AVAILABLE:
+        return colors["badge_off_bg"], colors["badge_off_fg"]
+    if state == dlc_model.STATE_UPDATE:
+        return colors["badge_update_bg"], colors["badge_update_fg"]
+    if state == dlc_model.STATE_NEW:
+        return colors["badge_new_bg"], colors["badge_new_fg"]
+    return colors["badge_neutral_bg"], colors["badge_neutral_fg"]
+
+
+class _DlcStatusDelegate(QStyledItemDelegate):
+    """在列表行左侧绘制淡雅圆角状态徽标，右侧保留资源说明。"""
+
+    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index) -> None:
+        state = str(index.data(_DLC_ROLE_STATE) or "")
+        badge = str(index.data(_DLC_ROLE_BADGE) or "")
+        rest = str(index.data(_DLC_ROLE_TEXT) or "")
+        if not state or not badge:
+            super().paint(painter, option, index)
+            return
+
+        view_opt = QStyleOptionViewItem(option)
+        self.initStyleOption(view_opt, index)
+        widget = view_opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        painter.save()
+        background_opt = QStyleOptionViewItem(view_opt)
+        background_opt.text = ""
+        style.drawControl(
+            QStyle.ControlElement.CE_ItemViewItem, background_opt, painter, widget
+        )
+        painter.restore()
+
+        dark = is_dark()
+        colors = DARK if dark else LIGHT
+        bg_hex, fg_hex = _badge_palette(state, dark)
+        selected = bool(view_opt.state & QStyle.StateFlag.State_Selected)
+        enabled = bool(view_opt.state & QStyle.StateFlag.State_Enabled)
+        if not enabled:
+            text_color = colors["disabled"]
+        elif selected:
+            text_color = colors["title"]
+        else:
+            text_color = colors["label"]
+
+        rect = option.rect.adjusted(10, 0, -10, 0)
+        if rect.width() <= 0:
+            return
+        info_font = QFont(view_opt.font)
+        info_metrics = QFontMetrics(info_font)
+        badge_font = QFont(info_font)
+        badge_font.setWeight(QFont.Weight.DemiBold)
+        badge_metrics = QFontMetrics(badge_font)
+        badge_height = min(max(16, rect.height() - 4), badge_metrics.height() + 4)
+        badge_width = badge_metrics.horizontalAdvance(badge) + 14
+        badge_rect = QRect(
+            rect.left(),
+            rect.top() + max(0, (rect.height() - badge_height) // 2),
+            min(badge_width, rect.width()),
+            badge_height,
+        )
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(bg_hex))
+        painter.drawRoundedRect(badge_rect, 6, 6)
+        painter.setFont(badge_font)
+        painter.setPen(QColor(fg_hex))
+        painter.drawText(
+            badge_rect.adjusted(0, 0, 0, -1),
+            Qt.AlignmentFlag.AlignCenter,
+            badge_metrics.elidedText(
+                badge, Qt.TextElideMode.ElideRight, badge_rect.width() - 8
+            ),
+        )
+
+        rest_left = badge_rect.right() + 9
+        rest_width = rect.right() - rest_left + 1
+        if rest_width > 0:
+            painter.setFont(info_font)
+            painter.setPen(QColor(text_color))
+            painter.drawText(
+                QRect(rest_left, rect.top(), rest_width, rect.height()),
+                Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                info_metrics.elidedText(rest, Qt.TextElideMode.ElideRight, rest_width),
+            )
+        painter.restore()
 
 
 class _CancellableThread(QThread):
@@ -286,7 +387,9 @@ class DlcPage(SettingsPage):
         self._pending_activate_after = False
         self._pending_activate_item: dlc_model.DlcItem | None = None
         self._pending_grant_feature_permission = False
+        self._reloading = False
         self._pending_aboutme_activate = False
+        self._aboutme_reloading = False
         self._last_aboutme_char_id = ""
         self._last_aboutme_dir = ""
         self._busy = False
@@ -366,6 +469,7 @@ class DlcPage(SettingsPage):
         self.dlc_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.dlc_list.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.dlc_list.setSelectionMode(QListWidget.SelectionMode.SingleSelection)
+        self.dlc_list.setItemDelegate(_DlcStatusDelegate(self.dlc_list))
         self.dlc_list.currentRowChanged.connect(lambda _r: self._update_detail())
         catalog_card.add_widget(self.dlc_list)
 
@@ -851,7 +955,7 @@ class DlcPage(SettingsPage):
                 job.deleteLater()
             except RuntimeError:
                 pass
-            if not self._jobs and self._busy and not self._disposed:
+            if not self._jobs and self._busy and not self._disposed and not self._reloading:
                 self._busy = False
                 self._sync_busy_ui()
                 self.progress_panel.fail("已取消；已下载的字节保留，下次续传。")
@@ -1012,13 +1116,16 @@ class DlcPage(SettingsPage):
             for item in self._visible_items():
                 st = self._state_for(item)
                 size_str = format_bytes(item.total_size)
-                badge = f"[{st.label}]"
-                if st.state == dlc_model.STATE_UPDATE:
-                    badge = f"[可更新 v{st.installed_version}→v{st.latest_version}]"
+                badge = st.label
                 ver_text = item.version if item.version[:1].lower() in ("v", "b") else f"v{item.version}"
-                text = f"{badge} {item.name} · {item.kind_label} · {ver_text} · {size_str}"
-                row = QListWidgetItem(text, self.dlc_list)
+                if st.state == dlc_model.STATE_UPDATE:
+                    ver_text = f"v{st.installed_version}→v{st.latest_version}"
+                rest = f"{item.name} · {item.kind_label} · {ver_text} · {size_str}"
+                row = QListWidgetItem(f"{badge} {rest}", self.dlc_list)
                 row.setData(Qt.ItemDataRole.UserRole, item.id)
+                row.setData(_DLC_ROLE_STATE, st.state)
+                row.setData(_DLC_ROLE_BADGE, badge)
+                row.setData(_DLC_ROLE_TEXT, rest)
                 if st.reason:
                     row.setToolTip(st.reason)
             if self.dlc_list.count() == 0:
@@ -1448,7 +1555,7 @@ class DlcPage(SettingsPage):
                 )
             except Exception as exc:  # noqa: BLE001
                 outcome = dlc_installers.DlcActionOutcome(False, str(exc), item_id=item.id)
-            self._on_install_done(outcome)
+            self._on_install_done(outcome, blocking=True)
             return
 
         job = _DlcInstallJob(
@@ -1470,7 +1577,7 @@ class DlcPage(SettingsPage):
         job.done.connect(self._on_install_done)
         job.start()
 
-    def _on_install_done(self, outcome: dlc_installers.DlcActionOutcome) -> None:
+    def _on_install_done(self, outcome: dlc_installers.DlcActionOutcome, *, blocking=False) -> None:
         if self._disposed:
             return
         self._busy = False
@@ -1485,6 +1592,10 @@ class DlcPage(SettingsPage):
         message = outcome.message
         if outcome.ok:
             kind = installed_item.kind if installed_item is not None else ""
+            reload_async = None if blocking else getattr(self.host, "reload_mods_async", None)
+            if kind == dlc_model.KIND_CHARACTER_PACK and callable(reload_async):
+                self._reload_install(outcome, activate_char, is_character=True)
+                return
             if activate_char and outcome.mod_id.startswith("character."):
                 char_id = outcome.mod_id.removeprefix("character.")
                 if self._activate_character(char_id):
@@ -1509,6 +1620,12 @@ class DlcPage(SettingsPage):
                     mods_state.set_enabled(self._root, mod_id, True)
                 reload_error = ""
                 if activate_after and not outcome.restart_required:
+                    if callable(reload_async):
+                        self._reload_install(
+                            outcome, True, is_character=False,
+                            feature_id=mod_id if kind == dlc_model.KIND_FEATURE_MOD else "",
+                        )
+                        return
                     reload_mods = getattr(self.host, "reload_mods", None)
                     if callable(reload_mods):
                         try:
@@ -1597,6 +1714,35 @@ class DlcPage(SettingsPage):
                     except Exception:  # noqa: BLE001
                         pass
                 self._refresh_general_characters()
+        self._finish_install(outcome.ok, message)
+
+    def _reload_install(self, outcome, activate, *, is_character, feature_id=""):
+        self._reloading = self._busy = True
+        self.progress_panel.set_installing("已安装，正在刷新扩展和角色…")
+
+        def ready(error):
+            if self._disposed:
+                return
+            self._reloading = self._busy = False
+            message = outcome.message
+            if error:
+                message += f"（热加载失败：{error}）"
+            elif is_character and activate:
+                char_id = outcome.mod_id.removeprefix("character.")
+                if self.host.select_loaded_character(char_id):
+                    message += "（已立即切换使用）"
+                else:
+                    message += "（未找到已安装角色）"
+            elif not is_character:
+                message += f"（已热加载启用；入口：{self._feature_entry_hint(outcome.mod_id)}）"
+            if not feature_id and not (is_character and activate):
+                self._refresh_general_characters()
+            self._finish_install(not error, message)
+
+        self.host.reload_mods_async(ready, content_only=is_character, feature_id=feature_id)
+
+    def _finish_install(self, ok, message):
+        if ok:
             self.progress_panel.finish(message)
         else:
             self.progress_panel.fail(message)
@@ -1731,7 +1877,7 @@ class DlcPage(SettingsPage):
         if not hasattr(self, "aboutme_combo"):
             return
         folder = str(self.aboutme_combo.currentData() or "")
-        running = self._aboutme_job is not None and self._aboutme_job.isRunning()
+        running = self._aboutme_reloading or (self._aboutme_job is not None and self._aboutme_job.isRunning())
         installed_dir = self._installed_character_dir(folder) if folder else None
         self.aboutme_install_button.setEnabled(bool(folder) and not running)
         self.aboutme_combo.setEnabled(not running)
@@ -1853,6 +1999,31 @@ class DlcPage(SettingsPage):
         if ok:
             self._last_aboutme_char_id = character_id
             self._last_aboutme_dir = install_dir
+            reload_async = getattr(self.host, "reload_mods_async", None)
+            if callable(reload_async):
+                self._aboutme_reloading = True
+                self.aboutme_progress.set_installing("已安装，正在刷新角色…")
+                self._update_aboutme_buttons()
+
+                def ready(error):
+                    if self._disposed:
+                        return
+                    self._aboutme_reloading = False
+                    result = message
+                    if error:
+                        result += f"（热加载失败：{error}）"
+                        self.aboutme_progress.fail(result)
+                    else:
+                        if activate and self.host.select_loaded_character(character_id):
+                            result += "（已立即切换为当前角色）"
+                        else:
+                            self._refresh_general_characters()
+                        self.aboutme_progress.finish(result)
+                    self._refresh_aboutme_ui()
+                    self.aboutme_status.setText(result)
+
+                reload_async(ready, content_only=True)
+                return
             final_msg = message
             if activate and character_id and self._activate_character(character_id):
                 final_msg = f"{message}（已立即切换为当前角色，可在右键「切换角色」中使用）"

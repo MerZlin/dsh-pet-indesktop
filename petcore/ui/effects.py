@@ -8,7 +8,8 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QObject, QTimer, Qt
+from PySide6.QtCore import QObject, QPointF, QTimer, Qt
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 
 from ..engine.spin import (
     GOLDEN_SPIN_ACCEL,
@@ -21,6 +22,11 @@ from ..engine.squash import squash_geometry
 
 THROW_EGG_RECOVER_SPEED = 780.0
 THROW_EGG_AIR_FOLLOW_SPEED = 150.0
+RECOVERY_SECONDS = 0.36
+_STAR_POINTS = tuple(
+    QPointF(math.sin(j * math.pi / 5), -math.cos(j * math.pi / 5))
+    * (1.0 if j % 2 == 0 else 0.5) for j in range(10)
+)
 
 
 class EffectController(QObject):
@@ -52,6 +58,9 @@ class EffectController(QObject):
 
         self._throw_egg_active = False
         self._throw_egg_angle = 0.0
+        self._impact_start: float | None = None
+        self._recovery_start: float | None = None
+        self._recovery_from = 0.0
 
     # ---------------------------------------------------------------- 查询
     @property
@@ -102,7 +111,10 @@ class EffectController(QObject):
         )
 
     def any_active(self) -> bool:
-        return self._squash_active or self._spin_active or self._throw_egg_active
+        return (
+            self._squash_active or self._spin_active or self._throw_egg_active
+            or self._impact_start is not None or self._recovery_start is not None
+        )
 
     # ---------------------------------------------------------------- Q 弹
     def start_squash(
@@ -230,15 +242,67 @@ class EffectController(QObject):
         threshold = THROW_EGG_RECOVER_SPEED if touching_boundary else THROW_EGG_AIR_FOLLOW_SPEED
         if speed >= threshold:
             self._throw_egg_angle = 90.0 + math.degrees(math.atan2(vy, vx))
-        if speed < THROW_EGG_RECOVER_SPEED and touching_boundary:
-            self.end_throw_egg()
+        if touching_boundary:
+            self.start_impact()
 
     def end_throw_egg(self) -> None:
         if not self._throw_egg_active:
             return
+        if self._throw_egg_angle:
+            # 物理接管立即解除，画面从当前角度沿最短弧回正。
+            self._recovery_from = (self._throw_egg_angle + 180.0) % 360.0 - 180.0
+            self._recovery_start = self._clock()
+            self._ensure_timer()
         self._throw_egg_active = False
         self._throw_egg_angle = 0.0
         self.window.update()
+
+    def start_impact(self) -> None:
+        if self._impact_start is None and self.window.motion.thrown:
+            self._impact_start = self._clock()
+            self._ensure_timer()
+
+    def finish_impact(self) -> None:
+        if self._impact_start is not None and self._recovery_start is None:
+            self._recovery_start = self._clock()
+
+    def cancel_impact(self) -> None:
+        self._impact_start = self._recovery_start = None
+        self._recovery_from = 0.0
+
+    def _recovery_weight(self) -> float:
+        if self._recovery_start is None:
+            return 1.0
+        t = min(1.0, max(0.0, (self._clock() - self._recovery_start) / RECOVERY_SECONDS))
+        return 1.0 - t * t * (3.0 - 2.0 * t)
+
+    def recovery_angle(self) -> float:
+        return self._recovery_from * self._recovery_weight() if self._recovery_from else 0.0
+
+    def paint_impact(self, painter: QPainter) -> None:
+        if self._impact_start is None:
+            return
+        # 星星随角色转动，不进输入遮罩。三颗共用一条轨道，反弹不重置相位。
+        elapsed = self._clock() - self._impact_start
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setOpacity(self._recovery_weight())
+        h = self.window.height()
+        painter.translate(self.window.width() / 2, h * 0.14)
+        painter.scale(h / 360.0, h / 360.0)
+        pen = QPen(QColor("#94602E"), 1.6)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(QColor("#FFDA60"))
+        for i in range(3):
+            phase = math.tau * (elapsed * 1.1 + i / 3)
+            painter.save()
+            painter.translate(91 * math.cos(phase), 22 * math.sin(phase))
+            painter.rotate(phase * 45)
+            radius = 10 + 2 * math.sin(phase)
+            painter.drawPolygon(QPolygonF([point * radius for point in _STAR_POINTS]))
+            painter.restore()
+        painter.restore()
 
     # ---------------------------------------------------------------- 计时
     def _ensure_timer(self) -> None:
@@ -255,11 +319,14 @@ class EffectController(QObject):
             elif self.squash_progress() >= 1.0:
                 self._squash_active = False
         self._update_spin(now)
+        if self._recovery_start is not None and now - self._recovery_start >= RECOVERY_SECONDS:
+            self.cancel_impact()
         if not self.any_active():
             self._timer.stop()
         self.window.update()
 
     def reset(self) -> None:
+        self.cancel_impact()
         self._squash_active = False
         self._spin_active = False
         self._spin_pending = False

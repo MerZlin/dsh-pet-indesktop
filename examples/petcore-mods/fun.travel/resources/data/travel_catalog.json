@@ -15,7 +15,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/fish_biscuits.webp"
     },
     {
       "id": "caramel_waffle",
@@ -31,7 +32,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/caramel_waffle.webp"
     },
     {
       "id": "snow_candy",
@@ -46,7 +48,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/snow_candy.webp"
     },
     {
       "id": "big_orange",
@@ -62,7 +65,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/big_orange.webp"
     },
     {
       "id": "party_platter",
@@ -95,7 +99,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/longjing_melon_seeds.webp"
     },
     {
       "id": "bento_hongshaorou",
@@ -283,7 +288,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/clover_bookmark.webp"
     },
     {
       "id": "brass_astrolabe",
@@ -298,7 +304,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/brass_astrolabe.webp"
     },
     {
       "id": "mini_polaroid",
@@ -315,7 +322,8 @@
       "consumable": false,
       "free_default": true,
       "lottery_only": false,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/mini_polaroid.webp"
     },
     {
       "id": "starry_omurice",
@@ -367,7 +375,8 @@
       "consumable": true,
       "free_default": false,
       "lottery_only": true,
-      "direction_kind": ""
+      "direction_kind": "",
+      "image_rel": "images/market/golden_four_leaf.webp"
     },
     {
       "id": "ticket_visit",
@@ -381,7 +390,8 @@
       "consumable": true,
       "free_default": false,
       "lottery_only": false,
-      "direction_kind": "visit"
+      "direction_kind": "visit",
+      "image_rel": "images/market/ticket_visit.webp"
     },
     {
       "id": "ticket_party",
@@ -395,7 +405,8 @@
       "consumable": true,
       "free_default": false,
       "lottery_only": false,
-      "direction_kind": "party"
+      "direction_kind": "party",
+      "image_rel": "images/market/ticket_party.webp"
     },
     {
       "id": "ticket_anecdote",
@@ -409,7 +420,8 @@
       "consumable": true,
       "free_default": false,
       "lottery_only": false,
-      "direction_kind": "anecdote"
+      "direction_kind": "anecdote",
+      "image_rel": "images/market/ticket_anecdote.webp"
     },
     {
       "id": "ticket_witness",
@@ -423,7 +435,8 @@
       "consumable": true,
       "free_default": false,
       "lottery_only": false,
-      "direction_kind": "witness"
+      "direction_kind": "witness",
+      "image_rel": "images/market/ticket_witness.webp"
     }
   ],
   "destinations": [

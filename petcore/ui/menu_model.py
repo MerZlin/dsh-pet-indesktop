@@ -17,6 +17,38 @@ SUBMENU_ICONS = {
 }
 
 
+# 持久布局仍为一级子菜单。只对解析后的可见动作分组，预览和运行时共用。
+_CONTROL_GROUPS = (
+    ("移动与位置", "pointer", {"drag_physics", "no_move", "keyboard_move", "edge_probe", "return_corner", "move_to_primary"}),
+    ("窗口与显示", "screen", {"on_top", "dynamic_island", "show_balance", "hide_pet"}),
+    ("多宠管理", "spawn", {"spawn_pet", "clear_spawned_pets"}),
+    ("系统与扩展", "tools", {"autostart", "reload_mods", "open_data"}),
+)
+
+
+def _group_controls(children):
+    groups = {}
+    result = []
+    for child in children:
+        key = child.get("id")
+        if key == "default.separator-pet-tools":
+            continue
+        for label, icon, ids in _CONTROL_GROUPS:
+            if key not in ids:
+                continue
+            if label not in groups:
+                groups[label] = []
+                result.append({"type": "submenu", "label": label, "icon": icon, "children": groups[label]})
+            groups[label].append(child)
+            break
+        else:
+            result.append(child)
+    # 保持用户编排的组内顺序。默认布局中状态独立，工具组放在末尾。
+    if result and result[0].get("id") == "pet_state" and len(result) > 1:
+        result.insert(1, {"type": "separator"})
+    return result
+
+
 def add_submenu(parent: QMenu, title: str) -> QMenu:
     """Give each submenu explicit QObject ownership, independent of wrapper GC."""
     submenu = QMenu(title, parent)
@@ -235,7 +267,10 @@ class MenuModel:
                     ]
                 self._populate_extensions(submenu, placed, allowed)
                 return
-            for child in node.get("children", ()):
+            children = node.get("children", ())
+            if item_id == "pet_controls":
+                children = _group_controls(children)
+            for child in children:
                 self._append_node(submenu, child, placed)
             return
         if node_type != "action" or item_id in placed:

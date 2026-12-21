@@ -50,10 +50,28 @@ class SheetClip(QObject):
         size = reader.size()
         if size.isValid() and size.width() * size.height() > MAX_SHEET_PIXELS:
             scale = math.sqrt(MAX_SHEET_PIXELS / float(size.width() * size.height()))
-            reader.setScaledSize(
-                QSize(max(1, int(size.width() * scale)), max(1, int(size.height() * scale)))
-            )
-        image = reader.read()
+            # 缩放到整格，避免第 45 行累计偏移几十像素。
+            width = int(size.width() * scale) // self._columns * self._columns
+            height = int(size.height() * scale) // self._rows * self._rows
+            if not width or not height:
+                self.error = "sprite grid exceeds pixel budget"
+                return
+            reader.setScaledSize(QSize(width, height))
+        # Qt WebP 即便指定缩略尺寸也先分配原图。360 帧表原图 316.4 MiB，
+        # 仅在默认 256 MiB 档给这一次同步读取留 320 MiB，尊重更小的自定义上限。
+        large_sheet = (
+            size == QSize(5120, 16200)
+            and (self._columns, self._rows) == (8, 45)
+            and reader.format() == b"webp"
+            and QImageReader.allocationLimit() == 256
+        )
+        if large_sheet:
+            QImageReader.setAllocationLimit(320)
+        try:
+            image = reader.read()
+        finally:
+            if large_sheet:
+                QImageReader.setAllocationLimit(256)
         if image.isNull():
             self.error = reader.errorString() or "sprite sheet decode failed"
             return

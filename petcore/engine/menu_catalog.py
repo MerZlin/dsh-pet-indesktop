@@ -89,6 +89,7 @@ CORE_MENU_ITEMS: tuple[CoreMenuItemMeta, ...] = (
     CoreMenuItemMeta("character", "切换角色", "character", 10, has_submenu=True),
     CoreMenuItemMeta("playback_speed", "播放速率", "speed", 15, has_submenu=True),
     CoreMenuItemMeta("size", "大小", "size", 20, has_submenu=True),
+    CoreMenuItemMeta("pet_state", "设置状态", "sparkles", 24, has_submenu=True),
     CoreMenuItemMeta("drag_physics", "拖动物理", "physics", 25, checkable=True),
     CoreMenuItemMeta("dynamic_island", "灵动岛", "pin", 27, checkable=True),
     CoreMenuItemMeta("no_move", "不自动移动", "pause", 28, checkable=True),

@@ -48,6 +48,7 @@ BUILTIN_DEFAULT_LAYOUT: dict = {
             "visible": True,
             "section": "pet",
             "children": [
+                {"type": "action", "id": "pet_state", "visible": True},
                 {"type": "action", "id": "drag_physics", "visible": True},
                 {"type": "action", "id": "no_move", "visible": True},
                 {"type": "action", "id": "keyboard_move", "visible": True},

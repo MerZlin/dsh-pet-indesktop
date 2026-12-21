@@ -8008,6 +8008,62 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 - 模型列表拉取完成时若菜单正打开，需重新打开菜单查看新列表；`/v1/models` 超时 3s、上限 200 项，与现有 `list_models` 口径一致；
 - 未在真实外部付费 API 现场验证切模型后的回复内容；未在本机交互式安装 `dsh-pet-core-setup.exe`；未在 macOS/Linux 复测。
 
+---
+
+## L220 · 2026-12-17 · DLC 列表淡雅状态徽标与未签名 Setup 重建
+
+**改动（`git diff --numstat` 口径）**
+
+- `petcore/ui/settings/page_dlc.py` +112/−7：新增 `_DlcStatusDelegate`，在「资源与 DLC」列表行左侧绘制独立圆角状态徽标，右侧绘制资源名、类型、版本与体积；宽不足用 `elidedText` 省略；`_refresh_list()` 保留完整可访问 `item.text()` 并写入状态/徽标/说明角色；可更新行的版本变化 `v旧→v新` 移到右侧说明。
+- `petcore/ui/settings/style.py` +20/−0：在 `LIGHT` / `DARK` token 中新增低饱和淡雅徽标配色（已安装浅绿、未安装浅红、可更新浅蓝，新上架浅琥珀，其余中性灰），分别保证明暗主题可读对比。
+- `tests/test_petcore_dlc_ui.py` +83/−1：覆盖已安装/未安装/可更新行的角色数据、徽标与版本变化文本、占位行回退绘制，以及明暗主题三套徽标 token 区分。
+
+**验证**
+
+- `QT_QPA_PLATFORM=offscreen python -m pytest -q tests/test_petcore_dlc_ui.py tests/test_petcore_settings.py`：**64 passed**；`ruff check` 通过。
+- 使用真实字体渲染检查明暗主题列表：徽标为独立淡雅圆角块，选中高亮、文字省略正常。
+- 未签名 Windows 分发重构（`dist-unsigned-2026-12-17c/`，gitignored）：PyInstaller 输出 `dsh-pet-core.exe`（16,776,596 B，`NotSigned`，SHA-256 `772C4A64…091B25`）；因本机个人 `%APPDATA%` 存在重复 `character.shenshen` 导致脚本内默认 smoke 的 `check.json` 报 1 条 strict 问题（未触碰用户数据），改用隔离根 `tmp/clean-check-c-root` 运行 `--check --strict`：**exit 0**，`diagnostics=[]`、`strict.problems=[]`、`menu_template=json`、`characters=1`（`check-clean.json`）；随后以 Inno Setup 6.7.3 编译得到 `dist-unsigned-2026-12-17c/dsh-pet-core-setup.exe`（357,111,311 B，`NotSigned`，SHA-256 `49E8A5F7…5DDB67`）。
+
+**未验证/边界**
+
+- 未在本机交互式安装 `dsh-pet-core-setup.exe`（避免覆盖既有安装）；未签名安装包在开启 Smart App Control 的外部机器会被拦截（预期边界）；未在 macOS/Linux 复测。
+
+## L221 · 2026-12-18 · 肥鱼 Bongo Cat 1.6.0、DLC 跨盘部署与安装热加载
+
+在 `bfdd098f` 的工作区保留 L220 徽标、文档及其它未提交内容。`petcore/dlc/installers.py` +36/−90 在目标盘安全解包并原子替换。`petcore/ui/app.py` +108/−26 将目录与角色校验放入后台，按代回到 GUI 线程，首次安装可直接注册新扩展，重载时仅遍历一次模块表。`petcore/ui/settings/page_dlc.py` +70/−4、`page_mods.py` +25/−0 在安装后异步刷新，保留阻塞入口。`tests/test_petcore_dlc_installers.py` +27/−0 和 `tests/test_petcore_dlc_ui.py` +66/−0 覆盖跨卷、坏包、Qt 响应与安装后切换。文档登记和跨仓文件见[交付报告](PR-REPORT-PETCORE-FEIYU-DLC-2026-12-18.md)。
+
+Windows 11 上 `pytest -q tests/test_petcore_*.py`（PowerShell 枚举文件）3568 passed、4 skipped。官方 llama.cpp b12397 从 C 盘数据根装至 E 盘 3/3 成功。真实窗口安装肥鱼最大事件间隙由 1586–1610 ms 降至 196–284 ms。Mod 仓 `068ec28` 和 packs-v1 清单已发布并回下载入。`scripts/build_petcore.ps1 -Installer -OutputRoot dist-unsigned-2026-12-18-feiyu` 未签名，隔离根 strict 通过。全仓测试进程异常退出，旧分发及文案检查另有失败，未覆盖其他系统或用户安装。
+
+## L222 · 2026-12-19 · 工作与抛掷分段循环试行版
+
+`petcore/engine/action_loop.py` +45/−0 记录 5 组切点。`petcore/ui/pet_window.py` +70/−7 接状态与帧回调，`effects.py` +71/−4 和 `motion.py` +5/−1 将眩晕持续到停稳再缓动回正，`petcore/media/sheet_clip.py` +22/−4 对齐网格并兼容 360 帧大图。`tests/test_petcore_work_animations.py` +139/−0 与 `tests/test_petcore_media_webp.py` +20/−0 锁定播放、回正和切帧。文档与性能数字见[交付报告](PR-REPORT-PETCORE-ACTION-LOOP-2026-12-19.md)。
+
+Windows 上 `python -m pytest -q` 相关七个文件 3×123 passed，`ruff check pet/ tests/ petcore/` 通过。原速工作 16.3 s 回绕两次、物理抛掷 6.2 s 停稳后落地。`scripts/build_petcore.ps1 -Clean -Installer` 隔离数据根 strict 通过。大图首次冷读 0.659 s，后续关注同步加载和全局图片预算。全仓结果与未验证边界见报告，未覆盖现有安装。
+
+## L223 · 2026-12-19 · 设置状态、三级菜单和互动开关
+
+`petcore/engine/action_loop.py` +26/−0 扩展动作切点，`petcore/ui/pet_window.py` +96/−11 按宠保留状态与点击进度，`settings/page_interaction.py` +49/−7 集中两个开关并修复取消后再改，`config.py` +2/−0 补充布尔配置。菜单、搜索与测试的逐文件统计见[本轮报告](PR-REPORT-PETCORE-PET-STATES-2026-12-19.md)。
+
+Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 passed、24 skipped、6 项旧失败。12 页搜索逐项复核，11 个状态实机回绕及收尾通过。`build_petcore.ps1 -Clean -Installer` 严格自检与开发签名通过。未覆盖现有安装，其他桌面系统待复验。
+
+## L224 · 2026-12-20 · 旅行肥鱼三端升级和 Bongo Cat 发行
+
+`fun.travel/host/panel.py` +279/−245 重做背包和货架，`room_canvas.py` +5/−1 修复镜像，`packaging/petcore.iss` +33/−4 与 `scripts/build_petcore.ps1` +17/−0 验证并提供 Bongo 可选任务。其余清单、美术和跨仓变更见[交付报告](PR-REPORT-TRAVEL-BONGO-2026-12-20.md)。
+
+`python -m pytest -q` 旅行与打包专项 3×26 passed，分批全仓 12216 passed、24 skipped、6 项旧失败。Windows 和移动 Web 通过实机界面检查，安卓实机缺失。Mod 仓的两个发行版和 DLC 索引已验证，固定安卓签名与旧调试签名不保证兼容。
+
+## L225 · 2026-12-20 · 按状态自言自语和轻量角色包实测
+
+`fun.self-talk/host/factory.py` +122/−4、`state_lines.json` 新增 288 行，按状态隔离每日句和彩蛋，支持自定义和使用主池。`config.py` +19、`settings_schema.py` +2、`ui/pet_window.py` +11、`ui/external_links.py` +1，接入按宠配置、AI 工作和备用源。测试及 Mod 仓增量见[交付报告](PR-REPORT-PETCORE-STATE-POOLS-2026-12-20.md)。
+
+`python -m pytest -q` 相关 59 passed，分组全仓 12221 passed、24 skipped、6 项历史失败。远端三包下载、即时切换和 11 状态气泡通过。一次离屏复测异常，显式销毁控件后 Windows 三进程均正常结束。开发签名和严格检查通过，尚未验证其他平台和网络环境。
+
+## L226 · 2026-12-20 · Windows Setup 同步已有 Mod
+
+`packaging/petcore.iss` +102/−69，`scripts/build_petcore.ps1` +12，`petcore/cli.py` +4，`mods/install.py` +31，新增 `mods/setup_sync.py` 112 行。首次安装依然勾选，14 项已有低版本在原位置升级，保留配置且不新增用户包授信。测试和文档增量见[交付报告](PR-REPORT-PETCORE-SETUP-MODS-2026-12-20.md)。
+
+`python -m pytest -q` 专项 80 passed，分组全仓 12229 passed、24 skipped、6 项旧失败。六轮隔离安装和本机三处旧包升级均通过。严格检查与开发签名有效，未覆盖本机主程序。仍需验证长时间锁定文件时的重试体验。
+
 ## L227 · 2026-12-21 · 新对话记忆召回
 
 - `petcore/interop/memory.py` +156/−124。完整和快速对话都先收件后检索。过滤本轮回声、降低历史问句权重，优先选可见自述，明确用户称呼，按排名分配字数，避免短姓名被压缩淘汰、助手首次回复被置顶。

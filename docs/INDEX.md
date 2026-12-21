@@ -152,6 +152,34 @@
 
 - [设置中导入旧配置（2026-12-21）](PR-REPORT-PETCORE-SETTINGS-IMPORT-2026-12-21.md) 说明旧版配置和单宠档案的兼容范围、预览、分文件备份及恢复。排查导入时哪些设置被保留、跳过或转换时阅读。
 - [新对话中的用户称呼与记忆召回（2026-12-21）](PR-REPORT-PETCORE-MEMORY-RECALL-2026-12-21.md) 记录提问挤掉事实的复现、分区字数预算和 Gemma 实测。排查新会话忘记名字、混淆说话人时阅读。
+- [Windows Setup 同步已有扩展（2026-12-20）](PR-REPORT-PETCORE-SETUP-MODS-2026-12-20.md) 记录 14 个随附扩展的升级、授信与用户文件保留。修改安装目录、DLC 同步或打包清单前必读。
+
+- [状态气泡池与肥鱼轻量高清素材包（2026-12-20）](PR-REPORT-PETCORE-STATE-POOLS-2026-12-20.md) 记录按宠状态台词、三包远程下载及即时切换。调整气泡来源或素材分片前必读。
+
+- [旅行肥鱼 2.2.0 与 Bongo Cat 1.9.4（2026-12-20）](PR-REPORT-TRAVEL-BONGO-2026-12-20.md) 记录三端手账、朝向、Setup 可选扩展和远端发行校验。调整旅行行囊、杂货铺或安装任务前必读。
+
+- [桌宠状态、点击与拖动动画和设置搜索（2026-12-19）](PR-REPORT-PETCORE-PET-STATES-2026-12-19.md) 记录 11 种状态、三级菜单、互动首屏、按宠保留动画和 12 页搜索验收。调整对应菜单或搜索定位前必读。
+
+- [桌宠动画分段循环试行版（2026-12-19）](PR-REPORT-PETCORE-ACTION-LOOP-2026-12-19.md) 记录 5 组切点、工作收尾、抛掷眩晕与回正、精灵表内存和 Windows 安装包验收。调整动画循环或大精灵表前必读。
+
+- [Bongo Cat 1.9.4 头身与肩部配准（2026-12-19）](PR-REPORT-BONGO-BUST-2026-12-19.md) 记录九套头身放大、画布加高与伸手遮挡检查。调整人物比例或键鼠坐标前必读。
+
+- [Bongo Cat 1.9.3 前景遮挡（2026-12-19）](PR-REPORT-BONGO-FOREGROUND-2026-12-19.md) 记录九套形象的 40% 大臂比例和发梢衣领分层。调整肘部、肩饰或遮挡前必读。
+
+- [Bongo Cat 1.9.2 手臂比例（2026-12-19）](PR-REPORT-BONGO-ELBOW-2026-12-19.md) 记录九套形象肘部位置、握鼠比例与双包实测。调整肩肘腕比例前必读。
+
+- [Bongo Cat 1.9.1 全套连袖（2026-12-19）](PR-REPORT-BONGO-SLEEVES-2026-12-19.md) 记录九套衣袖的曲线、肩部遮挡及握鼠实测。改衣袖、肘部或手腕前必读。
+
+- [Bongo Cat 1.9.0 九套形象（2026-12-19）](PR-REPORT-BONGO-NINE-2026-12-19.md) 记录 Grok 原画、四套新增角色、外设和安装包实测。改角色列表或表情遮罩前必读。
+
+- [Bongo Cat 1.8.0 连袖与原画头身（2026-12-19）](PR-REPORT-BONGO-PORTRAITS-2026-12-19.md) 记录三套头身、白眼重绘、连袖基线和双包复验。修改手臂或待机图层前必读。
+
+- [Bongo Cat 原画五官与眨眼（2026-12-19）](PR-REPORT-BONGO-FACES-2026-12-19.md) 记录 1.7.0 四组五官、白眼闭合与冬装去底色的实机复查。改表情图层前必读。
+
+- [Bongo Cat 五套形象与握鼠动作（2026-12-18）](PR-REPORT-BONGO-WARDROBE-2026-12-18.md) 记录 1.7.0 本地双包、角色图层和滚轮偏差实测。改形象、主题外设、表情或姿势前必读。
+
+- [肥鱼 Bongo Cat 1.6.0、DLC 跨盘安装与热加载（2026-12-18）](PR-REPORT-PETCORE-FEIYU-DLC-2026-12-18.md) 记录 Windows 真实双盘安装、Qt 响应测量和 Mod 发布复验。改安装暂存、扩展重载或肥鱼发行包前必读。
+
 - [AI 对话输入区模型切换按钮（两级菜单）/ 未签名 Setup 重建（2026-12-17）](PR-REPORT-PETCORE-CHAT-MODEL-SWITCH-2026-12-17.md)：在发送键左侧新增 `composer-model-button`，一级菜单列当前 API 服务 `/v1/models` 模型（首次打开/刷新时经共享 `QThreadPool` 异步拉取，3s 超时、最多 200 项、仅内存缓存），二级子菜单列 `ApiStore` 已登记服务商；选择写 `ai_model` / `ai_service` 并原子落盘、同步所有对话窗，保存失败回滚提示，桌面与手机共用 `ChatComposer`；含 8 例新回归、性能实测与 `dist-unsigned-2026-12-17b/` 未签名安装包。**改对话输入区、模型/服务商切换或排查模型列表不显示前必读**。
 - [Windows Qt 启动兜底 / `edge-tts` 风控节流熔断 / 自定义 DLC 热加载修复与按类一条龙 / 未签名分发构建（2026-12-17）](PR-REPORT-PETCORE-QT-TTS-DLC-2026-12-17.md)：补齐 Windows Qt 环境变量消毒、`qwindows.dll` 预检与原生中文报错框；`edge-tts` 增加 403/429/`NoAudioReceived` 限流归类、槽位节流、指数冷却熔断与本机离线 SAPI/回环回退；修复 `CoreHost.load_user_mods` 遗漏自定义 DLC 路径导致 `fun.travel` 未加载的根因，新增 `ExtensionsPage.sync_contributions()`、轻量 `_read_mod_identity()` 本地/Setup 扫描（实测 7.8 s → 7.1 ms，提速 1106×）与 6 类 DLC 按类别一条龙启用；更新 `MerZlin/dsh-pet-mod` 正式清单（16 项）并完成 `dist-unsigned-2026-12-17/` 安装器与便携 ZIP 构建、冻结版坏环境变量自愈实机冒烟及 3975 全量/513 聚焦/3× 压测验收。**改 Windows Qt 启动链路、`SpeechService` 限流熔断或 `petcore/dlc/` 热加载与本地扫描前必读**。
 

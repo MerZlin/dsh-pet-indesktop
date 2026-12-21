@@ -1,4 +1,4 @@
-"""旅行青蛙扩展设置页（内嵌于设置 → 扩展管理 → 加装扩展 → 旅行青蛙）。"""
+"""旅行肥鱼扩展设置页（内嵌于设置 → 扩展管理 → 加装扩展 → 旅行肥鱼）。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ OWNER = "fun.travel"
 
 
 class TravelSettingsPage(SettingsPage):
-    title = "旅行青蛙"
+    title = "旅行肥鱼"
 
     def __init__(self, host: Any, parent=None, *, runtime: Any = None) -> None:
         super().__init__(host, parent)
@@ -50,7 +50,7 @@ class TravelSettingsPage(SettingsPage):
             ),
             expand=True,
             search_keys=(
-                "旅行青蛙",
+                "旅行肥鱼",
                 "旅行手账",
                 "小屋",
                 "大厅",
@@ -97,10 +97,10 @@ class TravelSettingsPage(SettingsPage):
 
         rows = (
             (
-                "启用旅行青蛙",
+                "启用旅行肥鱼",
                 self.enabled_cb,
                 "关闭后暂停出发与定时巡检；已保存的明信片和图鉴保留不动。",
-                ("启用", "旅行青蛙", "开关"),
+                ("启用", "旅行肥鱼", "开关"),
             ),
             (
                 "出门时暂离桌面",
@@ -335,7 +335,7 @@ class TravelSettingsPage(SettingsPage):
 
     def keywords(self) -> list[str]:
         return [
-            "旅行青蛙",
+            "旅行肥鱼",
             "旅行手账",
             "小屋",
             "大厅",

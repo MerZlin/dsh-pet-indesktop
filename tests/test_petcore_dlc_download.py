@@ -240,3 +240,10 @@ def test_disk_space_precheck_fails_when_insufficient(tmp_path: Path, monkeypatch
     monkeypatch.setattr(net_dlc.shutil, "disk_usage", lambda _p: type("U", (), {"free": 100})())
     with pytest.raises(net_errors.NetworkError, match="磁盘空间不足"):
         net_dlc.check_disk_space(tmp_path, 1024 * 1024 * 1024)
+
+
+def test_official_dlc_index_has_two_independent_cdn_routes():
+    from petcore.ui.external_links import DLC_INDEX_FALLBACKS
+
+    assert "https://gcore.jsdelivr.net/gh/MerZlin/dsh-pet-mod@main/dlc-index.json" in DLC_INDEX_FALLBACKS
+    assert "https://fastly.jsdelivr.net/gh/MerZlin/dsh-pet-mod@main/dlc-index.json" in DLC_INDEX_FALLBACKS

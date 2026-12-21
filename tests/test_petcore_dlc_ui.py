@@ -6,6 +6,8 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt
+
 import hashlib
 import json
 import time
@@ -19,7 +21,14 @@ from petcore.dlc.llm_service import LlmStatus, LocalLlmService
 from petcore.net.dlc import DlcIndexResult
 from petcore.ui.settings.dialog import SettingsDialog
 from petcore.ui.settings.page_api import ApiSettingsPage
-from petcore.ui.settings.page_dlc import DlcPage
+from petcore.ui.settings.page_dlc import (
+    DlcPage,
+    _DLC_ROLE_BADGE,
+    _DLC_ROLE_STATE,
+    _DLC_ROLE_TEXT,
+    _badge_palette,
+)
+from petcore.ui.settings.style import DARK, LIGHT
 from petcore.ui.settings.page_extensions import ExtensionsPage
 from tests.test_petcore_settings import _host
 
@@ -764,3 +773,142 @@ def test_real_core_host_load_user_mods_accepts_custom_dlc_dir(app, tmp_path: Pat
     finally:
         if core_host.features is not None:
             core_host.features.stop()
+
+
+def test_async_reload_keeps_gui_alive_and_applies_on_owner_thread(app, tmp_path):
+    from PySide6.QtCore import QEventLoop, QThread, QTimer
+    from petcore.config import Config
+    from petcore.ui.app import CoreHost
+
+    host = CoreHost(app, Config(tmp_path, {}), tmp_path, ())
+    loop = QEventLoop()
+    events = []
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+
+    def done(error):
+        events.append((error, QThread.currentThread() == app.thread(), bool(host.characters())))
+        loop.quit()
+
+    QTimer.singleShot(0, lambda: events.append("paint"))
+    host.reload_mods_async(done)
+    assert not events
+    timer.start(30000)
+    loop.exec()
+    assert events == ["paint", (None, True, True)]
+
+
+def test_install_zip_async_activates_character_without_restarting_features(app, tmp_path):
+    from PySide6.QtCore import QEventLoop, QTimer
+    from petcore.config import Config
+    from petcore.contracts.host import HostPorts
+    from petcore.mods.feature import FeatureManager
+    from petcore.ui.app import CoreHost
+
+    root = tmp_path / "data"
+    host = CoreHost(app, Config(root, {}), root, ())
+    features = host.features = FeatureManager(HostPorts())
+    package = tmp_path / "hero.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("videos/idle/idle.webm", b"webm")
+        archive.writestr("videos/manifest.json", '{"body_box":[0,0,10,10]}')
+    item = dlc_model.DlcItem(
+        id="hero", kind=dlc_model.KIND_CHARACTER_PACK, name="Hero", version="1.0.0",
+        files=(dlc_model.DlcFile(filename=package.name, size=package.stat().st_size,
+            sha256=hashlib.sha256(package.read_bytes()).hexdigest(), urls=()),),
+    )
+    page = DlcPage(host, downloader=lambda *_args, **_kw: package)
+    try:
+        page._items = [item]
+        page._refresh_list()
+        page.select_item(item.id)
+        page.install_selected(install_base_dir=tmp_path / "custom", activate_after_install=True)
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.timeout.connect(lambda: None if page._busy or page._jobs else loop.quit())
+        timer.start(10)
+        QTimer.singleShot(30000, loop, loop.quit)
+        loop.exec()
+        timer.stop()
+        assert not page._busy and not page._jobs
+        assert host.config.get("character") == "hero", page.action_status.text()
+        assert host.features is features
+        assert "已立即切换" in page.action_status.text()
+    finally:
+        page.dispose()
+        page.deleteLater()
+        app.processEvents()
+
+
+def test_dlc_list_status_badges_roles_palette_and_placeholder(app, tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    pkg = tmp_path / "packages"
+    pkg.mkdir()
+    sha, size = _sample_zip(pkg / "demo.zip")
+
+    def entry(item_id: str, name: str, version: str) -> dict:
+        return {
+            "id": item_id,
+            "kind": "feature_mod",
+            "name": name,
+            "version": version,
+            "filename": "demo.zip",
+            "size": size,
+            "sha256": sha,
+            "urls": ["https://github.com/MerZlin/Animations/releases/download/v1/demo.zip"],
+        }
+
+    index = dlc_model.parse_dlc_index(
+        {"schema": 1, "items": [entry("upd", "演示可更新", "2.0.0"), entry("inst", "演示已安装", "1.0.0"), entry("off", "演示未安装", "1.0.0")]}
+    )
+    page = DlcPage(_host(root))
+    try:
+        page._items = list(index.items)
+        states = {
+            "upd": dlc_model.DlcItemState(
+                dlc_model.STATE_UPDATE, installed_version="1.0.0", latest_version="2.0.0"
+            ),
+            "inst": dlc_model.DlcItemState(
+                dlc_model.STATE_INSTALLED, installed_version="1.0.0", latest_version="1.0.0"
+            ),
+            "off": dlc_model.DlcItemState(dlc_model.STATE_AVAILABLE),
+        }
+        page._state_for = lambda item: states[item.id]
+        page._refresh_list()
+        assert page.dlc_list.count() == 3
+        rows = {
+            page.dlc_list.item(i).data(Qt.ItemDataRole.UserRole): page.dlc_list.item(i)
+            for i in range(page.dlc_list.count())
+        }
+        assert rows["upd"].data(_DLC_ROLE_STATE) == dlc_model.STATE_UPDATE
+        assert rows["upd"].data(_DLC_ROLE_BADGE) == "可更新"
+        assert "v1.0.0→v2.0.0" in rows["upd"].data(_DLC_ROLE_TEXT)
+        assert rows["upd"].text().startswith("可更新 演示可更新")
+        assert rows["inst"].data(_DLC_ROLE_BADGE) == "已安装"
+        assert rows["off"].data(_DLC_ROLE_BADGE) == "未安装"
+        assert "演示未安装" in rows["off"].text()
+
+        page.dlc_list.resize(520, 180)
+        assert not page.dlc_list.grab().isNull()
+
+        for dark in (False, True):
+            tokens = DARK if dark else LIGHT
+            ok = _badge_palette(dlc_model.STATE_INSTALLED, dark)
+            off = _badge_palette(dlc_model.STATE_AVAILABLE, dark)
+            upd = _badge_palette(dlc_model.STATE_UPDATE, dark)
+            assert ok == (tokens["badge_ok_bg"], tokens["badge_ok_fg"])
+            assert off == (tokens["badge_off_bg"], tokens["badge_off_fg"])
+            assert upd == (tokens["badge_update_bg"], tokens["badge_update_fg"])
+            assert len({ok[0], off[0], upd[0]}) == 3
+            assert len({ok[1], off[1], upd[1]}) == 3
+
+        page._items = []
+        page._refresh_list()
+        assert page.dlc_list.count() == 1
+        assert "暂无可显示的资源" in page.dlc_list.item(0).text()
+        assert page.dlc_list.item(0).data(_DLC_ROLE_STATE) is None
+        assert not page.dlc_list.grab().isNull()
+    finally:
+        page.dispose()
+        page.deleteLater()

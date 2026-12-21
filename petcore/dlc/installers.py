@@ -202,7 +202,7 @@ def _atomic_swap_dir(staging: Path, target: Path, *, preserve_paths: tuple[str, 
             except OSError:
                 pass
         raise
-    finally:
+    else:
         if backup is not None and backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
 
@@ -388,7 +388,7 @@ def install_dlc_item(
         )
         if callable(reload_mods) and not needs_restart:
             reload_mods()
-        suffix = "（重启后生效）" if needs_restart else "（已热加载）"
+        suffix = "（重启后生效）" if needs_restart else ("（已热加载）" if callable(reload_mods) else "")
         return DlcActionOutcome(
             True,
             f"已安装「{item.name}」v{item.version}{suffix} -> {target_dir}",
@@ -399,44 +399,42 @@ def install_dlc_item(
             mod_id=manifest.id,
         )
 
-    if item.kind == KIND_STANDALONE_DLC:
-        base = Path(install_base_dir) if install_base_dir is not None else (root / "dlc")
+    if item.kind in (KIND_STANDALONE_DLC, KIND_LOCAL_LLM_RUNTIME):
+        runtime = item.kind == KIND_LOCAL_LLM_RUNTIME
+        base = root / "dlc"
+        if runtime:
+            base /= "llm-runtime"
+        if install_base_dir is not None:
+            base = Path(install_base_dir)
         target = base / item.id
-        data_dir = root / "dlc-data" / item.id
-        data_dir.mkdir(parents=True, exist_ok=True)
-        preserve = tuple(
-            str(entry) for entry in (item.meta.get("preserve_paths") or ()) if isinstance(entry, str)
+        entry = str(
+            (item.meta.get("binary") or "llama-server.exe") if runtime
+            else (item.meta.get("launch_exe") or "")
+        ).strip()
+        preserve = () if runtime else tuple(
+            rel for rel in (item.meta.get("preserve_paths") or ()) if isinstance(rel, str)
         )
-        launch_rel = str(item.meta.get("launch_exe") or "").strip()
-        staging_parent = root / ".dlc-staging"
-        staging_parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=f"{item.id}-", dir=str(staging_parent)))
         try:
-            _extract_zip_safely(downloaded_path, staging)
-            content_root = _unwrap_single_root(staging, launch_rel)
-            if launch_rel:
-                exe = (content_root / launch_rel).resolve()
-                if not path_within(content_root.resolve(), exe) or not exe.is_file():
-                    return DlcActionOutcome(
-                        False,
-                        f"包内缺少启动目标：{launch_rel}",
-                        item_id=item.id,
-                    )
-            if content_root != staging:
-                flat = Path(tempfile.mkdtemp(prefix=f"{item.id}-flat-", dir=str(staging_parent)))
-                shutil.copytree(content_root, flat, dirs_exist_ok=True)
-                shutil.rmtree(staging, ignore_errors=True)
-                staging = flat
-            _write_dlc_marker(staging, item_id=item.id, kind=item.kind)
-            _atomic_swap_dir(staging, target, preserve_paths=preserve)
+            if not runtime:
+                (root / "dlc-data" / item.id).mkdir(parents=True, exist_ok=True)
+            # os.replace cannot cross volumes. Keep the validated tree and backup
+            # on the destination volume, including for a wrapped ZIP root.
+            base.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".dlc-", dir=base) as work:
+                staging = Path(work) / "payload"
+                staging.mkdir()
+                _extract_zip_safely(downloaded_path, staging)
+                content = _unwrap_single_root(staging, entry)
+                if runtime or entry:
+                    exe = (content / entry).resolve()
+                    if not path_within(content.resolve(), exe) or not exe.is_file():
+                        reason = "运行时包内缺少 " if runtime else "包内缺少启动目标："
+                        return DlcActionOutcome(False, reason + entry, item_id=item.id)
+                _write_dlc_marker(content, item_id=item.id, kind=item.kind)
+                _atomic_swap_dir(content, target, preserve_paths=preserve)
         except Exception as exc:  # noqa: BLE001
-            shutil.rmtree(staging, ignore_errors=True)
-            return DlcActionOutcome(False, f"安装失败：{exc}", item_id=item.id)
-        finally:
-            try:
-                staging_parent.rmdir()
-            except OSError:
-                pass
+            reason = "安装运行时失败" if runtime else "安装失败"
+            return DlcActionOutcome(False, f"{reason}：{exc}", item_id=item.id)
         dlc_state.record_installed(
             root,
             item_id=item.id,
@@ -446,62 +444,10 @@ def install_dlc_item(
             install_dir=str(target),
             meta=dict(item.meta),
         )
+        label = f"推理运行时「{item.name}」" if runtime else f"「{item.name}」v"
         return DlcActionOutcome(
             True,
-            f"已安装「{item.name}」v{item.version} -> {target}",
-            item_id=item.id,
-            version=item.version,
-            install_dir=str(target),
-        )
-
-    if item.kind == KIND_LOCAL_LLM_RUNTIME:
-        base = (
-            Path(install_base_dir)
-            if install_base_dir is not None
-            else (root / "dlc" / "llm-runtime")
-        )
-        target = base / item.id
-        binary_rel = str(item.meta.get("binary") or "llama-server.exe").strip()
-        staging_parent = root / ".dlc-staging"
-        staging_parent.mkdir(parents=True, exist_ok=True)
-        staging = Path(tempfile.mkdtemp(prefix=f"{item.id}-", dir=str(staging_parent)))
-        try:
-            _extract_zip_safely(downloaded_path, staging)
-            content_root = _unwrap_single_root(staging, binary_rel)
-            exe = (content_root / binary_rel).resolve()
-            if not path_within(content_root.resolve(), exe) or not exe.is_file():
-                return DlcActionOutcome(
-                    False,
-                    f"运行时包内缺少 {binary_rel}",
-                    item_id=item.id,
-                )
-            if content_root != staging:
-                flat = Path(tempfile.mkdtemp(prefix=f"{item.id}-flat-", dir=str(staging_parent)))
-                shutil.copytree(content_root, flat, dirs_exist_ok=True)
-                shutil.rmtree(staging, ignore_errors=True)
-                staging = flat
-            _write_dlc_marker(staging, item_id=item.id, kind=item.kind)
-            _atomic_swap_dir(staging, target)
-        except Exception as exc:  # noqa: BLE001
-            shutil.rmtree(staging, ignore_errors=True)
-            return DlcActionOutcome(False, f"安装运行时失败：{exc}", item_id=item.id)
-        finally:
-            try:
-                staging_parent.rmdir()
-            except OSError:
-                pass
-        dlc_state.record_installed(
-            root,
-            item_id=item.id,
-            kind=item.kind,
-            version=item.version,
-            sha256=sha256,
-            install_dir=str(target),
-            meta=dict(item.meta),
-        )
-        return DlcActionOutcome(
-            True,
-            f"已安装推理运行时「{item.name}」{item.version} -> {target}",
+            f"已安装{label}{item.version} -> {target}",
             item_id=item.id,
             version=item.version,
             install_dir=str(target),

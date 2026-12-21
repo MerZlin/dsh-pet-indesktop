@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 from .. import paths
 from ..config import ANIM_FACING_GROUPS, Config
 from ..contracts.content import AnimationSpec, CharacterSpec
+from ..engine.action_loop import STATE_LABELS, ActionLoop, action_loop
 from ..engine.animation import AnimationPlayer
 from ..engine.behavior import (
     BehaviorDirector,
@@ -118,6 +119,7 @@ class PetWindow(PetSurface):
     #: 桌宠移动后发出（拖动、抛掷、漫游、碰撞分离都会走 ``moveEvent``）；
     #: 聊天窗用它做「跟随桌宠」的合并定位。
     pet_moved = Signal()
+    pet_state_changed = Signal()
     #: 点击反馈被余额接管时，等余额气泡收起的兜底时限：结果一直不来、免打扰把气泡
     #: 拦掉、窗口被隐藏时，到点仍要把点击台词放出来（不许永久憋住）。
     CLICK_TALK_FALLBACK_MS = 9000
@@ -171,6 +173,9 @@ class PetWindow(PetSurface):
         self._image = None
         self._pixmap = None
         self._action_kind: str | None = None
+        self._pet_state: AnimationSpec | None = None
+        self._segment: ActionLoop | None = None
+        self._releasing = False
         self._pending_flip = False
         self._loop_active = False
         self._drag_kept_animation = False
@@ -407,6 +412,7 @@ class PetWindow(PetSurface):
             return [paths.legacy_asset_root() / "sounds" / "click.wav"]
 
     def _activate(self, character: CharacterSpec) -> None:
+        self._pet_state = None
         self._stop_clip()
         self.library.close_all()
         self.library = ClipLibrary(str(self.config.get("frameseq") or "auto"))
@@ -441,6 +447,7 @@ class PetWindow(PetSurface):
         self._head_pat_last_name = None
         self._head_pat_no_spec_logged = False
         self._cancel_pointer_holds()
+        self.pet_state_changed.emit()
 
     def set_character(self, character_id: str, *, persist: bool = True) -> None:
         self._edge_probe.cancel("character", restore=True)
@@ -566,6 +573,8 @@ class PetWindow(PetSurface):
         self._apply_native_style()
 
     def _play_idle(self) -> None:
+        if self._resume_pet_state():
+            return
         spec = self.player.play(GraphType.IDEL, animat=AnimatType.B_LOOP)
         if spec is not None and not self._animation_policy().auto_allowed(spec):
             spec = None
@@ -608,6 +617,10 @@ class PetWindow(PetSurface):
             return
         self._cancel_move_plan()
         if self._clip is clip and self.state.current is spec and kind == self._action_kind:
+            if self._segment and self._releasing:
+                self._releasing = False
+                self._advance_segment(clip.current_frame_number())
+                return
             # 同一 clip 续圈：WebMClip 圈末驻留等 re-arm，硬停会换代并丢末帧；
             # 帧序列在跑时则不要重开（会把 10s 的段拉回第 0 帧）。
             rearm = getattr(clip, "rearm_same", None)
@@ -626,6 +639,9 @@ class PetWindow(PetSurface):
         self.player.current = spec
         self.state.current = spec
         self._action_kind = kind
+        segment = action_loop(spec) if kind in ("work", "throw", "state") else None
+        if segment and kind in (segment.kind, "state") and clip.frame_count == segment.frames:
+            self._segment = segment
         self._pending_flip = kind == KIND_TURN and not self._effects_lock_active()
         speed = float(self.config.get("playback_speed") or 1.0)
         # 1.0 也要下发：从 2x 改回 1x 时缓存里的 clip 仍可能停在 2x。
@@ -657,6 +673,8 @@ class PetWindow(PetSurface):
         clip.start()
 
     def _stop_clip(self) -> None:
+        self._segment = None
+        self._releasing = False
         if self._clip is not None:
             # 旧 clip 可能还带着 divisor=2：它会被 LRU 复用，先复位再放手。
             self._set_clip_divisor(self._clip, 1)
@@ -763,8 +781,37 @@ class PetWindow(PetSurface):
         self._cost_paint_n = 0
         self._cost_last_log = now
 
+    def _advance_segment(self, frame: int) -> bool:
+        segment = self._segment
+        if segment is None or self._clip is None:
+            return False
+        if frame >= segment.loop_stop and not self._releasing:
+            # 状态事件负责及时收尾，圈末再确认一次（如工作锁被用户关掉）。
+            if self._action_kind == "state":
+                holding = self._pet_state is self.state.current and self._state_allowed()
+                if not holding and self._pet_state is not None:
+                    self._pet_state = None
+                    self.pet_state_changed.emit()
+            else:
+                holding = self.motion.thrown if segment.kind == "throw" else self._work_lock_active()
+            self._releasing = not holding
+        target = segment.target(frame, self._releasing)
+        if target is None:
+            return False
+        # 两种已校准后端都会同步发 frameChanged，目标帧在嵌套回调中绘制。
+        return self._clip.jump_to_frame(target)
+
+    def _release_segment(self, kind: str) -> bool:
+        if self._segment is None or self._segment.kind != kind:
+            return False
+        self._releasing = True
+        self._advance_segment(self._clip.current_frame_number())
+        return True
+
     def _on_frame(self, _number: int) -> None:
         if self._clip is None:
+            return
+        if self._segment and self._advance_segment(_number):
             return
         if self._drive_active:
             # 越界帧先拉回循环段再取图：否则 24fps 下会闪一帧「趴地」。
@@ -853,6 +900,16 @@ class PetWindow(PetSurface):
                 return
             self._finish_keyboard_drive()
             return
+        if self._segment and self._releasing:
+            # 收尾只播一次，不能让 WORK 的 B_LOOP 经 player.advance() 重开前摇。
+            landed = self._segment.kind == "throw"
+            if self._work_lock_active():
+                self._enter_work_animation()
+            else:
+                self._play_idle()
+            if (landed or self._action_kind == "idle") and not self.dragging:
+                self._edge_probe.maybe_enter()
+            return
         if self._loop_active:
             # 循环接缝（唱歌/报时/仪式）：被探头、击飞或常规拖拽接管时立即解除；
             # 开启「拖动时不中断当前动画」时，拖拽保留循环标志。
@@ -939,7 +996,7 @@ class PetWindow(PetSurface):
 
     def _roll_next(self) -> None:
         self._gap_until = 0.0
-        if self._behavior_hold_owner is not None:
+        if self._behavior_hold_owner is not None or self._pet_state is not None:
             self._play_idle()
             return
         if self._work_lock_active():
@@ -1691,6 +1748,82 @@ class PetWindow(PetSurface):
         if self._move_plan is not None and not self._move_timer.isActive():
             self._move_timer.start()
 
+    @property
+    def pet_state(self) -> str:
+        return self._pet_state.name if self._pet_state else ""
+
+    @property
+    def bubble_state_key(self) -> str:
+        """手动状态在短暂交互期间保留。自动工作只跟随真实的工作动画。"""
+        if self._pet_state is not None:
+            segment = action_loop(self._pet_state)
+            if segment is not None:
+                return segment.kind
+        if self._action_kind == "work" and self._work_lock_active() and not self._releasing:
+            return "work"
+        return ""
+
+    def pet_state_options(self) -> list[tuple[str, str]]:
+        """只列本角色已校准且允许手动播放的动作，菜单与设置共用。"""
+        policy = self._animation_policy()
+        choices = {}
+        for spec in self.catalog.animations:
+            segment = action_loop(spec)
+            if segment and segment.kind in STATE_LABELS and policy.manual_allowed(spec):
+                choices.setdefault(segment.kind, spec.name)
+        return [(choices[k], label) for k, label in STATE_LABELS.items() if k in choices]
+
+    def _state_allowed(self) -> bool:
+        return self._pet_state is not None and self._animation_policy().manual_allowed(self._pet_state)
+
+    def _resume_pet_state(self) -> bool:
+        if self._pet_state is None or self._paused_for_session or self.dragging or self.motion.thrown:
+            return False
+        if self._effects_lock_active() or self._behavior_hold_owner is not None:
+            return False
+        if not self._state_allowed():
+            self._pet_state = None
+            self.pet_state_changed.emit()
+            return False
+        if self._action_kind != "state" or self.state.current is not self._pet_state or self._clip is None:
+            self._play_spec(self._pet_state, "state")
+        return True
+
+    def set_pet_state(self, name: str) -> bool:
+        """本次会话按宠锁定。空名称解除，收尾后再判断 AI 是否仍在工作。"""
+        if not name:
+            if self._pet_state is None:
+                return True
+            self._pet_state = None
+            self.pet_state_changed.emit()
+            if self._action_kind == "state" and self._segment:
+                self._release_segment(self._segment.kind)
+            return True
+        if name not in dict(self.pet_state_options()):
+            return False
+        spec = next(s for s in self.catalog.animations if s.name == name and action_loop(s))
+        if self._paused_for_session or self.dragging or self.motion.thrown or not self.isVisible():
+            return False
+        clip = self.library.clip_for(spec)
+        if clip is None or clip.frame_count != action_loop(spec).frames:
+            return False
+        self._notify_social_interrupted("state")
+        self._cancel_animation_gap()
+        self._edge_probe.cancel("state", restore=True)
+        self._note_activity()
+        if self._pet_state is spec and self._action_kind == "state" and self._clip is clip:
+            return True
+        self._pet_state = spec
+        if self.state.current is spec and self._segment and self._action_kind == "work":
+            # AI 自动工作转为手动工作，沿用正在显示的帧。
+            self._action_kind = "state"
+            self._releasing = False
+            self._advance_segment(clip.current_frame_number())
+        else:
+            self._play_spec(spec, "state")
+        self.pet_state_changed.emit()
+        return True
+
     def set_work_state(self, state: str) -> None:
         """AI/DSH 工作状态；working 时锁到 work 组，结束/出错后恢复行为链。"""
         state = str(state or "idle").strip().lower()
@@ -1710,7 +1843,7 @@ class PetWindow(PetSurface):
     def _work_lock_active(self) -> bool:
         if not bool(self.config.get("work_animations_only", True)):
             return False
-        if self._work_state != "working":
+        if self._pet_state is not None or self._work_state != "working":
             return False
         return not (
             self._paused_for_session
@@ -1720,16 +1853,25 @@ class PetWindow(PetSurface):
         )
 
     def _work_spec(self):
-        spec = self.catalog.find_for(GraphType.WORK, AnimatType.B_LOOP)
-        if spec is not None:
-            return spec
-        specs = self.catalog.specs_for(GraphType.WORK)
-        return specs[0] if specs else None
+        policy = self._animation_policy()
+        specs = policy.filter_auto(self.catalog.specs_for(GraphType.WORK))
+        for spec in specs:
+            if action_loop(spec) is not None:
+                return spec
+        if specs:
+            loops = [spec for spec in specs if spec.animat is AnimatType.B_LOOP]
+            return self.director.rng.choice(loops or specs)
+        # 随包「写代码」仍保留原随机/手动分类，只在工作锁下借用其已校准帧序列。
+        typing = self.catalog.find("写代码", AnimatType.SINGLE)
+        if typing and action_loop(typing) and policy.manual_allowed(typing):
+            if not {"work", "random", typing.name} & (policy.auto_off | policy.blocked):
+                return typing
+        return None
 
     def _enter_work_animation(self) -> None:
         spec = self._work_spec()
         if spec is None:
-            # 默认角色没有 work 素材：保持待机，不伪造工作动画。
+            # 没有可用素材时保持待机。
             if self._action_kind not in (None, "idle", "work"):
                 self._play_idle()
             logger.info("work animation lock: character has no work clips")
@@ -1737,6 +1879,8 @@ class PetWindow(PetSurface):
         self._play_spec(spec, "work")
 
     def _leave_work_animation(self) -> None:
+        if self._release_segment("work"):
+            return
         if self._action_kind in (None, "idle", "work"):
             self._roll_next()
 
@@ -1955,6 +2099,7 @@ class PetWindow(PetSurface):
         return (
             float(self._probe_angle)
             + float(self.effects.effect_angle())
+            + self.effects.recovery_angle()
             + float(self.motion.lean_angle())
         )
 
@@ -2097,6 +2242,7 @@ class PetWindow(PetSurface):
         painter.drawPixmap(target, self._pixmap)
         painter.restore()
         if not input_only:
+            self.effects.paint_impact(painter)
             self.slingshot.paint(painter)
 
     def _head_pat_is_busy(self) -> bool:
@@ -2529,13 +2675,15 @@ class PetWindow(PetSurface):
             # 主分支回退到 drag 悬空素材；没有才回 idle。
             spec = self._pick_manual(GraphType.RAISED_STATIC, AnimatType.SINGLE)
         if spec is not None:
-            self._play_spec(spec, "throw" if spec.graph is GraphType.RAISED_DYNAMIC else "drag")
+            flight = spec.graph is GraphType.RAISED_DYNAMIC or action_loop(spec) is not None
+            self._play_spec(spec, "throw" if flight else "drag")
         else:
             self._play_idle()
 
     def _on_thrown(self) -> None:
         """进入抛掷接管态：停 gap/移动计划，绑定飞行（或拖拽）动画。"""
         self._drag_kept_animation = False
+        self.effects.cancel_impact()
         self._notify_social_interrupted("thrown")
         self._cancel_animation_gap()
         self._cancel_move_plan()
@@ -2556,8 +2704,10 @@ class PetWindow(PetSurface):
                 self.effects.throw_egg_active,
             )
             return
-        self._cancel_animation_gap()
-        self._cancel_move_plan()
+        keep = bool(self.config.get("click_keep_animation")) and self._clip is not None
+        if not keep:
+            self._cancel_animation_gap()
+            self._cancel_move_plan()
         if bool(self.config.get("golden_spin_on_click")):
             if bool(self.config.get("golden_spin_direct")):
                 self.effects.start_spin(direct=True)
@@ -2569,10 +2719,14 @@ class PetWindow(PetSurface):
                 else:
                     self._notify_click()
                 return
-            self.effects.arm_spin_after_click()
+            if keep:
+                # 没有点击片段可等待，回旋作为叠加效果立即开始。
+                self.effects.start_spin(direct=True)
+            else:
+                self.effects.arm_spin_after_click()
         if not bool(self.config.get("click_squash_enabled", True)):
             logger.debug("click squash disabled by click_squash_enabled")
-        spec = self._pick_manual(GraphType.TOUCH_BODY, AnimatType.SINGLE)
+        spec = None if keep else self._pick_manual(GraphType.TOUCH_BODY, AnimatType.SINGLE)
         if spec is not None:
             try:
                 self._play_spec(spec, "click")
@@ -2756,7 +2910,10 @@ class PetWindow(PetSurface):
             self._play_click_sound()
 
     def _on_motion_stopped(self) -> None:
+        self.effects.finish_impact()
         if not self.dragging:
+            if self._release_segment("throw"):
+                return
             if not self._drag_kept_animation:
                 self._play_idle()
             self._edge_probe.maybe_enter()
@@ -2990,6 +3147,8 @@ class PetWindow(PetSurface):
             return
 
     def play_animation(self, name: str, *, loop: bool = False) -> bool:
+        if loop and self._pet_state is not None:
+            return False
         self._note_activity()
         self._cancel_animation_gap()
         spec = (

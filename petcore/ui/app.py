@@ -481,6 +481,7 @@ class CoreHost:
         self._update_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="petcore-update")
         self._update_future = None
         self._update_generation = 0
+        self._reload_generation = 0
         self._closing = False
         # 3) 语音合成/识别、DSH 联动、社区致谢、对话窗与截图问答控制器
         from ..speech import SpeechService
@@ -1069,13 +1070,19 @@ class CoreHost:
     def settings_pages(self):
         return self.features.settings_pages() if self.features is not None else []
 
-    def load_content(self) -> None:
-        self._characters, result = _collect(
+    def _content_options(self) -> dict:
+        return dict(
             root=self.root,
-            mod_dirs=self.mod_dirs,
+            mod_dirs=tuple(self.mod_dirs),
             frameseq_mode=str(self.config.get("frameseq") or "auto"),
             allow_feature_mods=bool(self.config.get("allow_feature_mods")),
         )
+
+    def load_content(self) -> None:
+        self._apply_content(_collect(**self._content_options()))
+
+    def _apply_content(self, snapshot) -> None:
+        self._characters, result = snapshot
         self.load_result = result
         self.diagnostics = _mod_diagnostics(result)
 
@@ -1157,9 +1164,9 @@ class CoreHost:
                 refresh()
             except RuntimeError:
                 logger.debug("settings page is already gone", exc_info=True)
-        self._refresh_open_settings_mods()
+        self._refresh_open_settings_mods(rebuild_features=False)
 
-    def _refresh_open_settings_mods(self) -> None:
+    def _refresh_open_settings_mods(self, *, rebuild_features=True) -> None:
         """热重载后同步已打开设置窗里的「扩展管理」（含加装子页）与「资源与 DLC」。"""
         dialog = getattr(self, "settings_dialog", None)
         if dialog is None or getattr(dialog, "_disposed", False):
@@ -1180,7 +1187,7 @@ class CoreHost:
         ext_page = by_key.get("mods")
         if ext_page is not None:
             sync_fn = getattr(ext_page, "sync_contributions", None)
-            if callable(sync_fn):
+            if rebuild_features and callable(sync_fn):
                 try:
                     sync_fn()
                 except RuntimeError:
@@ -1202,6 +1209,9 @@ class CoreHost:
         if not target_id:
             return False
         self.reload_mods()
+        return self.select_loaded_character(target_id)
+
+    def select_loaded_character(self, target_id: str) -> bool:
         available = {str(spec.id) for spec in self._characters}
         if target_id not in available:
             self.refresh_character_names()
@@ -1906,24 +1916,106 @@ class CoreHost:
         return ok, message
 
     @staticmethod
-    def _drop_modules_under(path: Path) -> None:
+    def _drop_modules_under(*paths_to_clear: Path) -> None:
         """丢掉 ``__file__`` 落在该扩展目录下的模块，避免重装后复用旧模块对象。"""
-        try:
-            root = Path(path).resolve()
-        except OSError:
-            return
+        roots = set()
+        for path in paths_to_clear:
+            try:
+                roots.add(Path(path).resolve())
+            except OSError:
+                continue
+        # Entry points are imported from resolved paths. Only resolve candidates
+        # inside a pack, never reopen every system module for every directory.
         for name, module in list(sys.modules.items()):
             location = getattr(module, "__file__", None)
             if not location:
                 continue
             try:
-                file_path = Path(location).resolve()
+                file_path = Path(location).absolute()
+                if file_path not in roots and roots.isdisjoint(file_path.parents):
+                    continue
+                file_path = file_path.resolve()
             except OSError:
                 continue
-            if file_path == root or root in file_path.parents:
+            if file_path in roots or not roots.isdisjoint(file_path.parents):
                 sys.modules.pop(name, None)
 
+    def reload_mods_async(self, done, *, content_only=False, feature_id="") -> None:
+        """Scan while the old scene keeps running. Publish only the latest snapshot."""
+        self._reload_generation += 1
+        generation = self._reload_generation
+        options = self._content_options()
+
+        def publish(future):
+            if self._closing:
+                return
+            if generation != self._reload_generation or options != self._content_options():
+                done("配置已变化，请重新加载")
+                return
+            try:
+                snapshot = future.result()
+                self._apply_reload(snapshot, content_only=content_only, feature_id=feature_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("DLC reload failed")
+                done(str(exc) or type(exc).__name__)
+                return
+            done(None)
+
+        future = self._update_executor.submit(_collect, **options)
+        future.add_done_callback(lambda f: QTimer.singleShot(0, self.app, lambda: publish(f)))
+
     def reload_mods(self) -> None:
+        self._reload_generation += 1
+        self._apply_reload(_collect(**self._content_options()))
+
+    def _apply_reload(self, snapshot, *, content_only=False, feature_id="") -> None:
+        # A brand new feature needs only its own factory. Replacements and
+        # permission changes still use the complete listener teardown path.
+        added = None
+        if feature_id and self.features is not None and self.load_result is not None:
+            old = [m for m in self.load_result.mods if m.kind == "feature"]
+            new = [m for m in snapshot[1].mods if m.kind == "feature"]
+            if (
+                feature_id not in self.features.features
+                and [m for m in new if m.id != feature_id] == old
+            ):
+                added = next((
+                    m for m in new if m.id == feature_id and m.enabled
+                    and m.manifest.execution == "host-only" and m.manifest.entrypoint
+                ), None)
+        rebuild = not content_only and added is None
+        if rebuild:
+            self._stop_mods_for_reload()
+        self._apply_content(snapshot)
+        if added is not None:
+            self._drop_modules_under(added.path)
+            self.diagnostics.extend(self.features.load(
+                pack=added.path, owner=added.id, entrypoint=added.manifest.entrypoint, config={},
+            ))
+            self._register_feature_menus()
+            self.apply_island_settings()
+        targets = self.pets.each() if self.pets is not None else ([self.window] if self.window else [])
+        for window in targets:
+            target = window.config.get("character") or self.config.get("character")
+            character = self.character_for(target)
+            if rebuild or character != getattr(window, "character", None):
+                window.reload_characters(character)
+                window.config.set("character", target)
+        if self.window is not None:
+            if rebuild:
+                self.attach_window(self.window)
+            self.reload_menu()
+        if self.tray is not None:
+            self.tray.refresh()
+        self._refresh_open_settings_mods(rebuild_features=not content_only)
+        if feature_id and self.window is not None and feature_id not in self.features.features:
+            reason = next(
+                (s for s in self.diagnostics if s.startswith(feature_id + ":")),
+                f"扩展 {feature_id} 未能启动",
+            )
+            raise RuntimeError(reason)
+
+    def _stop_mods_for_reload(self) -> None:
         if self.features is not None:
             # 换 adapter 前先摘掉旧监听：否则一次点击会同时打到新旧两个运行时。
             ports = getattr(self.features, "ports", None)
@@ -1939,6 +2031,7 @@ class CoreHost:
             self.features = None
         # 丢掉扩展目录下的模块：不丢的话 `from .runtime import X` 仍命中旧对象，
         # 「已重新加载」实际跑的还是旧代码（审计 AUD-14）。
+        packs = []
         for base in (
             *paths.user_mods_dirs(self.root),
             *dlc_state.registered_mod_dirs(self.root),
@@ -1950,19 +2043,8 @@ class CoreHost:
                 continue
             for child in children:
                 if child.is_dir():
-                    self._drop_modules_under(child)
-        self.load_content()
-        targets = self.pets.each() if self.pets is not None else ([self.window] if self.window else [])
-        for window in targets:
-            target = window.config.get("character") or self.config.get("character")
-            window.reload_characters(self.character_for(target))
-            window.config.set("character", target)
-        if self.window is not None:
-            self.attach_window(self.window)
-            self.reload_menu()
-        if self.tray is not None:
-            self.tray.refresh()
-        self._refresh_open_settings_mods()
+                    packs.append(child)
+        self._drop_modules_under(*packs)
 
     def open_data_dir(self) -> None:
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.root)))

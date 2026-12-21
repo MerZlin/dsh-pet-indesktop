@@ -245,6 +245,23 @@ def _populate_speed(window, menu: QMenu) -> None:
         connect_action(action, lambda _checked=False, speed=value: window.set_playback_speed(speed))
 
 
+def populate_pet_states(window, menu: QMenu) -> None:
+    options = getattr(window, "pet_state_options", lambda: [])()
+    current = getattr(window, "pet_state", "")
+    if not options and not current:
+        menu.addAction("当前角色暂无可用状态").setEnabled(False)
+        return
+    group = QActionGroup(menu)
+    for name, label in [("", "恢复自动"), *options]:
+        action = menu.addAction(label)
+        action.setCheckable(True)
+        action.setChecked(current == name)
+        group.addAction(action)
+        connect_action(action, lambda _checked=False, key=name: window.set_pet_state(key))
+        if not name and options:
+            menu.addSeparator()
+
+
 def _populate_golden_spin(window, menu: QMenu) -> None:
     action = menu.addAction("立即回旋")
     connect_action(action, window.trigger_golden_spin)
@@ -340,6 +357,10 @@ def core_items(window) -> dict[str, MenuItem]:
         # AI 对话 / 看看屏幕 / 截图提问 是 ai.chat 扩展注册的菜单项
         # （`ai.chat:open` / `ai.chat:look_screen` / `ai.chat:screen_capture`），
         # 没装扩展就不会出现；默认布局按这三个 id 把它们摆在「播放动画」下面。
+        "pet_state": MenuItem(
+            "pet_state", "设置状态", populate=lambda menu: populate_pet_states(window, menu),
+            icon="sparkles", order=24,
+        ),
         "drag_physics": MenuItem(
             "drag_physics",
             "拖动物理",

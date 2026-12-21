@@ -1,4 +1,4 @@
-"""旅行青蛙扩展（fun.travel）单元测试、运行时状态机与 PySide6 UI 回归。"""
+"""旅行肥鱼扩展（fun.travel）单元测试、运行时状态机与 PySide6 UI 回归。"""
 
 from __future__ import annotations
 
@@ -244,7 +244,7 @@ def test_manifest_and_catalog_integrity() -> None:
     assert manifest is not None
     assert manifest.id == MOD_ID
     assert manifest.kind == "feature"
-    assert manifest.name_zh == "旅行青蛙"
+    assert manifest.name_zh == "旅行肥鱼"
 
     catalog_mod = _load_mod_module("catalog")
     cat = catalog_mod.load_catalog()
@@ -641,7 +641,7 @@ def test_travel_panel_and_settings_page_ui(tmp_path: Path) -> None:
     fake_host = SimpleNamespace(window=SimpleNamespace(slot=0), data_root=tmp_path)
     page = settings_mod.TravelSettingsPage(fake_host, runtime=rt)
     assert page.dirty() is False
-    assert "旅行青蛙" in page.keywords()
+    assert "旅行肥鱼" in page.keywords()
     assert "小屋" in page.keywords()
     assert "三叶草" in page.keywords()
     assert "家具" in page.keywords()
@@ -938,3 +938,44 @@ def test_v2_room_agent_behavior_transitions() -> None:
     assert agent.state == "away"
     agent.step(0.1, placed, cat, is_traveling=False, rng=rng)
     assert agent.state == "idle"
+
+
+def test_shop_bag_and_room_direction(tmp_path: Path):
+    from PySide6.QtWidgets import QApplication
+
+    app = QApplication.instance() or QApplication([])
+    rt, _ = _make_runtime(tmp_path)
+    rt.start()
+    dlg = _load_mod_module("panel").TravelJournalDialog(rt, initial_slot=0)
+    try:
+        dlg.show()
+        app.processEvents()
+        canvas = dlg.room_canvas
+        canvas.agent.facing = 1
+        assert canvas.sprite_mirrored()
+        canvas.agent.facing = -1
+        assert not canvas.sprite_mirrored()
+        dlg.switch_tab(1)
+        dlg._snack_btns["caramel_waffle"].click()
+        assert dlg._selected_snack == "caramel_waffle"
+        dlg.bag_slots["charm"].click()
+        assert not dlg._selected_charm
+        dlg._jump_to_shop_bag()
+        assert dlg.shop_buy.isVisible()
+        dlg._set_shop_subtab("charm")
+        dlg.shop_tiles["ticket_visit"].click()
+        assert "串门" in dlg.shop_detail.text()
+        assert dlg._selected_snack == "caramel_waffle"
+        dlg.shop_return.click()
+        assert dlg._selected_snack == "caramel_waffle"
+        assert dlg.pages.currentIndex() == 1
+    finally:
+        dlg.close()
+        rt.stop()
+
+
+def test_setup_bongo_optional_and_trusted():
+    iss = (ROOT / "packaging/petcore.iss").read_text(encoding="utf-8-sig")
+    assert 'Name: "mod_bongo"' in iss
+    assert 'DestDir: "{app}\\mods\\fun.bongo-feiyu"; DestName: ".trusted"' in iss
+    assert '旅行青蛙' not in iss

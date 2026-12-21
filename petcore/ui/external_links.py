@@ -32,6 +32,7 @@ DLC_INDEX_URL = (
     "https://github.com/MerZlin/dsh-pet-mod/releases/download/packs-v1/dlc-index.json"
 )
 DLC_INDEX_FALLBACKS = (
+    "https://gcore.jsdelivr.net/gh/MerZlin/dsh-pet-mod@main/dlc-index.json",
     "https://fastly.jsdelivr.net/gh/MerZlin/dsh-pet-mod@main/dlc-index.json",
     "https://raw.githubusercontent.com/MerZlin/dsh-pet-mod/main/dlc-index.json",
     PACK_INDEX_URL,

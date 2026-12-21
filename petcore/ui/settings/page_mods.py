@@ -940,6 +940,31 @@ class ModsPage(SettingsPage):
             self._last_url_install_dir = install_dir
             self.url_open_dir_button.setEnabled(bool(install_dir) and Path(install_dir).exists())
             self.url_switch_button.setEnabled(bool(character_id))
+            reload_async = getattr(self.host, "reload_mods_async", None)
+            if callable(reload_async):
+                self._set_url_busy(True)
+                self.url_switch_button.setEnabled(False)
+                self.url_progress.set_installing("已安装，正在刷新角色…")
+
+                def ready(error):
+                    if self._disposed:
+                        return
+                    self._set_url_busy(False)
+                    self.url_switch_button.setEnabled(bool(character_id))
+                    result = message
+                    if error:
+                        result += f"（热加载失败：{error}）"
+                        self.url_progress.fail(result)
+                    else:
+                        if activate and self.host.select_loaded_character(character_id):
+                            result += "（已立即切换为当前角色）"
+                        else:
+                            self.host.refresh_character_names()
+                        self.url_progress.finish(result)
+                    self._set_url_status(result)
+
+                reload_async(ready, content_only=True)
+                return
             final_msg = message
             if activate and character_id and self._activate_character(character_id):
                 final_msg = f"{message}（已立即切换为当前角色，可在右键「切换角色」中使用）"

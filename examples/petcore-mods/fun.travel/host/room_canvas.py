@@ -547,6 +547,10 @@ class TravelRoomCanvas(QWidget):
 
             self._hit_clovers.append((slot_idx, QRectF(cx - 10, cy - 12, 20, 20)))
 
+    def sprite_mirrored(self) -> bool:
+        # 小屋素材原生面向左，坐标向右为正。保持逻辑朝向和命中区域不变。
+        return self.agent.facing > 0
+
     def _paint_pet(self, painter: QPainter, stage: QRectF) -> None:
         if self._is_traveling:
             # 出门旅行时在餐桌右侧放一张小木牌留字
@@ -569,7 +573,7 @@ class TravelRoomCanvas(QWidget):
             return
 
         th = max(68, int(stage.height() * 0.255))
-        pm = self.sprite_player.current_pixmap(th, flip_x=(self.agent.facing < 0))
+        pm = self.sprite_player.current_pixmap(th, flip_x=self.sprite_mirrored())
         if pm is None or pm.isNull():
             return
         px = stage.left() + stage.width() * self.agent.x

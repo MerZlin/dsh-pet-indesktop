@@ -104,7 +104,7 @@ class EdgeProbeController(QObject):
     def maybe_enter(self, delay_ms: int = int(EDGE_REST_SECONDS * 1000)) -> None:
         if not self._enabled or self._hidden or self.active:
             return
-        if self._throw_or_moving():
+        if self._throw_or_moving() or getattr(self.window, "pet_state", ""):
             return
         self._rest_timer.start(max(0, int(delay_ms)))
 

@@ -51,6 +51,33 @@ def _zip_bytes(entries: dict[str, bytes | str]) -> bytes:
     return buf.getvalue()
 
 
+def test_cross_volume_install_and_failed_update(tmp_path: Path, monkeypatch) -> None:
+    import errno
+    import os
+
+    root, drive = tmp_path / "data", tmp_path / "other-drive"
+    replace = os.replace
+
+    def same_drive_only(src, dst):
+        if (drive in Path(src).parents) != (drive in Path(dst).parents):
+            raise OSError(errno.EXDEV, "WinError 17")
+        return replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", same_drive_only)
+    for kind in (model.KIND_LOCAL_LLM_RUNTIME, model.KIND_STANDALONE_DLC):
+        package = tmp_path / "app.zip"
+        raw = _zip_bytes({"nested/llama-server.exe": b"v1"})
+        item = _make_item(kind, kind, "1", raw, meta={"launch_exe": "llama-server.exe"})
+        package.write_bytes(raw)
+        out = installers.install_dlc_item(root, item, package, install_base_dir=drive)
+        assert out.ok, out.message
+        package.write_bytes(_zip_bytes({"readme.txt": b"bad"}))
+        assert not installers.install_dlc_item(root, item, package, install_base_dir=drive).ok
+        assert (drive / kind / "llama-server.exe").read_bytes() == b"v1"
+        assert not list(drive.glob(".*"))
+        assert not (root / ".dlc-staging").exists()
+
+
 def test_character_pack_install_update_and_uninstall(tmp_path: Path) -> None:
     root = tmp_path / "root"
     z1 = tmp_path / "char1.zip"

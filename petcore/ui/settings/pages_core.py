@@ -58,6 +58,7 @@ from .base import (
     make_checkbox,
     make_slider,
     make_spin,
+    register_search_terms,
 )
 from .roots_job import RootsMoveJob
 
@@ -151,6 +152,7 @@ class GeneralPage(SettingsPage):
             "角色",
             character_row,
             "选择桌宠当前使用的角色；「重命名…」只改显示名，留空恢复默认。",
+            search_keys=("切换角色",),
         )
 
         self.autostart_check = make_checkbox(self)
@@ -159,7 +161,7 @@ class GeneralPage(SettingsPage):
             self.autostart_check.setEnabled(False)
             self.autostart_check.setToolTip("当前平台没有自启后端。")
         hint = "登录系统后自动运行 petcore（当前实例）。" if self._autostart_supported else "当前平台没有自启后端。"
-        card.add_row("开机自动启动", self.autostart_check, hint)
+        card.add_row("开机自动启动", self.autostart_check, hint, search_keys=("开机自启",))
 
         # 全屏自动隐藏：全局键（一个共享 watcher 作用所有宠），勾选即时写配置并
         # 立刻作用到宿主；取消/关闭时由 discard_changes() 回滚到打开时的快照。
@@ -207,7 +209,7 @@ class GeneralPage(SettingsPage):
             ),
             "配置、会话、记忆、日志与扩展都保存在这里。改位置会把现有内容复制到新目录，"
             "完成后需要重启；搬迁期间请不要改其它设置。",
-            search_keys=("数据目录", "数据位置", "搬迁", "移动", "更改"),
+            search_keys=("打开数据目录", "数据目录", "数据位置", "搬迁", "移动", "更改"),
             expand=True,
         )
 
@@ -1201,7 +1203,7 @@ class AppearancePage(SettingsPage):
             "键盘控制快捷键",
             self.keyboard_hotkey_edit,
             "开启后 W/A/S/D 或方向键移动桌宠，松手播放收尾；"
-            "右键「桌宠控制 → 控制移动」也可切换。",
+            "右键「桌宠控制 → 移动与位置 → 控制移动」也可切换。",
         )
 
         facing_card = self.section("动画朝向")
@@ -1577,6 +1579,7 @@ class AppearancePage(SettingsPage):
         screen_card.add_widget(self.screen_label)
 
         primary_button = make_button("重置到主屏", self)
+        register_search_terms(primary_button, "移到主屏")
         primary_button.clicked.connect(self._move_to_primary)
         corner_button = make_button("回到右下角", self)
         corner_button.clicked.connect(self._return_corner)

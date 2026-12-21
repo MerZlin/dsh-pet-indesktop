@@ -380,6 +380,10 @@ def main(argv: list[str] | None = None) -> int:
     """CLI 与 GUI 统一入口：先分流各类无头子命令，最后才拉起桌面 GUI。"""
     _ensure_streams()
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["--sync-setup-mods"]:
+        from .mods.setup_sync import run
+
+        return run(Path(raw[1])) if len(raw) == 2 else 2
 
     # ── 阶段 1：统一 AI 控制面子命令（严格零 Qt、零网络库，惰性导入即用即退）──
     first = _first_positional(raw)

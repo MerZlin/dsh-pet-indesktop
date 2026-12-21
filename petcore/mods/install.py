@@ -325,6 +325,26 @@ def open_pack(
     return _source_pack(Path(source), work_root, limits=limits)
 
 
+def _carry_over(target: Path, staging: Path, mod_id: str) -> None:
+    """Keep local files outside the new uninstall manifest, including existing trust."""
+    managed = read_install_files(target) or {}
+    for old in target.rglob("*"):
+        if old.is_symlink() or getattr(old, "is_junction", lambda: False)():
+            raise InstallError("linked file in existing mod")
+        relative = old.relative_to(target).as_posix()
+        if relative == INSTALL_FILE or _is_generated(relative) or not old.is_file():
+            continue
+        new = staging / relative
+        config = mod_id == "fun.bongo-feiyu" and relative == "runtime/config.json"
+        if not config:
+            if new.exists():
+                continue
+            if relative != TRUST_MARKER and relative in managed and _sha256(old) == managed[relative]:
+                continue  # obsolete files shipped by the old package
+        new.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(old, new)
+
+
 def install(
     source: Path,
     root: Path,
@@ -333,6 +353,7 @@ def install(
     limits: ArchiveLimits | None = None,
     keep_trust_marker: bool = False,
     mods_dir: Path | None = None,
+    setup_files: dict[str, str] | None = None,
 ) -> tuple[bool, str]:
     """把包安装到 ``<root>/mods/<id>``（或指定的 ``mods_dir/<id>``）。
 
@@ -360,6 +381,16 @@ def install(
             if not keep_trust_marker:
                 (staging / TRUST_MARKER).unlink(missing_ok=True)
             files = _digest_tree(staging)
+            if setup_files is not None:
+                if files != setup_files:
+                    raise InstallError("setup package differs from build manifest")
+                if not force or not target.is_dir() or target.is_symlink():
+                    raise InstallError("setup refresh requires an existing mod")
+                _carry_over(target, staging, manifest.id)
+                if (staging / TRUST_MARKER).is_file():
+                    files[TRUST_MARKER] = _sha256(staging / TRUST_MARKER)
+                if manifest.id == "fun.bongo-feiyu":
+                    files.pop("runtime/config.json", None)
             (staging / INSTALL_FILE).write_text(
                 _install_json(manifest.id, manifest.version, files), encoding="utf-8"
             )

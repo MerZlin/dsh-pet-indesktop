@@ -207,3 +207,23 @@ def test_legacy_manifest_clips_can_declare_a_sheet(tmp_path: Path) -> None:
     assert animations[0].name == "run"
     assert animations[0].sheet is not None
     assert animations[0].graph is GraphType.MOVE
+
+
+def test_scaled_sheet_does_not_drift_by_the_last_row(app, tmp_path: Path) -> None:
+    from PySide6.QtGui import QImageReader
+    from petcore.media.sheet_clip import MAX_SHEET_PIXELS
+
+    path = tmp_path / "grid.webp"
+    sheet = Image.new("RGB", (8 * 208, 45 * 117), "navy")
+    sheet.paste("orange", (7 * 208, 44 * 117, *sheet.size))
+    sheet.save(path, lossless=True)
+    before = QImageReader.allocationLimit()
+    clip = SheetClip(SheetSpec(path, 208, 117, 8, 45, 360, 12))
+    try:
+        assert not clip.error
+        assert clip.estimated_bytes() <= 4 * MAX_SHEET_PIXELS
+        assert clip.jumpToFrame(359)
+        assert clip.currentImage().pixelColor(3, 3).red() > 230
+        assert QImageReader.allocationLimit() == before
+    finally:
+        clip.close()

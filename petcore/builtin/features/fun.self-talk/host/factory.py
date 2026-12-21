@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import logging
+from copy import deepcopy
+from functools import lru_cache
 import random
 from pathlib import Path
 
@@ -20,6 +23,7 @@ from PySide6.QtWidgets import (
 
 from petcore import paths
 from petcore.config import DEFAULTS
+from petcore.engine.action_loop import STATE_LABELS
 from petcore.contracts.bubble_styles import STYLE_IDS, style_preset
 from petcore.contracts.contributions import Contribution
 from petcore.contracts.feature import FeatureDefinition
@@ -80,11 +84,26 @@ def _log_speech_failure(tag: str):
     return failed
 
 
+@lru_cache(maxsize=1)
+def _state_library() -> dict:
+    try:
+        library = json.loads((Path(__file__).parents[1] / "state_lines.json").read_text(encoding="utf8"))
+    except (OSError, ValueError):
+        logger.warning("state bubble library unavailable")
+        return {}
+    return library if isinstance(library, dict) else {}
+
+
+def state_lines(key: str) -> tuple[str, ...]:
+    return tuple(_state_library().get(key, ()))
+
+
 class SelfTalkRuntime:
     def __init__(self, context):
         self.context = context
         self._handles: dict[int, str] = {}
         self._rng = random.Random()
+        self._state_rounds = {}
         self._stopped = False
         self.commands = {}
 
@@ -97,6 +116,7 @@ class SelfTalkRuntime:
 
     def on_pet_removed(self, window) -> None:
         slot = int(getattr(window, "slot", 0))
+        self._state_rounds.pop(slot, None)
         handle = self._handles.pop(slot, None)
         if handle is not None:
             self.context.ports.scheduler.cancel(handle)
@@ -136,6 +156,27 @@ class SelfTalkRuntime:
             delay_ms, lambda slot=slot: self._speak(slot)
         )
 
+    def _state_queue(self, config, pet, slot):
+        window = getattr(pet, "window", pet) if pet is not None else getattr(self.context.host, "window", None)
+        key = getattr(window, "bubble_state_key", "")
+        if key not in STATE_LABELS:
+            return None
+        pool = (config.get("self_talk_state_pools") or {}).get(key, {})
+        mode = pool.get("mode", "builtin")
+        if mode == "main":
+            return None
+        lines = tuple(pool.get("lines", ())) if mode == "custom" else ()
+        lines = lines or state_lines(key)
+        rounds = self._state_rounds.setdefault(slot, {})
+        old_lines, queue, last = rounds.get(key, ((), [], None))
+        if old_lines != lines or not queue:
+            queue = list(lines)
+            self._rng.shuffle(queue)
+            if len(queue) > 1 and queue[-1] == last:
+                queue[0], queue[-1] = queue[-1], queue[0]
+            rounds[key] = (lines, queue, queue[0] if queue else None)
+        return queue
+
     def _speak(self, slot: int | None = None) -> None:
         pet = None
         if slot is not None:
@@ -155,16 +196,21 @@ class SelfTalkRuntime:
             if callable(binder) and pet is not None:
                 presentation = binder(getattr(pet, "window", None))
             # 每天第一次先用每日句（确定性、每宠不同），再走彩蛋/普通随机。
-            if self._speak_daily(config, presentation, slot):
+            queue = self._state_queue(config, pet, slot)
+            if queue is None and self._speak_daily(config, presentation, slot):
                 return
             # 先掷彩蛋：命中时整段 champion 台词走多气泡 + 逐句朗读，不再选普通台词。
-            if self._champion_roll(config):
+            if queue is None and self._champion_roll(config):
                 self._play_champion(config, presentation, slot)
                 return
             # 每日句说完后，播放池继续循环当天的 12 句 + 候选台词；champion/配图
             # 仍走原来的概率，只有文本真的显示出来才推进播放池游标。
-            playback = self._playback_line(config, slot)
-            texts = [playback[0]] if playback is not None else self._texts(config)
+            playback = None
+            if queue is None:
+                playback = self._playback_line(config, slot)
+                texts = [playback[0]] if playback is not None else self._texts(config)
+            else:
+                texts = queue[-1:]
             if not texts:
                 return
             directory, images = talk_images.configured_images(config)
@@ -190,6 +236,8 @@ class SelfTalkRuntime:
                 text = value if kind == "text" else self._rng.choice(texts)
                 shown = presentation.say(text, duration_ms=duration_ms) is not False
             if shown:
+                if queue:
+                    queue.pop()
                 if playback is not None:
                     self._mark_daily(slot, playback[1] + 1)
                 # 气泡没显示出来（例如歌词持有展示会话）就不要朗读：
@@ -525,6 +573,32 @@ class SelfTalkPage(SettingsPage):
             search_keys=("恢复内置台词", "预制句"),
         )
 
+        pools = self.section("状态气泡池")
+        self._pools = deepcopy(self._initial["pools"])
+        self.pool_state = QComboBox(self)
+        for key, label in STATE_LABELS.items():
+            self.pool_state.addItem(label, key)
+        current = getattr(getattr(host, "window", None), "bubble_state_key", "")
+        self.pool_state.setCurrentIndex(max(0, self.pool_state.findData(current)))
+        pools.add_row("选择状态", self.pool_state, "每只桌宠单独设置。工作也适用于 AI 自动工作。")
+        self.pool_mode = QComboBox(self)
+        for key, label in (("builtin", "状态专属"), ("custom", "自定义"), ("main", "使用主气泡池")):
+            self.pool_mode.addItem(label, key)
+        pools.add_row("气泡来源", self.pool_mode, "专属和自定义模式暂停每日一句与主池彩蛋。",
+                      search_keys=("状态台词", "专属气泡", "主气泡池", "独立气泡池"))
+        self.pool_editor = QPlainTextEdit(self)
+        self.pool_editor.setMinimumHeight(118)
+        self.pool_editor.setAccessibleName("状态台词")
+        self.pool_editor.setPlaceholderText("每行一句，留空时使用该状态的内置台词。")
+        pools.add_row("状态台词", self.pool_editor, "每行一句。切换来源会保留自定义内容。", expand=True)
+        self.pool_copy = make_button("复制内置到自定义", self)
+        self.pool_copy.clicked.connect(self._copy_pool)
+        pools.add_buttons([self.pool_copy])
+        self.pool_state.currentIndexChanged.connect(self._load_pool)
+        self.pool_mode.currentIndexChanged.connect(self._change_pool_mode)
+        self.pool_editor.textChanged.connect(self._edit_pool)
+        self._load_pool()
+
         daily_card = self.section("每日一句")
         self.daily_enabled = make_checkbox(self)
         self.daily_enabled.setChecked(
@@ -704,6 +778,44 @@ class SelfTalkPage(SettingsPage):
 
         self.add_note("配图目录、图片大小与出图概率在「互动与物理 → 彩蛋与配图」统一调整。")
 
+    def _load_pool(self, *_):
+        key = self.pool_state.currentData()
+        data = self._pools.get(key, {})
+        mode = data.get("mode", "builtin")
+        self.pool_mode.blockSignals(True)
+        self.pool_mode.setCurrentIndex(self.pool_mode.findData(mode))
+        self.pool_mode.blockSignals(False)
+        self.pool_editor.blockSignals(True)
+        self.pool_editor.setReadOnly(mode != "custom")
+        lines = state_lines(key) if mode == "builtin" else data.get("lines", [])
+        if mode == "main":
+            lines = ["沿用上方候选台词、每日一句和彩蛋设置。"]
+        self.pool_editor.setPlainText(format_lines(lines))
+        self.pool_editor.blockSignals(False)
+        self.pool_copy.setEnabled(not data.get("lines"))
+
+    def _save_pool(self, mode, lines):
+        key = self.pool_state.currentData()
+        if mode == "builtin" and not lines:
+            self._pools.pop(key, None)
+        else:
+            self._pools[key] = {"mode": mode, "lines": list(dict.fromkeys(lines))}
+        self.config().set("self_talk_state_pools", deepcopy(self._pools))
+        self.pool_copy.setEnabled(not lines)
+        self.changed.emit()
+
+    def _copy_pool(self):
+        self._save_pool("custom", state_lines(self.pool_state.currentData()))
+        self._load_pool()
+
+    def _change_pool_mode(self, *_):
+        lines = self._pools.get(self.pool_state.currentData(), {}).get("lines", [])
+        self._save_pool(self.pool_mode.currentData(), lines)
+        self._load_pool()
+
+    def _edit_pool(self):
+        self._save_pool("custom", parse_lines(self.pool_editor.toPlainText()))
+
     def config(self):
         return self.host.config
 
@@ -717,6 +829,7 @@ class SelfTalkPage(SettingsPage):
             "bubble_style": str(
                 config.get("self_talk_bubble_style") or "classic_top"
             ),
+            "pools": deepcopy(config.get("self_talk_state_pools") or {}),
             "texts": list(config.get("self_talk_texts") or []),
             "daily_enabled": bool(config.get("self_talk_daily_enabled", True)),
             "daily_texts": list(config.get("self_talk_daily_texts") or []),
@@ -736,6 +849,7 @@ class SelfTalkPage(SettingsPage):
             "max": int(self.max_spin.value()),
             "duration": int(self.duration_spin.value()),
             "bubble_style": str(self.bubble_style.currentData() or "classic_top"),
+            "pools": deepcopy(self._pools),
             "texts": parse_lines(self.texts.toPlainText()),
             "daily_enabled": self.daily_enabled.isChecked(),
             "daily_texts": parse_lines(self.daily_texts.toPlainText()),
@@ -911,7 +1025,11 @@ class SelfTalkPage(SettingsPage):
         self._initial = self._snapshot()
 
     def discard_changes(self) -> None:
+        self._text_timer.stop()
         config = self.config()
+        self._pools = deepcopy(self._initial["pools"])
+        config.set("self_talk_state_pools", deepcopy(self._pools))
+        self._load_pool()
         config.set("self_talk_enabled", self._initial["enabled"])
         config.set("self_talk_min", self._initial["min"])
         config.set("self_talk_max", self._initial["max"])

@@ -67,6 +67,7 @@ class InteractionPage(SettingsPage):
         "balance_tier_color_enabled",
         "drag_physics_enabled",
         "drag_keep_animation",
+        "click_keep_animation",
         "drag_lean_enabled",
         "drop_gravity_enabled",
         "slingshot_enabled",
@@ -97,6 +98,18 @@ class InteractionPage(SettingsPage):
                 box.setChecked(bool(self.config().get(key)))
                 box.toggled.connect(self._on_changed)
                 self._checks[key] = box
+            click_card.add_row(
+                "拖动时不打断当前动画",
+                self._checks["drag_keep_animation"],
+                "拖动和原地放下时继续播放。高速甩飞或弹弓发射时仍会切到飞行动画。",
+                search_keys=("拖动时不中断当前动画", "拖动时不打断动画", "拖动保持动画", "拖拽不打断动画", "拖动不打断当前动画", "drag_keep_animation"),
+            )
+            click_card.add_row(
+                "点击时不打断当前动画",
+                self._checks["click_keep_animation"],
+                "单击时跳过点击回应动画，保留已开启的音效、Q 弹与气泡。点击回旋会直接开始。",
+                search_keys=("点击不打断当前动画", "点击时不中断当前动画", "点击时不打断动画", "点击不打断动画", "点击保持动画", "click_keep_animation"),
+            )
             click_card.add_row(
                 "点击 Q 弹",
                 self._checks["click_squash_enabled"],
@@ -205,6 +218,7 @@ class InteractionPage(SettingsPage):
                 self._checks["click_show_balance"],
                 "左键点击桌宠时异步查询余额并用气泡展示；按当前宠物保存，不阻塞点击动画。"
                 "开启后余额气泡先冒，点击台词等它收起后再接上。",
+                search_keys=("显示余额",),
             )
             balance_card.add_row(
                 "峰谷提示颜色",
@@ -259,11 +273,6 @@ class InteractionPage(SettingsPage):
                 "拖动物理",
                 self._checks["drag_physics_enabled"],
                 "开启后拖拽带弹簧跟随，松手按轨迹甩出；关闭时保持跟手拖动。",
-            )
-            drag_card.add_row(
-                "拖动时不中断当前动画",
-                self._checks["drag_keep_animation"],
-                "开启后左键拖动与原地放下保持当前动画继续播放；开启拖动物理并高速甩飞或弹弓发射时仍切回飞行动画。",
             )
             drag_card.add_row(
                 "拖动倾斜",
@@ -338,6 +347,18 @@ class InteractionPage(SettingsPage):
 
         with self.tab("animation", "动画"):
             animation_card = self.section("动画")
+            self.state_picker = QComboBox(self)
+            self.state_picker.setAccessibleName("设置状态")
+            self._refresh_pet_states()
+            self.state_picker.activated.connect(self._select_pet_state)
+            changed = getattr(getattr(host, "window", None), "pet_state_changed", None)
+            if changed is not None:
+                changed.connect(self._refresh_pet_states)
+            animation_card.add_row(
+                "设置状态", self.state_picker,
+                "只影响这只桌宠，立即生效。选择「恢复自动」后播完收尾，继续响应 AI 工作状态。",
+                search_keys=("状态设置", "循环动画", "持续播放", "睡觉", "吃饭", "工作状态"),
+            )
             speed_row = QWidget(self)
             speed_layout = QHBoxLayout(speed_row)
             speed_layout.setContentsMargins(0, 0, 0, 0)
@@ -360,7 +381,7 @@ class InteractionPage(SettingsPage):
             animation_card.add_row(
                 "工作时只播工作动画",
                 self._checks["work_animations_only"],
-                "AI/DSH 正在处理时停止漫游与随机动作，只播 work 组；角色没有 work 素材时保持待机。",
+                "自动模式下，AI/DSH 处理时暂停漫游，播放工作动画。没有可用素材时保持待机。",
             )
             self.animation_gap = QSpinBox(self)
             self.animation_gap.setRange(0, 3600)
@@ -909,6 +930,23 @@ class InteractionPage(SettingsPage):
         self._sync_tier_custom_rows()
         self._on_changed()
 
+    def _refresh_pet_states(self) -> None:
+        window = getattr(self.host, "window", None)
+        options = getattr(window, "pet_state_options", lambda: [])()
+        current = getattr(window, "pet_state", "")
+        self.state_picker.clear()
+        self.state_picker.addItem("恢复自动" if options or current else "当前角色暂无可用状态", "")
+        for name, label in options:
+            self.state_picker.addItem(label, name)
+        self.state_picker.setEnabled(bool(options or current))
+        self.state_picker.setCurrentIndex(max(0, self.state_picker.findData(current)))
+
+    def _select_pet_state(self, index: int) -> None:
+        window = getattr(self.host, "window", None)
+        if window is not None:
+            window.set_pet_state(self.state_picker.itemData(index))
+        self._refresh_pet_states()
+
     def _sync_tier_custom_rows(self, *_args) -> None:
         """自定义文本两行只在「自定义」模式出现（其余模式写进去也不生效）。"""
         custom = str(self.balance_tier_mode.currentData() or "default") == "custom"
@@ -1285,6 +1323,8 @@ class InteractionPage(SettingsPage):
                 continue
             config.set(EASTER_DISPLAY_KEY if key == "easter_egg_display" else key, value)
             self._last_values[key] = value
+            if key == "anim_blocked":
+                self._refresh_pet_states()
         self.changed.emit()
 
     def dirty(self) -> bool:
@@ -1305,7 +1345,6 @@ class InteractionPage(SettingsPage):
         config = self.config()
         for key in self._CHECK_KEYS:
             config.set(key, self._initial[key])
-        self._last_values = self._current()
         config.set("throw_strength", self._initial["throw_strength"])
         config.set("playback_speed", self._initial["playback_speed"])
         config.set("drag_lean_strength", self._initial["drag_lean_strength"])
@@ -1322,6 +1361,7 @@ class InteractionPage(SettingsPage):
         self.random_auto.setChecked(bool(self._initial["anim_random_auto"]))
         self.random_auto.blockSignals(False)
         self._refresh_animation_tree()
+        self._refresh_pet_states()
         self._anim_policy_dirty = False
         self._sync_random_weight()
         config.set("click_sound_pack", dict(self._initial["click_sound_pack"]))
@@ -1428,6 +1468,7 @@ class InteractionPage(SettingsPage):
         self.self_talk_dir_edit.setToolTip(str(self._initial["self_talk_image_dir"]))
         self._sync_spin_direct_row()
         self._embedded_discard()
+        self._last_values = self._current()
         self.changed.emit()
 
     def keywords(self) -> list[str]:
@@ -1488,6 +1529,7 @@ class InteractionPage(SettingsPage):
             "Touch_Head",
             "head pat",
             "播放速率",
+            "设置状态",
             "等待间隔",
             "概率",
             "待机",

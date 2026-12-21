@@ -27,6 +27,7 @@ CORE_MENU_SETTINGS_COVERAGE: dict[str, tuple[str, str]] = {
     "api_settings": ("api", "服务"),
     "easter_egg": ("interaction", "彩蛋图片"),
     "extensions_hub": ("mods", "扩展管理"),
+    "pet_state": ("interaction", "设置状态"),
     "drag_physics": ("interaction", "拖动物理"),
     "no_move": ("interaction", "不自动移动"),
     "keyboard_move": ("appearance", "键盘控制快捷键"),

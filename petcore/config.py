@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from . import paths
+from .engine.action_loop import STATE_LABELS
 from .engine.geometry import SCALE_MAX, SCALE_MIN
 from .net.github_mirrors import normalize_custom_prefix, normalize_policy
 from .platform import hotkey_spec
@@ -435,6 +436,7 @@ DEFAULTS: dict[str, Any] = {
     "click_squash_strength": 100,
     "drag_physics_enabled": False,
     "drag_keep_animation": False,
+    "click_keep_animation": False,
     # 拖动倾斜：被牵着走时按水平速度反向倾一点，松手弹回。
     "drag_lean_enabled": True,
     # 倾斜强度百分比：0 关闭，100% = 24°，默认 30%（约 7°，与旧手感一致）。
@@ -493,6 +495,7 @@ DEFAULTS: dict[str, Any] = {
     "self_talk_daily_enabled": True,
     # 空 = 使用随包 1000 句池；用户填了才覆盖内置池。
     "self_talk_daily_texts": [],
+    "self_talk_state_pools": {},
     "self_talk_daily_count": 12,
     "self_talk_daily_sequence": False,
     "self_talk_min": 20,
@@ -851,6 +854,22 @@ def _optional_text(value: Any) -> str | None:
         return None
     text = str(value).strip()
     return text or None
+
+
+def _state_talk_pools(raw: Any) -> dict:
+    pools = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if key not in STATE_LABELS or not isinstance(value, dict):
+                continue
+            mode = value.get("mode", "builtin")
+            if mode not in ("main", "builtin", "custom"):
+                continue
+            lines = _text_list(value.get("lines"))
+            lines = list(dict.fromkeys(s.strip() for s in lines if s.strip()))
+            if mode != "builtin" or lines:
+                pools[key] = {"mode": mode, "lines": lines}
+    return pools
 
 
 def _text_list(value: Any) -> list[str]:
@@ -1511,6 +1530,7 @@ class Config:
             round(_number(normalized.get("click_squash_strength"), 100.0, 30.0, 200.0))
         )
         normalized["drag_physics_enabled"] = _bool(normalized.get("drag_physics_enabled"), False)
+        normalized["click_keep_animation"] = _bool(normalized.get("click_keep_animation"), False)
         normalized["drag_keep_animation"] = _bool(normalized.get("drag_keep_animation"), False)
         normalized["drag_lean_enabled"] = _bool(normalized.get("drag_lean_enabled"), True)
         normalized["drag_lean_strength"] = int(
@@ -1594,6 +1614,7 @@ class Config:
         if daily_texts == list(LEGACY_SELF_TALK_DAILY_TEXTS):
             daily_texts = []
         normalized["self_talk_daily_texts"] = daily_texts
+        normalized["self_talk_state_pools"] = _state_talk_pools(normalized.get("self_talk_state_pools"))
         normalized["self_talk_daily_count"] = int(
             round(_number(normalized.get("self_talk_daily_count"), 12.0, 1.0, 24.0))
         )

@@ -402,7 +402,11 @@ class MotionController(QObject):
         self.window.move(int(round(px)), int(round(py)))
         effects = self._effects()
         if effects is not None and getattr(effects, "throw_egg_active", False):
-            effects.update_throw_egg(vx, vy, bounced)
+            effects.update_throw_egg(vx, vy, bounced or touched_island)
+        elif (bounced or touched_island) and prev_speed >= physics.BOUNCE_TRIGGER_SPEED:
+            impact = getattr(effects, "start_impact", None)
+            if callable(impact):
+                impact()
         speed = math.hypot(vx, vy)
         if physics.is_at_rest(py, vx, vy, bottom, bounced, speed):
             self.stop()
