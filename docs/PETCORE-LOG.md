@@ -8077,3 +8077,10 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - `petcore/ui/settings/` 下 `pages_core.py` +12、`dialog.py` +99/−16、`style.py` +13。常规页可搜索，异步选文件，确认默认取消，支持展开项目。导入和重置共享刷新和关闭逻辑。
 - 新增 `tests/test_petcore_settings_import.py` +268。`python -m pytest -q tests/test_petcore_settings_import.py` 16 passed。Windows Qt 验证浅深色、取消不写入、确认落盘和备份。Ruff 通过，全仓 12182 passed、24 skipped、仅 7 项确认的基线失败，满载三轮各 121 passed。索引各 +1，本日志 +7，新增[报告](PR-REPORT-PETCORE-SETTINGS-IMPORT-2026-12-21.md) +61。
 - 旧版主宠分档会随 `config.json` 一起预览，其他宠需单独选择。未做跨系统实机验证，重启级设置仍需重启。
+
+## L229 · 2026-12-21 · Windows 混合动画打包
+
+- 新增 `packaging/petcore-webp.txt` +38 和 `scripts/prepare_petcore_assets.py` +80，按 12 月 20 日包的片名准备帧序列。完整缓存复制，缺失或过期时在构建目录按原档位转换，保留全部 WebM 原片。
+- `scripts/build_petcore.ps1` +11/−2 使用暂存素材，成品自检要求自动模式识别出 38 段 WebP 和 68 段 WebM。`petcore/paths.py` +1、`content/legacy.py` +9/−1、`media/provision.py` +3 让随包选片在覆盖安装和空闲后保持一致。`tests/test_petcore_candidate_packaging.py` +43、`test_petcore_legacy.py` +26、`test_petcore_provision_idle.py` +9。两索引各 +1，打包文档 +8，本日志 +7，新增[报告](PR-REPORT-PETCORE-MIXED-BUILD-2026-12-21.md) +61。
+- `python -m pytest -q tests/test_petcore_candidate_packaging.py` 12 passed。Windows 11 暂存目录 9,196 个文件与旧包帧目录逐个同名同摘要，`python -m petcore --check --strict --frameseq auto` 通过。
+- 复用原编码档和播放逻辑。未比较各播放后端的常驻内存，未覆盖用户当前安装。更换动画库时需同步清单和数量校验。

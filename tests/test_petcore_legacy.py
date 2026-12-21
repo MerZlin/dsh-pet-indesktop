@@ -394,6 +394,32 @@ def test_mixed_media_kind(tmp_path):
     }
 
 
+def test_auto_playback_respects_packaged_selection_after_upgrade(tmp_path):
+    from pet import frameseq_provision as frames
+
+    videos = tmp_path / "videos"
+    cache = tmp_path / "frameseq"
+    for folder in ("idle", "random"):
+        clip = videos / folder / "same.webm"
+        clip.parent.mkdir(parents=True)
+        clip.write_bytes(folder.encode())
+        digest = frames.source_sha256(clip)
+        generation = frames.clip_out_dir(clip, videos, cache, sha=digest)
+        generation.mkdir(parents=True)
+        (generation / "f_0001.webp").write_bytes(b"frame")
+        frames._write_meta(generation, clip, sha=digest, fps=24, frames=1)
+
+    def adopted(mode="auto"):
+        return {s.path.parent.name for s in build_animations(videos, cache, mode) if s.frameseq_dir}
+
+    assert adopted() == {"idle", "random"}
+    (tmp_path / "petcore-webp.txt").write_text("idle/same.webm\n", encoding="utf-8")
+    assert adopted() == {"idle"}
+    assert adopted("off") == set()
+    assert adopted("only") == {"idle", "random"}
+    assert generation.is_dir()
+
+
 def test_default_frameseq_mode_does_not_adopt_anything_without_a_frameseq_dir(character_root):
     character = load_character("pet1", root=character_root)
     assert character is not None

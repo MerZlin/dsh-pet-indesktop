@@ -42,6 +42,15 @@ def _report():
     )
 
 
+def test_packaged_selection_skips_automatic_provision(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(provision, "_started", False)
+    host = _host(tmp_path)
+    root = Path(host.window.character.root)
+    (root / "petcore-webp.txt").write_text("idle.webm\n", encoding="utf-8")
+    assert provision.start_background_provision(host, initial_delay=0, idle_wait=0) is False
+    assert not provision._started
+
+
 def test_provision_waits_for_system_idle(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(provision, "_started", False)
     values = [0.0, 0.0, 120.0]

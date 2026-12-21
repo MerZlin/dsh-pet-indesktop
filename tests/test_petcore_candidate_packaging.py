@@ -15,6 +15,49 @@ def _text() -> str:
     return SCRIPT.read_text(encoding="utf-8")
 
 
+def test_petcore_build_selects_the_mixed_animation_set():
+    from collections import Counter
+
+    from scripts.prepare_petcore_assets import selected_clips
+
+    videos = SCRIPT.parents[1] / "assets/characters/shenshen/videos"
+    selected = selected_clips(videos)
+    assert len(set(selected)) == 38
+    assert len(set(videos.rglob("*.webm")) - set(selected)) == 68
+    assert Counter(p.relative_to(videos).parts[0] for p in selected) == {
+        "idle": 1, "drag": 1, "turn": 1, "move": 3, "click": 5, "events": 6, "random": 21,
+    }
+    assert {"写代码", "原地小憩沉眠", "三球抛接"} <= {p.stem for p in selected}
+    script = _text()
+    assert "scripts.prepare_petcore_assets" in script
+    assert '"$stagedAssets;assets"' in script
+    assert "backends.frameseq" in script and "backends.webm" in script
+
+
+def test_petcore_stages_only_current_selected_generations(tmp_path):
+    import json
+
+    from scripts.check_frameseq_bundle import ENCODER_DESC, UNBLEND_MARK, clip_generation_dir, source_sha256
+    from scripts.prepare_petcore_assets import stage_clip
+
+    videos = tmp_path / "videos"
+    videos.mkdir()
+    source = videos / "demo.webm"
+    source.write_bytes(b"source identity")
+    digest = source_sha256(source)
+    cache = tmp_path / "frameseq"
+    generation = clip_generation_dir(source, videos, cache, digest)
+    generation.mkdir(parents=True)
+    meta = dict(source_sha256=digest, frames=1, encoder=ENCODER_DESC, unblend=UNBLEND_MARK)
+    (generation / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    (generation / "f_0001.webp").write_bytes(b"cached frame")
+    (generation / "other.txt").write_text("private", encoding="utf-8")
+    dest = tmp_path / "staged"
+    stage_clip(source, videos, cache, dest)
+    assert {p.name for p in (dest / generation.name).iterdir()} == {"meta.json", "f_0001.webp"}
+    assert (generation / "other.txt").exists()
+
+
 def test_build_script_exposes_isolated_output_and_python_path():
     text = _text()
 

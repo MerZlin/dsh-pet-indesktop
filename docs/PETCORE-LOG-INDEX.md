@@ -264,3 +264,4 @@
 | L226 | 2026-12-20 | Setup 升级已装 Mod | 安装后同步 14 项扩展的已有低版本，核对摘要并保留个人配置及较高版本。 | installer, setup-sync, DLC, mod upgrade |
 | L227 | 2026-12-21 | 新对话记忆召回 | 排除本轮问题，优先带入可见的最新称呼并明确说话人，按排名分配字数。 | memory, recall, user name, top-K |
 | L228 | 2026-12-21 | 设置中导入旧配置 | 从常规页选择旧版 JSON，分全局和本宠预览有效差异，确认后备份并写入。 | settings import, config-slot, backup, Qt |
+| L229 | 2026-12-21 | Windows 混合动画打包 | 按 12 月 20 日安装包的清单准备 38 段 WebP，成品自检另外 68 段走 WebM。 | packaging, frameseq, WebP, WebM |

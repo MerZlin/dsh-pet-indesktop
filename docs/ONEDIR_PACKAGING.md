@@ -412,6 +412,14 @@ summary（`git rev-parse HEAD`、`github.sha`、`python --version`、`node --ver
 
 ### 帧序列素材在 CI 里怎么来
 
+**petcore Windows 单独构建**走 `scripts/build_petcore.ps1`。它读取
+`packaging/petcore-webp.txt`，在独立目录准备深深的 38 段帧序列。完整缓存可复用，
+缺失或过期时按当前编码档从 WebM 生成。其余 68 段默认走 WebM，106 个原片全部保留。
+构建会用成品 `--check --strict --frameseq auto` 核对两类数量。更换片目时一并核对清单、
+构建校验和 `tests/test_petcore_candidate_packaging.py`。见[混合动画打包报告](PR-REPORT-PETCORE-MIXED-BUILD-2026-12-21.md)。
+清单也随角色安装。自动模式会忽略升级遗留的其他帧目录，并跳过此角色的空闲转换。
+以下 CI 全量转换要求适用于原版桌宠的构建流程。
+
 `assets/characters/<角色>/frameseq/` 是刻意不入库的派生产物（`.gitignore`），干净检出里
 必然没有；而构建对素材整树拷贝 `assets/characters`（缺了不报错）。因此三条 build
 工作流在构建前都会跑一次：

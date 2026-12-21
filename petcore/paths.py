@@ -11,6 +11,7 @@ from .storage import roots as storage_roots
 
 APP_NAME = "dsh-pet-core"
 LEGACY_APP_NAME = "dsh-pet-standalone"
+WEBP_SELECTION = "petcore-webp.txt"
 
 logger = logging.getLogger("petcore.paths")
 

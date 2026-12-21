@@ -291,6 +291,14 @@ def build_animations(
     videos_dir: Path, frameseq_root: Path, frameseq_mode: str = "auto"
 ) -> tuple[AnimationSpec, ...]:
     files = _media_files(videos_dir)
+    # An upgrade can leave additional, still valid generations on disk.
+    selection = videos_dir.parent / paths.WEBP_SELECTION
+    selected = None
+    if frameseq_mode == "auto" and selection.is_file():
+        try:
+            selected = set(selection.read_text(encoding="utf-8-sig").splitlines())
+        except (OSError, UnicodeError):
+            logger.warning("帧序列清单不可读，沿用自动检测")
     animations: list[AnimationSpec] = []
     used_names: set[str] = set()
     sheet_paths: set[Path] = set()
@@ -358,7 +366,7 @@ def build_animations(
         used_names.add(name)
         frameseq_dir = (
             _frameseq_for(path, videos_dir, frameseq_root, frameseq_mode)
-            if path.suffix.lower() == ".webm"
+            if path.suffix.lower() == ".webm" and (selected is None or relative.as_posix() in selected)
             else None
         )
         animations.append(

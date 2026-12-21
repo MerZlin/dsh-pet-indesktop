@@ -102,6 +102,9 @@ def start_background_provision(
     if character is None:
         return False
     root = Path(getattr(character, "root", ""))
+    if (root / paths.WEBP_SELECTION).is_file():
+        # Mixed builds intentionally leave some clips on WebM.
+        return False
     if paths.is_read_only_bundle_path(root):
         logger.info("随包角色资源保持只读，不启动后台帧序列供给")
         return False

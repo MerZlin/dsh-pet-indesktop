@@ -90,6 +90,10 @@ function Sign-Artifact([string]$Path) {
     Write-Host "signed: $Path ($($cert.Subject))"
 }
 
+$stagedAssets = Join-Path $workRoot ("assets-" + [Guid]::NewGuid().ToString("N"))
+& $python -m scripts.prepare_petcore_assets $stagedAssets
+if ($LASTEXITCODE -ne 0) { throw "Cannot prepare petcore animation assets" }
+
 $pyiArgs = @(
     "-m", "PyInstaller",
     "--noconfirm",
@@ -101,7 +105,7 @@ $pyiArgs = @(
     "--specpath", $specRoot,
     "--icon", "$root/assets/icon.ico",
     "--paths", $root,
-    "--add-data", "$root/assets;assets",
+    "--add-data", "$stagedAssets;assets",
     # 点击音效的许可正文只写在 THIRD_PARTY_NOTICES.md：素材随包就必须带声明
     # （duck 的 MIT 全文、Deep!Seek!/to鲸wu 的来源登记都在第 1/10 节）。
     "--add-data", "$root/THIRD_PARTY_NOTICES.md;.",
@@ -226,7 +230,7 @@ if (Test-Path -LiteralPath $checkOut) {
 # （实测 52ms 返回、$LASTEXITCODE 为空、check.json 还没落盘），冒烟读到的永远是
 # 上一份报告或直接抛「路径不存在」。必须用 Start-Process -Wait 拿真实退出码。
 $smoke = Start-Process -FilePath $exe `
-    -ArgumentList @("--check --strict", "--out", "`"$checkOut`"") `
+    -ArgumentList @("--check --strict", "--frameseq", "auto", "--out", "`"$checkOut`"") `
     -Wait -PassThru -NoNewWindow
 if ($smoke.ExitCode -ne 0) {
     throw "packaged --check --strict failed with exit code $($smoke.ExitCode)"
@@ -239,6 +243,11 @@ if ($checkBefore -and (Get-Item -LiteralPath $checkOut).LastWriteTimeUtc -le $ch
 }
 # 退出码之外再读一遍报告：菜单模板/内置配图/角色缺失都必须让构建红。
 $report = Get-Content -Raw -LiteralPath $checkOut | ConvertFrom-Json
+$backends = ($report.characters | Where-Object { $_.id -eq "shenshen" }).backends
+if ($backends.frameseq -ne 38 -or $backends.webm -ne 68) {
+    throw "Expected shenshen to load 38 WebP sequences and 68 WebM clips"
+}
+Write-Host "[petcore] confirmed shenshen playback: 38 WebP sequences, 68 WebM clips"
 if ($report.menu_template -ne "json") {
     throw "packaged menu_template is '$($report.menu_template)' (expected json): petcore/menu_templates did not ship"
 }
