@@ -7965,7 +7965,7 @@ settings_cli / settings_schema / config_reload / manual_page 等）。
 
 **验证与审查**
 
-- GPT（`codex exec` `gpt-6.3-astra` 只读审查）复核全部改动文件，定位并修复 1 条 CRITICAL、8 条 MAJOR 与 4 条 MINOR；
+- GPT（`gpt-6.3-astra` 命令行只读审查）复核全部改动文件，定位并修复 1 条 CRITICAL、8 条 MAJOR 与 4 条 MINOR；
 - `ruff check` 0 错误；全量 `tests/test_petcore_*.py` + `test_pr_report_discipline.py` 共 **3975 passed, 4 skipped**（仅 1 例既有本机代理环境测试 `test_petcore_net.py::test_http_error_is_raised_without_direct_retry`，0 回归）；优化后聚焦与架构/文档/设置守卫 **513 passed**（22.14 s），3× 并发压测 **53 passed × 3**（0 抖动）；
 - 实机验证：洁净根冻结版 `dsh-pet-core.exe --check --strict` 退出 0（0 诊断、模块全 True）、PresentMon/RapidOCR 门禁通过、故意注入污染 `QT_QPA_PLATFORM_PLUGIN_PATH=C:\nonexistent-qt-plugins` 与 `QT_QPA_PLATFORM=xcb` 下冻结 GUI 331 ms 自愈正常启动存活 5.01 s 且 0 `_MEI*`、冻结 `mcp --describe` 通过（`tools=13`）；真实只读加载 `E:\dshpet\fun.travel` 与实网 HTTPS 拉取 `dlc-index.json`（16 项 0 诊断）全通过。
 

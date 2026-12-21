@@ -32,6 +32,8 @@ FULL_BUNDLE = [
     "_internal/PySide6/Qt6Core.dll",
     "_internal/PySide6/Qt6Gui.dll",
     "_internal/PySide6/Qt6Widgets.dll",
+    "_internal/PySide6/Qt6WebView.dll",
+    "_internal/PySide6/plugins/webview/qtwebview_webview2.dll",
     "_internal/PySide6/Qt6Network.dll",
     "_internal/PySide6/Qt6Multimedia.dll",
     "_internal/PySide6/Qt6Svg.dll",

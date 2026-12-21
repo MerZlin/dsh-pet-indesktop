@@ -127,4 +127,4 @@
 | 全量 `petcore` + 交付纪律套件（优化前基线） | `QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_petcore_*.py tests/test_pr_report_discipline.py -q` | **3975 passed, 4 skipped, 1 failed**（329.69 s；唯一失败项为既有本机系统代理环境测试 `tests/test_petcore_net.py::test_http_error_is_raised_without_direct_retry`，L218 未改动 `petcore/net/http.py`，0 回归） |
 | 聚焦 + 架构/文档/设置守卫（优化后最终代码） | `QT_QPA_PLATFORM=offscreen .venv\Scripts\python.exe -m pytest tests/test_petcore_{dlc_installers,dlc_ui,dlc_model,dlc_download,speech,desktop_shell,architecture,docs,settings_coverage,settings_cli}.py tests/test_pr_report_discipline.py -q` | **513 passed**（22.14 s） |
 | 受影响时序/UI 族 3× 并发压测 | 3 进程并发跑 `tests/test_petcore_{speech,dlc_ui,dlc_installers,desktop_shell}.py` | **3/3 PASS**（53 passed × 3：7.97 s / 7.67 s / 7.67 s，0 抖动） |
-| GPT 独立只读审查 | `codex exec -C e:\Work\dsh-pet-0 -s read-only --ephemeral`（`gpt-6.3-astra`） | 发现 1 CRITICAL / 8 MAJOR / 4 MINOR，已全部修复并回归全绿 |
+| GPT 独立只读审查 | `gpt-6.3-astra` 命令行，参数 `-C e:\Work\dsh-pet-0 -s read-only --ephemeral` | 发现 1 CRITICAL / 8 MAJOR / 4 MINOR，已全部修复并回归全绿 |

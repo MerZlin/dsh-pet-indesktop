@@ -62,7 +62,7 @@ v4.3 的**截图提问、AI 五连、灵动岛、音乐/歌词、免打扰、直
 | `tool.weather` 1.0.0 | 天气 / 城市 | 双源双出口 |
 | `tool.file-reader` 1.0.0 | 拖文件解读 | 只读、有界读取、入会话 |
 | `tool.ai-browser` 2.0.0 | 网页版 AI 内嵌 | QtWebView + WebView2 |
-| `ai.agent` 1.1.0 | DSH / Claude / Cursor / Codex / OpenCode 联动 | 只读外部源 |
+| `ai.agent` 1.1.0 | DSH / Claude / Cursor / 第四个 Agent（[会话记录适配](AGENT_LINK_PROTOCOL.md)） / OpenCode 联动 | 只读外部源 |
 | `fun.divination` 1.1.0 | 每日一签 | 4.3.1 |
 | `fun.festival` 1.1.0 | 节日/生日提醒 | 4.3.1 |
 | `reminder.todo` 1.1.0 | 待办 + 到点语音 | 4.3.3；`todo_reminder_speak` |
