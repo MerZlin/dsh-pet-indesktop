@@ -143,6 +143,11 @@ def test_long_platform_diagnostics_are_not_clipped_in_narrow_settings(app, tmp_p
         app.processEvents()
         label = next(label for label in page.findChildren(QLabel) if "全局快捷键：" in label.text())
         assert label.height() >= label.heightForWidth(label.width())
+        for width in (720, 450):
+            page.resize(width, 680)
+            app.processEvents()
+            assert label.minimumHeight() >= label.heightForWidth(label.width())
+            assert label.height() >= label.heightForWidth(label.width())
     finally:
         page.close()
 

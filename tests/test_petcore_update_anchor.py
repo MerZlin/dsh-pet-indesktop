@@ -52,6 +52,7 @@ def _service(root: Path, launched: list[Path]) -> UpdateService:
     return UpdateService(
         root,
         platform="windows",
+        architecture="x64",
         frozen=True,
         launcher=lambda path: launched.append(Path(path)),
     )

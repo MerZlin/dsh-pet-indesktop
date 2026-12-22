@@ -158,6 +158,7 @@ def test_posix_candidate_is_available_without_publishing_a_release():
     assert len(branches) == 1 and branches[0].endswith('/petcore-posix-candidate]')
     assert not any(token in branches[0] for token in (',', '*', '?', '!'))
     assert 'contents: read' in workflow and 'contents: write' not in workflow
+    assert 'fonts-noto-cjk' in workflow.split('  candidate:')[0]
     assert 'macos-15' in workflow and 'ubuntu-22.04' in workflow
     assert 'actions/upload-artifact' in workflow and 'gh release' not in workflow
     assert 'scripts/build_petcore_posix.py' in workflow

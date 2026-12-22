@@ -225,6 +225,7 @@ def test_update_install_is_source_safe_and_frozen_windows_only(tmp_path: Path) -
     frozen_service = UpdateService(
         tmp_path / "frozen",
         platform="windows",
+        architecture="x64",
         frozen=True,
         launcher=launched.append,
     )
@@ -257,6 +258,7 @@ def test_update_install_rejects_a_package_swapped_after_verification(tmp_path: P
     service = UpdateService(
         tmp_path,
         platform="windows",
+        architecture="x64",
         frozen=True,
         launcher=launched.append,
     )

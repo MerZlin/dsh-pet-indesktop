@@ -22,6 +22,16 @@ from .base import (
 ABOUT_HOST_PAGES = ("tool.links", "tool.network-info", "tool.memory-trim")
 
 
+class _DiagnosticText(QLabel):
+    """Keep line breaks visible after a scrollbar or font changes the width."""
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = event.size().width()
+        if width > 0:
+            self.setMinimumHeight(max(0, self.heightForWidth(width)))
+
+
 class AboutPage(SettingsPage):
     title = "关于与诊断"
 
@@ -57,7 +67,7 @@ class AboutPage(SettingsPage):
         info_card.add_row("桌面平台", QLabel(f"{report['platform']} / {report['qpa']}", self))
         unsupported = [f"{CAPABILITY_LABELS.get(key, key)}：{item['reason']}" for key, item in report["capabilities"].items() if not item["available"]]
         if unsupported:
-            label = QLabel("\n".join(unsupported), self)
+            label = _DiagnosticText("\n".join(unsupported), self)
             label.setWordWrap(True)
             info_card.add_row("平台能力", label, expand=True)
         platform = report["platform"]
@@ -69,7 +79,7 @@ class AboutPage(SettingsPage):
                 "macOS 支持音乐和 Spotify。控制播放需要在系统设置的「隐私与安全性 → 自动化」中授权。"
                 "截图识别需要允许屏幕录制。"
             )
-            notes = QLabel(
+            notes = _DiagnosticText(
                 desktop_notes + "\n肥鱼 Bongo Cat 仅在窗口获得焦点时响应键盘输入。鼠标移动可以带动手臂。"
                 "\n语音输入暂不可用，可用文字对话。朗读与报时可选网络语音或本地语音服务。"
                 "\n桌宠移出屏幕时，可在托盘或「外观与交互 → 屏幕与位置」点击「桌宠复位」找回主桌宠。",

@@ -8103,3 +8103,9 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - Linux 和 macOS 构建随附 14 项扩展，新增 Qt 版肥鱼和平台音乐、网页及全屏后端。保护只读包与用户更新。修正 Cocoa 检视黑屏、聊天退出、静音播放、短开机刷新和窄窗口布局。逐文件增删见[本批报告](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
 - `python -m pytest -q tests/test_petcore_posix_dlc.py tests/test_petcore_extensions_nav.py tests/test_petcore_posix_packaging.py tests/test_petcore_recenter.py` 49 通过。Ubuntu 原生穿透与复位组合连续三轮各 4 通过、2 跳过。两机业务组合各 242 通过。原生布局保留最宽文字保护，Ubuntu 23 项通过。完整命令、性能和构建证据见报告。
 - macOS 客机为 Intel，Apple Silicon 构建需独立验收。没有代用户访问付费模型或真实 QQ 联系人。平台限制及处理路径见[使用说明](PETCORE-POSIX.md)。
+
+## L233 托管运行器的字体、架构和服务启动（2026-12-23）
+
+- Ubuntu 验证环境补 CJK 字体，Mac 诊断文字按当前宽度设置最小高度。更新测试显式模拟 Windows x64。本地回环服务测试免反向解析，退出时保证清理。逐文件数据见[第二轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
+- 原 CI 失败 8 项。本地新增两项回归先红后绿。`python .scratch/posix-release/parallel.py` 按收集顺序分五组完整执行 12345 项，12321 通过、24 跳过。`hosted-pressure.py` 三轮 CPU 100%，每轮 57 项通过。原生窗口 100 次改宽中位 10.90 ms。
+- 需核对托管运行器的原生交互和最终候选包，签名与正式发布另计。

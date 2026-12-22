@@ -35,7 +35,7 @@ def test_command_builder_and_autostart_default_false(tmp_path: Path) -> None:
 
 
 def test_managed_service_real_subprocess_health_api_and_shutdown(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, request
 ) -> None:
     root = tmp_path / "root"
     root.mkdir()
@@ -52,6 +52,13 @@ def test_managed_service_real_subprocess_health_api_and_shutdown(
         """
 import json, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from socketserver import TCPServer
+class LoopbackServer(HTTPServer):
+    # This test needs a local health endpoint, never a reverse DNS lookup
+    # of the runner's hostname during HTTPServer.server_bind().
+    def server_bind(self):
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 argv = sys.argv[1:]
 port = int(argv[argv.index("--port") + 1])
 open(sys.argv[1].replace("__DUMP__", ""), "w") if False else None
@@ -75,7 +82,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(404)
         self.end_headers()
-HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+LoopbackServer(("127.0.0.1", port), Handler).serve_forever()
 """.replace("__ARGS_DUMP__", str(args_dump)),
         encoding="utf-8",
     )
@@ -105,17 +112,18 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         port_picker=pick_free_port,
         health_probe=probe_health,
         api_upsert=lambda spec, sel: upserts.append((spec, sel)),
-        ready_timeout=15.0,
+        ready_timeout=45.0,
         poll_interval=0.1,
     )
 
     def _on_status(st: llm_service.LlmStatus) -> None:
         seen_states.append(st.state)
-        if st.state == "running":
+        if st.state in {"running", "error"}:
             ready_event.set()
         elif st.state == "stopped":
             stopped_event.set()
 
+    request.addfinalizer(svc.shutdown)
     svc.subscribe(_on_status)
     initial = svc.start(
         bound.item_id,
@@ -124,7 +132,7 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
         select_as_chat=True,
     )
     assert initial.state == "starting"
-    assert ready_event.wait(timeout=12.0), f"未就绪，已见状态={seen_states}, 日志={svc.log_path().read_text(encoding='utf-8', errors='replace') if svc.log_path().exists() else ''}"
+    assert ready_event.wait(timeout=50.0), f"未就绪，已见状态={seen_states}, 日志={svc.log_path().read_text(encoding='utf-8', errors='replace') if svc.log_path().exists() else ''}"
 
     current = svc.status()
     assert current.state == "running"

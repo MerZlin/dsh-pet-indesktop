@@ -124,3 +124,24 @@ Ubuntu 源码 `python -m pytest -q tests/test_petcore_*.py` 共 3656 通过、18
 `dsh-pet-core-0.5.0-linux-x86_64.tar.gz` 共 580630255 字节。SHA256 为 `e6029df32352ff766748b237fc27a09049461d6f59eb621d6cd39224f1363260`，传回宿主机后再次校验一致。未把安装包或用户数据提交到源码树。
 
 Intel Mac 最终增量复测 50 通过，随后用 `python -m pytest -q tests/test_petcore_*.py` 再跑完整源码，3656 通过、18 跳过，用时 370.75 秒。Windows 11 在 `PYTHONUTF8=1`、`QT_QPA_PLATFORM=offscreen` 下执行 `python -m pytest -q --tb=short`，12319 通过、24 跳过、19 条警告，用时 1653.34 秒。`python .scratch/posix-release/load-test.py` 以 16 个低优先级计算进程压测，每轮开始时测得 CPU 100%，三轮均 172 通过，耗时 72.35、45.00、44.71 秒。覆盖纪念品、致谢、复位、托盘、音频端口、全屏、扩展与设置几何、音乐和工作动画。`ruff check . --exclude artifacts` 和 `git diff --cached --check` 通过。
+
+## 第二轮，托管运行器差异（2026-12-23）
+
+[首轮三平台验证](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/51146548575)中 Windows 通过，macOS 失败 5 项，Ubuntu 失败 3 项。macOS 上诊断文字实测 86 px，换行高度需要 90 px。三个 Windows x64 安装测试采用了运行器的 arm64 架构。真实回环服务在 12 秒时仍处于 starting，日志为空。Ubuntu 三项涉及中文折行、气泡宽度和翻译按钮像素，候选工作流未安装主工作流所用的中文字体。
+
+| 文件 | 相对 e5524e80 增删 | 调整 |
+| --- | --- | --- |
+| `.github/workflows/petcore-posix-candidate.yml` | +1/−1 | 验证镜像安装 `fonts-noto-cjk`，让中文布局和截图测试获得字形。 |
+| `petcore/ui/settings/page_about.py` | +12/−2 | 诊断文本按实际宽度更新换行所需最小高度。 |
+| `tests/test_petcore_desktop_shell.py` | +5/−0 | 验证宽窄回切时所需高度。 |
+| `tests/test_petcore_local_llm_service.py` | +13/−5 | 本地测试服务器直接绑定回环地址，排除主机名反向解析等待，使用事件和完整启动预算，失败时也清理子进程。 |
+| `tests/test_petcore_posix_packaging.py` | +1/−0 | 约束验证阶段提供中文字体。 |
+| `tests/test_petcore_update.py` | +2/−0 | Windows x64 模拟环境显式选择对应架构。 |
+| `tests/test_petcore_update_anchor.py` | +1/−0 | 模拟重启前后保持相同的目标架构。 |
+| `docs/PETCORE-LOG.md` | +6/−0 | 记录 L233 的运行器差异和回归。 |
+| `docs/PETCORE-LOG-INDEX.md` | +1/−0 | 登记 L233。 |
+| 本报告 | +21/−0 | 追加失败证据、修正和复测。 |
+
+Windows 11、Qt 6.12.0 原生窗口用 `python .scratch/posix-release/diagnostic_perf.py` 切换页面宽度 450 和 720 px。10 次预热后测 100 次，含 Qt 消息处理的中位 10.90 ms，P95 为 13.65 ms，进程 RSS 从 82759680 变成 82837504 字节。两种宽度下文字实际高度和换行所需高度均为 96 px。只有标签尺寸改变才计算，不新增轮询、文件、线程或网络。新增两项本地回归先失败，再执行桌面、打包、本地服务、更新与设置组合，57 项通过。
+
+`python .scratch/posix-release/parallel.py` 以 pytest 收集顺序把 650 个文件分成五组，收集与执行均为 12345 项，12321 通过、24 跳过。`python .scratch/posix-release/hosted-pressure.py` 满载三次各 57 通过，CPU 采样均 100%。
