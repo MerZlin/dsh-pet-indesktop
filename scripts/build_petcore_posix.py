@@ -21,7 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 NAME = "dsh-pet-core"
-QT_VERSIONS = {"linux": "6.11.3", "darwin": "6.12.0"}
+QT_VERSIONS = {"linux": "6.11.3", "darwin": "6.9.3"}
 
 
 def version(value):
@@ -238,15 +238,18 @@ def build(output, fcitx_build_dir=None):
     else:
         args += ["--windowed", "--target-architecture", "arm64", "--codesign-identity", "-",
                  "--osx-bundle-identifier", "io.dsh.petcore", "--icon", str(ROOT / "assets/icon.ico")]
-        # QtWebView has no PyInstaller Qt hook. Its native Cocoa plugin is explicit.
-        args += ["--hidden-import", "PySide6.QtWebView"]
+        # The compatible 6.9 bindings expose WebKit through Qt Quick.
+        args += ["--hidden-import", "PySide6.QtWebView", "--hidden-import", "PySide6.QtQuick"]
         libraries = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.LibrariesPath))
         plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
-        framework = libraries / "QtWebView.framework"
-        if framework.exists():
-            args += ["--add-data", f"{framework}:PySide6/Qt/lib/QtWebView.framework"]
-        for plugin in (plugins / "webview").glob("*.dylib"):
-            args += ["--add-binary", f"{plugin}:PySide6/Qt/plugins/webview"]
+        qml = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.QmlImportsPath))
+        for name in ("QtWebView", "QtWebViewQuick"):
+            framework = libraries / f"{name}.framework"
+            args += ["--add-binary", f"{framework}/Versions/A/{name}:PySide6/Qt/lib/{name}.framework/Versions/A"]
+        args += ["--add-binary", f"{plugins}/webview/libqtwebview_darwin.dylib:PySide6/Qt/plugins/webview"]
+        for name in ("qmldir", "libqtwebviewquickplugin.dylib"):
+            option = "--add-binary" if name.endswith(".dylib") else "--add-data"
+            args += [option, f"{qml}/QtWebView/{name}:PySide6/Qt/qml/QtWebView"]
     run(*args, ROOT / "packaging/petcore_entry.py", env=environment)
     bundle = output / (NAME + ".app" if sys.platform == "darwin" else NAME)
     if sys.platform == "darwin":

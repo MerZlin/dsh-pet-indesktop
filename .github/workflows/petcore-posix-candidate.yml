@@ -86,6 +86,7 @@ jobs:
           app="$dest/dsh-pet-core.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/dsh-pet-core" --root "$RUNNER_TEMP/profile" --check --strict --out .scratch/posix-candidate/installed.json
+          python scripts/smoke_petcore_webkit.py "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
       - name: Preserve diagnostics on failure
         if: failure()

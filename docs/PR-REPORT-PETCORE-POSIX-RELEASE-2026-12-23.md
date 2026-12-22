@@ -161,3 +161,11 @@ Windows `menu-parallel.py` 的五组 pytest 退出码均为 0。临时汇总脚�
 对照 `38ab38bd`，`scripts/build_petcore_posix.py` +17/−3 仅按对应字段解析并明确输出错误，`tests/test_petcore_posix_packaging.py` +34/−0 覆盖两种加载命令与缺失目标。`.github/workflows/petcore-posix-candidate.yml` +19/−0 增加解压后运行和启动前后验签，失败时保留诊断。`packaging/petcore-posix-constraints.txt` +2/−0 避免选择需要 Mac 15 的 OpenCV。`docs/PETCORE-LOG.md` +6/−0、`docs/PETCORE-LOG-INDEX.md` +1/−0 记录 L235。本报告本轮 +8/−0，第三轮按实际差异亦为 +8/−0。
 
 `pip download --only-binary=:all: --no-deps --platform macosx_14_4_arm64 --python-version 3.12 opencv-python-headless` 确认 5.0.0.93 含兼容二进制。本机 `mac-wheel-probe.py` 读取 100 个 Mach-O 目标，75 个最低 13.0，25 个最低 11.0。仅改变构建过程，不增加应用运行时定时器、线程或网络调用。`audit-parallel.py` 五组 12322 通过、24 跳过，实测 341.12、284.98、262.66、262.11、262.26 秒。`audit-pressure.py` CPU 100% 三轮各 25 项通过。
+
+## 第五轮，兼容 14.4 的 Apple Silicon 绑定（2026-12-23）
+
+[第四次验证](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/51158299399)通过三端测试。保存的 Mac 审计显示 292 个原生文件中 15 个 Qt Python 绑定实际最低要求 26.0。用 `pip download --platform macosx_14_4_arm64 --only-binary=:all: --no-deps` 下载官方 wheel，`qt-scan.py` 逐个解析 arm64 加载命令。6.12.0 和 6.12.1 的 Shiboken 均要求 26.0，6.10.2 至 6.11.3 的已测版本要求 15.0。6.9.3 的 Essentials、Addons 与 Shiboken 中检查的 237 个 `.so` 和 `.dylib` 目标均为 12.0。保留应用 14.4 下限。
+
+相对 `69021d65`，`packaging/petcore-posix-constraints.txt` +3/−1 按 CPU 区分 Qt，`scripts/build_petcore_posix.py` +11/−8 收集原生 WebKit 和 QML 插件，`tests/test_petcore_posix_packaging.py` +14/−3 校验新版本及素材。`examples/petcore-mods/tool.ai-browser/host/` 下 `WebKit.qml` 新增 16 行负责网页状态，`webkit.py` 新增 46 行适配导航和停止，`web_pane.py` +26/−28 根据接口选择视图。`scripts/smoke_petcore_webkit.py` 新增 78 行，用临时数据目录打开本地页面，`.github/workflows/petcore-posix-candidate.yml` +1/−0 在解压应用执行。`README.md`、`docs/PETCORE-POSIX.md` 各 +1/−1 同步说明，日志 +6/−0、索引 +1/−0 登记 L236，本报告 +8/−0。
+
+两项打包测试先失败。打包与网页组合 110 通过。Windows 隔离加载 Qt 6.9.3，相关 121 通过。`.scratch/posix-release/web-probe.py` 在该版本实际加载本地 HTML，单次从构造至加载完成 2.05 秒，事件依次为 Started、Succeeded。引擎仅在创建站点视图时载入，复用已有站点缓存，应用不添加常驻线程和轮询。CI 探针在测试期间使用 100 ms 定时器。五组全量 12323 通过、24 跳过。三轮满载各 47 项通过。

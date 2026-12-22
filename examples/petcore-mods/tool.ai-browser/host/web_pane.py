@@ -219,25 +219,27 @@ class WebPane(QFrame):
         cached = self._views.get(site.id)
         if cached is not None:
             return cached
-        from PySide6.QtWebView import QWebView, QWebViewLoadingInfo, QWebViewSettings, QtWebView
+        from PySide6 import QtWebView as web
 
         if not self._engine_ready:
-            QtWebView.initialize()
+            web.QtWebView.initialize()
             self._engine_ready = True
         if sys.platform == "win32":
             engine.ensure_user_data(self._storage_root or ".")
-        view = QWebView()
-        settings = view.settings()
-        for attribute in (
-            QWebViewSettings.WebAttribute.JavaScriptEnabled,
-            QWebViewSettings.WebAttribute.LocalStorageEnabled,
-        ):
-            settings.setAttribute(attribute, True)
-        view.loadingChanged.connect(
-            lambda info, site_id=site.id: self._on_loading(
-                site_id, info, QWebViewLoadingInfo
+        if sys.platform == "darwin" and not hasattr(web, "QWebView"):
+            from .webkit import WebKitView
+            view = WebKitView(lambda state, detail: self._load_state(site.id, state, detail))
+        else:
+            view = web.QWebView()
+            settings = view.settings()
+            for attribute in (
+                web.QWebViewSettings.WebAttribute.JavaScriptEnabled,
+                web.QWebViewSettings.WebAttribute.LocalStorageEnabled,
+            ):
+                settings.setAttribute(attribute, True)
+            view.loadingChanged.connect(
+                lambda info: self._on_loading(site.id, info, web.QWebViewLoadingInfo)
             )
-        )
         container = QWidget.createWindowContainer(view, self._stack)
         container.setObjectName(f"ai-browser-view-{site.id}")
         container.setStyleSheet("background: #ffffff;")
@@ -309,23 +311,19 @@ class WebPane(QFrame):
         except Exception:  # noqa: BLE001 - 绑定变化时不留白
             return
         states = loading_info_cls.LoadStatus
-        if status == states.Started:
-            if site_id == self._current_id:
-                self._status.setText("加载中…")
-        elif status == states.Succeeded:
+        detail = info.errorString() if status == states.Failed else ""
+        self._load_state(site_id, status.name, detail)
+
+    def _load_state(self, site_id: str, state: str, detail: str) -> None:
+        if state == "Succeeded":
             self._inject_popup_shim(site_id)
-            if site_id == self._current_id:
+        if site_id == self._current_id:
+            if state == "Started":
+                self._status.setText("加载中…")
+            elif state == "Succeeded":
                 self._status.setText("就绪")
-        elif status == states.Failed:
-            detail = ""
-            try:
-                detail = str(info.errorString() or "").strip()
-            except Exception:  # noqa: BLE001
-                detail = ""
-            if site_id == self._current_id:
-                self._status.setText(
-                    f"加载失败（{detail}）" if detail else "加载失败，可点刷新重试"
-                )
+            elif state == "Failed":
+                self._status.setText(f"加载失败（{detail}）" if detail else "加载失败，可点刷新重试")
         self._sync_buttons()
 
     def _inject_popup_shim(self, site_id: str) -> None:

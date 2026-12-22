@@ -115,7 +115,7 @@ GPU/FPS、系统麦克风和 SMTC 本轮未移植，配置值保留，界面/诊
 
 以下命令在仓库根目录执行。跨平台验收使用 **Python 3.12**；POSIX 依赖约束见
 [`packaging/petcore-posix-constraints.txt`](packaging/petcore-posix-constraints.txt)，
-其中 Linux 为 PySide6 6.11.3，macOS 为 6.12.0。
+其中 Linux 为 PySide6 6.11.3，macOS arm64 使用 6.9.3，Intel Mac 源码测试使用 6.12.0。
 
 Windows / PowerShell：
 

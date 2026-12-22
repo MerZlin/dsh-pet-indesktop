@@ -76,10 +76,11 @@ def test_bundle_gate_names_missing_bridge_and_license(tmp_path):
 def test_build_host_gate_refuses_incompatible_runtime():
     build = builder()
     assert build.host_problems("linux", "x86_64", "6.11.3", "22.04") == []
-    assert build.host_problems("darwin", "arm64", "6.12.0", "14.4") == []
+    assert build.host_problems("darwin", "arm64", "6.9.3", "14.4") == []
+    assert build.host_problems("darwin", "arm64", "6.12.0", "14.4")
     assert build.host_problems("linux", "x86_64", "6.12.0", "24.04")
-    assert build.host_problems("darwin", "x86_64", "6.12.0", "15.0")
-    assert build.host_problems("darwin", "arm64", "6.12.0", "14.3")
+    assert build.host_problems("darwin", "x86_64", "6.9.3", "15.0")
+    assert build.host_problems("darwin", "arm64", "6.9.3", "14.3")
 
 
 def test_glibc_gate_checks_versions_numerically_and_architecture():
@@ -196,3 +197,13 @@ Load command 8
     assert any("exceeds" in reason for reason in build.audit_native(tmp_path, "darwin")["problems"])
     load = "Load command 2\n cmd LC_SOURCE_VERSION\n version 1.0\n"
     assert any("missing" in reason for reason in build.audit_native(tmp_path, "darwin")["problems"])
+
+
+def test_apple_silicon_bundle_includes_webkit_adapter(tmp_path):
+    mods = tmp_path / "mods"
+    builder().stage_features(mods)
+    host = mods / "tool.ai-browser" / "host"
+    assert (host / "webkit.py").is_file()
+    assert "import QtWebView" in (host / "WebKit.qml").read_text(encoding="utf-8")
+    workflow = (ROOT / ".github/workflows/petcore-posix-candidate.yml").read_text(encoding="utf-8")
+    assert "smoke_petcore_webkit.py" in workflow

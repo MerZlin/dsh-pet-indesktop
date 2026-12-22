@@ -8121,3 +8121,9 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - `scripts/build_petcore_posix.py` 区分部署目标和链接器版本。限定 Mac arm64 的 OpenCV，保留 14.4 下限。候选流程新增解压、启动、二次验签。逐文件证据见[第四轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
 - 链接器版本误判先红后绿，打包与工作流组合 82 通过。`audit-parallel.py` 12346 项，12322 通过、24 跳过。压力三轮各 25 通过。
 - 首次 arm64 构建已验签，但审计阻止了归档。后续以提取应用的自检及签名记录为准。
+
+## L236 macOS 14.4 兼容的 Qt 与原生网页（2026-12-23）
+
+- 固定 arm64 的 Qt 6.9.3，保留 Intel 源码的 6.12.0。新增 Qt Quick WebView 适配和解压后离线页面验收。文件与证据见[第五轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
+- Qt 6.9.3 组合 121 通过。Windows 全量 12323 通过、24 跳过，压力三轮各 47 通过。本地适配器实测加载成功。
+- Apple Silicon 需要通过实际构建、严格检查与 WebKit 页面加载验证。

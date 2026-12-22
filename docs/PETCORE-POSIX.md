@@ -13,7 +13,7 @@ arm64 包与未覆盖项见 [专项报告](PR-REPORT-PETCORE-MACOS-2026-11-08.md
 | 平台 | 本轮目标 | 边界 |
 | --- | --- | --- |
 | Linux x86_64 | Ubuntu 22.04+；X11 或 Wayland 会话内的 XWayland；GNOME/KDE | 原生 Wayland 无绝对定位支持，启动会说明如何切到 xcb。Hyprland 单列验收。 |
-| macOS arm64 | macOS 14.4+，普通无边框 NSWindow、菜单栏图标、`.app` | Qt 6.12 最低 14.4；Intel 保留源码运行，不构建 Intel 包。 |
+| macOS arm64 | macOS 14.4+，普通无边框 NSWindow、菜单栏图标、`.app` | arm64 使用 Qt 6.9.3 和 Qt Quick WebView。Intel 保留 Qt 6.12.0 源码运行，不构建 Intel 包。 |
 | Windows | 保留现有桌宠路径 | 全局快捷键、GPU/FPS、系统麦克风和 SMTC 限 Windows。音乐扩展在其他平台使用各自的系统接口。 |
 
 设置保留跨平台配置值；不支持的控件不可操作，诊断页说明原因。截图权限属于暂时
