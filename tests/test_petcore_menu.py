@@ -143,10 +143,15 @@ def test_menu_style_and_icons_are_applied(qapp) -> None:
 
     stylesheet = menu_stylesheet()
     assert "QMenu::item" in stylesheet
-    # 主分支 modern 菜单口径：13px 字 → min-height 18（+ 上下各 3px padding = 24px 行）。
-    assert "min-height: 18px" in stylesheet
+    from PySide6.QtGui import QFontMetrics
+
+    for size in (13, 18, 32):
+        font = qapp.font("QMenu")
+        font.setPixelSize(size)
+        text_height = QFontMetrics(font).boundingRect("待机呼吸休闲").height()
+        minimum = max(18, size + 5, text_height)
+        assert f"min-height: {minimum}px" in menu_stylesheet(font_size=size)
     assert "font-size: 13px" in stylesheet
-    assert "min-height: 23px" in menu_stylesheet(font_size=18)
     assert "font-size: 18px" in menu_stylesheet(font_size=18)
     assert "font-size: 13px" in menu_stylesheet(dark=True)
     assert not icon("character").isNull()

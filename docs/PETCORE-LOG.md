@@ -8109,3 +8109,9 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - Ubuntu 验证环境补 CJK 字体，Mac 诊断文字按当前宽度设置最小高度。更新测试显式模拟 Windows x64。本地回环服务测试免反向解析，退出时保证清理。逐文件数据见[第二轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
 - 原 CI 失败 8 项。本地新增两项回归先红后绿。`python .scratch/posix-release/parallel.py` 按收集顺序分五组完整执行 12345 项，12321 通过、24 跳过。`hosted-pressure.py` 三轮 CPU 100%，每轮 57 项通过。原生窗口 100 次改宽中位 10.90 ms。
 - 需核对托管运行器的原生交互和最终候选包，签名与正式发布另计。
+
+## L234 按中文字体度量菜单行高（2026-12-23）
+
+- `petcore/ui/menu_style.py` +9/−3，保留 18 px 图标与上下 3 px 留白，最低高度同时包含中文字体回退。`tests/test_petcore_menu.py` +8/−3 检查三档字号。证据见[第三轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
+- Ubuntu 原先 24 px 小于当前字体需要的 25 px。真实 Noto Sans CJK 复测 19 px 文字、25 px 菜单行。Linux 48 通过。Windows 收集 12345 项全部执行，三轮 100% 负载各 41 项通过。
+- 后续检查托管运行器和两端构建结果。

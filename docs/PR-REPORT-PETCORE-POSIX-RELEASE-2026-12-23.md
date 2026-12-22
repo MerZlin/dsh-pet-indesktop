@@ -145,3 +145,11 @@ Intel Mac 最终增量复测 50 通过，随后用 `python -m pytest -q tests/te
 Windows 11、Qt 6.12.0 原生窗口用 `python .scratch/posix-release/diagnostic_perf.py` 切换页面宽度 450 和 720 px。10 次预热后测 100 次，含 Qt 消息处理的中位 10.90 ms，P95 为 13.65 ms，进程 RSS 从 82759680 变成 82837504 字节。两种宽度下文字实际高度和换行所需高度均为 96 px。只有标签尺寸改变才计算，不新增轮询、文件、线程或网络。新增两项本地回归先失败，再执行桌面、打包、本地服务、更新与设置组合，57 项通过。
 
 `python .scratch/posix-release/parallel.py` 以 pytest 收集顺序把 650 个文件分成五组，收集与执行均为 12345 项，12321 通过、24 跳过。`python .scratch/posix-release/hosted-pressure.py` 满载三次各 57 通过，CPU 采样均 100%。
+
+## 第三轮，中文菜单行高（2026-12-23）
+
+[第二次运行](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/51150359976)的 Windows、Apple Silicon 和原有三项 Ubuntu 中文测试通过。Ubuntu 新暴露的菜单行高为 24 px，预期为 25 px。相对 `080e9ab5` 调整 `petcore/ui/menu_style.py` +9/−3，计算实际中文字形高度并保留原有图标与文字边距下限。`tests/test_petcore_menu.py` +8/−3 检查 13、18、32 px 三档字体。`docs/PETCORE-LOG.md` +6/−0、`docs/PETCORE-LOG-INDEX.md` +1/−0 记录 L234，本报告 +7/−0 追加复核。
+
+`python .scratch/posix-release/menu-bench.py` 在原生 Windows 上测得微软雅黑字高 17 px，行高保持 24 px。Ubuntu 客机 `QT_QPA_PLATFORM=offscreen python ../menu-bench.py` 实测 Noto Sans CJK SC 字高 19 px，行高 25 px。分别预热 100 次、测量 10000 次样式生成，Windows 中位 6.9 µs、P95 11.2 µs、RSS 增加 671744 字节，Ubuntu 中位 30.7 µs、P95 74.0 µs、RSS 增加 446464 字节。按需生成样式，未增加轮询、文件、网络或线程。Ubuntu 菜单、托盘和诊断 48 项通过。
+
+Windows `menu-parallel.py` 的五组 pytest 退出码均为 0。临时汇总脚本的结果文件名不匹配，复查五份本轮 XML，收集及执行均为 12345 项，12321 通过，24 跳过。`menu-pressure.py` 在 16 个低优先级负载进程下复跑三轮，CPU 采样 100%，每轮 41 项通过。

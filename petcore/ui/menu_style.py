@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QTimer, Qt
-from PySide6.QtGui import QColor, QPainter, QPalette, QPen, QPolygonF
+from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPalette, QPen, QPolygonF
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 # 菜单图标槽位：与主分支 `small_icon_size(menu)`（modern 主题 18）一致。
@@ -86,10 +86,16 @@ def menu_stylesheet(dark: bool | None = None, font_size: int = 13) -> str:
         size = max(9, min(32, int(font_size)))
     except (TypeError, ValueError):
         size = 13
+    minimum = max(MENU_ICON_SIZE, size + 5)
+    if QApplication.instance() is not None:
+        # CJK fallback fonts can exceed the Latin line box. Keep the same
+        # vertical padding even when the platform selects a taller font.
+        font = QApplication.font("QMenu")
+        font.setPixelSize(size)
+        minimum = max(minimum, QFontMetrics(font).boundingRect("待机呼吸休闲").height())
     qss = (_DARK if dark else _LIGHT) % {
         "font_size": size,
-        # 主分支口径：13px 字 → 18px 行。大字号时跟着长，避免文字被 min-height 切掉。
-        "min_height": max(18, size + 5),
+        "min_height": minimum,
         "icon_size": MENU_ICON_SIZE,
     }
     return qss
