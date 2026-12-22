@@ -199,13 +199,14 @@ def test_minimum_window_is_no_worse_than_before(app, tmp_path: Path) -> None:
         dialog.close()
 
 
-def test_minimum_window_mod_controls_fit_without_horizontal_scroll(app, tmp_path: Path) -> None:
-    dialog = _dialog(app, tmp_path / "compact-controls", size=(720, 500))
+@pytest.mark.parametrize("height", [500, 520])
+def test_minimum_window_mod_controls_fit_without_horizontal_scroll(app, tmp_path: Path, height) -> None:
+    dialog = _dialog(app, tmp_path / "compact-controls", size=(720, height))
     try:
         mods = dict(_extensions(dialog)._pages)["mods"]
         assert mods.scroll.horizontalScrollBar().maximum() == 0
         viewport = mods.scroll.viewport()
-        for control in (mods.feature_check, mods.filter_combo, mods.import_zip_button,
+        for control in (mods.feature_check, mods.filter_combo, mods.aboutme_combo, mods.import_zip_button,
                         mods.import_dir_button, mods.reload_button):
             left = control.mapTo(viewport, control.rect().topLeft()).x()
             assert left >= 0

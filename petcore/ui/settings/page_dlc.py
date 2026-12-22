@@ -617,10 +617,10 @@ class DlcPage(SettingsPage):
         aboutme_card.add_buttons(
             [
                 self.aboutme_switch_button,
-                self.aboutme_open_dir_button,
                 self.aboutme_spawn_button,
             ]
         )
+        aboutme_card.add_buttons([self.aboutme_open_dir_button])
 
         self.aboutme_progress = DownloadPanel(
             self,

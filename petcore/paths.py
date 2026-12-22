@@ -54,7 +54,8 @@ def is_read_only_bundle_path(path: Path) -> bool:
             if parent.suffix == ".app":
                 return candidate.is_relative_to(parent)
     internal = Path(getattr(sys, "_MEIPASS", repo_root())).resolve()
-    return candidate.is_relative_to(internal)
+    mods = install_mods_dir()
+    return candidate.is_relative_to(internal) or (mods is not None and candidate.is_relative_to(mods.resolve()))
 
 
 def install_root() -> Path:

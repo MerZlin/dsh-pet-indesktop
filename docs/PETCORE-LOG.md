@@ -8096,3 +8096,10 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - 高清原画和重绘背景替换初版拼图，拍立得和小卡背面加花体签名及「张墨林赠」，徽章加入闪钻与镭射。自动旋转和镭射仅检视时生效。
 - `petcore/cli.py` +4，新增 `session.py` +136 隔离图形进程。致谢显示合并同账号行，补充形象和声音来源。逐文件增删与命令见[报告第七节](PR-REPORT-PETCORE-SOUVENIRS-2026-12-22.md)。
 - 10 次开关后无子进程，主进程未加载 GL 画布。相关 pytest 699 通过，Windows 纪念品 10 通过。全量 6 项基线失败。未做 macOS/Linux 实机验证，关闭后仍有少量 Qt 工作集。
+
+## L232 跨平台扩展、桌宠复位与候选验收（2026-12-23）
+
+- 托盘和设置都提供「桌宠复位」，子宠设置也只复位主宠。取消运动和探头，用身体中心对齐主屏可用区域，恢复可见并在配置锁内仅合并位置。实测双宠三入口均位于 `(673, 416)`，子宠位置保留。
+- Linux 和 macOS 构建随附 14 项扩展，新增 Qt 版肥鱼和平台音乐、网页及全屏后端。保护只读包与用户更新。修正 Cocoa 检视黑屏、聊天退出、静音播放、短开机刷新和窄窗口布局。逐文件增删见[本批报告](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
+- `python -m pytest -q tests/test_petcore_posix_dlc.py tests/test_petcore_extensions_nav.py tests/test_petcore_posix_packaging.py tests/test_petcore_recenter.py` 49 通过。Ubuntu 原生穿透与复位组合连续三轮各 4 通过、2 跳过。两机业务组合各 242 通过。原生布局保留最宽文字保护，Ubuntu 23 项通过。完整命令、性能和构建证据见报告。
+- macOS 客机为 Intel，Apple Silicon 构建需独立验收。没有代用户访问付费模型或真实 QQ 联系人。平台限制及处理路径见[使用说明](PETCORE-POSIX.md)。

@@ -1906,6 +1906,8 @@ class CoreHost:
         if target is None:
             return False, f"扩展未安装：{mod_id}"
         path = Path(getattr(target, "path", "") or "")
+        if paths.is_read_only_bundle_path(path):
+            return False, "随包扩展不可卸载，请在扩展管理中停用。"
         if self.features is not None:
             self.features.stop_owner(str(mod_id))
         self.menu_model.unregister_owner(str(mod_id))
@@ -2121,6 +2123,32 @@ class CoreHost:
         visible = any(window.isVisible() for window in windows if window is not None)
         self.set_all_visible(not visible)
 
+    def recenter_primary(self) -> None:
+        """Immediate command, including when settings are editing a secondary pet."""
+        window = getattr(self.pets, "primary", None) or self.window
+        if window is None or not window.recenter():
+            return
+        from ..storage.config_lock import config_write_lock
+
+        config = window.config
+        fields = ("screen_name", "rx", "ry", "body_rx", "body_ry", "pos_x", "pos_y", "positions")
+        updated = {name: config.get(name) for name in fields}
+        dialog = self.settings_dialog
+        if dialog is not None and dialog.target_window is window:
+            dialog.commit_pet_recovery(updated)
+        # A settings window may still have unrelated live preview changes.
+        # Persist only geometry and merge it with the most recent disk values.
+        try:
+            with config_write_lock(config.root):
+                disk = Config.load(config.root, filename=config.path.name, persist=False)
+                if any(r.status == "skipped_invalid" for r in disk.migration_records):
+                    raise ValueError("invalid on-disk profile")
+                disk.data.update(updated)
+                disk.save()
+        except (OSError, ValueError):
+            logger.warning("Cannot save primary pet position", exc_info=True)
+            window.say("已复位，但无法保存位置。请检查配置目录。")
+
     def build_tray_menu(self, _parent=None):
         """托盘右键菜单：隐藏后只靠鼠标也能把桌宠叫回来。"""
         from PySide6.QtWidgets import QMenu
@@ -2152,6 +2180,10 @@ class CoreHost:
         visible = any(window.isVisible() for window in windows if window is not None)
         toggle = menu.addAction("隐藏桌宠" if visible else "显示桌宠")
         connect_action(toggle, lambda _checked=False: self.toggle_all_visible())
+        center = menu.addAction("桌宠复位")
+        center.setToolTip("显示主桌宠并移到主屏幕正中央")
+        center.setEnabled(self.window is not None)
+        connect_action(center, lambda _checked=False: self.recenter_primary())
         click_through = menu.addAction("鼠标穿透")
         click_through.setCheckable(True)
         click_through.setChecked(self.all_click_through())
@@ -2293,6 +2325,7 @@ class CoreHost:
         except Exception:  # noqa: BLE001
             logger.debug("local llm shutdown failed", exc_info=True)
         self.close_dialogs()
+        self.chat.close_windows()
         self.stop_fullscreen_hide()
         try:
             cancel_community_jobs(0.5)
@@ -2422,6 +2455,13 @@ def run(
     from ..platform.desktop import prepare_environment
     prepare_environment()
     window_policy.configure_application()
+    if sys.platform in ("linux", "darwin") and QApplication.instance() is None:
+        # Qt WebEngine needs a sharing-compatible graphics context before app creation.
+        try:
+            from PySide6.QtWebView import QtWebView
+            QtWebView.initialize()
+        except (ImportError, RuntimeError, OSError):
+            logger.warning("QtWebView initialization unavailable")
     app = QApplication.instance() or QApplication(sys.argv)
     macos.configure_application()
     autostart.configure(root=root, instance=instance, working_directory=paths.repo_root())

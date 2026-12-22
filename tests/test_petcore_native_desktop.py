@@ -39,6 +39,7 @@ def test_x11_server_delivers_transparent_click_to_underlying_application(app, tm
     if sys.platform != "linux" or app.platformName() != "xcb":
         pytest.skip("requires a real xcb/XWayland server (Xvfb is also supported)")
     from petcore.config import Config
+    from petcore.contracts.content import CharacterSpec
     from petcore.platform.input_region import RegionInputController
     from petcore.ui.pet_window import PetWindow
 
@@ -59,20 +60,31 @@ from PySide6.QtWidgets import QApplication, QWidget
 app = QApplication([])
 class Receiver(QWidget):
     count = 0
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        # XWayland can still be reparenting this client after show()/sync().
+        # Do not send XTest input until it actually has an exposed surface.
+        if self.windowHandle().isExposed():
+            Path(sys.argv[1]).touch()
+    def mouseMoveEvent(self, event):
+        if event.globalPosition().toPoint().x() == 250:
+            Path(sys.argv[3]).touch()
     def mousePressEvent(self, event):
         self.count += 1
         Path(sys.argv[2]).write_text(str(self.count))
 window = Receiver()
 window.setGeometry(40, 40, 500, 400)
+window.setMouseTracking(True)
 window.show()
-QApplication.sync()
-Path(sys.argv[1]).touch()
 app.exec()
 """
-    below = subprocess.Popen([sys.executable, "-c", child_code, str(ready), str(counter)])
+    entered = tmp_path / "entered"
+    below = subprocess.Popen([sys.executable, "-c", child_code, str(ready), str(counter), str(entered)])
     def received(count):
         return counter.exists() and counter.read_text() == str(count)
     pet = PetWindow(Config(tmp_path), tmp_path, SimpleNamespace(characters=lambda: [], build_menu=lambda *_: None))
+    pet.config.set("click_sound", False)
+    pet._activate(CharacterSpec(id="fallback", name="Fallback", root=tmp_path, media_kind="none", animations=()))
     pet.setFixedSize(120, 100)
     frame = QImage(120, 100, QImage.Format.Format_ARGB32)
     frame.fill(Qt.GlobalColor.transparent)
@@ -84,8 +96,20 @@ app.exec()
     controller = None
     try:
         wait_until(ready.exists)
+        # Exposed precedes input readiness on Mutter. Confirm true delivery at
+        # an unobstructed point before testing the transparent pixel.
+        def receiver_ready():
+            if entered.exists():
+                return True
+            for x in (249, 250):
+                xtest.XTestFakeMotionEvent(display, -1, x, 200, 0)
+            x11.XSync(display, False)
+            return False
+
+        wait_until(receiver_ready)
         pet.show()
         pet.raise_()
+        wait_until(lambda: pet.windowHandle().isExposed())
         QApplication.sync()
         controller = RegionInputController(pet)
         pet._input_controller = controller
@@ -105,6 +129,10 @@ app.exec()
         pointer(5, 5, False)
         wait_until(lambda: pet._press_global is None)
         assert received(1)
+        # Drag release starts the idle clip. Restore the known alpha pattern
+        # for both halves of the full-window click-through check.
+        pet._stop_clip()
+        pet._image, pet._pixmap = frame, QPixmap.fromImage(frame)
         pet.set_click_through(True)
         controller.backend.sync()
         pointer(60, 50, True)

@@ -60,6 +60,24 @@ class AboutPage(SettingsPage):
             label = QLabel("\n".join(unsupported), self)
             label.setWordWrap(True)
             info_card.add_row("平台能力", label, expand=True)
+        platform = report["platform"]
+        if platform in ("darwin", "linux"):
+            desktop_notes = (
+                "Linux 通过 MPRIS 识别和控制音乐，需要桌面 D-Bus、busctl 和支持 MPRIS 的播放器。"
+                "全屏隐藏适用于 X11 和 XWayland，原生 Wayland 窗口可能需要从托盘手动隐藏桌宠。"
+                if platform == "linux" else
+                "macOS 支持音乐和 Spotify。控制播放需要在系统设置的「隐私与安全性 → 自动化」中授权。"
+                "截图识别需要允许屏幕录制。"
+            )
+            notes = QLabel(
+                desktop_notes + "\n肥鱼 Bongo Cat 仅在窗口获得焦点时响应键盘输入。鼠标移动可以带动手臂。"
+                "\n语音输入暂不可用，可用文字对话。朗读与报时可选网络语音或本地语音服务。"
+                "\n桌宠移出屏幕时，可在托盘或「外观与交互 → 屏幕与位置」点击「桌宠复位」找回主桌宠。",
+                self,
+            )
+            notes.setObjectName("platformNotes")
+            notes.setWordWrap(True)
+            info_card.add_row("平台使用说明", notes, expand=True)
         info_card.add_row("petcore", QLabel(f"v{__version__}", self))
         info_card.add_row("数据目录", value_field(str(self._root), self))
         info_card.add_row("日志文件", value_field(str(self._log_path), self))

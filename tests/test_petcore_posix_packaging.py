@@ -140,3 +140,24 @@ def test_mac_bundle_keeps_user_writes_outside_signed_resources(monkeypatch, tmp_
     assert not paths.default_data_root(portable=True).is_relative_to(bundle)
     assert not paths.default_data_root().is_relative_to(bundle)
     assert paths.install_mods_dir() == bundle / "Contents/Resources/mods"
+
+def test_linux_uses_host_cxx_runtime_for_mesa(tmp_path):
+    internal = tmp_path / 'dsh-pet-core' / '_internal'
+    internal.mkdir(parents=True)
+    cpp = internal / 'libstdc++.so.6'
+    cpp.write_bytes(b'older than host libLLVM')
+    qt = internal / 'libQt6Core.so.6'
+    qt.write_bytes(b'Qt')
+    builder().use_system_cxx(internal.parent)
+    assert not cpp.exists() and qt.read_bytes() == b'Qt'
+    builder().use_system_cxx(internal.parent)
+
+def test_posix_candidate_is_available_without_publishing_a_release():
+    workflow = (ROOT / '.github/workflows/petcore-posix-candidate.yml').read_text(encoding='utf-8')
+    branches = [line.strip() for line in workflow.splitlines() if line.strip().startswith('branches:')]
+    assert len(branches) == 1 and branches[0].endswith('/petcore-posix-candidate]')
+    assert not any(token in branches[0] for token in (',', '*', '?', '!'))
+    assert 'contents: read' in workflow and 'contents: write' not in workflow
+    assert 'macos-15' in workflow and 'ubuntu-22.04' in workflow
+    assert 'actions/upload-artifact' in workflow and 'gh release' not in workflow
+    assert 'scripts/build_petcore_posix.py' in workflow

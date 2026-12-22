@@ -415,3 +415,20 @@ def test_about_page_keeps_the_community_report(app, tmp_path: Path) -> None:
     finally:
         page.dispose()
         page.deleteLater()
+
+def test_refresh_on_first_open_even_when_the_system_just_booted(app, tmp_path, names, monkeypatch):
+    FakeJob.instances.clear()
+    monkeypatch.setattr(thanks_module, "CommunityRefreshJob", FakeJob)
+    clock = SimpleNamespace(monotonic=lambda: 0.0)
+    monkeypatch.setattr(thanks_module, "time", clock)
+    panel = _panel(tmp_path, names)
+    try:
+        panel.refresh_if_stale()
+        assert len(FakeJob.instances) == 1
+        panel._on_job_done(RefreshReport(credits_ok=True, fans_ok=True, fan_total=200))
+        clock.monotonic = lambda: 30.0
+        panel.refresh_if_stale()
+        assert len(FakeJob.instances) == 1
+    finally:
+        panel.dispose()
+        panel.deleteLater()

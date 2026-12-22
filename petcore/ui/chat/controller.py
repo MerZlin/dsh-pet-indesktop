@@ -635,6 +635,12 @@ class ChatController(QObject):
         items = state.extras.pop("attachments", None) or []
         return [dict(item) for item in items if isinstance(item, dict)]
 
+    def close_windows(self) -> None:
+        """Run normal chat cleanup before Qt asks visible windows to veto quit."""
+        for state in tuple(self._states.values()):
+            if state.window is not None and state.window.isVisible():
+                state.window.close()
+
     def close(self, owner: str, *, pet_slot: int | None = None) -> None:
         state = self._states.get((str(owner), self._slot(pet_slot)))
         if state is not None and state.window is not None:

@@ -306,3 +306,33 @@ app.processEvents()
                             env=dict(os.environ, QT_QPA_PLATFORM='offscreen'),
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+def test_mac_silent_decode_detaches_hardware_and_restores_it(tmp_path, monkeypatch):
+    from petcore.ui import ports
+    from PySide6 import QtMultimedia
+    import pytest
+    import wave
+
+    if not hasattr(QtMultimedia, 'QAudioBufferOutput'):
+        pytest.skip('requires Qt 6.8 audio buffer output')
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setattr(ports, 'sys', SimpleNamespace(platform='darwin'))
+    path = tmp_path / 'sample.wav'
+    with wave.open(str(path), 'wb') as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(44100)
+        out.writeframes(bytes(8820))
+    player = ports.AudioAdapter(None)
+    try:
+        callbacks = dict(on_finished=lambda: None, on_error=lambda error: None)
+        assert player.play_tracked(path, volume=0, **callbacks)
+        assert player._player.audioOutput() is None
+        assert player._player.audioBufferOutput() is not None
+        player.stop()
+        assert player.play_tracked(path, volume=0.2, **callbacks)
+        assert player._player.audioOutput() is not None
+        assert player._player.audioBufferOutput() is None
+    finally:
+        player.close()
+        app.processEvents()

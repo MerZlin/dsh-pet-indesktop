@@ -111,6 +111,9 @@ def capabilities(*, platform=None, qpa=None, environ=None) -> dict[str, DesktopC
         "system_speech", "system_media", "gpu", "game_fps",
     )}
     result["autostart"] = DesktopCapability(desktop, desktop, "" if desktop else "当前平台没有自启后端。")
+    if platform in ("linux", "darwin"):
+        result["system_media"] = ready
+        result["fullscreen_detection"] = ready
     result["desktop_input"] = ready
     result["screen_capture"] = DesktopCapability(desktop, desktop)
     if platform == "darwin" and sys.platform == "darwin" and qpa not in ("offscreen", "minimal"):

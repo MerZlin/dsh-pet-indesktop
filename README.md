@@ -66,13 +66,19 @@ API Key 只进入系统钥匙串；`api.json` 保存服务规格。feature mod �
 
 ## Linux 与 macOS 适配
 
+### 桌宠复位与随包扩展
+
+在托盘或「设置 → 外观与交互 → 屏幕与位置」点击「桌宠复位」，可以找回隐藏或移出屏幕的主宠。多宠时，主宠回到主屏幕中央，子宠留在原处。
+
+Linux 和 macOS 的 5.0 候选构建包含 14 项扩展，可在「扩展管理」停用和恢复。音乐接入 Linux MPRIS 和 macOS 音乐 / Spotify，网页使用 Qt WebEngine 或 WebKit。肥鱼 Bongo Cat 支持九套形象，键盘互动需要窗口获得焦点。在设置中搜索「平台使用说明」可查看本机限制。详见[跨平台扩展说明](docs/PETCORE-POSIX.md)和[十二月验收记录](docs/PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
+
 ### 目标与已有证据
 
 | 平台 | 实现目标 | 已验证 | 尚未交付或验证 |
 | --- | --- | --- | --- |
 | Linux x86_64 | Ubuntu 22.04+；X11，以及 Wayland 会话中的 XWayland/xcb | Ubuntu 22.04 构建/ELF 审计；Ubuntu 24.04.5 GNOME Wayland + xcb 的源码与候选包交互、中文输入、安装升级、真实重登自启 | Ubuntu 22.04 真实桌面、独立 Xorg 桌面、KDE、Hyprland、多屏/热插拔；没有发布正式 Release |
 | macOS | macOS 14.4+；arm64 `.app` 为构建目标，Intel 保留源码运行 | Intel macOS 15.8.2 / Qt 6.12.0 VM 的原生交互、中文输入、菜单/设置/聊天、全屏转场、截图、人工穿透恢复、真实重登自启 | 当前 VM 为 x86_64，尚无 arm64 `.app` / 签名 / 安装验收；独立桌面 Space 切换、双 Retina、混合缩放和热插拔未验 |
-| Windows | 保留现有实现与专有平台能力 | 原有路径与本次跨平台回归分开记录 | 当前整仓及压力测试仍有未通过项，见下方验证记录 |
+| Windows | 保留现有实现与专有平台能力 | 原有路径与本次跨平台回归分开记录 | 历史失败与本轮复测分别记录，见下方验证记录 |
 
 ### Linux 实现
 
@@ -173,7 +179,7 @@ QT_QPA_PLATFORM=xcb xvfb-run -a python -m pytest -q tests/test_petcore_native_de
 QT_QPA_PLATFORM=cocoa python -m pytest -q tests/test_petcore_native_desktop.py
 ```
 
-截至 2026-11-08 的证据如下，**不是对后续提交自动有效的全绿声明**：
+十二月复测见[发布报告](docs/PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。以下保留截至 2026-11-08 的原始记录，**不是对后续提交自动有效的全绿声明**：
 
 | 证据 | 结果与范围 |
 | --- | --- |
@@ -196,7 +202,7 @@ Linux 性能使用进程组口径，Mac 的 CPU 只统计应用主进程、子�
 | 平台 | 入口 | 产物与约束 |
 | --- | --- | --- |
 | Windows | `scripts/build_petcore.ps1` | onedir + 可选 Inno Setup；11-05 曾构建 0.5.0 开发证书签名 setup，该历史包不含后续全部 POSIX 修改 |
-| Linux | `scripts/build_petcore_linux.sh` | Ubuntu 22.04 x86_64 原生构建，输出 `dsh-pet-core-linux-x86_64.tar.gz`；第六轮候选已验，未上传正式 Release |
+| Linux | `scripts/build_petcore_linux.sh` | Ubuntu 22.04 x86_64 原生构建，输出 `dsh-pet-core-linux-x86_64.tar.gz`；候选包验收见十二月报告，未上传正式 Release |
 | macOS | `scripts/build_petcore_macos.sh` | 要求原生 arm64、macOS 14.4+；目标 `dsh-pet-core-macos-arm64.app.zip`；当前 Intel VM 被架构门正确拒绝 |
 
 ```bash
@@ -212,7 +218,7 @@ PYTHON_BIN="$PWD/.venv/bin/python" bash scripts/build_petcore_macos.sh --output 
 ad-hoc 签名与严格签名检查，不能把 ad-hoc 当成 Developer ID 公证。
 只读 bundle 资源、用户数据与可导入扩展分离，Windows 专属二进制不进入 POSIX 包。
 
-[`petcore-posix-candidate.yml`](.github/workflows/petcore-posix-candidate.yml) 手动触发三端验证
+[`petcore-posix-candidate.yml`](.github/workflows/petcore-posix-candidate.yml) 可手动触发，或通过专用候选分支触发三端验证
 和候选 artifacts，只有仓库只读权限，不自动发布 Release；旧发布流程保留。
 完整依赖与安装入口见 [POSIX 构建说明](docs/PETCORE-POSIX.md#候选构建)。
 

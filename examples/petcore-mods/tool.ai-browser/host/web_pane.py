@@ -11,6 +11,7 @@ airspace 与深色协调都在 core；这里只管网页本身和它自己的小
 from __future__ import annotations
 
 import logging
+import sys
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
@@ -223,8 +224,8 @@ class WebPane(QFrame):
         if not self._engine_ready:
             QtWebView.initialize()
             self._engine_ready = True
-        root = engine.ensure_user_data(self._storage_root or ".")
-        log.info("webview user data: %s", root)
+        if sys.platform == "win32":
+            engine.ensure_user_data(self._storage_root or ".")
         view = QWebView()
         settings = view.settings()
         for attribute in (

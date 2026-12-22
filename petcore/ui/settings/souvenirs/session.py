@@ -92,6 +92,25 @@ class Inspection(QObject):
             self.timeout.start(1200)
 
 
+def viewer_format():
+    from PySide6.QtGui import QSurfaceFormat
+
+    fmt = QSurfaceFormat()
+    fmt.setVersion(3, 3)
+    fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
+    fmt.setDepthBufferSize(24)
+    fmt.setSamples(4)
+    return fmt
+
+
+def prepare_viewer_format():
+    # Cocoa needs the same profile for its compositor and QOpenGLWidget.
+    # An unshared context can draw a valid FBO but present a black window.
+    from PySide6.QtGui import QSurfaceFormat
+
+    QSurfaceFormat.setDefaultFormat(viewer_format())
+
+
 def run_viewer(args):
     """Run before the regular host, settings, mods and instance locks start."""
     if len(args) != 4:
@@ -104,6 +123,7 @@ def run_viewer(args):
     from .art import collection, texture
     from .viewer import Inspector
 
+    prepare_viewer_format()
     app = QApplication([sys.argv[0]])
     pipe = QLocalSocket()
     pipe.connectToServer(name)

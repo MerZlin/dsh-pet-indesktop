@@ -489,6 +489,15 @@ class SettingsDialog(QDialog):
             return bool(selector(target))
         return True
 
+    def commit_pet_recovery(self, geometry: dict) -> None:
+        """Cancelling preferences must not undo an explicit rescue command."""
+        for name, value in geometry.items():
+            self.commit_external_key(name, value)
+        self._initial_visible = True
+        page = self.page_for_key("appearance")
+        page._initial_visible = True
+        page.visible_check.setChecked(True)
+
     def commit_external_key(self, key: str, value) -> None:
         """同步立即生效型操作（安装即切换角色 / 弹窗记住默认目录）的取消基线。"""
         name = str(key or "").strip()

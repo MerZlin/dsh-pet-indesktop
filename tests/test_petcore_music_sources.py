@@ -762,3 +762,21 @@ def test_smtc_cache_is_per_thread(monkeypatch):
         assert fake.manager_requests == 2
     finally:
         now_playing.close_thread_loop()
+
+def test_desktop_media_selects_playing_session_and_routes_controls(monkeypatch):
+    native = importlib.import_module(f'{HOST_PKG}.desktop_media')
+    tracks = [native.Track('firefox', 'movie', '', 0, 50, True, True),
+              native.Track('vlc', '测试曲目', '歌手', 2, 99, True)]
+    monkeypatch.setattr(now_playing, 'sys', SimpleNamespace(platform='linux'))
+    monkeypatch.setattr(native, 'tracks', lambda: tracks)
+    calls = []
+    monkeypatch.setattr(native, 'command', lambda target, action: calls.append((target, action)))
+    result = now_playing.read_sample()
+    assert result.playback.label() == '歌手 - 测试曲目'
+    assert result.playback.position == 2
+    assert now_playing.read_sample(allowed_ids=frozenset({'other'})).playback is None
+    assert now_playing.transport('next', tracked_app_id='vlc') == (True, '')
+    assert calls == [('vlc', 'next')]
+    assert not now_playing.transport('next', allowed_ids=frozenset({'other'}))[0]
+    assert not now_playing.transport('invalid')[0]
+    assert len(calls) == 1

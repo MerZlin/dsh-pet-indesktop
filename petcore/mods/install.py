@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Iterator
 
+from .. import paths
 from ..contracts.archive import ArchiveLimits, BudgetExceeded
 from .manifest import MOD_FILE, is_valid_id, load_manifest, path_within
 from .trust import TRUST_MARKER
@@ -363,6 +364,8 @@ def install(
     """
     root = Path(root)
     mods_root = Path(mods_dir) if mods_dir is not None else (root / "mods")
+    if paths.is_read_only_bundle_path(mods_root):
+        return False, "应用包为只读，请将扩展安装到用户数据目录。"
     staging: Path | None = None
     cleanup_note = ""
     try:
@@ -499,6 +502,8 @@ def remove_at(target: Path, *, root: Path | None = None) -> tuple[bool, str]:
     from . import state as mod_state
 
     target = Path(target)
+    if paths.is_read_only_bundle_path(target):
+        return False, "随包扩展不可卸载，请在扩展管理中停用。"
     mod_id = target.name
     if not is_valid_id(mod_id):
         return False, f"invalid mod id: {mod_id!r}"

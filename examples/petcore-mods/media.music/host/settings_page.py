@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import sys
 import threading
 from pathlib import Path
 
@@ -98,7 +99,9 @@ class MusicPage(SettingsPage):
         card.add_row(
             "启用音乐",
             self.enabled,
-            "读取系统当前播放的曲目（SMTC）；关闭后不轮询、不发任何请求。",
+            {"linux": "通过桌面 MPRIS 读取曲目，请先在支持 MPRIS 的播放器中播放。",
+             "darwin": "支持音乐和 Spotify。首次控制时请在系统设置 → 隐私与安全性 → 自动化中允许访问。"}.get(
+                sys.platform, "读取系统当前播放的曲目（SMTC）；关闭后不轮询、不发任何请求。"),
         )
 
         self.sing = make_checkbox(self)
@@ -402,9 +405,9 @@ class MusicPage(SettingsPage):
             )
 
         self.add_note(
-            "识别方式：系统媒体会话为主源；再用系统音频会话判断「这个进程是否真的在出声」；"
-            "不在系统里登记播放信息的播放器（如 foobar2000 / AIMP / Winamp）读窗口标题兜底，"
-            "且只有该进程正在出声才采信。全程不录音、不做听声识曲。"
+            ("系统媒体会话提供曲目信息，音频会话和窗口标题用于辅助判断。" if sys.platform == "win32" else
+             "仅使用播放器提供的曲目信息。无法提供曲目或进度时，跟唱和歌词同步会受限。")
+            + "全程不录音、不做听声识曲。"
             "隐私与网络：歌词只从公开接口取文本（网易云 / 酷狗 / lrclib，单次预算 8 秒、"
             "响应上限 2 MB），不下载音频、不记录收听历史；同一首要失败冷却后才会重试。"
         )

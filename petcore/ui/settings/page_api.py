@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
+    QBoxLayout,
     QComboBox,
     QFormLayout,
     QHBoxLayout,
@@ -193,7 +194,7 @@ class ApiSettingsPage(SettingsPage):
 
     def _build_services_panel(self, card) -> None:
         panel = QWidget(self)
-        layout = QHBoxLayout(panel)
+        self._services_layout = layout = QHBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(18)
 
@@ -220,7 +221,7 @@ class ApiSettingsPage(SettingsPage):
 
         right = QVBoxLayout()
         right.setSpacing(12)
-        form = QFormLayout()
+        self._service_form = form = QFormLayout()
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         form.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         form.setHorizontalSpacing(14)
@@ -238,7 +239,7 @@ class ApiSettingsPage(SettingsPage):
         self.model_edit = self._line("例如 deepseek-chat")
         self.vision_edit = self._line("可留空；视觉模型名")
         self.model_combo = QComboBox(panel)
-        self.model_combo.setMinimumWidth(240)
+        self.model_combo.setMinimumWidth(150)
         self.model_combo.currentIndexChanged.connect(self._on_model_selected)
         self.models_button = make_button("拉取模型", panel)
         self.models_button.clicked.connect(self._fetch_models)
@@ -312,11 +313,12 @@ class ApiSettingsPage(SettingsPage):
         self._form_row(form, "API Key", self.key_edit, "保存后再次打开不会回显；留空表示沿用已保存的密钥。")
 
         self.api_url_field = value_field(DEEPSEEK_API_URL, panel)
+        self.api_url_field.setMinimumWidth(110)
         self.api_url_field.setAccessibleName("DeepSeek 开放平台地址")
         self.open_api_page_button = make_button("打开 DeepSeek 开放平台", panel)
         self.open_api_page_button.clicked.connect(self.open_api_platform)
         api_row = QWidget(panel)
-        api_row_layout = QHBoxLayout(api_row)
+        self._link_layout = api_row_layout = QHBoxLayout(api_row)
         api_row_layout.setContentsMargins(0, 0, 0, 0)
         api_row_layout.setSpacing(8)
         api_row_layout.addWidget(self.api_url_field, 1)
@@ -330,7 +332,7 @@ class ApiSettingsPage(SettingsPage):
         right.addLayout(form)
         right.addWidget(self.balance_service_hint)
 
-        status_row = QHBoxLayout()
+        self._status_layout = status_row = QHBoxLayout()
         status_row.setSpacing(8)
         self.status_label = QLabel("", panel)
         self.status_label.setObjectName("settingHint")
@@ -349,6 +351,26 @@ class ApiSettingsPage(SettingsPage):
         right.addStretch(1)
         layout.addLayout(right, 1)
         card.add_widget(panel)
+        self._adapt_services_layout()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, '_status_layout'):
+            self._adapt_services_layout()
+
+    def _adapt_services_layout(self) -> None:
+        # Use the page width: the content can already be wider than its viewport.
+        width = self.width()
+        compact = width < 850
+        vertical, horizontal = QBoxLayout.Direction.TopToBottom, QBoxLayout.Direction.LeftToRight
+        self._services_layout.setDirection(vertical if compact else horizontal)
+        self.services_list.setMinimumHeight(96 if compact else 300)
+        self.services_list.setMaximumHeight(150 if compact else 16777215)
+        self._service_form.setRowWrapPolicy(
+            QFormLayout.RowWrapPolicy.WrapAllRows if width < 640 else QFormLayout.RowWrapPolicy.WrapLongRows
+        )
+        self._link_layout.setDirection(vertical if width < 640 else horizontal)
+        self._status_layout.setDirection(vertical if width < 640 else horizontal)
 
     def _line(self, placeholder: str, *, password: bool = False) -> QLineEdit:
         field = QLineEdit(self)
@@ -365,6 +387,8 @@ class ApiSettingsPage(SettingsPage):
         title.setObjectName("settingLabel")
         title.setBuddy(control)
         control.setAccessibleName(label)
+        if isinstance(control, QLabel):
+            control.setWordWrap(True)
         if not hint:
             form.addRow(title, control)
             return
@@ -843,7 +867,7 @@ class ApiSettingsPage(SettingsPage):
         if container is None:
             return
         policy = (
-            QSizePolicy.Policy.MinimumExpanding
+            QSizePolicy.Policy.Expanding
             if key == "services"
             else QSizePolicy.Policy.Ignored
         )

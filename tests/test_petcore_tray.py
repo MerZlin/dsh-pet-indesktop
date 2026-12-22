@@ -247,3 +247,30 @@ def test_cocoa_status_activation_opens_shared_menu_without_toggling(app, monkeyp
     finally:
         menu.close()
         tray.hide()
+
+def test_explicit_quit_finishes_with_a_reusable_chat_window(tmp_path):
+    import subprocess
+    import sys
+
+    code = """
+from pathlib import Path
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QWidget
+from petcore.config import Config
+from petcore.ui.app import CoreHost
+import sys
+app = QApplication([])
+app.setQuitOnLastWindowClosed(False)
+root = Path(sys.argv[1])
+host = CoreHost(app, Config(root), root, ())
+pet = QWidget()
+pet.show()
+assert host.chat.open('ai.chat', pet_slot=0)
+observed = []
+app.aboutToQuit.connect(lambda: observed.append('shutdown'))
+QTimer.singleShot(0, host.quit_app)
+QTimer.singleShot(5000, lambda: app.exit(99))
+assert app.exec() == 0
+assert observed == ['shutdown']
+"""
+    subprocess.run([sys.executable, "-c", code, str(tmp_path)], check=True, timeout=30)

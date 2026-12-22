@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ... import paths
 from ...dlc import installers as dlc_installers
 from ...dlc import model as dlc_model
 from ...mods.feature import CORE_FEATURE_IDS
@@ -243,6 +244,7 @@ class ModsPage(SettingsPage):
         self._supported = installer is not None and mod_state is not None
         self._mod_states: dict[str, bool] = {}
         self._trusted_ids: set[str] = set()
+        self._read_only_ids: set[str] = set()
         self._core_ids: set[str] = set()
         self._url_job = None
         self._url_zip = ""
@@ -330,7 +332,13 @@ class ModsPage(SettingsPage):
 
         url_card = self.section("从链接安装")
         self.aboutme_combo = QComboBox(self)
-        self.aboutme_combo.setMinimumWidth(150)
+        # The combo's native frame and QSS padding count towards the minimum.
+        # Let the embedded page shrink without truncating the popup's model.
+        self.aboutme_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.aboutme_combo.setMinimumContentsLength(6)
+        self.aboutme_combo.setAccessibleName("aboutme 角色包")
         for folder, name in aboutme_repo.PACKS:
             self.aboutme_combo.addItem(name, folder)
         self.aboutme_url = QLineEdit(self)
@@ -521,6 +529,7 @@ class ModsPage(SettingsPage):
         self.mods_list.clear()
         self._mod_states = {}
         self._trusted_ids = set()
+        self._read_only_ids.clear()
         self._core_ids = set()
         current_filter = self._current_filter()
         for mod in self._mods():
@@ -544,7 +553,10 @@ class ModsPage(SettingsPage):
             if core:
                 text += " · 已并入 Core"
                 self._core_ids.add(mod_id)
-            trusted = self._is_trusted(getattr(mod, "path", None))
+            path = getattr(mod, "path", None)
+            if path is not None and paths.is_read_only_bundle_path(path):
+                self._read_only_ids.add(mod_id)
+            trusted = self._is_trusted(path)
             if trusted:
                 text += " · 随安装包"
                 self._trusted_ids.add(mod_id)
@@ -552,6 +564,8 @@ class ModsPage(SettingsPage):
             item.setData(Qt.ItemDataRole.UserRole, mod_id)
             if core:
                 item.setToolTip("已并入 Core：设置见对应 Core 设置页")
+            elif mod_id in self._read_only_ids:
+                item.setToolTip("随应用提供，可停用或重新启用，个人数据保留")
             elif trusted:
                 item.setToolTip("随安装程序投放；可在此卸载，个人数据保留")
             self._mod_states[mod_id] = enabled
@@ -613,11 +627,14 @@ class ModsPage(SettingsPage):
                     parts.append(f"来源：{source}")
             if core:
                 parts.append("状态：已并入 Core，不再作为扩展启用/停用；设置见对应 Core 设置页")
+            elif mod_id in self._read_only_ids:
+                parts.append("状态：随应用提供，可停用或重新启用，个人数据保留")
             elif trusted:
                 parts.append("状态：随安装程序投放；可在此卸载，个人数据保留")
             if kind == "feature" and not core:
                 if trusted:
-                    parts.append("授权：随安装包投放，已启用")
+                    status = "已启用" if self._mod_states.get(mod_id) else "已停用"
+                    parts.append(f"授权：随安装包投放，{status}")
                 elif self._feature_allowed():
                     parts.append("授权：按「允许功能扩展」启用")
                 else:
@@ -690,8 +707,7 @@ class ModsPage(SettingsPage):
         core = mod_id is not None and mod_id in self._core_ids
         self.enable_button.setEnabled(enabled is False and not core)
         self.disable_button.setEnabled(enabled is True and not core)
-        # 安装器投放的包也能卸载：删除 `{app}\mods\<id>`，个人数据保留。
-        self.remove_button.setEnabled(mod_id is not None and not core)
+        self.remove_button.setEnabled(mod_id is not None and not core and mod_id not in self._read_only_ids)
         self._update_details(mod_id)
 
     def _set_status(self, text: str) -> None:

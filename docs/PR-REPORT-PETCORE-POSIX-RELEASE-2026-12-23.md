@@ -1,0 +1,126 @@
+# petcore 5.0 跨平台扩展与桌宠复位验收
+
+基线 `df45e43f`，分支 `feat/petcore-vpet-architecture`，2026-12-23。共 56 个文件，含新增资源和本报告。参见[平台说明](PETCORE-POSIX.md)、[开发日志](PETCORE-LOG.md#l232)和[十一月 Mac 基线](PR-REPORT-PETCORE-MACOS-2026-11-08.md)。
+
+## 一、核心特性
+
+托盘及设置都能复位主宠。从子宠设置执行也只移动主宠。复位会显示主宠，把身体中心对齐到主显示器可用区域中心并保存位置。其他设置的预览仍可取消。
+
+POSIX 构建附带 14 个扩展。扩展管理可以停用和恢复，用户数据单独保存。Linux 和 macOS 增加媒体控制、网页嵌入、全屏识别及肥鱼 Bongo Cat。可搜索的「平台使用说明」列出平台依赖和降级方式。
+
+## 二、修改文件说明
+
+对照 `git diff --numstat df45e43f` 统计。新增文件按实际行数统计，压缩素材按字节统计。没有删除文件。
+
+| 文件 | 增删 | 原因与内容 |
+| --- | --- | --- |
+| `.github/workflows/petcore-posix-candidate.yml` | +4/−2 | 专用分支触发只读候选任务，安装图形与媒体运行库，不上传正式版本。 |
+| `README.md` | +10/−4 | 列出多宠找回入口、平台扩展和验收范围。 |
+| `docs/INDEX.md` | +1/−0 | 登记本报告便于复查。 |
+| `docs/PETCORE-LOG-INDEX.md` | +1/−0 | 登记 L232。 |
+| `docs/PETCORE-LOG.md` | +7/−0 | 记录本批行为变化、验证和边界。 |
+| `docs/PETCORE-POSIX.md` | +22/−1 | 说明只读包、授权规则、平台依赖和肥鱼素材来源。 |
+| `docs/PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md` | 新增 +126/−0 | 新增本报告，记录命令、数据及尚未覆盖的环境。 |
+| `examples/petcore-mods/media.music/host/desktop_media.py` | +134/−0 | 在音乐采样线程读取 MPRIS 元数据或调用固定的系统自动化脚本，控制目标播放器。 |
+| `examples/petcore-mods/media.music/host/now_playing.py` | +40/−1 | 按系统选择会话与控制命令，沿用播放器筛选和错误反馈。 |
+| `examples/petcore-mods/media.music/host/settings_page.py` | +7/−4 | 说明播放器兼容范围与自动化授权。 |
+| `examples/petcore-mods/tool.ai-browser/host/engine.py` | +8/−14 | 按 Qt 后端选择网页引擎，支持 macOS 系统 WebKit。 |
+| `examples/petcore-mods/tool.ai-browser/host/settings_page.py` | +3/−1 | 按平台显示内嵌网页可用性及依赖。 |
+| `examples/petcore-mods/tool.ai-browser/host/web_pane.py` | +3/−2 | 兼容 WebView 和 WebEngine 的视图容器与页面生命周期。 |
+| `packaging/posix-mods/fun.bongo-feiyu/LICENSE` | +45/−0 | 保留肥鱼发行包许可。 |
+| `packaging/posix-mods/fun.bongo-feiyu/THIRD_PARTY_NOTICES.md` | +604/−0 | 保留原有素材和第三方组件声明。 |
+| `packaging/posix-mods/fun.bongo-feiyu/host/__init__.py` | +282/−0 | 肥鱼 Qt 窗口、设置贡献、按键动作、统计持久化及关闭释放。 |
+| `packaging/posix-mods/fun.bongo-feiyu/host/rig.py` | +167/−0 | 解算手臂、袖子和图层顺序，按需读取换装贴图。 |
+| `packaging/posix-mods/fun.bongo-feiyu/mod.json` | +19/−0 | 声明肥鱼扩展身份和入口，沿用版本 1.9.4。 |
+| `packaging/posix-mods/fun.bongo-feiyu/wardrobe.zip` | +-/−- | 从原包独立预览提取 742 张图层和绘制参数，避免引入 Windows 程序。 |
+| `petcore/mods/install.py` | +5/−0 | 安装和卸载前拒绝写只读应用包，防止破坏签名与清单。 |
+| `petcore/mods/loader.py` | +8/−1 | 保留已授权用户目录内更高的功能扩展版本，禁止继承随包信任。 |
+| `petcore/paths.py` | +2/−1 | 把 Linux 安装目录的 mods 纳入只读范围。 |
+| `petcore/platform/bundle.py` | +35/−0 | 限定 14 个随包 ID，严格检查信任标记、清单和文件摘要。 |
+| `petcore/platform/desktop.py` | +3/−0 | 将平台全屏能力纳入统一诊断。 |
+| `petcore/platform/fullscreen.py` | +11/−5 | 桌宠和灵动岛共用系统分发和失败回退。 |
+| `petcore/platform/posix_fullscreen.py` | +168/−0 | 读取 X11 全屏标志及 Quartz 屏幕与窗口范围，忽略屏外工具栏。 |
+| `petcore/ui/app.py` | +40/−0 | 托盘和设置调用同一主宠命令，只合并保存几何字段。保护只读扩展，退出前关闭聊天。 |
+| `petcore/ui/chat/controller.py` | +6/−0 | 显式关闭可复用聊天窗口，避免关闭事件阻塞退出。 |
+| `petcore/ui/pet_window.py` | +23/−0 | 中止运动、拖动和探头，按身体中心对齐主屏可用区域。 |
+| `petcore/ui/ports.py` | +17/−1 | macOS 静音时以音频缓冲接收真实解码帧，恢复有声时接回输出设备。 |
+| `petcore/ui/settings/dialog.py` | +9/−0 | 把即时复位写入取消基线，避免取消撤销位置。 |
+| `petcore/ui/settings/page_about.py` | +18/−0 | 提供可搜索、按系统展示的平台说明。 |
+| `petcore/ui/settings/page_about_thanks.py` | +2/−2 | 首轮刷新使用未初始化标记，短开机时间不再误触冷却。 |
+| `petcore/ui/settings/page_api.py` | +30/−6 | 小窗口将服务列表与编辑表单改为纵排。 |
+| `petcore/ui/settings/page_dlc.py` | +1/−1 | 把第三个操作按钮换行，避免窄窗溢出。 |
+| `petcore/ui/settings/page_extensions.py` | +4/−4 | 收紧导航与内容间隔，按实际边距计算导航宽度。 |
+| `petcore/ui/settings/page_mods.py` | +21/−5 | 角色选择器保留完整模型，随包扩展仅允许切换启用状态并显示实际状态。 |
+| `petcore/ui/settings/pages_core.py` | +26/−5 | 设置增加主宠复位和全屏说明，常规页窄行改用整行布局。 |
+| `petcore/ui/settings/souvenirs/gl.py` | +2/−6 | 复用检视进程的上下文参数，避免 Cocoa 合成黑屏。 |
+| `petcore/ui/settings/souvenirs/session.py` | +20/−0 | 在创建独立检视应用前设定 Core Profile 和多重采样。 |
+| `petcore/ui/settings/style.py` | +1/−1 | 导航文本边距与宽度计算一致，避免大字号裁切。 |
+| `scripts/build_petcore_posix.py` | +50/−2 | 收集网页和总线依赖，分发只读扩展并验证，避免打入旧 C++ 运行库。 |
+| `tests/test_petcore_about_thanks.py` | +17/−0 | 覆盖系统刚启动时首次刷新。 |
+| `tests/test_petcore_ai_browser_mod.py` | +7/−0 | 校验平台网页后端选择。 |
+| `tests/test_petcore_extensions_geometry.py` | +4/−3 | 校验两个窄窗高度下角色选择与按钮可达。 |
+| `tests/test_petcore_fullscreen_hide.py` | +29/−6 | 校验全屏能力、平台路由和屏外窗口过滤。 |
+| `tests/test_petcore_music_sources.py` | +18/−0 | 校验非 Windows 播放器筛选、采样、控制。 |
+| `tests/test_petcore_native_desktop.py` | +31/−3 | 跨进程接收端以实际显示和指针送达同步，初始化动画并在释放拖动后恢复测试图案。 |
+| `tests/test_petcore_posix_dlc.py` | +130/−0 | 验证信任、篡改拒绝、用户更新优先级、只读保护和 18 种换装组合。 |
+| `tests/test_petcore_posix_packaging.py` | +21/−0 | 校验系统 C++ 库处理及候选流程只读权限。 |
+| `tests/test_petcore_posix_settings.py` | +43/−0 | 校验窄窗重排及平台说明搜索结果。 |
+| `tests/test_petcore_recenter.py` | +80/−0 | 双宠三入口、异屏坐标、隐藏恢复、位置持久化与取消隔离。 |
+| `tests/test_petcore_reminder_ports.py` | +30/−0 | 校验静音缓冲输出与硬件输出切换。 |
+| `tests/test_petcore_souvenirs.py` | +23/−1 | 校验独立检视格式和真实 Qt 键盘聚焦。 |
+| `tests/test_petcore_tray.py` | +27/−0 | 真进程验证存在可复用聊天窗时能正常退出。 |
+| `tests/test_petcore_work_animations.py` | +2/−2 | 按状态变化等待跨平台菜单事件回调，保留原帧号断言。 |
+
+## 三、实现要点
+
+- 仅在明确点击复位后取消拖动、抛掷、运动和边缘探头。主屏可位于负坐标。位置更新在配置写锁内重读磁盘，仅写几何字段。保留原有右下角操作和多屏开关。
+- 逐包信任仅适用于安装目录。随包清单由固定 ID 生成，拒绝链接和 Windows 可执行文件。用户导入包剥离信任标记。用户在数据目录安装更高版本并明确允许功能扩展后可以使用它。停用按 ID 保存。只读包拒绝安装覆盖或直接删除，防止破坏签名与完整性检查。
+- 扩展依旧通过宿主加载。音乐工作线程读取系统播放器，网页沿用 Qt 平台引擎。X11 读取活动窗口的 EWMH 标志。Quartz 过滤屏外工具栏，不采集窗体内容。独立纪念品进程在 QApplication 创建前设定 OpenGL 格式，聊天窗在显式退出前先行关闭。
+
+## 四、性能分析
+
+本机临时测量脚本 `.scratch/posix-release/bench.py`。Windows 11 26300、Python 3.12.10、Qt 6.12.0，使用 `PYTHONPATH=.` 和平台 `windows`。Ubuntu 24.04 VMware 客机 4 vCPU、Python 3.12.3、Qt 6.11.3，通过 `QT_QPA_PLATFORM=xcb python ../bench.py '../install-f/肥鱼 桌宠/dsh-pet-core/mods'` 测量。使用真实宿主和临时用户目录。预热后用 `perf_counter_ns` 逐次计时。复位包含位置落盘。Bongo 单帧包含 `step()` 和窗口 `grab()`，比实际刷新多一次截图。进程 CPU 以单核为 100%，各阶段用 Qt 事件循环采 2 秒。下表为最终 Linux 候选验收样本和 Windows 对照样本。
+
+| 项目 | Windows | Ubuntu |
+| --- | --- | --- |
+| 复位 100 次，中位数 / P95 | 3.776 / 5.608 ms | 1.663 / 3.266 ms |
+| 全屏探针 100 次，中位数 / P95 | 沿用原实现 | 1.357 / 2.455 ms |
+| 完整性检查 15 次，中位数 / P95 | 未使用 | 99.601 / 109.626 ms |
+| Bongo 首次打开至处理事件，1 次 | 83.11 ms | 22.86 ms |
+| Bongo 绘制与截图 100 次，中位数 / P95 | 1.836 / 2.593 ms | 8.050 / 10.921 ms |
+| 打开前 / 显示中 / 关闭后 CPU | 0.78% / 7.84% / 0.00% | 0.00% / 31.92% / 0.00% |
+| 打开前 / 显示中 / 首次关闭 RSS | 101.40 / 109.13 / 107.15 MiB | 168.25 / 171.38 / 171.32 MiB |
+| 此后 10 次开关，关闭后 RSS 最小至最大 | 107.64 到 107.64 MiB | 171.35 到 171.35 MiB |
+
+复位闲置时无计时器、网络或工作线程，点击后有配置锁和磁盘读写。Bongo 仅显示时启动 33 ms 计时器，并按需读取图层。打开前与显示中各 14 个进程线程。关闭后停止绘制，保留少量 Qt 和分配器缓存，短样本没有逐轮增长。扩展校验在构建和 `--check` 路径读取磁盘。开启全屏检测后沿用既有轮询，增加 XCB 或 Quartz 系统调用。播放器采样使用既有工作线程，Linux 查询 D-Bus 并按播放器启动 `busctl`，Mac 运行固定系统脚本。网页引擎可能创建辅助进程，联网取决于用户打开的站点与服务配置。没有长期内存结论。
+
+## 五、实机运行记录
+
+使用 VMware Workstation 的 Ubuntu 24.04 GNOME Wayland + XWayland 和 Intel macOS 15.8.2 Cocoa。命令在隔离的配置目录运行，真实安装验收用临时探针调用宿主菜单和设置按钮，探针未放入分发包。原始日志及截图在工作区 `.scratch/posix-release/{linux,mac}/evidence/`。
+
+| 验收对象 | 观察结果 |
+| --- | --- |
+| 主宠复位 | 托盘输出 `recenter [True, 673, 416, 673, 416]`。主宠和子宠设置分别输出 `[True, 673, 416, True]`，最后一项表示子宠坐标未变。取消设置后读回磁盘坐标，未保存其他设置预览。 |
+| Linux 安装与升级 | Ubuntu 22.04 用户空间内执行 `python scripts/build_petcore_posix.py --output /build/f` 并复用 Fcitx 编译缓存。Ubuntu 24.04 在 `肥鱼 桌宠` 路径解压并执行 `python install.py`。旧包升级输出 `settings retained`、`install and upgrade pass`，旅行仍停用，缩放 1.47，中文存档保留。随包卸载按钮禁用，停用按钮可用。 |
+| 文件和 OCR | 两台客机在完整进程内读取中文文件，用本地模型从生成的清晰图片识别 `HELLO 123`。未据此推断所有截图和 PDF 的识别精度。 |
+| 音乐 | Ubuntu 上运行 GStreamer 测试播放器并注册真实 MPRIS 会话。读取 `Petcore VM track`、歌手和播放进度。切歌返回成功并读到 `Next title`。另测暂停和停止。首次安装验证超出播放器的 40 秒生存期，延长测试播放器生命周期并对曲名及控制结果加入断言，复测输出 `all assertions passed`。Mac 无播放器时返回空会话，未在用户音乐库或 Spotify 账户上验证自动化权限。 |
+| 网页、肥鱼、聊天、旅行、待办、节日和占卜 | 两端实际打开多个窗口。WebEngine / WebKit 加载本地测试页后状态为「就绪」。肥鱼九套换装配两种模式，按键改变画面。聊天窗复用时原进程退出超过 100 秒，修复后 Mac 完整应用输出 `aboutToQuit`、`quit returned`、`result 0`。Linux 四轮开关 DLC 设置后带窗退出 `result 0`。 |
+| 全屏及纪念品 | 两端桌面窗口均测到普通、全屏、普通。Mac 先前只读到黑色显示区域，修复后在 VMware 控制台检查票面、F、R、Home、Esc。Mac 虚拟声卡异常时 `afplay` 也有超时，重启后恢复。静音改走解码缓冲后 10 项通过。 |
+| Agent、QQ、天气、语音报时和 API | 在两套系统分别运行 `python -m pytest -q tests/test_petcore_{agent_mod,agent_state_wiring,ai_agent_native,api_chat,api_presets,chime_mod,ocr_mod,qq_mod,qq_settings,speech_local,weather_mod,webhook}.py`，各 242 项通过。受控数据及本地服务覆盖业务分支，没有向真实 QQ 联系人发送消息或使用用户的付费模型。 |
+
+## 六、测试与验证
+
+先红后绿。复位入口缺失 3 项失败。原生 Cocoa 聊天退出失败，短开机刷新和检视格式共 2 项失败。只读与升级选择 3 项失败。修正后扩展、打包和复位组合 49 项通过。Ubuntu 原生穿透测试曾首击丢失，XQueryPointer 和窗口树显示接收端仍在重新挂接。改为等待窗口实际显示及真实指针到达后，双宠和跨进程输入组合连续三轮各 4 通过、2 个平台跳过。窄窗内层横向滚动从 3 px 降至 0 px，视口 234 px、内容最小宽度 231 px，原生布局 23 项通过。
+
+Mac Intel 客机 `python -m pytest -q tests/test_petcore_*.py` 得到 3651 通过、18 跳过，原生组合 123 通过、1 跳过。随后调整的只读包和窄窗逻辑另做回归。Mac 客机 `uname -m` 为 `x86_64`，本机不能对 Apple Silicon 应用做实机安装认证。
+
+Windows 首轮发现工作流测试的文案守卫失败。保持守卫并调整测试后通过。仅在父进程传 `-X utf8` 时有 3 项子进程中文输出解码失败，设置 `PYTHONUTF8=1` 后相关 34 项通过。Ruff 扫描工作目录发现历史未跟踪 `artifacts/` 内 103 项错误，未修改生成物。项目源代码检查与全量结果分开记录。
+
+
+### 最终候选复核
+
+Ubuntu 源码 `python -m pytest -q tests/test_petcore_*.py` 共 3656 通过、18 跳过，447.97 秒。原生 xcb 组合 139 通过、2 跳过，104.81 秒。Ubuntu 22.04 构建使用 Python 3.12.16 和 Qt 6.11.3，原生审计 603 个 ELF 文件，无错误。更新后首次打开日志中 `restore=2294ms`、`features=665ms`。Ubuntu 24.04.5 在独立目录对上一版与最终包各执行 `./dsh-pet-core --root "$TEST_ROOT" --check --strict --out check.json`，均返回 0，14 项中仅预先停用的旅行未启用。真实安装版完整交互输出 `all assertions passed`，快速退出返回 0。
+
+`dsh-pet-core-0.5.0-linux-x86_64.tar.gz` 共 580630255 字节。SHA256 为 `e6029df32352ff766748b237fc27a09049461d6f59eb621d6cd39224f1363260`，传回宿主机后再次校验一致。未把安装包或用户数据提交到源码树。
+
+Intel Mac 最终增量复测 50 通过，随后用 `python -m pytest -q tests/test_petcore_*.py` 再跑完整源码，3656 通过、18 跳过，用时 370.75 秒。Windows 11 在 `PYTHONUTF8=1`、`QT_QPA_PLATFORM=offscreen` 下执行 `python -m pytest -q --tb=short`，12319 通过、24 跳过、19 条警告，用时 1653.34 秒。`python .scratch/posix-release/load-test.py` 以 16 个低优先级计算进程压测，每轮开始时测得 CPU 100%，三轮均 172 通过，耗时 72.35、45.00、44.71 秒。覆盖纪念品、致谢、复位、托盘、音频端口、全屏、扩展与设置几何、音乐和工作动画。`ruff check . --exclude artifacts` 和 `git diff --cached --check` 通过。

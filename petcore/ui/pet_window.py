@@ -3230,6 +3230,29 @@ class PetWindow(PetSurface):
             y = screen.y + screen.height - by - bh
         return clamp_to_screen(x, y, screen.rect, self._body_local)
 
+    def recenter(self) -> bool:
+        """Recover the visible body even if the old monitor is still attached."""
+        layout = screen_mod.snapshot_from_qt()
+        if not layout.screens:
+            return False
+        primary = layout.by_name(layout.primary) or layout.screens[0]
+        self._notify_social_interrupted("recenter")
+        self._cancel_pointer_holds()
+        self._cancel_keyboard_drive()
+        self.slingshot.cancel()
+        self._cancel_move_plan()
+        self.motion.stop()
+        self._edge_probe.cancel("recenter", restore=False)
+        self._layout = layout
+        self.set_visible(True)
+        self._note_activity()
+        bx, by, bw, bh = self.body_local_rect()
+        cx, cy = primary.center
+        # Bypass the old screen lock for this explicit user relocation.
+        self.move(cx - bx - bw // 2, cy - by - bh // 2)
+        self._remember_geometry(primary.name, persist=False)
+        return True
+
     def move_to_primary(self) -> None:
         self._layout = screen_mod.snapshot_from_qt()
         primary = self._layout.by_name(self._layout.primary)

@@ -207,9 +207,24 @@ class AudioAdapter:
         if not hasattr(self, "_player"):
             self._player = QMediaPlayer()
             self._output = QAudioOutput()
-            self._player.setAudioOutput(self._output)
             self._player.mediaStatusChanged.connect(self._media_status)
             self._player.errorOccurred.connect(self._media_error)
+        # macOS can block CoreAudio activation even at zero volume. A buffer
+        # sink keeps FFmpeg decoding and emitting the real EndOfMedia signal.
+        silent = sys.platform == "darwin" and float(volume) <= 0 and hasattr(self._player, "setAudioBufferOutput")
+        if silent:
+            from PySide6.QtMultimedia import QAudioBufferOutput
+            if self._player.audioOutput() is not None:
+                self._player.setAudioOutput(None)
+            if self._player.audioBufferOutput() is None:
+                self._silent_sink = QAudioBufferOutput(self._player)
+                self._player.setAudioBufferOutput(self._silent_sink)
+        elif self._player.audioOutput() is None:
+            if getattr(self, "_silent_sink", None) is not None:
+                self._player.setAudioBufferOutput(None)
+                self._silent_sink.deleteLater()
+                self._silent_sink = None
+            self._player.setAudioOutput(self._output)
         self._apply_device()
         self._completion = (on_finished, on_error)
         self._output.setVolume(max(0.0, min(1.0, float(volume))))
@@ -271,6 +286,7 @@ class AudioAdapter:
             self._player.deleteLater()
             self._output.deleteLater()
             del self._player, self._output
+            self._silent_sink = None
 
     def set_volume(self, volume: float) -> None:
         try:

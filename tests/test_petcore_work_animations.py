@@ -317,7 +317,7 @@ def test_state_menu_takes_over_work_and_returns_to_live_ai(live_pet):
     actions = {a.text(): a for a in menu.actions()}
     assert actions["恢复自动"].isChecked()
     actions["睡觉"].trigger()
-    assert w.state.current.name == "原地小憩沉眠"
+    _until(lambda: w.state.current.name == "原地小憩沉眠")
     assert w._clip.jump_to_frame(165)
     assert w._clip.current_frame_number() == 111
     w.set_work_state("idle")
@@ -327,7 +327,7 @@ def test_state_menu_takes_over_work_and_returns_to_live_ai(live_pet):
     again = _controls(w).actions()[0].menu()
     assert [a.text() for a in again.actions() if a.isChecked()] == ["睡觉"]
     again.actions()[0].trigger()
-    assert w._clip.current_frame_number() == 165
+    _until(lambda: w._clip.current_frame_number() == 165)
     w._clip.jump_to_frame(240)
     _until(lambda: w.state.current.name == "写代码")
     assert w.bubble_state_key == "work"

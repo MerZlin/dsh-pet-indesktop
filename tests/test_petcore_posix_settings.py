@@ -73,3 +73,46 @@ def test_chat_record_buttons_follow_microphone_capability(app, posix_capabilitie
     finally:
         for widget in widgets:
             widget.close()
+
+@pytest.mark.parametrize("key", ["general", "api", "dlc"])
+def test_settings_compact_rows_remain_inside_viewport(app, tmp_path, key):
+    from petcore.ui.settings.dialog import SettingsDialog
+    from tests.test_petcore_settings import FakeHost
+
+    dialog = SettingsDialog(FakeHost(tmp_path))
+    try:
+        dialog.resize(720, 500)
+        dialog.show()
+        assert dialog.select_page(key)
+        page = dialog.page_for_key(key)
+        app.processEvents()
+        app.processEvents()
+        assert page.scroll.horizontalScrollBar().maximum() == 0
+        if key == "api":
+            assert page.services_list.geometry().bottom() < page.name_edit.mapTo(page.services_list.parent(), page.name_edit.rect().topLeft()).y()
+    finally:
+        dialog.reject()
+        dialog.deleteLater()
+
+@pytest.mark.parametrize('platform,expected,excluded', [('linux', 'MPRIS', 'Spotify'), ('darwin', 'Spotify', 'MPRIS')])
+def test_platform_notes_are_specific_and_searchable(app, tmp_path, monkeypatch, platform, expected, excluded):
+    from petcore.platform import desktop
+    from petcore.ui.settings.dialog import SettingsDialog
+    from tests.test_petcore_settings import FakeHost
+    from PySide6.QtWidgets import QLabel
+
+    report = desktop.diagnostic_report(qpa='offscreen')
+    report['platform'] = platform
+    monkeypatch.setattr(desktop, 'diagnostic_report', lambda **kwargs: report)
+    dlg = SettingsDialog(FakeHost(tmp_path))
+    try:
+        dlg.show()
+        dlg.search.setText('平台使用说明')
+        app.processEvents()
+        notes = dlg.findChild(QLabel, 'platformNotes')
+        assert notes and notes.isVisible()
+        assert expected in notes.text() and excluded not in notes.text()
+        assert 'Bongo' in notes.text() and '输入' in notes.text()
+    finally:
+        dlg.reject()
+        dlg.deleteLater()

@@ -48,9 +48,9 @@ BASE_FONT = 13
 NAV_MIN_WIDTH = 190
 NAV_MAX_WIDTH = 260
 STACK_MIN_HEIGHT = 420
-#: 导航项里除文字以外的横向占位：QSS ``padding: 0 10px 0 12px``（22）+ 左边框 3
-#: + 竖向滚动条与列表内边距（约 10）。实测 190 宽的导航里文字可用约 155px。
-NAV_TEXT_CHROME_PX = 35
+#: 导航项里除文字以外的横向占位：QSS ``padding: 0 7px 0 10px``（17）+ 左边框 3
+#: + 竖向滚动条与列表内边距（约 10）。实测 190 宽的导航里文字可用约 160px。
+NAV_TEXT_CHROME_PX = 30
 #: 字号放大系数的上限：18/13 ≈ 1.38，留一点余量给未来更大的字号档。
 FONT_SCALE_MAX = 1.6
 
@@ -169,7 +169,7 @@ class ExtensionsPage(SettingsPage):
         container.setObjectName("extensionsBrowser")
         layout = QHBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(16)
+        layout.setSpacing(10)
 
         self.nav = _NavList(container)
         self.nav.setObjectName("extensionsNav")

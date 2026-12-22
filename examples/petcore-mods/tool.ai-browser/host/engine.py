@@ -1,12 +1,4 @@
-"""宿主能力探测：QtWebView（宿主打包）+ Edge WebView2 运行时（系统自带）。
-
-无 Qt import：只查模块、注册表与目录，任何环境都能安全调用（测试也不起 Qt）。
-两个缺口要分开报，因为补救方式完全不同：
-
-- ``engine``：宿主没打包 ``PySide6.QtWebView``（瘦身构建/非 Windows 平台），
-  重装程序或换 Windows 才有用，装运行时无用；
-- ``runtime``：系统缺 Microsoft Edge WebView2 Runtime，装运行时即可。
-"""
+"""Probe QtWebView without loading Qt or creating a browser in the settings page."""
 
 from __future__ import annotations
 
@@ -34,8 +26,7 @@ _ENGINE_CACHE: bool | None = None
 
 
 def platform_supported() -> bool:
-    """只在 Windows 验证过（后端直连 WebView2）。"""
-    return sys.platform.startswith("win")
+    return sys.platform in ("darwin", "linux", "win32")
 
 
 def engine_available() -> bool:
@@ -83,7 +74,10 @@ def _directory_version() -> str:
 
 
 def runtime_version() -> str:
-    """已安装的 WebView2 运行时版本；没有则空串。"""
+    if sys.platform == "darwin":
+        return "WebKit"
+    if sys.platform == "linux":
+        return "Qt WebEngine"
     if not platform_supported():
         return ""
     return _registry_version() or _directory_version()
@@ -102,11 +96,11 @@ def missing_reason() -> str:
 
 def missing_hint(reason: str) -> str:
     if reason == "platform":
-        return "内置网页只支持 Windows（本程序没有为当前系统内置网页内核）。"
+        return "当前系统没有内嵌网页后端，请改用系统浏览器。"
     if reason == "engine":
         return (
             "这个安装包没有内置网页内核（QtWebView）。"
-            "重装本程序可以恢复；装微软运行时在这里没有用。"
+            "请使用含网页组件的完整安装包。"
         )
     if reason == "runtime":
         return (

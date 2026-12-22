@@ -313,8 +313,10 @@ def _manager_class():
 
 def unavailable_reason() -> str:
     """为什么读不到 SMTC（给用户看的一句话）；可用时返回空串。"""
+    if sys.platform in ("darwin", "linux"):
+        return ""
     if sys.platform != "win32":
-        return "当前系统不支持读取系统媒体信息（仅 Windows）。"
+        return "当前系统不支持读取系统媒体信息。"
     if _manager_class() is None:
         return "读取不到系统媒体会话：缺少 winrt 组件，请重装桌宠。"
     return ""
@@ -553,6 +555,28 @@ def _bounded(coro_factory) -> SmtcSample:
         return SmtcSample(reason="读取系统媒体信息失败。", failed=True)
 
 
+def _desktop_sample(browser_media_enabled, tracked_app_id, allowed_ids):
+    from . import desktop_media
+    try:
+        items = desktop_media.tracks()
+        sessions = tuple(Session(t.player, MEDIA_TYPE_MUSIC, t.playing, t.browser,
+                                 is_vetoed_session(t.player), i) for i, t in enumerate(items))
+        chosen = pick_singing_session(sessions, browser_media_enabled=browser_media_enabled,
+                                      tracked_app_id=tracked_app_id, allowed_ids=allowed_ids)
+        if not chosen:
+            return SmtcSample(sessions=sessions, reason="没有符合识别条件的播放器。")
+        item = items[chosen.index]
+        if not item.title and not item.artist:
+            return SmtcSample(sessions=sessions, reason="播放器未提供曲目名称。")
+        return SmtcSample(sessions=sessions, playback=Playback(
+            title=item.title, artist=item.artist, app_id=item.player, playing=item.playing,
+            position=item.position, duration=item.duration, source="mpris" if sys.platform == "linux" else "music",
+        ))
+    except Exception:
+        return SmtcSample(reason=("无法读取媒体会话，请检查桌面 D-Bus。" if sys.platform == "linux" else
+                                  "无法读取播放器，请检查系统设置中的自动化权限。"), failed=True)
+
+
 def read_sample(
     *,
     browser_media_enabled: bool = False,
@@ -560,6 +584,8 @@ def read_sample(
     allowed_ids: frozenset[str] | None = None,
 ) -> SmtcSample:
     """采样当前 SMTC：会话事实 + 曲目 + 原因 + ``failed``（不抛异常）。"""
+    if sys.platform in ("linux", "darwin"):
+        return _desktop_sample(browser_media_enabled, tracked_app_id, allowed_ids)
     return _bounded(
         lambda: _sample_async(
             browser_media_enabled=bool(browser_media_enabled),
@@ -949,6 +975,19 @@ def transport(
     """发一个传输命令；返回 ``(是否成功, 失败原因)``，绝不抛异常。"""
     if action not in ACTION_LABELS:
         return False, f"不认识的操作：{action}"
+    if sys.platform in ("linux", "darwin"):
+        from . import desktop_media
+        wanted = normalized_app_id(tracked_app_id)
+        try:
+            candidates = [t for t in desktop_media.tracks()
+                          if not allowed_ids or normalized_app_id(t.player) in allowed_ids]
+            if not candidates:
+                return False, "没有可控制的播放器。"
+            best = max(candidates, key=lambda t: (t.playing, normalized_app_id(t.player) == wanted))
+            desktop_media.command(best.target, action)
+            return True, ""
+        except Exception:
+            return False, "播放器未响应，请检查播放状态和系统权限。"
     reason = unavailable_reason()
     if reason:
         return False, reason

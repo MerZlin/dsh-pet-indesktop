@@ -57,7 +57,7 @@ class ThanksPanel(QWidget):
         self.community = getattr(host, "community", None)
         self._disposed = False
         self._job: CommunityRefreshJob | None = None
-        self._last_auto_refresh = 0.0
+        self._last_auto_refresh: float | None = None
         self._credits: model.Credits | None = None
         self._fans: model.Fans | None = None
         self._fans_all: list[str] = []
@@ -552,7 +552,7 @@ class ThanksPanel(QWidget):
         if self._job is not None and self._job.is_running():
             return
         now = time.monotonic()
-        if now - self._last_auto_refresh < AUTO_REFRESH_COOLDOWN_S:
+        if self._last_auto_refresh is not None and now - self._last_auto_refresh < AUTO_REFRESH_COOLDOWN_S:
             return
         self._last_auto_refresh = now
         self._start_job(force=False)

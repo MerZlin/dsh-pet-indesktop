@@ -137,6 +137,39 @@ def audit_native(bundle, system):
     return {"binaries": records, "problems": problems}
 
 
+FEATURE_TREES = ("examples/petcore-mods", "packaging/posix-mods")
+
+
+def stage_features(destination: Path) -> None:
+    """Place unpacked, individually trusted features beside the frozen loader."""
+    from petcore.mods.setup_sync import build_inventory
+    from petcore.platform.bundle import POSIX_FEATURES, feature_problems
+
+    destination.mkdir(parents=True, exist_ok=False)
+    directories = []
+    for owner in POSIX_FEATURES:
+        source = ROOT / (FEATURE_TREES[1] if owner == "fun.bongo-feiyu" else FEATURE_TREES[0]) / owner
+        pack = destination / owner
+        if source.is_symlink() or any(p.is_symlink() for p in source.rglob("*")):
+            raise ValueError(f"Linked feature: {owner}")
+        shutil.copytree(source, pack, ignore=shutil.ignore_patterns(
+            "__pycache__", "*.pyc", "*.pyo", ".trusted", ".DS_Store", "*.exe", "*.dll", "*.bat",
+        ))
+        (pack / ".trusted").touch()
+        directories.append(pack)
+    payload = json.dumps(build_inventory(directories), ensure_ascii=False, sort_keys=True)
+    (destination / "inventory.json").write_text(payload, encoding="utf-8")
+    errors = feature_problems(destination)
+    if errors:
+        raise ValueError(errors)
+
+
+def use_system_cxx(bundle: Path) -> None:
+    # The host Mesa driver loads the host LLVM. Its C++ ABI can be newer than
+    # the one collected on Jammy. The native audit below checks the system copy.
+    (bundle / "_internal" / "libstdc++.so.6").unlink(missing_ok=True)
+
+
 def build(output, fcitx_build_dir=None):
     import PySide6
     from PySide6.QtCore import QLibraryInfo, qVersion
@@ -151,7 +184,7 @@ def build(output, fcitx_build_dir=None):
         problems.append("PySide6 and Qt versions differ")
     if problems:
         raise RuntimeError("; ".join(problems))
-    inputs = (*DATA_DIRS, *DATA_FILES, "petcore", "requirements.txt",
+    inputs = (*DATA_DIRS, *DATA_FILES, *FEATURE_TREES, "petcore", "requirements.txt",
               "packaging/petcore_entry.py", "packaging/petcore-posix-constraints.txt",
               "packaging/install_petcore_linux.py", "scripts/build_petcore_posix.py",
               "scripts/build_petcore_fcitx.sh",
@@ -177,6 +210,13 @@ def build(output, fcitx_build_dir=None):
     for module in ("winrt", "win32ctypes", "pycaw", "comtypes"):
         args += ["--exclude-module", module]
     if sys.platform == "linux":
+        args += ["--hidden-import", "PySide6.QtWebView", "--hidden-import", "PySide6.QtWebEngineCore",
+                 "--hidden-import", "PySide6.QtDBus"]
+        plugins = Path(QLibraryInfo.path(QLibraryInfo.LibraryPath.PluginsPath))
+        web = plugins / "webview/libqtwebview_webengine.so"
+        if not web.is_file():
+            raise FileNotFoundError(web)
+        args += ["--add-binary", f"{web}:PySide6/Qt/plugins/webview"]
         plugin = output / ".fcitx/libfcitx5platforminputcontextplugin.so"
         run("bash", ROOT / "scripts/build_petcore_fcitx.sh", sys.executable, plugin,
             *([fcitx_build_dir.resolve()] if fcitx_build_dir else []))
@@ -198,14 +238,18 @@ def build(output, fcitx_build_dir=None):
     run(*args, ROOT / "packaging/petcore_entry.py", env=environment)
     bundle = output / (NAME + ".app" if sys.platform == "darwin" else NAME)
     if sys.platform == "darwin":
+        stage_features(bundle / "Contents/Resources/mods")
         info = bundle / "Contents/Info.plist"
         data = plistlib.loads(info.read_bytes())
-        data.update(LSUIElement=True, LSMinimumSystemVersion="14.4", NSHighResolutionCapable=True)
+        data.update(LSUIElement=True, LSMinimumSystemVersion="14.4", NSHighResolutionCapable=True,
+                    NSAppleEventsUsageDescription="音乐扩展需要读取当前曲目和播放进度，并响应播放控制。")
         info.write_bytes(plistlib.dumps(data))
         run("codesign", "--force", "--deep", "--sign", "-", bundle)
         run("codesign", "--verify", "--deep", "--strict", "--verbose=2", bundle)
         executable = bundle / "Contents/MacOS" / NAME
     else:
+        use_system_cxx(bundle)
+        stage_features(bundle / "mods")
         executable = bundle / NAME
         (bundle / "_internal/gio-modules").mkdir(exist_ok=True)
         shutil.copy2(ROOT / "packaging/install_petcore_linux.py", bundle / "install.py")
@@ -219,6 +263,10 @@ def build(output, fcitx_build_dir=None):
     run(executable, "--root", output / ".smoke-data", "--check", "--strict", "--out", check,
         env=dict(environment, QT_QPA_PLATFORM="offscreen"))
     report = json.loads(check.read_text(encoding="utf-8"))
+    from petcore.platform.bundle import POSIX_FEATURES
+    active = {m["id"] for m in report["mods"] if m["enabled"] and m["kind"] == "feature"}
+    if missing := set(POSIX_FEATURES) - active:
+        raise RuntimeError(f"Bundled features not loaded: {sorted(missing)}")
     if report["strict"]["problems"]:
         raise RuntimeError("Frozen strict check failed")
     if source_snapshot(ROOT, inputs)["source_sha256"] != source["source_sha256"]:

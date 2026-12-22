@@ -316,3 +316,10 @@ def test_open_swallows_port_errors(mod, monkeypatch):
     instance.open(slot=None)
     text, _force = ports.presentation.calls[0]
     assert "没能打开" in text
+
+@pytest.mark.parametrize('platform, name', [('linux', 'Qt WebEngine'), ('darwin', 'WebKit')])
+def test_posix_web_backend_does_not_require_windows(mod, monkeypatch, platform, name):
+    monkeypatch.setattr(mod.engine, 'sys', types.SimpleNamespace(platform=platform))
+    monkeypatch.setattr(mod.engine, 'engine_available', lambda: True)
+    assert mod.engine.missing_reason() == ''
+    assert name in mod.engine.runtime_version()

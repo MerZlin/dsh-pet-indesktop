@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "kind": "feature",
+  "id": "fun.bongo-feiyu",
+  "name": "Bongo Cat Feiyu",
+  "name_zh": "肥鱼 Bongo Cat",
+  "summary_zh": "肥鱼、GPT、Grok、星猫、橙花、黑猫共九套形象，全套连袖，支持手臂联动、连续握鼠、双手键盘和每日统计。",
+  "version": "1.9.4",
+  "api_version": "1",
+  "core_requires": ">=0.2.0,<1.0.0",
+  "author": "dsh-pet",
+  "execution": "host-only",
+  "entrypoint": "host/__init__.py:create_host",
+  "capabilities": [
+    "filesystem.user_data",
+    "settings.read",
+    "settings.write"
+  ]
+}

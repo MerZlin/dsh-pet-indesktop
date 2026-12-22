@@ -145,7 +145,7 @@ QListWidget#extensionsNav {
 QListWidget#extensionsNav::item {
     color: %(label)s;
     min-height: %(ext_nav_row)spx;
-    padding: 0 10px 0 12px;
+    padding: 0 7px 0 10px;
     border-left: 3px solid transparent;
     border-radius: 6px;
 }

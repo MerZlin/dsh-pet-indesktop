@@ -2,7 +2,7 @@
 
 探测器在 `petcore/platform/fullscreen.py`（零 Qt），状态机在
 `petcore/ui/fullscreen_hide.py`。这里全部用注入的假探测，不碰真 Win32；
-只有最后一个用例走一次真实探测，锁「不抛异常 + 非 Windows 如实报不支持」。
+只有最后一个用例走一次真实探测，锁「不抛异常 + 未知平台如实报不支持」。
 """
 
 from __future__ import annotations
@@ -126,14 +126,16 @@ def test_real_probe_reports_unsupported_without_raising() -> None:
     hit, detail = result
     assert isinstance(hit, bool)
     assert isinstance(detail, str) and detail
-    if sys.platform != "win32":
+    if not fs.supported():
         assert hit is False
-        assert "Windows" in detail
+        assert "不支持" in detail
     assert fs.probe_fullscreen_hit() is hit or isinstance(fs.probe_fullscreen_hit(), bool)
 
 
 def test_task_manager_is_never_a_fullscreen_app(monkeypatch) -> None:
     """置顶最大化的任务管理器铺满整块屏，但它不是全屏应用：探测层直接排除。"""
+    from types import SimpleNamespace
+    monkeypatch.setattr(fs, "sys", SimpleNamespace(platform="win32"))
     monkeypatch.setattr(fs, "supported", lambda: True)
     monkeypatch.setattr(
         fs.foreground,
@@ -583,9 +585,9 @@ def test_general_page_has_fullscreen_row_and_writes_config(app, tmp_path: Path) 
     try:
         box = page.auto_hide_fullscreen_check
         assert box.isChecked() is True
-        if sys.platform != "win32":
-            assert box.isEnabled() is False
-            pytest.skip("非 Windows 不提供该开关")
+        if not fs.supported():
+            assert not box.isEnabled()
+            return
         assert box.isEnabled() is True
         texts = page_search_texts(page)
         assert any("全屏" in text for text in texts)
@@ -620,3 +622,24 @@ def test_island_fullscreen_keys_are_global_and_default_safe() -> None:
     assert "island_show_toggle_button" in GLOBAL_CONFIG_KEYS
     assert DEFAULTS["island_hide_fullscreen"] is False, "默认不勾，保持升级前行为"
     assert "island_hide_fullscreen" in GLOBAL_CONFIG_KEYS
+
+def test_posix_fullscreen_probes_and_capabilities_agree(monkeypatch):
+    from types import SimpleNamespace
+    from petcore.platform import desktop
+
+    for name in ('linux', 'darwin'):
+        monkeypatch.setattr(fs, 'sys', SimpleNamespace(platform=name))
+        assert fs.supported()
+        assert desktop.capabilities(platform=name, qpa='offscreen')['fullscreen_detection'].supported
+    monkeypatch.setattr(fs, 'sys', SimpleNamespace(platform='unsupported'))
+    assert not fs.supported() and not fs.probe_fullscreen()[0]
+
+def test_quartz_ignores_autohiding_toolbar_above_the_screen():
+    from petcore.platform.posix_fullscreen import _Rect, first_visible_fullscreen
+
+    display = _Rect(0, 0, 1440, 900)
+    toolbar = _Rect(0, -44, 1440, 44)
+    normal = _Rect(100, 100, 500, 450)
+    assert first_visible_fullscreen([toolbar, display], [display])
+    assert not first_visible_fullscreen([normal, display], [display])
+    assert not first_visible_fullscreen([toolbar], [display])

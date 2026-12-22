@@ -116,6 +116,14 @@ def _percent(scale: float) -> int:
     return int(round(_clamped_scale(scale) * 100))
 
 
+def _fullscreen_hint():
+    if sys.platform == "linux":
+        return "Linux 识别 X11 和 XWayland 的全屏窗口。原生 Wayland 窗口可能无法识别，可从托盘手动隐藏。"
+    if sys.platform == "darwin":
+        return "macOS 根据当前桌面前台窗口的范围判断。"
+    return ""
+
+
 class GeneralPage(SettingsPage):
     import_config_requested = Signal()
     title = "常规"
@@ -153,6 +161,7 @@ class GeneralPage(SettingsPage):
             character_row,
             "选择桌宠当前使用的角色；「重命名…」只改显示名，留空恢复默认。",
             search_keys=("切换角色",),
+            expand=True,
         )
 
         self.autostart_check = make_checkbox(self)
@@ -173,12 +182,12 @@ class GeneralPage(SettingsPage):
         self.auto_hide_fullscreen_check.setChecked(self._initial_auto_hide_fullscreen)
         if not self._fullscreen_hide_supported:
             self.auto_hide_fullscreen_check.setEnabled(False)
-            self.auto_hide_fullscreen_check.setToolTip("仅在 Windows 上可用。")
+            self.auto_hide_fullscreen_check.setToolTip("当前系统没有可用的全屏检测后端。")
         self.auto_hide_fullscreen_check.toggled.connect(self._on_auto_hide_changed)
         card.add_row(
             "全屏时自动隐藏",
             self.auto_hide_fullscreen_check,
-            "全屏游戏或视频期间自动隐藏桌宠。",
+            "全屏游戏或视频期间自动隐藏桌宠。" + _fullscreen_hint(),
         )
 
         data_card = self.section("数据")
@@ -257,6 +266,7 @@ class GeneralPage(SettingsPage):
             "角色资源包",
             import_row,
             "选择角色目录或 ZIP 后生成并安装 content mod；不会覆盖已有角色。",
+            expand=True,
         )
         data_card.add_widget(self.import_status)
 
@@ -403,6 +413,7 @@ class GeneralPage(SettingsPage):
             "通道插件",
             dsh_row,
             "把随包 dsh-pet-bridge v2（状态事件 + 聊天通道）写入 ~/.dsh，并注册到 desktop profile；升级时移除旧 dsh-pet-channel；需要重启 DSH 桌面端。",
+            expand=True,
         )
         self.dsh_status = QLabel("", self)
         self.dsh_status.setObjectName("settingHint")
@@ -424,7 +435,7 @@ class GeneralPage(SettingsPage):
         field = QLineEdit(str(path), parent)
         field.setObjectName("settingHint")
         field.setReadOnly(True)
-        field.setMinimumWidth(160)
+        field.setMinimumWidth(100)
         field.setToolTip(str(path))
         field.setCursorPosition(0)
         return field
@@ -1364,13 +1375,13 @@ class AppearancePage(SettingsPage):
         )
         if not desktop_capabilities()["fullscreen_detection"].supported:
             self.island_fullscreen_check.setEnabled(False)
-            self.island_fullscreen_check.setToolTip("仅在 Windows 上可用。")
+            self.island_fullscreen_check.setToolTip("当前系统没有可用的全屏检测后端。")
         self.island_fullscreen_check.toggled.connect(self._on_island_changed)
         island_card.add_row(
             "全屏时隐藏",
             self.island_fullscreen_check,
             "全屏游戏或视频期间把灵动岛一起收起来（与桌宠共用同一个探测器）。"
-            "默认关闭；关闭时岛照常浮在全屏画面上。",
+            "默认关闭；关闭时岛照常浮在全屏画面上。" + _fullscreen_hint(),
         )
 
         info_row = QWidget(self)
@@ -1577,6 +1588,16 @@ class AppearancePage(SettingsPage):
         self.screen_label.setObjectName("screenInfo")
         self.screen_label.setWordWrap(True)
         screen_card.add_widget(self.screen_label)
+
+        recover = make_button("桌宠复位", self, primary=True)
+        callback = getattr(host, "recenter_primary", None)
+        recover.setEnabled(callable(callback))
+        if callable(callback):
+            recover.clicked.connect(callback)
+        screen_card.add_row(
+            "找回主桌宠", recover, "立即显示主桌宠并移到主屏幕正中央。其他桌宠保持原位。",
+            search_keys=("桌宠复位", "主屏居中", "找回桌宠", "屏幕中央"),
+        )
 
         primary_button = make_button("重置到主屏", self)
         register_search_terms(primary_button, "移到主屏")

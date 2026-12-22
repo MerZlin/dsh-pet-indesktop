@@ -267,3 +267,4 @@
 | L229 | 2026-12-21 | Windows 混合动画打包 | 按 12 月 20 日安装包的清单准备 38 段 WebP，成品自检另外 68 段走 WebM。 | packaging, frameseq, WebP, WebM |
 | L230 | 2026-12-22 | 致谢纪念品 | 四件周边可旋转检视，票面随视角变色，支持软件绘制。 | souvenirs, foil, OpenGL, 致谢 |
 | L231 | 2026-12-22 | 高清纪念品和独立检视 | 原画合成、旋转和镭射开关、签名赠言、平台合并与声音鸣谢。 | souvenir, memory, credits, QProcess |
+| L232 | 2026-12-23 | 跨平台扩展和桌宠复位 | 分发 14 项扩展，提供平台后端与主宠复位，核验 VMware 安装及升级。 | POSIX, Linux, macOS, Bongo, 复位, DLC |

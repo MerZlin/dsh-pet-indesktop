@@ -20,6 +20,7 @@ from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from . import shaders
 from .art import collection, texture
 from .mesh import FLOATS, geometry
+from .session import viewer_format
 
 log = logging.getLogger(__name__)
 GL_FLOAT, GL_TRIANGLES = 0x1406, 4
@@ -36,12 +37,7 @@ class Canvas(QOpenGLWidget):
         self.textures = {}
         self.ranges = {}
         self.broken = False
-        fmt = QSurfaceFormat()
-        fmt.setVersion(3, 3)
-        fmt.setProfile(QSurfaceFormat.OpenGLContextProfile.CoreProfile)
-        fmt.setDepthBufferSize(24)
-        fmt.setSamples(4)
-        self.setFormat(fmt)
+        self.setFormat(viewer_format())
 
     def initializeGL(self):
         try:

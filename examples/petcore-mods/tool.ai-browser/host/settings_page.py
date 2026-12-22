@@ -56,7 +56,7 @@ class AiBrowserPage(SettingsPage):
         status.add_row(
             "网页内核",
             self.engine_label,
-            "网页由系统的 Microsoft Edge WebView2 渲染；安装包只负责带上 QtWebView。",
+            "网页使用独立的浏览器组件。登录和对话由对应网站处理。",
             expand=True,
         )
 
@@ -102,6 +102,8 @@ class AiBrowserPage(SettingsPage):
         if reason:
             return engine.missing_hint(reason)
         version = engine.runtime_version()
+        if version in ("WebKit", "Qt WebEngine"):
+            return f"可用：QtWebView + {version}"
         return f"可用：QtWebView + Edge WebView2 {version}".strip()
 
     # ---- 动作

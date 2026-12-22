@@ -8,7 +8,7 @@ from .. import paths
 from ..dlc import state as dlc_state
 from ..log import get_logger
 from . import state, trust
-from .manifest import MOD_FILE, ModManifest, load_manifest, path_within
+from .manifest import MOD_FILE, ModManifest, load_manifest, parse_version, path_within
 
 _logger = get_logger("mods.loader")
 
@@ -133,6 +133,13 @@ def load_mods(
             diagnostics.extend(f"{manifest.id}: {problem}" for problem in problems)
             previous = found.get(manifest.id)
             if previous is not None:
+                # An authorized upgrade in the user's own directory survives
+                # app replacement. It never inherits the bundle's trust marker.
+                if (allow_feature_mods and manifest.kind == previous.kind == "feature"
+                        and paths.is_read_only_bundle_path(manifest.path)
+                        and previous.path.resolve().parent == (root / "mods").resolve()
+                        and (parse_version(previous.manifest.version) or ()) > (parse_version(manifest.version) or ())):
+                    continue
                 diagnostics.append(
                     f"duplicate mod id {manifest.id!r}: {previous.path} overridden by {manifest.path}"
                 )

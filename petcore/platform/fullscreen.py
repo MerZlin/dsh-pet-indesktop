@@ -12,7 +12,7 @@ cloaked 判定），这里只补样式位、窗口类名与显示器几何。
 3. 几何：窗口覆盖**它所在那块屏**的完整几何（含任务栏）且（无标题栏 或 置顶）；
 4. 兜底：``SHQueryUserNotificationState`` 报 D3D 全屏/演示模式（3/4）。
 
-非 Windows 一律返回「不支持」+ 明确原因，**绝不假装命中**；任何异常都在内部
+Linux 使用 EWMH，macOS 读取窗口范围；任何异常都在内部
 吞掉（``False`` + 原因），不抛给调用方。日志只记命中与否与原因摘要，不记标题
 正文，也不写进程路径。零 Qt、零联网库。
 """
@@ -189,8 +189,8 @@ def window_covers_monitor(
 
 
 def supported() -> bool:
-    """全屏探测是否可用（仅 Windows；其它平台如实报不支持）。"""
-    return sys.platform == "win32"
+    """当前桌面是否有全屏识别后端。"""
+    return sys.platform in ("win32", "linux", "darwin")
 
 
 def user_busy_state() -> tuple[bool, int]:
@@ -265,7 +265,7 @@ def _monitor_rect(hwnd):
 def probe_fullscreen() -> tuple[bool, str]:
     """前台窗口全屏探测，返回 ``(是否全屏, 原因摘要)``；**永不抛异常**。
 
-    可在任意线程调用（只碰 Win32，不触碰 Qt 对象）。原因摘要只含窗口类名、进程
+    可在任意线程调用（只读平台窗口状态，不触碰 Qt 对象）。原因摘要只含窗口类名、进程
     名、样式位与矩形数字——**不含窗口标题正文**。
     """
     try:
@@ -276,8 +276,14 @@ def probe_fullscreen() -> tuple[bool, str]:
 
 
 def _probe() -> tuple[bool, str]:
+    if sys.platform == "linux":
+        from .posix_fullscreen import x11_fullscreen
+        return x11_fullscreen()
+    if sys.platform == "darwin":
+        from .posix_fullscreen import mac_fullscreen
+        return mac_fullscreen()
     if not supported():
-        return False, "非 Windows：不支持全屏检测"
+        return False, "当前平台不支持全屏检测"
     info = foreground.foreground_window_info()
     if not info:
         return False, "无可判定前台窗口(不可见/最小化/cloaked)"

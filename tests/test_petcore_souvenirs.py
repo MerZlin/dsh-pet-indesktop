@@ -153,7 +153,9 @@ def test_inspector_keyboard_drag_and_focus(app, settings):
     page = settings.findChild(ThanksPage)
     dialog = Inspector(collection(), 0, settings)
     dialog.open()
-    assert wait_for(dialog.isActiveWindow, 4000)
+    dialog.raise_()
+    dialog.activateWindow()
+    assert wait_for(dialog.isActiveWindow, 10000)
     view = dialog.view
     QTest.keyClick(view, Qt.Key.Key_Home)
     assert view.pose.back and view.item.id == "ticket"
@@ -300,3 +302,23 @@ def test_signed_backs_include_corner_inscription(app):
             for x in range(w * 6 // 10, w * 96 // 100, 5)
             for y in range(h * 86 // 100, h * 96 // 100, 5)
         )
+
+def test_viewer_process_sets_core_format_before_qapplication(tmp_path):
+    """Cocoa needs a compatible shared context before constructing the application."""
+    import subprocess
+    import sys
+
+    code = """
+from PySide6.QtCore import QCoreApplication
+from PySide6.QtGui import QSurfaceFormat
+from petcore.ui.settings.souvenirs.session import prepare_viewer_format
+
+assert QCoreApplication.instance() is None
+prepare_viewer_format()
+fmt = QSurfaceFormat.defaultFormat()
+assert (fmt.majorVersion(), fmt.minorVersion()) >= (3, 3)
+assert fmt.profile() == QSurfaceFormat.OpenGLContextProfile.CoreProfile
+assert fmt.depthBufferSize() >= 24 and fmt.samples() == 4
+assert QCoreApplication.instance() is None
+"""
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=30)

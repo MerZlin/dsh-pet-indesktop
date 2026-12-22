@@ -25,6 +25,37 @@ REQUIRED_FILES = DATA_FILES + (
 )
 
 
+# Only first-party feature IDs selected for distribution. A new example does
+# not acquire installer trust by being added to the repository.
+POSIX_FEATURES = (
+    "ai.agent", "ai.chat", "fun.bongo-feiyu", "fun.divination", "fun.festival",
+    "fun.travel", "im.qq", "media.music", "reminder.todo", "tool.ai-browser",
+    "tool.file-reader", "tool.ocr", "tool.weather", "voice.chime",
+)
+
+
+def feature_problems(mods: Path) -> list[str]:
+    """Validate the immutable release payload during --check, never on each tick."""
+    from ..mods.setup_sync import build_inventory
+
+    try:
+        index = json.loads((mods / "inventory.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ["missing or invalid bundled DLC inventory"]
+    if not isinstance(index, dict) or set(index) != set(POSIX_FEATURES):
+        return ["unexpected bundled DLC inventory"]
+    errors = []
+    for owner in POSIX_FEATURES:
+        path = mods / owner
+        try:
+            if (not (path / ".trusted").is_file() or path.is_symlink()
+                    or build_inventory([path]).get(owner) != index[owner]):
+                errors.append(f"invalid bundled feature: {owner}")
+        except (OSError, ValueError):
+            errors.append(f"unreadable bundled feature: {owner}")
+    return errors
+
+
 def resource_problems(base: Path) -> list[str]:
     missing = [f"missing resource: {name}" for name in REQUIRED_FILES
                if not (base / name).is_file() or not (base / name).stat().st_size]
@@ -69,6 +100,10 @@ def report(base: Path) -> dict:
         except (ImportError, ValueError):
             modules[name] = False
     problems = resource_problems(base)
+    if sys.platform in ("linux", "darwin") and getattr(sys, "frozen", False):
+        from ..paths import install_mods_dir
+        mods = install_mods_dir()
+        problems.extend(feature_problems(mods) if mods else ["missing installation directory"])
     plugins = {}
     if sys.platform == "linux" and getattr(sys, "frozen", False):
         for name in ("licenses/fcitx5-qt/BSD-3-Clause.txt", "licenses/fcitx5-qt-5.1.14-source.tar.gz",
