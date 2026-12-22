@@ -8115,3 +8115,9 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - `petcore/ui/menu_style.py` +9/−3，保留 18 px 图标与上下 3 px 留白，最低高度同时包含中文字体回退。`tests/test_petcore_menu.py` +8/−3 检查三档字号。证据见[第三轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
 - Ubuntu 原先 24 px 小于当前字体需要的 25 px。真实 Noto Sans CJK 复测 19 px 文字、25 px 菜单行。Linux 48 通过。Windows 收集 12345 项全部执行，三轮 100% 负载各 41 项通过。
 - 后续检查托管运行器和两端构建结果。
+
+## L235 Apple Silicon 部署目标审计和解压验证（2026-12-23）
+
+- `scripts/build_petcore_posix.py` 区分部署目标和链接器版本。限定 Mac arm64 的 OpenCV，保留 14.4 下限。候选流程新增解压、启动、二次验签。逐文件证据见[第四轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
+- 链接器版本误判先红后绿，打包与工作流组合 82 通过。`audit-parallel.py` 12346 项，12322 通过、24 跳过。压力三轮各 25 通过。
+- 首次 arm64 构建已验签，但审计阻止了归档。后续以提取应用的自检及签名记录为准。

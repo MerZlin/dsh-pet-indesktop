@@ -119,13 +119,25 @@ def audit_native(bundle, system):
         elif system == "darwin" and header[:4] in (b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"):
             arch = run("lipo", "-archs", path, capture_output=True, text=True).stdout.strip()
             load = run("otool", "-l", path, capture_output=True, text=True).stdout
-            minimums = re.findall(r"(?:minos|version)\s+(\d+\.\d+(?:\.\d+)?)", "\n".join(
-                block for block in load.split("Load command")
-                if "LC_BUILD_VERSION" in block or "LC_VERSION_MIN_MACOSX" in block))
+            # LC_BUILD_VERSION also records a linker version, unrelated to
+            # the deployment target. Legacy slices use a different field.
+            minimums = []
+            for block in load.split("Load command"):
+                if "LC_BUILD_VERSION" in block:
+                    key = "minos"
+                elif "LC_VERSION_MIN_MACOSX" in block:
+                    key = "version"
+                else:
+                    continue
+                match = re.search(rf"^\s*{key}\s+(\d+\.\d+(?:\.\d+)?)\s*$", block, re.MULTILINE)
+                if match:
+                    minimums.append(match.group(1))
             deps = run("otool", "-L", path, capture_output=True, text=True).stdout
             errors = []
             if "arm64" not in arch.split():
                 errors.append(f"no arm64 slice: {arch}")
+            if not minimums:
+                errors.append("missing macOS deployment target")
             if any(version(value)[:2] > (14, 4) for value in minimums):
                 errors.append(f"minimum macOS exceeds 14.4: {minimums}")
             for dep in deps.splitlines()[1:]:
@@ -258,6 +270,8 @@ def build(output, fcitx_build_dir=None):
     audit = audit_native(bundle, sys.platform)
     (output / "native-audit.json").write_text(json.dumps(audit, indent=2), encoding="utf-8")
     if audit["problems"]:
+        for problem in audit["problems"][:20]:
+            print(problem, file=sys.stderr)
         raise RuntimeError("Native artifact audit failed; see native-audit.json")
     check = output / "check.json"
     run(executable, "--root", output / ".smoke-data", "--check", "--strict", "--out", check,

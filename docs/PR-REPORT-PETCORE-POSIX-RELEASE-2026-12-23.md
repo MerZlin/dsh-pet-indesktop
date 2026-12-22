@@ -153,3 +153,11 @@ Windows 11、Qt 6.12.0 原生窗口用 `python .scratch/posix-release/diagnostic
 `python .scratch/posix-release/menu-bench.py` 在原生 Windows 上测得微软雅黑字高 17 px，行高保持 24 px。Ubuntu 客机 `QT_QPA_PLATFORM=offscreen python ../menu-bench.py` 实测 Noto Sans CJK SC 字高 19 px，行高 25 px。分别预热 100 次、测量 10000 次样式生成，Windows 中位 6.9 µs、P95 11.2 µs、RSS 增加 671744 字节，Ubuntu 中位 30.7 µs、P95 74.0 µs、RSS 增加 446464 字节。按需生成样式，未增加轮询、文件、网络或线程。Ubuntu 菜单、托盘和诊断 48 项通过。
 
 Windows `menu-parallel.py` 的五组 pytest 退出码均为 0。临时汇总脚本的结果文件名不匹配，复查五份本轮 XML，收集及执行均为 12345 项，12321 通过，24 跳过。`menu-pressure.py` 在 16 个低优先级负载进程下复跑三轮，CPU 采样 100%，每轮 41 项通过。
+
+## 第四轮，Apple Silicon 构建审计（2026-12-23）
+
+[第三次验证](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/51153929432)三个系统的 XML 全部零失败。Mac 和 Ubuntu 各 4174 项离屏通过，原生分别 2 项和 1 项通过。Windows 4186 项离屏和 14 项原生通过。Mac 的 `codesign --verify --deep --strict` 返回 `valid on disk`，后续最低系统版本审计失败。原始诊断文件未被工作流保留。本地构造同时含 14.4 部署目标和 1167.3 链接器版本的记录，原解析实测返回两个值。提取逻辑修复后仅返回 14.4，仍拒绝最低要求 15.0 或无部署信息的二进制。
+
+对照 `38ab38bd`，`scripts/build_petcore_posix.py` +17/−3 仅按对应字段解析并明确输出错误，`tests/test_petcore_posix_packaging.py` +34/−0 覆盖两种加载命令与缺失目标。`.github/workflows/petcore-posix-candidate.yml` +19/−0 增加解压后运行和启动前后验签，失败时保留诊断。`packaging/petcore-posix-constraints.txt` +2/−0 避免选择需要 Mac 15 的 OpenCV。`docs/PETCORE-LOG.md` +6/−0、`docs/PETCORE-LOG-INDEX.md` +1/−0 记录 L235。本报告本轮 +8/−0，第三轮按实际差异亦为 +8/−0。
+
+`pip download --only-binary=:all: --no-deps --platform macosx_14_4_arm64 --python-version 3.12 opencv-python-headless` 确认 5.0.0.93 含兼容二进制。本机 `mac-wheel-probe.py` 读取 100 个 Mach-O 目标，75 个最低 13.0，25 个最低 11.0。仅改变构建过程，不增加应用运行时定时器、线程或网络调用。`audit-parallel.py` 五组 12322 通过、24 跳过，实测 341.12、284.98、262.66、262.11、262.26 秒。`audit-pressure.py` CPU 100% 三轮各 25 项通过。

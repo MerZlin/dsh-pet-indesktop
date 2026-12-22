@@ -78,6 +78,24 @@ jobs:
       - run: python -m pip install -r requirements.txt PyInstaller -c packaging/petcore-posix-constraints.txt
       - name: Build, strict resource check, native binary audit, sign and archive
         run: python scripts/build_petcore_posix.py --output .scratch/posix-candidate
+      - name: Check the extracted Apple Silicon application
+        if: runner.os == 'macOS'
+        run: |
+          dest="$RUNNER_TEMP/桌宠 QA"
+          ditto -x -k .scratch/posix-candidate/*.app.zip "$dest"
+          app="$dest/dsh-pet-core.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          QT_QPA_PLATFORM=offscreen "$app/Contents/MacOS/dsh-pet-core" --root "$RUNNER_TEMP/profile" --check --strict --out .scratch/posix-candidate/installed.json
+          codesign --verify --deep --strict --verbose=2 "$app"
+      - name: Preserve diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: petcore-diagnostics-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            .scratch/posix-candidate/native-audit.json
+            .scratch/posix-candidate/check.json
+            .scratch/posix-candidate/installed.json
       - uses: actions/upload-artifact@v4
         with:
           name: petcore-candidate-${{ matrix.os }}-${{ github.sha }}
@@ -87,5 +105,6 @@ jobs:
             .scratch/posix-candidate/*.app.zip
             .scratch/posix-candidate/check.json
             .scratch/posix-candidate/native-audit.json
+            .scratch/posix-candidate/installed.json
             .scratch/posix-candidate/build.json
             .scratch/posix-candidate/source-files.json

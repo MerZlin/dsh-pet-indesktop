@@ -162,3 +162,37 @@ def test_posix_candidate_is_available_without_publishing_a_release():
     assert 'macos-15' in workflow and 'ubuntu-22.04' in workflow
     assert 'actions/upload-artifact' in workflow and 'gh release' not in workflow
     assert 'scripts/build_petcore_posix.py' in workflow
+
+
+def test_macos_audit_reads_deployment_target_without_sdk_or_linker(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    build = builder()
+    (tmp_path / "demo").write_bytes(b"\xcf\xfa\xed\xfe" + bytes(60))
+    load = """Load command 7
+          cmd LC_BUILD_VERSION
+      cmdsize 32
+     platform MACOS
+        minos 14.4
+          sdk 26.0
+       ntools 1
+         tool LD
+      version 1167.3
+Load command 8
+          cmd LC_SOURCE_VERSION
+      version 90.0
+"""
+    def tool(program, option, *_args, **_kwargs):
+        return SimpleNamespace(stdout={"-archs": "arm64", "-l": load,
+                                       "-L": "demo:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)"}[option])
+
+    monkeypatch.setattr(build, "run", tool)
+    audit = build.audit_native(tmp_path, "darwin")
+    assert audit["binaries"][0]["minimums"] == ["14.4"]
+    assert not audit["problems"]
+    load = load.replace("minos 14.4", "minos 15.0")
+    assert any("exceeds" in reason for reason in build.audit_native(tmp_path, "darwin")["problems"])
+    load = "Load command 1\n  cmd LC_VERSION_MIN_MACOSX\n version 15.0\n sdk 26.0\n"
+    assert any("exceeds" in reason for reason in build.audit_native(tmp_path, "darwin")["problems"])
+    load = "Load command 2\n cmd LC_SOURCE_VERSION\n version 1.0\n"
+    assert any("missing" in reason for reason in build.audit_native(tmp_path, "darwin")["problems"])
