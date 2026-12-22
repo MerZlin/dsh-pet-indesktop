@@ -8127,3 +8127,9 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - 固定 arm64 的 Qt 6.9.3，保留 Intel 源码的 6.12.0。新增 Qt Quick WebView 适配和解压后离线页面验收。文件与证据见[第五轮记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
 - Qt 6.9.3 组合 121 通过。Windows 全量 12323 通过、24 跳过，压力三轮各 47 通过。本地适配器实测加载成功。
 - Apple Silicon 需要通过实际构建、严格检查与 WebKit 页面加载验证。
+
+## L237 Apple Silicon 网页探针（2026-12-23）
+
+- `scripts/smoke_petcore_webkit.py` +79/−12 等待原生窗口显示，核对回环请求和页面状态。`.github/workflows/petcore-posix-candidate.yml` +4/−0 保留超时诊断文件与应用。实测见[第六轮](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
+- 本机完整应用从 file 加载失败，到本机 HTTP 200 并显示就绪和正常退出。五组全量共 12323 通过、24 跳过，压力三轮各 47 通过。
+- 后续核对 Apple Silicon 归档实测结果。

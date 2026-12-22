@@ -93,7 +93,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: petcore-diagnostics-${{ matrix.os }}-${{ github.sha }}
+          include-hidden-files: true
           path: |
+            mac-sample.txt
+            .scratch/posix-candidate/*.app.zip
+            .scratch/posix-candidate/build.json
             .scratch/posix-candidate/native-audit.json
             .scratch/posix-candidate/check.json
             .scratch/posix-candidate/installed.json

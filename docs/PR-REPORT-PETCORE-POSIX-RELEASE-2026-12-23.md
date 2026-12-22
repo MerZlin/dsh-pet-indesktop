@@ -169,3 +169,11 @@ Windows `menu-parallel.py` 的五组 pytest 退出码均为 0。临时汇总脚�
 相对 `69021d65`，`packaging/petcore-posix-constraints.txt` +3/−1 按 CPU 区分 Qt，`scripts/build_petcore_posix.py` +11/−8 收集原生 WebKit 和 QML 插件，`tests/test_petcore_posix_packaging.py` +14/−3 校验新版本及素材。`examples/petcore-mods/tool.ai-browser/host/` 下 `WebKit.qml` 新增 16 行负责网页状态，`webkit.py` 新增 46 行适配导航和停止，`web_pane.py` +26/−28 根据接口选择视图。`scripts/smoke_petcore_webkit.py` 新增 78 行，用临时数据目录打开本地页面，`.github/workflows/petcore-posix-candidate.yml` +1/−0 在解压应用执行。`README.md`、`docs/PETCORE-POSIX.md` 各 +1/−1 同步说明，日志 +6/−0、索引 +1/−0 登记 L236，本报告 +8/−0。
 
 两项打包测试先失败。打包与网页组合 110 通过。Windows 隔离加载 Qt 6.9.3，相关 121 通过。`.scratch/posix-release/web-probe.py` 在该版本实际加载本地 HTML，单次从构造至加载完成 2.05 秒，事件依次为 Started、Succeeded。引擎仅在创建站点视图时载入，复用已有站点缓存，应用不添加常驻线程和轮询。CI 探针在测试期间使用 100 ms 定时器。五组全量 12323 通过、24 跳过。三轮满载各 47 项通过。
+
+## 第六轮，安装后的网页测试（2026-12-23）
+
+[第五次验证](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/51163743937)的 Mac 归档已通过原生审计和解压后严格检查。原网页探针等待 100 秒超时。Windows 完整应用中访问文件地址得到 `COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN`，不能据此判断 Mac 同因。改为只监听本机 127.0.0.1 动态端口并等待窗口实际显示，验证请求命中、页面状态、URL 和退出。`python .scratch/posix-release/check_local_smoke.py` 在 Windows Qt 6.12.0 完整源码宿主中得到 `GET /probe.html HTTP/1.1` 200，状态进入「就绪」，退出 0，单次全程 6.45 秒。
+
+相对 `6d65993a`，`scripts/smoke_petcore_webkit.py` +79/−12 增加阶段记录、循环地址服务及超时栈，`.github/workflows/petcore-posix-candidate.yml` +4/−0 让失败诊断保留归档与审计文件。开发日志 +6/−0、索引 +1/−0 和本报告 +8/−0 记录本轮。测试服务只在 CI 端短时启动一个线程和一个本地监听端口，不进入分发应用，应用运行时新增线程为 0。
+
+五组全量收集和执行均为 12347 项，其中 12323 通过、24 跳过。CPU 100% 负载三轮各 47 通过，21.60、12.39、8.58 秒。
