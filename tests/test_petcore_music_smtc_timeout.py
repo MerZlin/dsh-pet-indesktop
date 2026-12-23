@@ -197,6 +197,36 @@ def test_the_degraded_window_re_probes_after_it_expires() -> None:
         reader.stop(1.0)
 
 
+def test_retired_reader_cannot_end_the_new_readers_cooldown() -> None:
+    now = 100.0
+    old, current = _Gate(), _Gate()
+    threads = []
+
+    def read(*, gate):
+        threads.append(threading.current_thread())
+        return gate()
+
+    reader = now_playing.SmtcReader(reader=read, timeout=0.02, clock=lambda: now)
+    try:
+        assert reader.read(gate=old).degraded
+        assert old.entered.wait(5)
+        now += 31
+        assert reader.read(gate=current).degraded
+        assert current.entered.wait(5)
+        old.gate.set()
+        threads[0].join(5)
+        assert not threads[0].is_alive()
+        assert reader.read(gate=current).degraded
+        assert reader.dispatched == 2
+        current.gate.set()
+        assert _wait_until(lambda: not reader.degraded)
+        assert reader.read(gate=current).playback is not None
+    finally:
+        old.gate.set()
+        current.gate.set()
+        reader.stop()
+
+
 def test_reset_clears_the_giveup_state_so_an_explicit_retry_probes_again() -> None:
     """设置页每次点「检测当前播放」都 ``reset()``：重试上限耗尽后必须还能再试一次。
 

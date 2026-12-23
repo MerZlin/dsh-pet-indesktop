@@ -169,9 +169,74 @@ def next_offset(current: float) -> float:
     return value
 
 
-def _spawn_thread(work) -> None:
-    """一次性后台任务（传输命令这类用户手点的冷路径；取词**不走这里**）。"""
-    threading.Thread(target=work, name="music-runtime", daemon=True).start()
+CONTROL_BUSY = "播放器仍在处理上一条指令，本次操作未发送。"
+CONTROL_TIMEOUT = "播放器响应超时，操作可能已执行，请先检查播放状态。"
+CONTROL_UNAVAILABLE = "系统媒体控制不可用"
+
+
+def control_message(control, action: str, **kwargs) -> str:
+    """只调用一次系统接口。暂停和切歌都不能在超时后自动重发。"""
+    try:
+        ok, reason = control(action, **kwargs)
+    except Exception:
+        return "系统媒体控制调用失败，请稍后重试。"
+    if ok:
+        return f"已{now_playing.ACTION_LABELS.get(action, action)}"
+    return str(reason or CONTROL_UNAVAILABLE)
+
+
+class _ControlWorker:
+    """播放控制只占一条按需启动的线程。执行期间不接受排队或替换命令。"""
+
+    def __init__(self):
+        self._condition = threading.Condition()
+        self._thread: threading.Thread | None = None
+        self._closing = False
+        self._work = None
+
+    def submit(self, work, on_done) -> bool:
+        with self._condition:
+            if self._work is not None:
+                return False
+            self._closing = False
+            if self._thread is None:
+                thread = threading.Thread(target=self._loop, name="music-control", daemon=True)
+                thread.start()
+                self._thread = thread
+            self._work = (work, on_done)
+            self._condition.notify()
+            return True
+
+    def stop(self) -> None:
+        # 同步 COM 可能永不返回。只唤醒空闲线程，执行中的线程自行收尾。
+        with self._condition:
+            self._closing = True
+            self._condition.notify()
+
+    def _loop(self) -> None:
+        try:
+            while True:
+                with self._condition:
+                    self._condition.wait_for(lambda: self._closing or self._work is not None)
+                    if self._closing:
+                        self._work = self._thread = None
+                        return
+                    work, on_done = self._work
+                # 先释放槽位再通知 GUI，确保收到结果后可以立即发下一条。
+                result = work()
+                with self._condition:
+                    self._work = None
+                try:
+                    on_done(result)
+                except Exception:
+                    log.warning("could not deliver the playback control result")
+                del work, on_done, result
+        finally:
+            now_playing.close_thread_loop()
+
+
+# 设置页可反复销毁重建，所有页面和右键菜单共用同一条控制线程。
+CONTROL_WORKER = _ControlWorker()
 
 
 def _never() -> bool:
@@ -388,8 +453,9 @@ class MusicRuntime:
         #: 测试把它换成同步执行（``lambda work: work()``），结果就在 ``poll()`` 里就位。
         self._fetch_worker = LyricFetchWorker()
         self.background = self._fetch_worker.submit
-        #: 一次性后台任务（传输命令这类用户手点的冷路径）。
-        self.spawn_task = _spawn_thread
+        self.submit_control = CONTROL_WORKER.submit
+        self._control_deadline: float | None = None
+        self._control_seq = 0
         self.clock = time.monotonic
 
         self._timer: str | None = None
@@ -400,7 +466,8 @@ class MusicRuntime:
         self._started = False
         self._stopped = False
         self._pending: _Request | None = None
-        self._inflight = False
+        self._inflight_seq: int | None = None
+        self._undelivered_seq: int | None = None
         #: 当前在飞那一拍的起点（``clock()``）：超过 ``INFLIGHT_LIMIT_SECONDS`` 就作废。
         self._inflight_since: float | None = None
         self._inflight_warned = False
@@ -641,6 +708,15 @@ class MusicRuntime:
 
     # ---------------------------------------------------------------- 轮询
 
+    @property
+    def _inflight(self) -> bool:
+        return self._inflight_seq is not None
+
+    def _clear_inflight(self) -> None:
+        self._inflight_seq = None
+        self._inflight_since = None
+        self._inflight_warned = False
+
     def poll(self) -> None:
         """一拍：把三源采样交给后台线程，回来后再动动画/歌词。
 
@@ -654,9 +730,13 @@ class MusicRuntime:
         if self._stopped:
             return
         if not self._flag("music_enabled", True):
+            self._control_deadline = None
             self._release()
             self._forget_track()
             return
+        if self._control_deadline is not None and self.clock() >= self._control_deadline:
+            self._control_deadline = None
+            self._say_forced(CONTROL_TIMEOUT)
         # 令牌必须在两条路径（后台线程 / 同步）上都有效：先自增再建请求，
         # 否则同步路径的 seq 恒为 0，迟到判断形同虚设。
         self._seq += 1
@@ -684,6 +764,8 @@ class MusicRuntime:
                 self._worker_lost = True
                 log.warning("music sampling worker is not running; skipping polls until it restarts")
             return
+        if self._inflight and self._inflight_seq == self._undelivered_seq:
+            self._clear_inflight()
         if self._inflight:
             started = self._inflight_since
             if started is not None and (self.clock() - started) > INFLIGHT_LIMIT_SECONDS:
@@ -699,6 +781,7 @@ class MusicRuntime:
                 # 光放开标志不够：worker 真卡死时再也没有 sample 落地，状态机会永远
                 # 停在最后一拍（继续唱歌、歌词不动）。这里直接把"这一拍读不到"交给
                 # 判定层（按退化语义收掉循环）；卡死线程迟到的结果 seq 更旧，会被丢弃。
+                self._clear_inflight()
                 self._consume(
                     sampling.Sample(
                         smtc_degraded=True,
@@ -713,7 +796,7 @@ class MusicRuntime:
                 self._inflight_warned = True
             else:
                 return
-        self._inflight = True
+        self._inflight_seq = request.seq
         self._inflight_since = self.clock()
         self._pending = request
         self._wake.set()
@@ -783,6 +866,7 @@ class MusicRuntime:
                 self._post(
                     lambda sample=sample, request=request: self._consume(sample, request),
                     generation,
+                    sample_seq=request.seq,
                 )
         finally:
             # 线程退出时关掉本线程的常驻事件循环，别把未关闭的 loop 留给 GC。
@@ -793,11 +877,12 @@ class MusicRuntime:
 
     def _consume(self, sample: sampling.Sample, request: _Request) -> None:
         """在 GUI 线程落地一次采样（迟到/过期的包直接丢弃）。"""
-        self._inflight = False
-        self._inflight_since = None
-        self._inflight_warned = False
         if self._stopped or request.seq < self._delivered_seq:
             return
+        if self._inflight:
+            if request.seq != self._inflight_seq:
+                return
+            self._clear_inflight()
         self._delivered_seq = request.seq
         self.last_sample = sample
         decision = self._decide(sample, request)
@@ -1467,7 +1552,7 @@ class MusicRuntime:
                 result = lyrics_mod.LyricsError("歌词获取失败：未知原因")
             if is_cancelled():
                 return
-            self._post_lyrics(lambda: self._apply_lyrics(key, result), generation)
+            self._post(lambda: self._apply_lyrics(key, result), generation)
 
         try:
             accepted = self.background(work)
@@ -1478,15 +1563,15 @@ class MusicRuntime:
             # 取词线程已停止（运行时正在退出）：别把 _fetch_key 卡在这一轮上。
             self._fetch_key = None
 
-    def _post(self, callback, generation: int) -> None:
+    def _post(self, callback, generation: int, *, sample_seq: int | None = None) -> None:
+        """只有采样回调携带序号。取词、控制和过期回调都不能释放新采样。"""
         def deliver():
             if self._stopped or generation != self._generation:
-                self._inflight = False
                 return
             if self._flag("music_enabled", True):
                 callback()
-            else:
-                self._inflight = False
+            elif sample_seq is not None and sample_seq == self._inflight_seq:
+                self._clear_inflight()
 
         scheduler = getattr(self.context.ports, "scheduler", None)
         if scheduler is None:
@@ -1495,31 +1580,9 @@ class MusicRuntime:
         try:
             scheduler.call_later(0, deliver)
         except Exception:
-            # 调度器已关闭时不在 worker 上触碰 GUI，但必须放开在飞标志，
-            # 否则音乐链路会永久停摆（旧实现只在成功路径复位）。
-            self._inflight = False
-            return
-
-    def _post_lyrics(self, callback, generation: int) -> None:
-        """把取词结果交回 GUI 线程（**不动采样的在飞标志**）。
-
-        取词结果与采样结果走两套线程：旧实现共用一个 ``_post``，一次取词回来会把
-        ``_inflight``（采样在飞）清掉，下一拍于是又发一次采样。
-        """
-        def deliver():
-            if self._stopped or generation != self._generation:
-                return
-            if self._flag("music_enabled", True):
-                callback()
-
-        scheduler = getattr(self.context.ports, "scheduler", None)
-        if scheduler is None:
-            deliver()
-            return
-        try:
-            scheduler.call_later(0, deliver)
-        except Exception:
-            return
+            # worker 只记下投递失败的序号，下一拍由 GUI 核对后释放。
+            if sample_seq is not None:
+                self._undelivered_seq = sample_seq
 
     def _apply_lyrics(self, key, result) -> None:
         if key != self._track_key:
@@ -1636,38 +1699,40 @@ class MusicRuntime:
         菜单命令是在 GUI 线程被点的，而 SMTC 调用实测可能把主线程永久阻塞（见模块
         头）。旧实现直接在这里同步调，等于把一次点击押在 WinRT 上。
         """
+        if self._stopped:
+            return
         if not self._flag("music_enabled", True):
             self._say_forced("音乐控制已关闭：设置 → 扩展管理 → 音乐")
+            return
+        if self._control_deadline is not None:
+            self._say_forced(CONTROL_BUSY)
             return
         allowed = self._allowed_ids()
         kwargs = {"tracked_app_id": self._app_id}
         if allowed:
             kwargs["allowed_ids"] = allowed
         generation = self._generation
+        self._control_seq += 1
+        seq = self._control_seq
+        self._control_deadline = self.clock() + now_playing.CALL_TIMEOUT
 
-        def work() -> None:
-            try:
-                ok, reason = self.control_playback(action, **kwargs)
-            except Exception:
-                ok, reason = False, "系统媒体控制调用失败，请稍后重试。"
-            finally:
-                # 一次性线程：SMTC 调用会在本线程建一个常驻事件循环，退出前收掉。
-                now_playing.close_thread_loop()
-            self._post(
-                lambda: self._report_transport(action, bool(ok), str(reason or "")),
-                generation,
-            )
+        def report(text):
+            if seq != self._control_seq or self._control_deadline is None:
+                return
+            self._control_deadline = None
+            self._say_forced(text)
 
         try:
-            self.spawn_task(work)
+            # 报超时只结束等待反馈。底层调用可能已经生效，直到它返回都不再接单。
+            if not self.submit_control(
+                lambda: control_message(self.control_playback, action, **kwargs),
+                lambda text: self._post(lambda: report(text), generation),
+            ):
+                self._control_deadline = None
+                self._say_forced(CONTROL_BUSY)
         except Exception:
-            self._report_transport(action, False, "系统媒体控制不可用")
-
-    def _report_transport(self, action: str, ok: bool, reason: str) -> None:
-        if ok:
-            self._say_forced(f"已{now_playing.ACTION_LABELS.get(action, action)}")
-        else:
-            self._say_forced(reason or "系统媒体控制不可用")
+            self._control_deadline = None
+            self._say_forced(CONTROL_UNAVAILABLE)
 
     def open_player(self, player_key: str) -> None:
         if not self._flag("music_enabled", True):
@@ -1685,8 +1750,6 @@ class MusicRuntime:
         self._started = True
         self._stopped = False
         self._smtc_degraded_logged = False
-        self._inflight_warned = False
-        self._inflight_since = None
         self._soft_pause_beats = 0
         self._start_worker()
         # 取词线程按需建（第一次取词时），这里只允许它再次被派发：一首歌最多跑三轮
@@ -1712,7 +1775,7 @@ class MusicRuntime:
             return
         self._closing = threading.Event()
         self._wake = threading.Event()
-        self._inflight = False
+        self._clear_inflight()
         self._worker_lost = False
         worker = threading.Thread(
             target=self._worker_loop,
@@ -1746,9 +1809,9 @@ class MusicRuntime:
         # 同步接缝 ``sample_smtc``——生产上就是无界 COM 调用（正是这次要修的那条链）。
         self._closing.set()
         self._wake.set()
-        self._inflight = False
-        self._inflight_since = None
-        self._inflight_warned = False
+        self._clear_inflight()
+        self._control_deadline = None
+        CONTROL_WORKER.stop()
         self._soft_pause_beats = 0
         self._smtc_degraded_logged = False
         reader, self._smtc_reader = self._smtc_reader, None

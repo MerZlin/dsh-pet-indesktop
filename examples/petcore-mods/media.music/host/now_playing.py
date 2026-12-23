@@ -725,18 +725,16 @@ class SmtcReader:
                 return self._degraded_sample()
             timeout = self._first_timeout if self._reads == 0 else self._timeout
             self._reads += 1
-        request = _SmtcRequest(kwargs)
-        with self._lock:
-            if self._stopped:
-                return closed_sample()
+            request = _SmtcRequest(kwargs)
             self._request = request
             self._dispatched += 1
             self._ensure_thread_locked()
-        self._wake.set()
+            closing = self._closing
+            self._wake.set()
         if request.done.wait(timeout) and request.result is not None:
             return request.result
         with self._lock:
-            if self._stopped:
+            if self._stopped or closing is not self._closing:
                 return closed_sample()
             if request.done.is_set() and request.result is not None:
                 # 刚好赶在超时边沿拿到结果：以真结果为准，不进降级窗。
@@ -835,18 +833,23 @@ class SmtcReader:
                 wake.clear()
                 while not closing.is_set():
                     with self._lock:
+                        # 每代独有的 closing 也是代际标识，退役和取单共用这把锁。
+                        if closing is not self._closing or self._stopped:
+                            return
                         request, self._request = self._request, None
                     if request is None:
                         break
                     result = self._run(request)
                     with self._lock:
+                        if closing is not self._closing or self._stopped:
+                            return
                         # 读取线程空出来了：卡死/降级一律解除（失败样例也算"能读到"，
                         # 那说明 COM 是活的，只是这一次没数据）。
                         self._stuck = False
                         self._degraded_until = 0.0
                         self._reason = ""
-                    request.result = result
-                    request.done.set()
+                        request.result = result
+                        request.done.set()
         finally:
             # 本线程的常驻事件循环与线程缓存要在这里收（COM 是线程亲和的）。
             close_thread_loop()

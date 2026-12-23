@@ -11,6 +11,7 @@ import importlib
 import importlib.util
 import json
 import os
+import queue
 import sys
 import threading
 import time
@@ -215,6 +216,7 @@ class _Harness:
         http=None,
         playback=None,
         threaded_fetch: bool = False,
+        threaded_control: bool = False,
     ):
         self.presentation = presentation or _Presentation()
         self.scheduler = _Scheduler()
@@ -236,11 +238,15 @@ class _Harness:
         self.runtime.sample_windows = lambda _targets: ()
         # 后台接缝默认同步：取词与传输命令都在 poll()/命令调用里就地完成，测试不必等线程。
         # ``background`` 是**取词**派发缝（生产默认是常驻 ``lyric-fetch`` 单槽队列），
-        # ``spawn_task`` 是一次性任务（传输命令）。线程相关的用例传
-        # ``threaded_fetch=True``，走生产那条真线程路径，并在 finally 里 ``stop()``。
+        # 线程测试按需启用取词或控制线程，并在 finally 里 stop()。
         if not threaded_fetch:
             self.runtime.background = lambda work: work()
-        self.runtime.spawn_task = lambda work: work()
+        if not threaded_control:
+            def submit(work, on_done):
+                on_done(work())
+                return True
+
+            self.runtime.submit_control = submit
 
     def _read(self, **_kwargs):
         self.reads += 1
@@ -656,6 +662,122 @@ def test_lyric_align_cycles_offset_and_bubbles():
 # ---------------------------------------------------------------- 命令反馈
 
 
+def test_blocked_control_rejects_repeated_clicks_and_never_replays_them():
+    harness = _Harness(threaded_control=True)
+    runtime = harness.runtime
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    posted = queue.Queue()
+    harness.scheduler.call_later = lambda delay, callback: posted.put(callback)
+
+    def control(action, **kwargs):
+        calls.append((action, threading.current_thread()))
+        entered.set()
+        release.wait(15)
+        return True, ""
+
+    runtime.control_playback = control
+    try:
+        runtime.commands["pause"]()
+        assert entered.wait(5)
+        for _ in range(9):
+            runtime.commands["next"]()
+        assert len(harness.presentation.said) == 9
+        assert len(calls) == 1
+        harness.now += now_playing.CALL_TIMEOUT + 1
+        harness.poll()
+        assert "超时" in harness.presentation.said[-1]
+        runtime.commands["prev"]()
+        assert len(calls) == 1
+        release.set()
+        posted.get(timeout=5)()
+        assert "已播放/暂停" not in harness.presentation.said
+        runtime.commands["stop"]()
+        posted.get(timeout=5)()
+        assert [action for action, _ in calls] == ["pause", "stop"]
+        assert calls[0][1] is calls[1][1]
+        assert calls[0][1] is not threading.current_thread()
+        assert "已停止播放" in harness.presentation.said
+    finally:
+        release.set()
+        runtime.stop()
+        for _, worker in calls:
+            worker.join(5)
+            assert not worker.is_alive()
+
+
+def test_blocked_control_stays_bounded_across_restart_and_cannot_release_a_sample():
+    harness = _Harness(threaded_control=True)
+    runtime = harness.runtime
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+    posted = queue.Queue()
+    harness.scheduler.call_later = lambda delay, callback: posted.put(callback)
+
+    def control(action, **kwargs):
+        calls.append((action, threading.current_thread()))
+        entered.set()
+        release.wait(15)
+        return True, ""
+
+    runtime.control_playback = control
+    try:
+        runtime.transport("next")
+        assert entered.wait(5)
+        runtime.stop()
+        runtime.transport("stop")
+        assert not harness.presentation.said
+        runtime.start()
+        runtime.transport("prev")
+        assert "未发送" in harness.presentation.said[-1]
+        runtime.poll()
+        sample = posted.get(timeout=5)
+        release.set()
+        posted.get(timeout=5)()  # 上次运行的控制回调
+        assert len(calls) == 1
+        assert len(harness.presentation.said) == 1
+        assert runtime._inflight
+        sample()
+        assert not runtime._inflight
+    finally:
+        release.set()
+        runtime.stop()
+        if runtime._worker:
+            runtime._worker.join(5)
+        for _, worker in calls:
+            worker.join(5)
+
+
+@pytest.mark.parametrize("enabled_at_delivery", [True, False])
+def test_late_sample_cannot_release_the_replacement_beat(enabled_at_delivery):
+    harness = _Harness()
+    runtime = harness.runtime
+    posted = queue.Queue()
+    harness.scheduler.call_later = lambda delay, callback: posted.put(callback)
+    runtime.start()
+    try:
+        harness.poll()
+        late = posted.get(timeout=5)
+        harness.now += runtime_mod.INFLIGHT_LIMIT_SECONDS + 1
+        harness.poll()
+        current = posted.get(timeout=5)
+        replacement = runtime._pending
+        harness.ports.config.set("music_enabled", enabled_at_delivery)
+        late()
+        harness.ports.config.set("music_enabled", True)
+        harness.poll()
+        assert runtime._pending is replacement
+        assert runtime._inflight_since == harness.now
+        assert runtime._inflight_warned
+        current()
+        assert not runtime._inflight
+        harness.poll()
+        assert runtime._pending is not replacement
+    finally:
+        runtime.stop()
+        runtime._worker.join(5)
+
+
 def test_transport_without_session_reports_reason():
     harness = _Harness({"music_enabled": True})
     harness.runtime.control_playback = lambda action, *, tracked_app_id="": (
@@ -846,6 +968,52 @@ def test_settings_page_has_h2_and_h3_groups(app):
         "切歌与播放控制",
         "播放器",
     ]
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_settings_and_menu_share_one_control_worker(app, monkeypatch, timeout):
+    from PySide6.QtWidgets import QPushButton
+
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def control(action, **kwargs):
+        calls.append((action, threading.current_thread()))
+        entered.set()
+        release.wait(15)
+        return True, ""
+
+    monkeypatch.setattr(now_playing, "transport", control)
+    if timeout:
+        monkeypatch.setattr(now_playing, "CALL_TIMEOUT", 0.02)
+    page = sys.modules[HOST_PKG].MusicPage(_Host({"music_enabled": True}))
+    delivered = threading.Event()
+    page.transport_done.connect(lambda *_: delivered.set())
+    buttons = {b.text(): b for b in page.findChildren(QPushButton)}
+    harness = _Harness(threaded_control=True)
+    try:
+        buttons["下一首"].click()
+        assert entered.wait(5)
+        buttons["上一首"].click()
+        harness.runtime.commands["pause"]()
+        assert "未发送" in page.detect_status.text()
+        assert "未发送" in harness.presentation.said[-1]
+        if timeout:
+            assert _wait_for_qt(lambda: "超时" in page.detect_status.text())
+        release.set()
+        assert _wait_for_qt(delivered.is_set)
+        if timeout:
+            assert "超时" in page.detect_status.text()
+        else:
+            assert page.detect_status.text() == "已下一首"
+        assert [action for action, _ in calls] == ["next"]
+    finally:
+        release.set()
+        harness.runtime.stop()
+        page.deleteLater()
+        for _, worker in calls:
+            worker.join(5)
+            assert not worker.is_alive()
 
 
 def test_settings_page_detect_result_is_shown(app):

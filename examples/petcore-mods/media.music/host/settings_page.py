@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import sys
 import threading
+import weakref
 from pathlib import Path
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -31,7 +32,14 @@ from PySide6.QtWidgets import (
 from petcore.ui.settings.base import SettingsPage, make_checkbox
 
 from . import audio_sessions, diagnostics, now_playing, players, recognizer, sampling
-from .runtime import DEFAULTS
+from .runtime import (
+    CONTROL_BUSY,
+    CONTROL_TIMEOUT,
+    CONTROL_UNAVAILABLE,
+    CONTROL_WORKER,
+    DEFAULTS,
+    control_message,
+)
 
 #: 「识别诊断」共用的一条有界 SMTC 读取线程。
 #: 每次点击都新建 reader 的话，在媒体服务卡死的机器上每点一次就漏一条卡在 COM
@@ -79,7 +87,7 @@ class MusicPage(SettingsPage):
     title = "音乐"
     detect_done = Signal(str)
     diagnose_done = Signal(str)
-    transport_done = Signal(str)
+    transport_done = Signal(int, str)
     #: 采样线程的 ``finally`` 一定发它：按钮的启用/禁用只能在 GUI 线程碰，后台线程
     #: 通过这条排队信号收回按钮，任何退出路径都不会把「检测当前播放」永久 disable。
     detect_finished = Signal()
@@ -415,7 +423,11 @@ class MusicPage(SettingsPage):
         self.detect_done.connect(self._on_detect_done)
         self.diagnose_done.connect(self._on_diagnose_done)
         self.detect_finished.connect(self._on_detect_finished)
-        self.transport_done.connect(self._on_transport_done)
+        self._control_seq = 0
+        self._control_timer = QTimer(self)
+        self._control_timer.setSingleShot(True)
+        self._control_timer.timeout.connect(lambda: self._on_transport_done(CONTROL_TIMEOUT))
+        self.transport_done.connect(self._finish_control)
         self._initial = self._snapshot()
 
     # ---------------------------------------------------------------- 配置
@@ -788,27 +800,40 @@ class MusicPage(SettingsPage):
         self.detect_button.setEnabled(True)
 
     def _transport(self, action: str) -> None:
+        if self._control_timer.isActive():
+            self._on_transport_done(CONTROL_BUSY)
+            return
         allowed = self._allowed_ids_from_ui()
+        self._control_seq += 1
+        seq = self._control_seq
+        page_ref = weakref.ref(self)
 
-        def work() -> None:
+        def post(text: str) -> None:
+            page = page_ref()
+            if page is None:
+                return
             try:
-                ok, reason = now_playing.transport(
-                    action, allowed_ids=allowed or None
-                )
-            except Exception:
-                ok, reason = False, "系统媒体控制调用失败，请稍后重试。"
-            finally:
-                now_playing.close_thread_loop()
-            if ok:
-                text = f"已{now_playing.ACTION_LABELS.get(action, action)}"
-            else:
-                text = reason or "系统媒体控制不可用"
-            try:
-                self.transport_done.emit(text)
+                page.transport_done.emit(seq, text)
             except RuntimeError:
-                pass
+                pass  # Qt 已经销毁了设置页。
 
-        threading.Thread(target=work, name="music-transport", daemon=True).start()
+        try:
+            accepted = CONTROL_WORKER.submit(
+                lambda: control_message(now_playing.transport, action, allowed_ids=allowed or None),
+                post,
+            )
+        except Exception:
+            self._on_transport_done(CONTROL_UNAVAILABLE)
+            return
+        if accepted:
+            self._control_timer.start(int(now_playing.CALL_TIMEOUT * 1000))
+        else:
+            self._on_transport_done(CONTROL_BUSY)
+
+    def _finish_control(self, seq: int, text: str) -> None:
+        if seq == self._control_seq and self._control_timer.isActive():
+            self._control_timer.stop()
+            self._on_transport_done(text)
 
     def _on_transport_done(self, text: str) -> None:
         self.detect_status.setText(text)

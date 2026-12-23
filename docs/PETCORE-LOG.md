@@ -8139,3 +8139,9 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - 仅补文档，README、平台说明、报告及本日志和索引的逐文件增删见[最终验收](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md#delivery)。两包具有同一构建输入摘要。
 - Linux 下载件在 Ubuntu 24.04 验证升级、复位、音乐、OCR、网页及退出。Apple Silicon 下载件在 15.8.3 验证 490 个原生文件、解压后严格检查、WebKit 和启动前后严格签名。三端 CI 测试均无失败。
 - 未使用 Apple Developer ID 或公证服务，未发布公开 Release。账号和硬件验证边界见报告。
+
+## L239 音乐识别与播放控制并发修复（2026-12-23）
+
+- 读取线程用独立关闭事件区分代际，采样按序号释放占用。菜单与设置页共用一条控制线程，忙时拒绝且超时不重发，避免恢复时重复切歌。逐文件增删和实测见[报告](PR-REPORT-PETCORE-MUSIC-THREADS-2026-12-23.md)。
+- `python -m pytest -q --tb=short` 仅传入 `tests/test_petcore_music_*.py`，237 通过。满载三轮各 101 通过，音乐范围 Ruff 通过。Windows 原生 Qt 和 SMTC 探针确认忙碌提示和线程退出。
+- 推送前补跑全量 pytest，网络和 WebM 分组隔离复跑后共 12,332 通过、24 跳过，逐项对照收集清单无遗漏。无可用媒体会话，未实测真实切歌和系统卡死，未跑其他平台。

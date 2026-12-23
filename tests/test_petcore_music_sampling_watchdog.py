@@ -114,7 +114,6 @@ class _Harness:
         self.runtime.sample_audio = lambda: ()
         self.runtime.sample_windows = lambda _targets: ()
         self.runtime.background = lambda work: work()
-        self.runtime.spawn_task = lambda work: work()
 
 
 def test_a_stuck_beat_is_dropped_instead_of_blocking_every_later_beat() -> None:
@@ -124,7 +123,7 @@ def test_a_stuck_beat_is_dropped_instead_of_blocking_every_later_beat() -> None:
     runtime.start()
     worker = runtime._worker
     try:
-        runtime._inflight = True
+        runtime._inflight_seq = 0
         runtime._inflight_since = harness.now
         harness.now += runtime_mod.INFLIGHT_LIMIT_SECONDS + 1.0
         runtime._pending = None
@@ -144,7 +143,7 @@ def test_a_fresh_beat_is_not_dropped_while_the_previous_one_is_running() -> None
     runtime.start()
     worker = runtime._worker
     try:
-        runtime._inflight = True
+        runtime._inflight_seq = 0
         runtime._inflight_since = harness.now
         harness.now += runtime_mod.INFLIGHT_LIMIT_SECONDS - 0.5
         runtime._pending = None
