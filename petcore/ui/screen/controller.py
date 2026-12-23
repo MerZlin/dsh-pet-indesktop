@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -54,6 +55,28 @@ class _AskState:
     action: str = ""
 
 
+@dataclass
+class _ScreenTask:
+    key: tuple[str, int]
+    generation: int
+    work: Callable
+    args: tuple
+    cancel: threading.Event = field(default_factory=threading.Event)
+
+
+def _invoke(callback, cancel, *args):
+    # 已发布的扩展只接收四个位置参数。只向显式声明 cancel 的处理者传入令牌。
+    try:
+        parameter = inspect.signature(callback).parameters.get("cancel")
+    except (ValueError, TypeError):
+        parameter = None
+    if cancel.is_set():
+        return ""
+    if parameter and parameter.kind in (parameter.KEYWORD_ONLY, parameter.POSITIONAL_OR_KEYWORD):
+        return callback(*args, cancel=cancel)
+    return callback(*args)
+
+
 class ScreenAskController(QObject):
     """窗口 + 历史 + 后台发送；对外只暴露 ``ScreenAskPort`` 的语义。"""
 
@@ -62,6 +85,7 @@ class ScreenAskController(QObject):
     _reply_failed = Signal(str, int, int, str)
     _action_ready = Signal(str, int, int, str)
     _action_failed = Signal(str, int, int, str)
+    _settled = Signal(int)
 
     def __init__(self, host, root: Path | str | None = None) -> None:
         super().__init__(host if isinstance(host, QObject) else None)
@@ -70,6 +94,9 @@ class ScreenAskController(QObject):
         self._states: dict[tuple[str, int], _AskState] = {}
         self._ask_registry: dict[str, AskCallback] = {}
         self._action_registry: list[tuple[int, str, tuple[str, ...], ActionCallback]] = []
+        self._running: dict[int, _ScreenTask] = {}
+        self._pending: dict[int, _ScreenTask] = {}
+        self._settled.connect(self._advance)
         self._reply_ready.connect(self._apply_reply)
         self._reply_failed.connect(self._apply_failure)
         self._action_ready.connect(self._apply_action_reply)
@@ -92,6 +119,7 @@ class ScreenAskController(QObject):
         title: str = "",
     ) -> bool:
         state = self._ensure(owner, pet_slot)
+        self._cancel_slot(state.slot)
         # 新采集 = 新会话：旧历史与在途回合一律作废（窗口也由 start() 清空）。
         state.generation += 1
         state.capture = capture
@@ -170,6 +198,7 @@ class ScreenAskController(QObject):
         """单轮动作（提取文字 / 翻译）：结果窗 + 后台按优先级调用处理者。"""
         action = str(action or ACTION_OCR)
         state = self._ensure(owner, pet_slot)
+        self._cancel_slot(state.slot)
         state.generation += 1
         state.capture = capture
         state.history.clear()
@@ -180,25 +209,15 @@ class ScreenAskController(QObject):
             _ACTION_TITLES.get(action, "截图"),
             chip="识别结果会显示在这里 · 可选中复制",
         )
-        handlers = [
-            entry for entry in list(self._action_registry) if action in entry[2]
-        ]
+        handlers = [(name, cb) for _, name, actions, cb in self._action_registry if action in actions]
         if not handlers:
             state.window.end_waiting("没有可用的识别引擎：请安装 OCR 或 AI 对话扩展")
             return False
         state.window.begin_waiting()
-        threading.Thread(
-            target=self._action_worker,
-            args=(
-                (state.owner, state.slot),
-                state.generation,
-                action,
-                str(text or ""),
-                bytes(capture.png),
-            ),
-            daemon=True,
-            name=f"petcore-screen-action-{state.slot}",
-        ).start()
+        self._submit(_ScreenTask(
+            (state.owner, state.slot), state.generation, self._action_worker,
+            (action, str(text or ""), bytes(capture.png), handlers),
+        ))
         return True
 
     # ---------------------------------------------------------------- 内部
@@ -238,18 +257,57 @@ class ScreenAskController(QObject):
             # 没有扩展接管：立刻给可见错误，绝不停在「正在看图…」。
             state.window.end_waiting("没有扩展接管截图提问")
             return
+        self._cancel_slot(key[1])
         state.generation += 1
         generation = state.generation
         state.pending_question = text
         history = [dict(item) for item in state.history]
         png = bytes(state.capture.png)
         state.window.begin_waiting()
-        threading.Thread(
-            target=self._ask_worker,
-            args=(key, generation, callback, text, png, history),
-            daemon=True,
-            name=f"petcore-screen-ask-{key[1]}",
-        ).start()
+        self._submit(_ScreenTask(key, generation, self._ask_worker, (callback, text, png, history)))
+
+    def _cancel_slot(self, slot: int) -> None:
+        # GUI 独占两个字典。正在运行的同步引擎只能协作取消，不另开线程绕过它。
+        for task in (self._running.get(slot), self._pending.pop(slot, None)):
+            if task is None or task.cancel.is_set():
+                continue
+            task.cancel.set()
+            state = self._states.get(task.key)
+            if state is not None and state.generation == task.generation:
+                state.generation += 1
+                state.pending_question = ""
+                state.action = ""
+                if state.window.is_waiting():
+                    state.window.end_waiting()
+
+    def _submit(self, task: _ScreenTask) -> None:
+        slot = task.key[1]
+        if slot in self._running:
+            self._pending[slot] = task
+            return
+        self._running[slot] = task
+
+        def run():
+            try:
+                if not task.cancel.is_set():
+                    task.work(task.key, task.cancel, task.generation, *task.args)
+            finally:
+                self._settled.emit(slot)
+
+        try:
+            threading.Thread(target=run, daemon=True, name=f"petcore-screen-{slot}").start()
+        except RuntimeError:
+            self._running.pop(slot, None)
+            state = self._states[task.key]
+            state.pending_question = ""
+            state.action = ""
+            state.window.end_waiting("无法启动截图处理线程，请稍后再试")
+
+    def _advance(self, slot: int) -> None:
+        self._running.pop(slot, None)
+        pending = self._pending.pop(slot, None)
+        if pending is not None:
+            self._submit(pending)
 
     def _on_waiting_changed(self, waiting: bool) -> None:
         """截图识别期间把灵动岛状态点推到「工作中」（有声纳环）。"""
@@ -269,6 +327,7 @@ class ScreenAskController(QObject):
     def _ask_worker(
         self,
         key: tuple[str, int],
+        cancel: threading.Event,
         generation: int,
         callback: AskCallback,
         question: str,
@@ -276,15 +335,18 @@ class ScreenAskController(QObject):
         history: list[dict],
     ) -> None:
         try:
-            reply = callback(question, png, history, key[1])
+            reply = _invoke(callback, cancel, question, png, history, key[1])
         except Exception as exc:
+            if cancel.is_set():
+                return
             # 只记类型：异常文本可能带 endpoint/密钥片段，绝不进日志。
             logger.warning("screen ask callback failed: %s", type(exc).__name__)
             self._reply_failed.emit(
                 key[0], key[1], generation, str(exc) or type(exc).__name__
             )
             return
-        self._reply_ready.emit(key[0], key[1], generation, str(reply or ""))
+        if not cancel.is_set():
+            self._reply_ready.emit(key[0], key[1], generation, str(reply or ""))
 
     def _apply_reply(self, owner: str, slot: int, generation: int, reply: str) -> None:
         state = self._states.get((owner, slot))
@@ -314,31 +376,34 @@ class ScreenAskController(QObject):
     def _action_worker(
         self,
         key: tuple[str, int],
+        cancel: threading.Event,
         generation: int,
         action: str,
         source_text: str,
         png: bytes,
+        handlers: list[tuple[str, ActionCallback]],
     ) -> None:
-        handlers = [
-            (owner, callback)
-            for _priority, owner, declared, callback in list(self._action_registry)
-            if action in declared
-        ]
         reasons: list[str] = []
         for owner, callback in handlers:
             try:
-                reply = callback(action, source_text, png, key[1])
+                if cancel.is_set():
+                    return
+                reply = _invoke(callback, cancel, action, source_text, png, key[1])
             except Exception as exc:  # noqa: BLE001 - 一个引擎失败就换下一个
                 logger.debug(
                     "screen action %s failed in %s: %s", action, owner, type(exc).__name__
                 )
                 reasons.append(type(exc).__name__)
                 continue
+            if cancel.is_set():
+                return
             text = str(reply or "").strip()
             if text:
                 self._action_ready.emit(key[0], key[1], generation, text)
                 return
             reasons.append("empty")
+        if cancel.is_set():
+            return
         logger.debug("screen action %s produced no text: %s", action, reasons)
         self._action_failed.emit(key[0], key[1], generation, action)
 

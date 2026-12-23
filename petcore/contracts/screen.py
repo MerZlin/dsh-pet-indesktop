@@ -159,6 +159,9 @@ class ScreenAskPort(Protocol):
     ``on_action`` 是「提取文字 / 翻译」的处理者注册表：core 按 ``priority``
     从小到大依次调用，回调返回空串或抛异常时换下一个。这样「本地 OCR 优先、
     AI 兜底」由扩展的注册顺序决定，core 不认识任何具体引擎。
+
+    两种回调均可显式声明关键字参数 ``cancel``（threading.Event）。同宠物新截图会
+    取消上一次任务；旧回调若无法中断，返回后才执行最新请求，不累积中间截图。
     """
 
     def open(

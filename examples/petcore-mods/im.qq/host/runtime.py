@@ -34,15 +34,18 @@ class QqRuntime:
         self.ports = getattr(context, "ports", None)
         self._server = None
         self._unregister = None
-        self._closed = False
+        self._cancel = threading.Event()
         self._seen: dict[str, float] = {}
-        self._replying: set[str] = set()
+        self._replying: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
 
     # ---------------------------------------------------------------- 生命周期
 
     def start(self) -> None:
-        self._closed = False
+        with self._lock:
+            self._cancel.set()
+            self._cancel = cancel = threading.Event()
+            self._replying.clear()
         if not self._get("im_qq_enabled", False):
             return
         webhook = getattr(self.ports, "webhook", None)
@@ -68,7 +71,7 @@ class QqRuntime:
                 port=int(self._get("im_qq_webhook_port", 8790) or 8790),
                 path=str(self._get("im_qq_webhook_path", "/onebot") or "/onebot"),
                 token=webhook_token,
-                handler=self._on_webhook,
+                handler=lambda request: self._on_webhook(request, cancel),
             )
         except Exception as exc:
             self._notify(f"QQ 互通启动失败：{type(exc).__name__}")
@@ -77,7 +80,9 @@ class QqRuntime:
         register = getattr(chat, "register_channel", None)
         if callable(register):
             try:
-                self._unregister = register("qq", self._on_submit)
+                self._unregister = register(
+                    "qq", lambda text, slot, conversation: self._on_submit(text, slot, conversation, cancel)
+                )
             except Exception:
                 logger.debug("qq channel register failed", exc_info=True)
         api_base = self._api_base()
@@ -87,7 +92,9 @@ class QqRuntime:
             self._notify("QQ 互通已监听；尚未填写 OneBot access token（如网关未启用鉴权可留空）")
 
     def stop(self) -> None:
-        self._closed = True
+        with self._lock:
+            self._cancel.set()
+            self._replying.clear()
         if self._unregister is not None:
             try:
                 self._unregister()
@@ -101,8 +108,6 @@ class QqRuntime:
                 server.stop()
             except Exception:
                 pass
-        with self._lock:
-            self._replying.clear()
 
     # ---------------------------------------------------------------- 配置
 
@@ -152,8 +157,9 @@ class QqRuntime:
 
     # ---------------------------------------------------------------- 入站
 
-    def _on_webhook(self, request: dict) -> dict:
-        if self._closed:
+    def _on_webhook(self, request: dict, cancel=None) -> dict:
+        cancel = cancel or self._cancel
+        if cancel.is_set():
             return {"ok": False, "error": "closed"}
         body = request.get("body") if isinstance(request, dict) else None
         if not isinstance(body, dict):
@@ -163,13 +169,14 @@ class QqRuntime:
             return {"ok": True, "ignored": True}
         scheduler = getattr(self.ports, "scheduler", None)
         if scheduler is not None:
-            scheduler.call_later(0, lambda event=body: self._handle_event(event))
+            scheduler.call_later(0, lambda: self._handle_event(body, cancel))
         else:
-            self._handle_event(body)
+            self._handle_event(body, cancel)
         return {"ok": True}
 
-    def _handle_event(self, event: dict) -> None:
-        if self._closed:
+    def _handle_event(self, event: dict, cancel=None) -> None:
+        cancel = cancel or self._cancel
+        if cancel.is_set():
             return
         if str(event.get("post_type") or "") == "message_sent":
             return
@@ -233,7 +240,7 @@ class QqRuntime:
             self._notify(f"【QQ】{sender_name}：{text[:120]}", force=True)
         mode = str(self._get("im_qq_reply_mode", "notify") or "notify")
         if mode == "ai":
-            self._reply_ai(conversation, text)
+            self._reply_ai(conversation, text, cancel)
 
     def _message_text(self, event: dict) -> str:
         segments = event.get("message")
@@ -262,18 +269,24 @@ class QqRuntime:
 
     # ---------------------------------------------------------------- 出站
 
-    def _on_submit(self, text: str, slot: int, conversation: str) -> None:
+    def _on_submit(self, text: str, slot: int, conversation: str, cancel=None) -> None:
+        cancel = cancel or self._cancel
+        if cancel.is_set():
+            return
         text = str(text or "").strip()
         if not text:
             return
         threading.Thread(
             target=self._send_qq,
-            args=(conversation, text),
+            args=(conversation, text, cancel),
             name="petcore-qq-send",
             daemon=True,
         ).start()
 
-    def _send_qq(self, conversation: str, text: str) -> bool:
+    def _send_qq(self, conversation: str, text: str, cancel=None) -> bool:
+        cancel = cancel or self._cancel
+        if cancel.is_set():
+            return False
         base = self._api_base()
         if not base:
             self._notify("QQ 发送失败：还没有填写 OneBot HTTP API 地址")
@@ -304,9 +317,15 @@ class QqRuntime:
         if http is None or not callable(getattr(http, "request", None)):
             self._notify("QQ 发送失败：HTTP 端口不可用")
             return False
+        if cancel.is_set():
+            return False
         try:
             response = http.request(request)
+            if cancel.is_set():
+                return False
         except Exception as exc:
+            if cancel.is_set():
+                return False
             self._notify(f"QQ 发送失败：{type(exc).__name__}")
             return False
         if int(getattr(response, "status", 0) or 0) >= 400:
@@ -323,26 +342,32 @@ class QqRuntime:
 
     # ---------------------------------------------------------------- AI 自动回复
 
-    def _reply_ai(self, conversation: str, text: str) -> None:
+    def _reply_ai(self, conversation: str, text: str, cancel=None) -> None:
+        cancel = cancel or self._cancel
         with self._lock:
-            if conversation in self._replying:
+            if cancel.is_set() or conversation in self._replying:
                 return
             if len(self._replying) >= _MAX_REPLY_THREADS:
                 return
-            self._replying.add(conversation)
+            self._replying[conversation] = cancel
+
+        def release() -> None:
+            with self._lock:
+                if self._replying.get(conversation) is cancel:
+                    del self._replying[conversation]
 
         def run() -> None:
             try:
+                if cancel.is_set():
+                    return
                 reply = self._ask_ai(text)
-            finally:
-                with self._lock:
-                    self._replying.discard(conversation)
-            if not reply:
-                return
-            if self._send_qq(conversation, reply):
-                chat = getattr(self.ports, "chat", None)
-                ingest = getattr(chat, "ingest", None)
-                scheduler = getattr(self.ports, "scheduler", None)
+                if cancel.is_set() or not reply:
+                    return
+                if not self._send_qq(conversation, reply, cancel) or cancel.is_set():
+                    return
+                ingest = getattr(getattr(self.ports, "chat", None), "ingest", None)
+                if not callable(ingest):
+                    return
                 record = {
                     "channel": "qq",
                     "conversation_id": conversation,
@@ -350,15 +375,27 @@ class QqRuntime:
                     "text": reply,
                     "external_id": f"ai:{conversation}:{time.time_ns()}",
                 }
-                if callable(ingest):
-                    if scheduler is not None:
-                        scheduler.call_later(0, lambda r=record: ingest(r, owner=OWNER))
-                    else:
+
+                def deliver():
+                    if not cancel.is_set():
                         ingest(record, owner=OWNER)
 
-        threading.Thread(target=run, name="petcore-qq-reply", daemon=True).start()
+                scheduler = getattr(self.ports, "scheduler", None)
+                if scheduler is not None:
+                    scheduler.call_later(0, deliver)
+                else:
+                    deliver()
+            finally:
+                release()
+
+        try:
+            threading.Thread(target=run, name="petcore-qq-reply", daemon=True).start()
+        except RuntimeError:
+            release()
+            raise
 
     def _ask_ai(self, text: str) -> str:
+        cancel = self._cancel
         api = getattr(self.ports, "api", None)
         stream = getattr(api, "stream_chat", None)
         if not callable(stream):
@@ -382,6 +419,8 @@ class QqRuntime:
                 memory = ""
         if memory:
             system = f"{system}\n\n{memory}"
+        if cancel.is_set():
+            return ""
         chunks: list[str] = []
         try:
             result = stream(
@@ -393,9 +432,13 @@ class QqRuntime:
                 model=str(self._get("ai_model", "") or ""),
                 temperature=float(self._get("ai_temperature", 0.7) or 0.7),
                 on_delta=lambda delta: chunks.append(str(delta or "")),
+                cancel=cancel,
             )
         except Exception as exc:
-            self._notify(f"QQ 自动回复失败：{type(exc).__name__}")
+            if not cancel.is_set():
+                self._notify(f"QQ 自动回复失败：{type(exc).__name__}")
+            return ""
+        if cancel.is_set() or getattr(result, "cancelled", False):
             return ""
         final = "".join(chunks).strip()
         if not final:
@@ -413,7 +456,8 @@ class QqRuntime:
             return
         scheduler = getattr(self.ports, "scheduler", None)
         if scheduler is not None:
-            scheduler.call_later(0, lambda: say(text, force=force))
+            cancel = self._cancel
+            scheduler.call_later(0, lambda: None if cancel.is_set() else say(text, force=force))
         else:
             try:
                 say(text, force=force)

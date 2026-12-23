@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Slot
 
 from ...net.dsh import DshClient, DshError
 
@@ -25,6 +25,7 @@ logger = logging.getLogger("petcore.ui.chat.dsh")
 
 
 class DshController(QObject):
+    _delivery = Signal(int, str, object)
     connected = Signal(bool, str)
     history_loaded = Signal(object)
     frame = Signal(object)
@@ -40,6 +41,7 @@ class DshController(QObject):
         super().__init__(parent)
         self._client = client
         self._history_limit = max(20, min(500, int(history_limit)))
+        self._delivery.connect(self._deliver)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._generation = 0
@@ -54,6 +56,8 @@ class DshController(QObject):
         if self._client is None:
             self.connected.emit(False, "missing")
             return
+        if self._thread is not None and not self._stop.is_set():
+            self.stop()
         stop = threading.Event()
         self._stop = stop
         self._generation += 1
@@ -73,9 +77,15 @@ class DshController(QObject):
         ``response.close()`` 会去抢读线程手里的 socket 锁；在 GUI 线程上等它
         就是用户看到的「切回 AI 会话卡一下」。这里不再同步关流。
         """
+        if self._stop.is_set():
+            return
         self._generation += 1
-        self._stop.set()
+        stop = self._stop
+        stop.set()
+        close_for = getattr(self._client, "close_for", None)
         close = getattr(self._client, "close_active", None)
+        if callable(close_for):
+            close = lambda: close_for(stop)
         if not callable(close):
             return
         thread = threading.Thread(
@@ -93,52 +103,72 @@ class DshController(QObject):
         except Exception:  # noqa: BLE001 - 关流失败不影响新连接
             logger.debug("dsh close_active failed", exc_info=True)
 
+    @Slot(int, str, object)
+    def _deliver(self, generation: int, kind: str, data) -> None:
+        # 只在 GUI 线程更新重连游标。已排队但尚未投递的旧帧不能推进它。
+        if generation != self._generation:
+            return
+        if kind == "connected":
+            ok, detail, boot = data
+            if boot and boot != self._boot_id:
+                self._boot_id, self._cursor = boot, 0
+            self.connected.emit(ok, detail)
+        elif kind == "history":
+            self.history_loaded.emit(data)
+        elif kind == "frame":
+            seq = data.get("seq")
+            if isinstance(seq, int):
+                self._cursor = max(self._cursor, seq)
+            self.frame.emit(data)
+        elif kind == "failed":
+            self.failed.emit(data)
+
     def _run(self, stop: threading.Event, generation: int) -> None:
         client = self._client
         if client is None:
             return
 
-        def alive() -> bool:
-            return self._generation == generation and self._stop is stop
+        def post(kind, data):
+            if not stop.is_set():
+                self._delivery.emit(generation, kind, data)
 
         try:
             info = client.ping()
         except DshError as exc:
-            if alive():
-                self.connected.emit(False, exc.reason)
+            post("connected", (False, exc.reason, ""))
             return
-        except Exception:  # noqa: BLE001
-            if alive():
-                self.connected.emit(False, "network")
+        except Exception:
+            post("connected", (False, "network", ""))
             return
-        if alive():
-            boot = str(info.get("bootId") or "")
-            if boot and boot != self._boot_id:
-                self._boot_id = boot
-                self._cursor = 0
-            self.connected.emit(True, str(info.get("version") or ""))
+        if stop.is_set():
+            return
+        boot = str(info.get("bootId") or "")
+        since = 0 if boot and boot != self._boot_id else self._cursor
+        post("connected", (True, str(info.get("version") or ""), boot))
         try:
-            self.history_loaded.emit(client.history(self._history_limit))
-        except Exception:  # noqa: BLE001 - 历史失败不影响实时流
+            post("history", client.history(self._history_limit))
+        except Exception:  # 历史失败不影响实时流
             pass
+        if stop.is_set():
+            return
         try:
-            for frame in client.events(stop, since=self._cursor):
-                if not alive():
+            for frame in client.events(stop, since=since):
+                if stop.is_set():
                     break
-                seq = frame.get("seq")
-                if isinstance(seq, int):
-                    self._cursor = max(self._cursor, seq)
-                self.frame.emit(frame)
+                post("frame", frame)
         finally:
-            if alive():
-                self.connected.emit(False, "closed")
+            post("connected", (False, "closed", ""))
 
     def _post(self, kind: str, payload) -> None:
         client = self._client
         if client is None:
             return
 
+        generation = self._generation
+
         def run() -> None:
+            if generation != self._generation:
+                return
             try:
                 if kind == "prompt":
                     text, context = payload
@@ -149,9 +179,9 @@ class DshController(QObject):
                 elif kind == "cancel":
                     client.cancel()
             except DshError as exc:
-                self.failed.emit(exc.reason)
+                self._delivery.emit(generation, "failed", exc.reason)
             except Exception:  # noqa: BLE001
-                self.failed.emit("network")
+                self._delivery.emit(generation, "failed", "network")
 
         threading.Thread(
             target=run, name=f"petcore-dsh-{kind}", daemon=True

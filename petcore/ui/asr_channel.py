@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, Slot
 
 from ..platform.mic import MicError, MicRecorder
 from ..speech.asr import AsrService
@@ -25,6 +25,7 @@ MIN_SECONDS = 3
 
 class AsrChannel(QObject):
     recording_changed = Signal(bool)
+    _delivery = Signal(object, str, str)
     partial = Signal(str)
     finished = Signal(str)
     failed = Signal(str)
@@ -38,6 +39,7 @@ class AsrChannel(QObject):
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
+        self._delivery.connect(self._deliver)
         self._service = service
         self._config = config
         self._recorder = recorder or MicRecorder()
@@ -100,8 +102,8 @@ class AsrChannel(QObject):
         with self._lock:
             if self._recording or (self._thread is not None and self._thread.is_alive()):
                 return False
-            self._stop_event.clear()
-            self._cancel_event.clear()
+            self._stop_event = threading.Event()
+            self._cancel_event = threading.Event()
             self._recording = True
             thread = threading.Thread(
                 target=self._run,
@@ -121,21 +123,37 @@ class AsrChannel(QObject):
         self._cancel_event.set()
         self._stop_event.set()
 
+    @Slot(object, str, str)
+    def _deliver(self, cancel, kind: str, text: str) -> None:
+        if cancel is not self._cancel_event:
+            return
+        if kind == "inactive":
+            self.recording_changed.emit(False)
+        elif kind == "partial":
+            if not cancel.is_set():
+                self.partial.emit(text)
+        elif cancel.is_set():
+            self.failed.emit("cancelled")
+        elif kind == "error":
+            self.failed.emit(text)
+        else:
+            self.finished.emit(text)
+
     def _run(self, device: int, max_seconds: int) -> None:
+        cancel = self._cancel_event
+
+        def error(reason):
+            self._delivery.emit(cancel, "error", reason)
+
         try:
-            started = True
             try:
                 self._recorder.start(device, max_seconds=max_seconds)
             except MicError as exc:
-                started = False
-                self.failed.emit(exc.reason)
+                error(exc.reason)
                 return
             except Exception as exc:  # noqa: BLE001
-                started = False
-                self.failed.emit("record")
+                error("record")
                 logger.warning("microphone start failed: %s", type(exc).__name__)
-                return
-            if not started:
                 return
             stream_enabled = self._stream_enabled()
             interval = self._partial_interval()
@@ -165,42 +183,46 @@ class AsrChannel(QObject):
                     continue
                 value = str(text or "").strip()
                 if value:
-                    self.partial.emit(value)
-            if self._cancel_event.is_set():
+                    self._delivery.emit(cancel, "partial", value)
+            if cancel.is_set():
                 try:
                     self._recorder.cancel()
                 except Exception:  # noqa: BLE001 - 取消失败也要收口
                     pass
-                self.failed.emit("cancelled")
+                error("cancelled")
                 return
             try:
                 wav = self._recorder.stop()
             except MicError as exc:
-                self.failed.emit(exc.reason)
+                error(exc.reason)
                 return
             except Exception as exc:  # noqa: BLE001
-                self.failed.emit("record")
+                error("record")
                 logger.warning("microphone stop failed: %s", type(exc).__name__)
+                return
+            if cancel.is_set():
+                error("cancelled")
                 return
             try:
                 text = self._service.recognize(wav)
             except Exception as exc:  # noqa: BLE001 - AsrError 带 reason
                 reason = str(getattr(exc, "reason", "") or "asr")
-                self.failed.emit(reason)
+                error(reason)
                 return
             text = str(text or "").strip()
-            if text:
-                self.finished.emit(text)
+            if cancel.is_set():
+                error("cancelled")
+            elif text:
+                self._delivery.emit(cancel, "finished", text)
             else:
-                self.failed.emit("empty")
+                error("empty")
         finally:
             with self._lock:
                 self._recording = False
-                self._thread = None
-            self.recording_changed.emit(False)
+            self._delivery.emit(cancel, "inactive", "")
 
     def shutdown(self) -> None:
         self.cancel()
         thread = self._thread
-        if thread is not None:
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
             thread.join(timeout=1.0)

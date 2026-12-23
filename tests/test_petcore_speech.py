@@ -829,3 +829,36 @@ def test_click_talk_cancels_previous_speech_on_rapid_clicks() -> None:
         ("cancel", module.CLICK_TALK_OWNER),
         ("speak", "第二下"),
     ]
+
+
+def test_playback_watchdog_only_ends_stuck_job(monkeypatch):
+    from types import SimpleNamespace
+
+    from petcore.ui import speech_channel
+
+    monkeypatch.setattr(speech_channel, "PLAYBACK_TIMEOUT_SECONDS", 0.15, raising=False)
+    finished, errors, stops = [], [], []
+    ready = threading.Event()
+
+    def play(path, *, volume, on_finished, on_error):
+        finished.append(on_finished)
+        if len(finished) == 2:
+            ready.set()
+        return True
+
+    service = SimpleNamespace(synthesize=lambda req: SimpleNamespace(path=req.text))
+    audio = SimpleNamespace(play_tracked=play, stop=lambda: stops.append(True))
+    port = speech_channel.CoreSpeechPort(service, audio)
+    done = []
+    try:
+        port.speak(SpeechRequest("first"), on_error=lambda exc: errors.append(exc.reason))
+        port.speak(SpeechRequest("second"), on_finished=lambda result: done.append(result.path))
+        assert ready.wait(3)
+        finished[0]()
+        assert not done
+        finished[1]()
+        assert done == ["second"]
+        assert errors == ["timeout"]
+        assert stops == [True]
+    finally:
+        port.close()

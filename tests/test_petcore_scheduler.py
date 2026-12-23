@@ -124,3 +124,37 @@ def test_config_port_none_value_falls_back_to_default(app) -> None:
 def test_config_port_swallows_get_errors(app) -> None:
     port = QtConfigPort(_BrokenConfig())
     assert port.get("any_key", "fallback") == "fallback"
+
+
+def test_single_shot_releases_owner_and_cancel_orders_before_reuse(app):
+    scheduler = QtScheduler()
+    seen = []
+
+    def register():
+        scheduler.call_every(1, lambda: seen.append("old"), owner="mod")
+        scheduler.call_later(0, lambda: seen.append("old"), owner="mod")
+
+    _schedule_from_thread(register)
+    scheduler.cancel_owner("mod")
+    for i in range(1000):
+        scheduler.call_later(0, lambda: seen.append("new"), owner="mod")
+    assert _pump_until(lambda: len(seen) >= 1000)
+    assert seen == ["new"] * 1000
+    assert not scheduler._owners
+
+
+def test_worker_errors_are_delivered_on_gui_thread(app):
+    import sys
+
+    from petcore.platform.worker import WorkerHost
+    from petcore.ui.ports import WorkerNoticePort
+
+    host = WorkerHost()
+    seen = []
+    port = WorkerNoticePort(host, lambda text: seen.append(QThread.currentThread()))
+    try:
+        port.start("bad", [sys.executable, "-c", "import sys; sys.stdin.readline(); print('bad'); sys.exit(4)"])
+        assert _pump_until(lambda: len(seen) == 2)
+        assert all(thread is app.thread() for thread in seen)
+    finally:
+        host.shutdown_all()

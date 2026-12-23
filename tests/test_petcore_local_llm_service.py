@@ -184,3 +184,98 @@ def test_crash_during_startup_reports_error_and_missing_model_fails(tmp_path: Pa
     svc.start(bound.item_id, binary_path=fake_bin)
     assert err_event.wait(timeout=8.0)
     assert "意外退出" in svc.status().error
+
+
+def _controlled_service(root, monkeypatch, **kwargs):
+    model = root / "model.gguf"
+    model.write_bytes(b"test")
+    bound = installers.bind_local_gguf(root, model)
+    assert bound.ok
+    monkeypatch.setattr(
+        llm_service, "build_llama_server_command",
+        lambda *a, **kw: [sys.executable, "-c", "import threading; threading.Event().wait(60)"],
+    )
+    return llm_service.LocalLlmService(root, **kwargs), bound.item_id
+
+
+def test_shutdown_invalidates_launch_before_spawn(tmp_path, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def port_picker(port):
+        entered.set()
+        release.wait(15)
+        return port
+
+    svc, model = _controlled_service(tmp_path, monkeypatch, port_picker=port_picker)
+    states = []
+    svc.subscribe(lambda s: states.append(s.state))
+    t = threading.Thread(target=svc.start, args=(model,), kwargs={"binary_path": Path(sys.executable)})
+    t.start()
+    try:
+        assert entered.wait(5)
+        svc.shutdown()
+        release.set()
+        t.join(5)
+        assert not t.is_alive()
+        assert "starting" not in states
+        assert svc.status().state == "stopped"
+        assert not svc.log_path().exists()
+    finally:
+        release.set()
+        svc.shutdown()
+
+
+def test_late_health_cannot_publish_over_replacement(tmp_path, monkeypatch):
+    entered, release, ready = threading.Event(), threading.Event(), threading.Event()
+    ports = iter([9001, 9002])
+    addresses = []
+
+    def probe(port):
+        if port == 9001:
+            entered.set()
+            release.wait(15)
+        return True, "ok"
+
+    svc, model = _controlled_service(
+        tmp_path, monkeypatch, health_probe=probe, port_picker=lambda _: next(ports),
+        api_upsert=lambda spec, _: addresses.append(spec["base_url"]),
+    )
+    svc.subscribe(lambda s: ready.set() if s.state == "running" and s.port == 9002 else None)
+    try:
+        svc.start(model, binary_path=Path(sys.executable))
+        assert entered.wait(5)
+        old = svc._monitor_thread
+        replacement = svc.start(model, binary_path=Path(sys.executable))
+        assert ready.wait(5)
+        release.set()
+        old.join(5)
+        assert not old.is_alive()
+        assert addresses == ["http://127.0.0.1:9002"]
+        assert svc.status().pid == replacement.pid
+    finally:
+        release.set()
+        svc.shutdown()
+
+
+def test_invalid_replacement_does_not_orphan_starting_process(tmp_path, monkeypatch):
+    entered, release = threading.Event(), threading.Event()
+
+    def probe(port):
+        entered.set()
+        release.wait(15)
+        return True, "ok"
+
+    svc, model = _controlled_service(tmp_path, monkeypatch, health_probe=probe)
+    try:
+        current = svc.start(model, binary_path=Path(sys.executable))
+        assert entered.wait(5)
+        monitor = svc._monitor_thread
+        assert svc.start("missing").state == "error"
+        release.set()
+        monitor.join(5)
+        assert not monitor.is_alive()
+        assert svc.status().state == "running"
+        assert svc.status().pid == current.pid
+    finally:
+        release.set()
+        svc.shutdown()

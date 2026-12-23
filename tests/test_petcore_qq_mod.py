@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 import urllib.request
 from types import SimpleNamespace
@@ -311,5 +312,84 @@ def test_empty_whitelist_ignores_everything() -> None:
         assert ports.webhook.handler({"body": event}) == {"ok": True}
         assert ports.chat.ingested == []
         assert not any("你好" in text for text, _force in ports.presentation.said)
+    finally:
+        runtime.stop()
+
+
+def _private(mid):
+    return {"body": {"post_type": "message", "message_type": "private", "user_id": 42,
+                     "message_id": mid, "raw_message": "hello"}}
+
+
+def test_stopped_ai_reply_never_sends_after_restart():
+    runtime, ports = _runtime(im_qq_reply_mode="ai")
+    entered, release = threading.Event(), threading.Event()
+    workers = []
+
+    def stream(*args, **kwargs):
+        workers.append(threading.current_thread())
+        entered.set()
+        release.wait(15)
+        return SimpleNamespace(text="late")
+
+    ports.api.stream_chat = stream
+    try:
+        ports.webhook.handler(_private(1))
+        assert entered.wait(5)
+        runtime.stop()
+        runtime.start()
+        release.set()
+        workers[0].join(5)
+        assert not workers[0].is_alive()
+        assert not ports.http.requests
+        assert [r["role"] for _, r in ports.chat.ingested] == ["user"]
+    finally:
+        release.set()
+        runtime.stop()
+
+
+def test_reply_holds_conversation_until_send_returns_and_drops_late_record():
+    runtime, ports = _runtime(im_qq_reply_mode="ai")
+    entered, release = threading.Event(), threading.Event()
+    workers = []
+
+    def send(request):
+        workers.append(threading.current_thread())
+        entered.set()
+        release.wait(15)
+        return SimpleNamespace(status=200, body=b'{}')
+
+    ports.http.request = send
+    try:
+        ports.webhook.handler(_private(1))
+        assert entered.wait(5)
+        assert "private:42" in runtime._replying
+        ports.webhook.handler(_private(2))
+        runtime.stop()
+        release.set()
+        workers[0].join(5)
+        assert len(workers) == 1
+        assert not any(r["role"] == "assistant" for _, r in ports.chat.ingested)
+    finally:
+        release.set()
+        runtime.stop()
+
+
+def test_stop_discards_queued_qq_record_and_old_webhook():
+    import queue
+
+    runtime, ports = _runtime(im_qq_reply_mode="ai", im_qq_notify_bubble=False)
+    pending = queue.Queue()
+    ports.scheduler.call_later = lambda ms, work: pending.put(work)
+    old = ports.webhook.handler
+    try:
+        old(_private(30))
+        pending.get(timeout=5)()
+        record = pending.get(timeout=5)
+        runtime.stop()
+        runtime.start()
+        record()
+        assert not old(_private(31))["ok"]
+        assert [r["role"] for _, r in ports.chat.ingested] == ["user"]
     finally:
         runtime.stop()

@@ -150,6 +150,7 @@
 
 ## PR 报告存档
 
+- [PetCore 线程生命周期和取消（2026-12-23）](PR-REPORT-PETCORE-THREAD-LIFECYCLE-2026-12-23.md) 记录进程隔离、队列容量、回调归属和实机测量。调整 Worker、调度器、LLM、QQ、DSH、语音、截图或余额取消路径前必读。
 - [音乐识别超时与播放控制（2026-12-23）](PR-REPORT-PETCORE-MUSIC-THREADS-2026-12-23.md) 记录读取线程退役、菜单与设置页串行控制、采样序号和压力测试。修改音乐超时或命令派发前必读。
 - [petcore 致谢 · 3D 纪念品陈列柜（2026-12-22）](PR-REPORT-PETCORE-SOUVENIRS-2026-12-22.md) 记录原画与赠言、检视进程退出、徽章镭射、旋转开关与声音来源。修改致谢名单、纪念品资源或 3D 检视生命周期前必读。
 - [petcore Windows 混合动画打包（2026-12-21）](PR-REPORT-PETCORE-MIXED-BUILD-2026-12-21.md) 记录 L220–L226 合入范围、38 段帧序列的选片依据与 68 段 WebM 的校验。排查安装包体积或播放方式变化时阅读。
@@ -263,7 +264,7 @@
 - [聊天/DSH 稳定性与启动/静息 CPU（2026-11-01）](PR-REPORT-CHAT-FIX-CPU-2026-11-01.md)：最大化按钮归位；ChatPort/PresentationPort 后台线程调用收口 GUI（旧 `dsh.channel` 审批 AppHang：旧包第 1 次采样必挂、新代码 90 次采样全响应）；DSH 历史 20 条/批重放 + 400ms 合并落盘；首跑供给等系统空闲 60s（2 clip 实测 63.5s/67.2 CPU-s/平均 6.62%）；闲置降帧默认开（受控待机 1.736%→0.873%）。**改聊天端口线程模型、DSH 审批/落盘、首跑供给或待机帧率前必读**。
 - [视图回切 / 数据与缓存目录可搬 / 致谢独立页 / 素材包仓库与应用内下载（2026-11-01）](PR-REPORT-STORAGE-THANKS-PACKS-2026-11-01.md)：再点当前视图按钮回 AI 对话；`location.json` 引导指针 + 数据/缓存目录搬迁（复制→校验→写指针→重启→删旧根，缓存根绑定数据根）；致谢升为侧边栏第 10 页并补 7 条鸣谢；`MerZlin/Animations` 仓库 + 应用内分段下载（进度/网速/取消/导入）。**改数据根解析、设置页「数据」卡片、致谢页或素材包下载链路前必读**。
 - [对话窗深色模式 + `chat_view` 插件缝 + 网页 AI v2（2026-11-01）](PR-REPORT-CHAT-VIEW-DARK-2026-11-01.md)：深色按钮与 `DARK_OVERRIDES`（浅色路径字节不变）；新增 `chat_view` 贡献（QWidget + 四个可选生命周期，GUI 线程懒建、异常隔离、12px 内缩）；`ChatPort.show_view` 复用正在用的对话窗；`tool.ai-browser` v2 改成 QtWebView + Edge WebView2 面板（打开 1.28% 总 CPU / 关窗 0.09%，打包 +0.31 MB）；新增给 AI 用的 `PETCORE-MOD-AI-GUIDE.md`（两轮独立子代理实测可照它写出可装 mod）。**改对话窗视图栈、标题栏按钮、深色主题或扩展视图契约前必读**。
-- [聊天/DSH 视图、审批投递与网易云识别（2026-11-01）](PR-REPORT-CHAT-DSH-UX-2026-11-01.md)：审批升 `DshHub` 级并常驻订阅（真机：AI 视图也能收到卡，允许后 4.0s 续跑、无第二张卡）、SSE 关流移出 GUI 线程（切换 0.0ms）、DSH 行宽按 viewport（修 1186px→每行裁 450px）、工具/思考折叠 + Markdown、窗口圆角与最大化、`chat_dsh_mode` 侧栏开关与视图↔会话通道、音乐诊断有界化（8s 预算 + 15s 降级窗）与网易云标题。**改 `petcore/ui/chat/`、DSH 审批/订阅、聊天窗几何或音乐采样前必读**。 涉及读取线程退役或在飞序号时另读[音乐线程修复](PR-REPORT-PETCORE-MUSIC-THREADS-2026-12-23.md)。
+- [聊天/DSH 视图、审批投递与网易云识别（2026-11-01）](PR-REPORT-CHAT-DSH-UX-2026-11-01.md)：审批升 `DshHub` 级并常驻订阅（真机：AI 视图也能收到卡，允许后 4.0s 续跑、无第二张卡）、SSE 关流移出 GUI 线程（切换 0.0ms）、DSH 行宽按 viewport（修 1186px→每行裁 450px）、工具/思考折叠 + Markdown、窗口圆角与最大化、`chat_dsh_mode` 侧栏开关与视图↔会话通道、音乐诊断有界化（8s 预算 + 15s 降级窗）与网易云标题。**改 `petcore/ui/chat/`、DSH 审批/订阅、聊天窗几何或音乐采样前必读**。 涉及读取线程退役或在飞序号时另读[音乐线程修复](PR-REPORT-PETCORE-MUSIC-THREADS-2026-12-23.md)。订阅重连见[线程生命周期报告](PR-REPORT-PETCORE-THREAD-LIFECYCLE-2026-12-23.md)。
 
 - [用户反馈批次 3：音频输出 / 每日千句 / 并行下载 / 桌宠×DSH×QQ 互通与人格记忆（2026-10-31）](PR-REPORT-FEEDBACK-BATCH3-2026-10-31.md)：音频输出设备（热插拔/不回退）；每日 1200 句池 + 每天 12 句；PCL2 式多连接分段下载 + 进度条；会话 schema 2 + 侧栏 AI/DSH/QQ 分组；分层人格记忆（inbox/衰减卡/预算渲染/迁移）；DSH v2 单插件（SSE 重放/审批/历史过滤/记忆注入）；QQ OneBot Beta（WebhookPort/白名单/AI 回复）；联网多引擎 + 正文抽取。**改上述任一模块前必读**；真机 DSH/QQ 未验证项见报告末节。
 

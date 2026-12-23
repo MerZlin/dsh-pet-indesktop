@@ -11,6 +11,9 @@ from ..contracts.speech import SpeechError
 
 log = logging.getLogger(__name__)
 
+# Most jobs are single sentences. Allow longer passages extra playback time.
+PLAYBACK_TIMEOUT_SECONDS = 60.0
+
 
 @dataclass
 class _Job:
@@ -153,13 +156,37 @@ class CoreSpeechPort:
                 ok = self._dispatch(lambda j=job, r=result: self._play(j, r))
             if not ok:
                 self._forget(job)
-            job.done.wait()  # canceled synthesis must return before another worker can start
+            # Reuse the synthesis worker as watchdog; never create one timer per job.
+            size = len(str(getattr(job.request, "text", "") or ""))
+            budget = PLAYBACK_TIMEOUT_SECONDS * max(1.0, min(10.0, size / 120))
+            if not job.done.wait(budget):
+                sent = self._dispatch(lambda j=job: self._expire(j))
+                if not sent or not job.done.wait(2.0):
+                    # The GUI dispatcher was destroyed or stopped pumping events.
+                    self._forget(job)
+
+    def _expire(self, job):
+        with self._lock:
+            if job.done.is_set() or self._jobs.get(job.token) is not job:
+                return
+            active = self._active == job.token
+            allowed = self._allowed(job)
+            # stop() can synchronously invoke the player's completion callback.
+            self._forget(job)
+            if active:
+                try:
+                    self.audio.stop()
+                except Exception:
+                    log.debug("speech timeout cleanup failed", exc_info=True)
+        if allowed:
+            self._callback(job.on_error, SpeechError("timeout", "audio playback timed out"))
 
     def _play(self, job, result):
-        if not self._allowed(job):
-            self._forget(job)
-            return
-        self._active = job.token
+        with self._lock:
+            if not self._allowed(job):
+                self._forget(job)
+                return
+            self._active = job.token
         tracked = getattr(self.audio, 'play_tracked', None)
         # 播放音量必须取**合成结果里的有效值**：``SpeechRequest.volume`` 留空是
         # 「沿用语音页配置」，把它（None）交给音频层会让 float() 抛 TypeError，

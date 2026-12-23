@@ -1594,3 +1594,24 @@ def test_meme_reply_row_saves_and_shows_the_directory(qt_app, tmp_path: Path) ->
         assert host.config.get("ai_meme_reply_enabled") is True
     finally:
         page.close()
+
+
+def test_screen_callbacks_forward_cancellation_to_stream(runtime):
+    import threading
+
+    cancel = threading.Event()
+    received = []
+    api = runtime.context.ports.api
+    original = api.stream_chat
+
+    def stream(*args, **kwargs):
+        received.append(kwargs.get("cancel"))
+        return original(*args, **kwargs)
+
+    api.stream_chat = stream
+    runtime._on_ask("question", b"png", [], 1, cancel=cancel)
+    runtime._on_action("ocr", "", b"png", 1, cancel=cancel)
+    assert received == [cancel, cancel]
+    cancel.set()
+    runtime._on_action("translate", "text", b"png", 1, cancel=cancel)
+    assert len(received) == 2

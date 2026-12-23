@@ -114,3 +114,60 @@ def test_worker_heartbeat_timeout_reports_and_stops_process():
     assert error.wait(3.0)
     assert exited.wait(3.0)
     assert host.get("silent-worker") is None
+
+
+_UNREAD_STDIN = """
+import sys, threading
+sys.stdin.readline()
+print('{"protocol":"petcore-worker/v1","type":"ready"}', flush=True)
+threading.Event().wait(30)
+"""
+
+
+def test_watchdog_can_stop_worker_with_unread_stdin():
+    exited = threading.Event()
+    session = WorkerHost().start(
+        "blocked-heartbeat", _argv(_UNREAD_STDIN), heartbeat_timeout=2,
+        ready_timeout=5, on_exit=lambda _: exited.set(),
+    )
+    try:
+        session.request("big", {"data": "x" * 2_000_000})
+        assert exited.wait(8)
+        assert not session.alive
+    finally:
+        if session.alive:
+            session.process.kill()
+        session.shutdown(1)
+
+
+def test_shutdown_budget_with_unread_stdin():
+    session = WorkerHost().start("blocked", _argv(_UNREAD_STDIN), heartbeat_timeout=0, ready_timeout=5)
+    full = threading.Event()
+    first = threading.Event()
+
+    def flood():
+        try:
+            session.request("big", {"data": "x" * 2_000_000})
+            for i in range(256):
+                session.request(str(i), {})
+        except RuntimeError:
+            full.set()
+        finally:
+            first.set()
+
+    sender = threading.Thread(target=flood, daemon=True)
+    sender.start()
+    try:
+        assert first.wait(3), "send blocked on the OS pipe"
+        assert full.is_set(), "the input queue must be bounded"
+        done = threading.Event()
+        closer = threading.Thread(target=lambda: (session.shutdown(0.1), done.set()), daemon=True)
+        closer.start()
+        assert done.wait(0.5)
+        assert session.process.wait(timeout=5) is not None
+        closer.join(5)
+    finally:
+        if session.alive:
+            session.process.kill()
+        sender.join(5)
+        session.shutdown(1)

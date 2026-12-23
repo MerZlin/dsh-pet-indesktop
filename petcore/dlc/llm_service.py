@@ -11,7 +11,7 @@ import subprocess
 import sys
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -131,10 +131,11 @@ class LocalLlmService:
         self._poll_interval = float(poll_interval)
         self._lock = threading.RLock()
         self._proc: subprocess.Popen | None = None
-        self._log_file = None
         self._stop_event = threading.Event()
         self._monitor_thread: threading.Thread | None = None
         self._generation = 0
+        self._launch_ticket = 0
+        self._shutdown = False
         self._subscribers: list[Callable[[LlmStatus], None]] = []
         self._status = LlmStatus(log_path=str(self.log_path()))
 
@@ -155,15 +156,22 @@ class LocalLlmService:
 
         return unsubscribe
 
-    def _emit(self, status: LlmStatus) -> None:
+    def _publish(self, gen: int, status: LlmStatus, proc=None) -> LlmStatus:
         with self._lock:
+            if gen != self._generation or (proc is not None and proc is not self._proc):
+                return self._status
             self._status = status
             listeners = tuple(self._subscribers)
         for callback in listeners:
+            with self._lock:
+                if self._generation != gen or self._status is not status:
+                    break
             try:
                 callback(status)
             except Exception:  # noqa: BLE001
                 logger.debug("local llm subscriber failed", exc_info=True)
+
+        return status
 
     def models_dir(self, cache_root: Path | None = None) -> Path:
         configured = ""
@@ -266,6 +274,22 @@ class LocalLlmService:
         select_as_chat: bool = False,
         threads: int | None = None,
     ) -> LlmStatus:
+        with self._lock:
+            if self._shutdown:
+                return self._status
+            self._launch_ticket += 1
+            ticket = self._launch_ticket
+
+        def reject(status: LlmStatus) -> LlmStatus:
+            with self._lock:
+                if ticket != self._launch_ticket:
+                    return self._status
+                # 新配置校验失败时，调用者收到错误，原进程仍由原监视线程管理。
+                if self._proc is not None:
+                    return status
+                self._generation = ticket
+            return self._publish(ticket, status)
+
         model = self.find_model(model_id)
         if model is None:
             status = LlmStatus(
@@ -274,8 +298,7 @@ class LocalLlmService:
                 error="未找到指定的本地模型，请先下载或添加 .gguf 文件。",
                 log_path=str(self.log_path()),
             )
-            self._emit(status)
-            return status
+            return reject(status)
         if not model.available:
             status = LlmStatus(
                 state="error",
@@ -284,8 +307,7 @@ class LocalLlmService:
                 error=f"模型文件不存在：{model.gguf_path}",
                 log_path=str(self.log_path()),
             )
-            self._emit(status)
-            return status
+            return reject(status)
 
         binary = Path(binary_path) if binary_path is not None else self.resolve_runtime_binary()
         if binary is None or not binary.is_file():
@@ -296,11 +318,16 @@ class LocalLlmService:
                 error="未找到 llama-server 运行时：请先下载「llama.cpp 推理运行时」或选择本机已有可执行文件。",
                 log_path=str(self.log_path()),
             )
-            self._emit(status)
-            return status
+            return reject(status)
 
-        self.stop()
-
+        with self._lock:
+            if ticket != self._launch_ticket:
+                return self._status
+            self._generation = gen = ticket
+            old, self._proc = self._proc, None
+            self._stop_event.set()
+            self._stop_event = threading.Event()
+        self._terminate(old, 3.0)
         port = self._port_picker(DEFAULT_PORT) if callable(self._port_picker) else DEFAULT_PORT
         use_threads = int(threads) if threads else self._recommended_threads()
         cmd = build_llama_server_command(
@@ -316,11 +343,9 @@ class LocalLlmService:
 
         log_file_path = self.log_path()
         log_file_path.parent.mkdir(parents=True, exist_ok=True)
-        log_handle = log_file_path.open("w", encoding="utf-8", errors="replace")
 
         kwargs: dict[str, Any] = {
             "cwd": str(binary.parent),
-            "stdout": log_handle,
             "stderr": subprocess.STDOUT,
             "stdin": subprocess.DEVNULL,
         }
@@ -328,12 +353,14 @@ class LocalLlmService:
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         try:
-            proc = subprocess.Popen(cmd, **kwargs)
+            # 子进程持有独立的日志句柄，父进程在创建后就能关闭自己的副本。
+            with self._lock:
+                if gen != self._generation:
+                    return self._status
+                log_handle = log_file_path.open("w", encoding="utf-8", errors="replace")
+            with log_handle:
+                proc = subprocess.Popen(cmd, stdout=log_handle, **kwargs)
         except OSError as exc:
-            try:
-                log_handle.close()
-            except OSError:
-                pass
             if getattr(exc, "winerror", None) in SAC_BLOCKED_WINERRORS:
                 err_msg = (
                     f"Windows 智能应用控制（SAC）拦截了运行时启动（错误码 {exc.winerror}）。"
@@ -348,15 +375,7 @@ class LocalLlmService:
                 error=err_msg,
                 log_path=str(log_file_path),
             )
-            self._emit(status)
-            return status
-
-        with self._lock:
-            self._generation += 1
-            gen = self._generation
-            self._proc = proc
-            self._log_file = log_handle
-            self._stop_event.clear()
+            return self._publish(gen, status)
 
         starting = LlmStatus(
             state="starting",
@@ -367,7 +386,14 @@ class LocalLlmService:
             pid=int(proc.pid or 0),
             log_path=str(log_file_path),
         )
-        self._emit(starting)
+        with self._lock:
+            stale = gen != self._generation
+            if not stale:
+                self._proc = proc
+        if stale:
+            self._terminate(proc, 3.0)
+            return self.status()
+        self._publish(gen, starting, proc)
 
         thread = threading.Thread(
             target=self._wait_until_ready,
@@ -376,8 +402,10 @@ class LocalLlmService:
             daemon=True,
         )
         with self._lock:
+            if gen != self._generation or self._proc is not proc:
+                return self._status
             self._monitor_thread = thread
-        thread.start()
+            thread.start()
         return starting
 
     def _wait_until_ready(
@@ -390,72 +418,47 @@ class LocalLlmService:
         select_as_chat: bool,
     ) -> None:
         deadline = time.monotonic() + self._ready_timeout
-        last_reason = ""
-        while not self._stop_event.is_set():
+        while True:
             with self._lock:
                 if gen != self._generation or self._proc is not proc:
                     return
+                stop = self._stop_event
             code = proc.poll()
-            if code is not None:
-                tail = _tail_lines(self.log_path())
-                msg = f"llama-server 意外退出（退出码 {code}）"
-                if tail:
-                    msg += f"：{tail}"
-                self._cleanup_process_handle(proc)
-                self._emit(
-                    LlmStatus(
-                        state="error",
-                        port=starting.port,
-                        model_id=starting.model_id,
-                        model_name=starting.model_name,
-                        alias=starting.alias,
-                        error=msg,
-                        log_path=starting.log_path,
-                    )
-                )
-                return
-
-            if callable(self._health_probe):
-                ok, reason = self._health_probe(starting.port)
-                last_reason = reason
+            ok, reason = False, ""
+            if code is None:
+                try:
+                    ok, reason = self._health_probe(starting.port) if self._health_probe else (True, "")
+                except Exception as exc:
+                    ok, reason = False, type(exc).__name__
+                code = proc.poll()
+                if code is None and not ok and time.monotonic() < deadline:
+                    if stop.wait(self._poll_interval):
+                        return
+                    continue
+            with self._lock:
+                if gen != self._generation or self._proc is not proc:
+                    return
+                if code is None and ok:
+                    # 对外发布 API 与核对进程在同一临界区，旧探针不能覆盖新地址。
+                    if auto_configure_api:
+                        self.sync_api_service(
+                            port=starting.port, model=model, select_as_chat=select_as_chat,
+                        )
+                else:
+                    self._proc = None
+            if code is None and ok:
+                self._publish(gen, replace(starting, state="running"), proc)
             else:
-                ok = True
-                last_reason = "ok"
-
-            if ok:
-                if auto_configure_api:
-                    self.sync_api_service(
-                        port=starting.port,
-                        model=model,
-                        select_as_chat=select_as_chat,
-                    )
-                running = LlmStatus(
-                    state="running",
-                    port=starting.port,
-                    model_id=starting.model_id,
-                    model_name=starting.model_name,
-                    alias=starting.alias,
-                    pid=starting.pid,
-                    log_path=starting.log_path,
-                )
-                self._emit(running)
-                return
-
-            if time.monotonic() >= deadline:
-                self.stop()
-                self._emit(
-                    LlmStatus(
-                        state="error",
-                        port=starting.port,
-                        model_id=starting.model_id,
-                        model_name=starting.model_name,
-                        alias=starting.alias,
-                        error=f"等待本地模型就绪超时（{last_reason or 'timeout'}）",
-                        log_path=starting.log_path,
-                    )
-                )
-                return
-            self._stop_event.wait(self._poll_interval)
+                if code is not None:
+                    tail = _tail_lines(self.log_path())
+                    msg = f"llama-server 意外退出（退出码 {code}）"
+                    if tail:
+                        msg += f"：{tail}"
+                else:
+                    self._terminate(proc, 3.0)
+                    msg = f"等待本地模型就绪超时（{reason or 'timeout'}）"
+                self._publish(gen, replace(starting, state="error", pid=0, error=msg))
+            return
 
     def sync_api_service(
         self,
@@ -486,40 +489,35 @@ class LocalLlmService:
         if callable(self._api_upsert):
             self._api_upsert(spec, bool(select_as_chat))
 
-    def _cleanup_process_handle(self, proc: subprocess.Popen | None) -> None:
-        with self._lock:
-            if proc is None or self._proc is proc:
-                self._proc = None
-                handle = self._log_file
-                self._log_file = None
-            else:
-                handle = None
-        if handle is not None:
+    @staticmethod
+    def _terminate(proc: subprocess.Popen | None, timeout: float) -> None:
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            proc.terminate()
+            proc.wait(timeout=float(timeout))
+        except subprocess.TimeoutExpired:
             try:
-                handle.close()
-            except OSError:
-                pass
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                logger.warning("could not reap local llm process")
+        except OSError:
+            logger.debug("local llm process already exited", exc_info=True)
 
     def stop(self, timeout: float = 3.0) -> LlmStatus:
+        return self._stop(timeout, shutdown=False)
+
+    def _stop(self, timeout: float, *, shutdown: bool) -> LlmStatus:
         with self._lock:
-            self._generation += 1
+            if shutdown:
+                self._shutdown = True
+            self._launch_ticket += 1
+            self._generation = gen = self._launch_ticket
             self._stop_event.set()
-            proc = self._proc
+            proc, self._proc = self._proc, None
             current = self._status
-        if proc is not None:
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=float(timeout))
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=2.0)
-                    except Exception:  # noqa: BLE001
-                        pass
-                except Exception:  # noqa: BLE001
-                    pass
-            self._cleanup_process_handle(proc)
+        self._terminate(proc, timeout)
         stopped = LlmStatus(
             state="stopped",
             model_id=current.model_id,
@@ -527,8 +525,7 @@ class LocalLlmService:
             alias=current.alias,
             log_path=current.log_path,
         )
-        self._emit(stopped)
-        return stopped
+        return self._publish(gen, stopped)
 
     def shutdown(self) -> None:
-        self.stop(timeout=3.0)
+        self._stop(3.0, shutdown=True)

@@ -68,17 +68,21 @@ class DshClient:
         self.timeout = max(1.0, min(30.0, float(timeout)))
         self._state_file = Path(state_file) if state_file is not None else _state_file()
         self._stream_lock = threading.Lock()
-        self._active_streams: set = set()
+        self._active_streams: dict[object, threading.Event] = {}
 
-    def _register_stream(self, response) -> None:
+    def _register_stream(self, response, stop) -> None:
         with self._stream_lock:
-            self._active_streams.add(response)
+            self._active_streams[response] = stop
 
-    def _unregister_stream(self, response) -> None:
+    def _unregister_stream(self, response) -> bool:
         with self._stream_lock:
-            self._active_streams.discard(response)
+            return self._active_streams.pop(response, None) is not None
 
-    def close_active(self) -> None:
+    def close_for(self, stop: threading.Event) -> None:
+        """迟到的关闭任务只处理它所属的连接。"""
+        self.close_active(stop=stop)
+
+    def close_active(self, *, stop: threading.Event | None = None) -> None:
         """关闭所有在飞的 SSE 响应，让 ``events()`` 的读循环立即退出。
 
         ``stop`` 事件只在读到下一个行边界时才被检查；通道 keepalive 是 15s，
@@ -86,8 +90,9 @@ class DshClient:
         只影响当前客户端，不影响其它连接。
         """
         with self._stream_lock:
-            streams = list(self._active_streams)
-            self._active_streams.clear()
+            streams = [r for r, token in self._active_streams.items() if stop is None or token is stop]
+            for response in streams:
+                del self._active_streams[response]
         for response in streams:
             try:
                 response.close()
@@ -300,9 +305,13 @@ class DshClient:
                 delay = min(30.0, delay * 2.0)
                 continue
             delay = max(1.0, float(idle_sleep))
-            self._register_stream(response)
-            yield {"kind": "connection", "ok": True, "reason": ""}
+            self._register_stream(response, stop)
             try:
+                if stop.is_set():
+                    return
+                yield {"kind": "connection", "ok": True, "reason": ""}
+                if stop.is_set():
+                    return
                 for raw in response:
                     if stop.is_set():
                         return
@@ -331,11 +340,12 @@ class DshClient:
             except Exception:  # noqa: BLE001 - 断线后重连
                 pass
             finally:
-                self._unregister_stream(response)
-                try:
-                    response.close()
-                except Exception:
-                    pass
+                # close_active 已摘走的响应由关闭线程负责，避免并发 close。
+                if self._unregister_stream(response):
+                    try:
+                        response.close()
+                    except Exception:
+                        pass
             if stop.is_set():
                 return
             if stop.wait(max(0.5, float(idle_sleep))):

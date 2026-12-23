@@ -25,16 +25,19 @@ logger = logging.getLogger("petcore.ui.ports")
 class _SchedulerBridge(QObject):
     """定时器的 GUI 线程代理：信号排队，QTimer 只在归属线程创建/销毁。"""
 
-    schedule = Signal(str, int, object, bool)
+    schedule = Signal(str, int, object, bool, str)
     stop = Signal(str)
+    stop_owner = Signal(str)
 
     def __init__(self) -> None:
         super().__init__()
-        self._timers: dict[str, QTimer] = {}
+        self._timers: dict[str, tuple[QTimer, str]] = {}
+        self.owners: dict[str, set[str]] = {}
         self.schedule.connect(self._start, Qt.ConnectionType.QueuedConnection)
         self.stop.connect(self._stop, Qt.ConnectionType.QueuedConnection)
+        self.stop_owner.connect(self._stop_owner, Qt.ConnectionType.QueuedConnection)
 
-    def _start(self, handle: str, interval_ms: int, callback, repeating: bool) -> None:
+    def _start(self, handle: str, interval_ms: int, callback, repeating: bool, owner: str) -> None:
         # 定时器不挂到 bridge 名下：bridge 被 GC 时若还留着一个 deleteLater
         # 的子定时器，Qt 会留下悬空的延迟删除事件（进程崩溃）。生命周期由
         # ``_timers`` 字典持有。
@@ -42,25 +45,37 @@ class _SchedulerBridge(QObject):
         timer.setSingleShot(not repeating)
         timer.setInterval(max(1 if repeating else 0, int(interval_ms)))
         timer.timeout.connect(lambda: self._fire(handle, callback, repeating))
-        self._timers[handle] = timer
+        self._timers[handle] = (timer, owner)
+        if owner:
+            self.owners.setdefault(owner, set()).add(handle)
         timer.start()
 
     def _fire(self, handle: str, callback, repeating: bool) -> None:
+        if handle not in self._timers:
+            return
         if not repeating:
-            timer = self._timers.pop(handle, None)
-            if timer is not None:
-                timer.stop()
-                timer.deleteLater()
+            self._stop(handle)
         try:
             callback()
         except Exception:
             logger.exception("scheduled callback failed")
 
     def _stop(self, handle: str) -> None:
-        timer = self._timers.pop(handle, None)
-        if timer is not None:
-            timer.stop()
-            timer.deleteLater()
+        entry = self._timers.pop(handle, None)
+        if entry is None:
+            return
+        timer, owner = entry
+        if owner:
+            handles = self.owners[owner]
+            handles.discard(handle)
+            if not handles:
+                del self.owners[owner]
+        timer.stop()
+        timer.deleteLater()
+
+    def _stop_owner(self, owner: str) -> None:
+        for handle in tuple(self.owners.get(owner, ())):
+            self._stop(handle)
 
 
 class QtScheduler:
@@ -69,45 +84,27 @@ class QtScheduler:
     def __init__(self) -> None:
         self._counter = itertools.count(1)
         self._bridge = _SchedulerBridge()
-        #: owner → 句柄：`cancel_owner()` 只撤这个 owner 的定时器。
-        self._owners: dict[str, list[str]] = {}
+        # 句柄索引只由 GUI 线程上的 bridge 维护，注册和撤销排入同一事件队列。
+        self._owners = self._bridge.owners
 
     def _new_handle(self) -> str:
         return f"timer-{next(self._counter)}"
 
-    def _track(self, owner: str, handle: str) -> str:
-        key = str(owner or "")
-        if key:
-            self._owners.setdefault(key, []).append(handle)
-        return handle
-
-    def _forget(self, handle: str) -> None:
-        for key, handles in list(self._owners.items()):
-            if handle in handles:
-                handles.remove(handle)
-            if not handles:
-                self._owners.pop(key, None)
-
     def call_later(self, delay_ms: int, callback, *, owner: str = "") -> str:
         handle = self._new_handle()
-        self._track(owner, handle)
-        self._bridge.schedule.emit(handle, max(0, int(delay_ms)), callback, False)
+        self._bridge.schedule.emit(handle, max(0, int(delay_ms)), callback, False, str(owner or ""))
         return handle
 
     def call_every(self, interval_ms: int, callback, *, owner: str = "") -> str:
         handle = self._new_handle()
-        self._track(owner, handle)
-        self._bridge.schedule.emit(handle, max(1, int(interval_ms)), callback, True)
+        self._bridge.schedule.emit(handle, max(1, int(interval_ms)), callback, True, str(owner or ""))
         return handle
 
     def cancel(self, handle: str) -> None:
-        self._forget(handle)
         self._bridge.stop.emit(handle)
 
     def cancel_owner(self, owner: str) -> None:
-        """撤掉这个 owner 注册过的全部定时器（卸载/重载扩展时必须调）。"""
-        for handle in self._owners.pop(str(owner or ""), []):
-            self._bridge.stop.emit(handle)
+        self._bridge.stop_owner.emit(str(owner or ""))
 
 
 class QtConfigPort:
@@ -803,7 +800,8 @@ class CoreHttpPort:
 class WorkerNoticePort:
     """给 worker 的启动/崩溃/异常退出补上用户可见反馈（P3 验收项）。"""
 
-    def __init__(self, inner, notify) -> None:
+    def __init__(self, inner, notify, scheduler=None) -> None:
+        self._scheduler = scheduler if scheduler is not None else QtScheduler()
         self._inner = inner
         self._notify = notify
 
@@ -828,7 +826,7 @@ class WorkerNoticePort:
 
     def _safe_notify(self, message: str) -> None:
         try:
-            self._notify(message)
+            self._scheduler.call_later(0, lambda: self._notify(message))
         except Exception:
             logger.debug("worker notice failed", exc_info=True)
 
@@ -1023,6 +1021,7 @@ def build_ports(host, window) -> HostPorts:
             WorkerNoticePort(
                 host.worker_host,
                 lambda message: host._notify(None, message),
+                scheduler,
             )
             if getattr(host, "worker_host", None) is not None
             else None

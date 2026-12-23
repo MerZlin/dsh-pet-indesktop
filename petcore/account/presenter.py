@@ -48,17 +48,19 @@ class BalancePresenter:
 
     def request(self, slot: int, *, force: bool = False) -> None:
         slot = int(slot)
+        with self._lock:
+            if self._closed:
+                return
+            generation = self._generation.setdefault(slot, 0)
         cached = self.cached(slot)
-        if cached is not None and not force:
-            self._emit(slot, cached, None)
-            return
         if cached is not None:
-            self._emit(slot, cached, None)
+            self._emit(slot, generation, cached, None)
+            if not force:
+                return
         missing_service = False
         with self._lock:
-            if self._closed or slot in self._inflight:
+            if self._closed or slot in self._inflight or generation != self._generation[slot]:
                 return
-            generation = self._generation.get(slot, 0)
             try:
                 service_id = self.service_id_provider(slot)
             except Exception:
@@ -71,7 +73,7 @@ class BalancePresenter:
                 self._inflight[slot] = future
                 runtime_metrics.set_active_threads(len(self._inflight))
         if missing_service:
-            self._emit(slot, None, AccountError("protocol", "没有配置余额服务"))
+            self._emit(slot, generation, None, AccountError("protocol", "没有配置余额服务"))
             return
         future.add_done_callback(lambda done: self._done(slot, generation, done))
 
@@ -79,7 +81,7 @@ class BalancePresenter:
         slots = [int(slot)] if slot is not None else None
         dropped: list[Future] = []
         with self._lock:
-            targets = slots or list(self._inflight)
+            targets = slots or list(self._generation)
             for key in targets:
                 self._generation[key] = self._generation.get(key, 0) + 1
                 future = self._inflight.pop(key, None)
@@ -104,29 +106,36 @@ class BalancePresenter:
         return self.account.fetch_balance(service_id, force=True)
 
     def _done(self, slot: int, generation: int, future: Future) -> None:
-        with self._lock:
-            current = self._generation.get(slot, 0)
-            # 只摘自己那一条：取消后立刻重发的请求已经占了这个槽位，
-            # 无条件 pop 会把新任务的在途记录删掉（从而允许第三个并发）。
-            if self._inflight.get(slot) is future:
-                self._inflight.pop(slot, None)
-            runtime_metrics.set_active_threads(len(self._inflight))
-            if self._closed or current != generation:
-                return
         try:
-            result = future.result()
-            with self._lock:
+            result, error = future.result(), None
+        except Exception as exc:
+            result, error = None, exc
+        with self._lock:
+            if self._inflight.get(slot) is not future:
+                return
+            self._inflight.pop(slot)
+            runtime_metrics.set_active_threads(len(self._inflight))
+            if self._closed or self._generation.get(slot, 0) != generation:
+                return
+            if result is not None:
                 self._cache[slot] = result
-            self._emit(slot, result, None)
-        except Exception as exc:  # noqa: BLE001 - stable UI error boundary
-            self._emit(slot, None, exc if isinstance(exc, Exception) else RuntimeError("balance failed"))
+        self._emit(slot, generation, result, error)
 
-    def _emit(self, slot: int, result: BalanceResult | None, error: Exception | None) -> None:
+    def _emit(
+        self, slot: int, generation: int, result: BalanceResult | None, error: Exception | None,
+    ) -> None:
         callback = self.on_result
         if callback is None:
             return
+
+        def deliver():
+            with self._lock:
+                if self._closed or self._generation.get(slot) != generation:
+                    return
+            callback(slot, result, error)
+
         try:
-            self.dispatch(lambda: callback(slot, result, error))
+            self.dispatch(deliver)
         except Exception:
             # A destroyed UI dispatcher must never make the worker noisy.
             return

@@ -12,6 +12,7 @@ import os
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 from ..contracts import worker as protocol
 
 logger = logging.getLogger("petcore.platform.worker")
+_MAX_PENDING_WRITES = 32
 
 
 class WorkerSession:
@@ -47,7 +49,9 @@ class WorkerSession:
         self.on_exit = on_exit
         self.heartbeat_timeout = max(0.0, float(heartbeat_timeout))
         self.process: subprocess.Popen[str] | None = None
-        self._write_lock = threading.Lock()
+        self._pending: deque[str] = deque()
+        self._outbox = threading.Condition()
+        self._writer: threading.Thread | None = None
         self._stop = threading.Event()
         self._started = threading.Event()
         self._ready = threading.Event()
@@ -100,6 +104,11 @@ class WorkerSession:
         self._stderr_reader = threading.Thread(
             target=self._read_stderr, name=f"petcore-worker-{self.owner}-err", daemon=True
         )
+        self._writer = threading.Thread(
+            target=self._write_stdin, name=f"petcore-worker-{self.owner}-in", daemon=True
+        )
+        self.send({"type": protocol.HELLO, "owner": self.owner})
+        self._writer.start()
         self._reader.start()
         self._stderr_reader.start()
         if self.heartbeat_timeout > 0:
@@ -109,7 +118,6 @@ class WorkerSession:
                 daemon=True,
             )
             self._watchdog.start()
-        self.send({"type": protocol.HELLO, "owner": self.owner})
         self._started.set()
         if wait_ready and not self.wait_ready(ready_timeout):
             self.shutdown(timeout=min(max(float(ready_timeout), 0.05), 1.0))
@@ -129,17 +137,45 @@ class WorkerSession:
         return self._ready.wait(max(0.0, float(timeout)))
 
     def send(self, message: dict[str, Any]) -> None:
+        """Enqueue one encoded message or raise RuntimeError without waiting for pipe I/O."""
         process = self.process
         if process is None or process.stdin is None or process.poll() is not None:
             raise RuntimeError(f"worker {self.owner} is not running")
         line = protocol.encode(message)
-        with self._write_lock:
-            try:
-                process.stdin.write(line + "\n")
-                process.stdin.flush()
-            except (BrokenPipeError, OSError) as exc:
+        with self._outbox:
+            if self._stop.is_set():
+                raise RuntimeError(f"worker {self.owner} is stopping")
+            if len(self._pending) >= _MAX_PENDING_WRITES:
+                raise RuntimeError(f"worker {self.owner} input queue is full")
+            self._pending.append(line)
+            self._outbox.notify()
+
+    def _write_stdin(self) -> None:
+        """Only this thread touches stdin, including flush and close."""
+        stream = self.process.stdin
+        try:
+            with stream:
+                while True:
+                    with self._outbox:
+                        self._outbox.wait_for(lambda: self._pending or self._stop.is_set())
+                        line = self._pending.popleft() if self._pending else None
+                    if line is None:
+                        if self.alive:
+                            stream.write(protocol.encode({"type": protocol.SHUTDOWN}) + "\n")
+                        return
+                    stream.write(line + "\n")
+                    stream.flush()
+        except OSError as exc:
+            if not self._stop.is_set():
                 self._report_error(exc)
-                raise RuntimeError(f"worker {self.owner} pipe is closed") from exc
+                self.shutdown(timeout=0.2)
+
+    def _stop_writes(self) -> None:
+        with self._outbox:
+            self._stop.set()
+            if not self.alive:
+                self._pending.clear()
+            self._outbox.notify_all()
 
     def push_config(self, config: dict[str, Any]) -> None:
         self.send({"type": protocol.CONFIG_PUSH, "config": dict(config)})
@@ -166,50 +202,40 @@ class WorkerSession:
         process = self.process
         if process is None:
             return True
-        budget = max(0.05, float(timeout))
+        budget = max(0.0, float(timeout))
         deadline = time.monotonic() + budget
-        with self._shutdown_lock:
-            self._stop.set()
+
+        def remaining():
+            return max(0.0, deadline - time.monotonic())
+
+        self._stop_writes()
+        if not self._shutdown_lock.acquire(timeout=remaining()):
+            return False
+        forced = False
+        try:
+            # Reserve part of the same budget for termination and pipe teardown.
             if process.poll() is None:
                 try:
-                    self.send({"type": protocol.SHUTDOWN})
-                except RuntimeError:
-                    pass
-                try:
-                    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                    process.wait(timeout=max(0.0, remaining() - min(0.1, budget * 0.35)))
                 except subprocess.TimeoutExpired:
+                    forced = True
                     try:
                         process.terminate()
-                        process.wait(timeout=max(0.0, deadline - time.monotonic()))
+                        process.wait(timeout=remaining() / 2)
                     except subprocess.TimeoutExpired:
-                        try:
-                            process.kill()
-                        finally:
-                            # A killed process must still be reaped.  Use a small
-                            # bounded tail rather than leaking a child process.
-                            try:
-                                process.wait(timeout=1.0)
-                            except subprocess.TimeoutExpired:
-                                pass
-            for stream in (process.stdin, process.stdout, process.stderr):
-                if stream is None:
-                    continue
-                try:
-                    stream.close()
-                except OSError:
-                    pass
+                        process.kill()
+                    except ProcessLookupError:
+                        pass
+        finally:
+            self._shutdown_lock.release()
 
-        # Reader threads are daemon threads as a last-resort safety net, but a
-        # normal shutdown joins them so no pipe reader survives app exit.
-        remaining = max(0.0, deadline - time.monotonic())
-        for thread in (self._reader, self._stderr_reader, self._watchdog):
-            if thread is None or thread is threading.current_thread():
-                continue
-            thread.join(remaining)
-            remaining = max(0.0, deadline - time.monotonic())
-        return process.poll() is not None and all(
-            thread is None or not thread.is_alive()
-            for thread in (self._reader, self._stderr_reader, self._watchdog)
+        # Closing another thread's buffered stream may itself block on I/O.
+        threads = (self._writer, self._reader, self._stderr_reader, self._watchdog)
+        for thread in threads:
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(remaining())
+        return not forced and process.poll() is not None and all(
+            thread is None or not thread.is_alive() for thread in threads
         )
 
     def _read_stdout(self) -> None:
@@ -252,6 +278,8 @@ class WorkerSession:
             code = process.poll()
             if code is None:
                 code = process.wait()
+            self._stop_writes()
+            process.stdout.close()
             self._exit_code = code
             self._shutdown_complete.set()
             callback = self.on_exit
@@ -265,10 +293,11 @@ class WorkerSession:
         process = self.process
         if process is None or process.stderr is None:
             return
-        for line in process.stderr:
-            text = line.rstrip()
-            if text:
-                logger.warning("worker %s stderr: %s", self.owner, text[:1000])
+        with process.stderr:
+            for line in process.stderr:
+                text = line.rstrip()
+                if text:
+                    logger.warning("worker %s stderr: %s", self.owner, text[:1000])
 
     def _watch_heartbeat(self) -> None:
         interval = min(max(self.heartbeat_timeout / 4.0, 0.05), 1.0)

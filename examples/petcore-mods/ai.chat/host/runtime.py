@@ -840,7 +840,7 @@ class AiChatRuntime:
             messages.insert(1, {"role": "system", "content": memory})
         self._start_quick(slot, messages)
 
-    def _on_ask(self, question: str, image_png: bytes, history: list[dict], slot: int) -> str:
+    def _on_ask(self, question: str, image_png: bytes, history: list[dict], slot: int, *, cancel=None) -> str:
         """截图提问窗口的回调（在 core 的后台线程里执行，同步返回整段答复）。"""
         api = self._api()
         service_id = self._service_id()
@@ -855,11 +855,14 @@ class AiChatRuntime:
             messages = ask_messages(
                 self._prompt(), history, question, image_url, limit=MAX_HISTORY
             )
+            if cancel is not None and cancel.is_set():
+                return ""
             result = api.stream_chat(
                 service_id,
                 messages,
                 model=str(self._config_value("ai_model", "") or ""),
                 temperature=self._temperature(),
+                cancel=cancel,
                 thinking=self._thinking(),
                 reasoning_effort=self._reasoning_effort(),
             )
@@ -872,7 +875,7 @@ class AiChatRuntime:
             return ""
         return str(getattr(result, "text", "") or "").strip()
 
-    def _on_action(self, action: str, source_text: str, png: bytes, slot: int) -> str:
+    def _on_action(self, action: str, source_text: str, png: bytes, slot: int, *, cancel=None) -> str:
         """提取文字 / 翻译的 AI 回退（core 后台线程调用，同步返回整段文本）。"""
         action = str(action or "")
         if action not in ("ocr", "translate"):
@@ -891,11 +894,14 @@ class AiChatRuntime:
                 messages = ocr_messages(self._prompt(), image_url)
             else:
                 messages = translate_messages(self._prompt(), source_text, image_url)
+            if cancel is not None and cancel.is_set():
+                return ""
             result = api.stream_chat(
                 service_id,
                 messages,
                 model=str(self._config_value("ai_model", "") or ""),
                 temperature=self._temperature(),
+                cancel=cancel,
                 thinking=self._thinking(),
                 reasoning_effort=self._reasoning_effort(),
             )

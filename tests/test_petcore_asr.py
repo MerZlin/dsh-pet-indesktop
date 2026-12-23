@@ -354,3 +354,36 @@ def test_channel_emits_partial_then_final_text(app) -> None:
         assert finished == ["最终文本"]
     finally:
         channel.shutdown()
+
+
+@pytest.mark.parametrize("after_return", [False, True])
+def test_cancel_final_recognition_suppresses_text_even_when_queued(app, after_return):
+    entered, release = threading.Event(), threading.Event()
+
+    class Service:
+        def recognize(self, wav):
+            entered.set()
+            release.wait(15)
+            return "do not submit"
+
+    channel = AsrChannel(Service(), recorder=ChannelRecorder())
+    texts, errors = [], []
+    channel.finished.connect(texts.append)
+    channel.failed.connect(errors.append)
+    try:
+        assert channel.start()
+        worker = channel._thread
+        channel.stop()
+        assert entered.wait(5)
+        if after_return:
+            release.set()
+            worker.join(5)
+            assert not worker.is_alive()
+        channel.cancel()
+        release.set()
+        assert _wait_until(lambda: bool(errors or texts))
+        assert not texts
+        assert errors == ["cancelled"]
+    finally:
+        release.set()
+        channel.shutdown()

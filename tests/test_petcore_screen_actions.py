@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -126,3 +127,70 @@ def test_stale_action_reply_is_dropped(app, controller) -> None:
     state = controller._states[("ai.chat", 0)]
     controller._apply_action_reply("ai.chat", 0, state.generation - 1, "迟到结果")
     assert all(item["content"] != "迟到结果" for item in window.messages())
+
+
+def test_repeated_capture_keeps_one_active_and_only_latest_pending(app, controller):
+    entered, release = threading.Event(), threading.Event()
+    calls, fallbacks, tokens = [], [], []
+
+    def recognize(action, text, png, slot, *, cancel=None):
+        calls.append(text)
+        tokens.append(cancel)
+        if text == "0":
+            entered.set()
+            release.wait(15)
+            return ""
+        return text
+
+    controller.on_action("ocr", recognize, priority=1)
+    controller.on_action("fallback", lambda *args: fallbacks.append(args))
+    try:
+        for i in range(8):
+            assert controller.open_action("ai.chat", "ocr", _capture(), text=str(i))
+            if not i:
+                assert entered.wait(5)
+        assert calls == ["0"]
+        assert tokens[0].is_set()
+        release.set()
+        window = controller.window_for("ai.chat")
+        assert _wait(app, lambda: not window.is_waiting())
+        assert calls == ["0", "7"]
+        assert not fallbacks
+        assert window.messages()[-1]["content"] == "7"
+    finally:
+        release.set()
+
+
+def test_ask_superseded_by_ocr_is_cancelled_without_blocking_other_slots(app, controller):
+    release, started, other = threading.Event(), threading.Event(), threading.Event()
+    tokens = []
+
+    def ask(question, png, history, slot, *, cancel):
+        tokens.append(cancel)
+        started.set()
+        release.wait(15)
+        return "stale"
+
+    def action(kind, text, png, slot):
+        if slot == 1:
+            other.set()
+        return "current"
+
+    controller.on_ask("ai.chat", ask)
+    controller.on_action("ocr", action)
+    controller.open("ai.chat", _capture())
+    window = controller.window_for("ai.chat")
+    try:
+        window.input.setText("question")
+        assert window.send_current()
+        assert started.wait(5)
+        controller.open_action("ai.chat", "ocr", _capture())
+        controller.open_action("ai.chat", "ocr", _capture(), pet_slot=1)
+        assert other.wait(5)
+        assert tokens[0].is_set()
+        release.set()
+        assert _wait(app, lambda: not window.is_waiting())
+        assert [m["content"] for m in window.messages()] == ["current"]
+        assert not controller.history("ai.chat")
+    finally:
+        release.set()

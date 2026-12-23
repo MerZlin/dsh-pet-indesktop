@@ -192,3 +192,30 @@ def test_done_only_pops_the_future_it_belongs_to() -> None:
     finally:
         # 线程池不关掉会留下工作线程，后续 Qt 用例退出时会与本进程抢收尾。
         presenter.shutdown()
+
+
+def test_cancel_invalidates_completed_and_cached_gui_deliveries():
+    import queue
+
+    pending = queue.Queue()
+    account = _Account()
+    account.release.set()
+    results = []
+    presenter = BalancePresenter(account, service_id_provider=lambda slot: "svc",
+                                 on_result=lambda *args: results.append(args), dispatch=pending.put)
+    try:
+        presenter.request(1)
+        completed = pending.get(timeout=5)
+        presenter.cancel(1)
+        completed()
+        assert not results
+        presenter.request(1)
+        cached = pending.get(timeout=5)
+        presenter.cancel()
+        cached()
+        assert not results
+        presenter.request(1)
+        pending.get(timeout=5)()
+        assert len(results) == 1
+    finally:
+        presenter.shutdown()

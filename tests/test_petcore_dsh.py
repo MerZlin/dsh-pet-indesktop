@@ -70,13 +70,14 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            for frame in type(self).events:
-                self.wfile.write(
-                    ("data: " + json.dumps(frame, ensure_ascii=False) + "\n\n").encode(
-                        "utf-8"
-                    )
-                )
-                self.wfile.flush()
+            try:
+                for frame in type(self).events:
+                    data = "data: " + json.dumps(frame, ensure_ascii=False) + "\n\n"
+                    self.wfile.write(data.encode("utf-8"))
+                    self.wfile.flush()
+            except ConnectionError:
+                # 连接帧后立即退订的客户端可以先于服务端结束。
+                return
             return
         self._json({"ok": False})
 
@@ -602,3 +603,72 @@ def test_persistent_hub_keeps_the_stream_after_views_release(app) -> None:
     finally:
         hub.shutdown()
         view.deleteLater()
+
+
+def test_stream_closed_at_connection_frame_releases_response(dsh_server):
+    _, state = dsh_server
+    client = DshClient(state_file=state)
+    stream = client.events(threading.Event())
+    assert next(stream)["ok"]
+    response = next(iter(client._active_streams))
+    stream.close()
+    assert not client._active_streams
+    assert response.closed
+
+
+def test_reconnect_discards_old_history_and_queued_signals(app):
+    from petcore.ui.chat.dsh_controller import DshController
+
+    entered, release = threading.Event(), threading.Event()
+
+    class Client(_FakeDshClient):
+        def history(self, limit):
+            if not entered.is_set():
+                entered.set()
+                release.wait(15)
+                return ["old"]
+            return ["new"]
+
+        def events(self, stop, **kwargs):
+            yield {"seq": 1}
+
+    controller = DshController(Client())
+    histories, connections = [], []
+    controller.history_loaded.connect(histories.append)
+    controller.connected.connect(lambda ok, reason: connections.append(ok))
+    try:
+        controller.start()
+        old = controller._thread
+        assert entered.wait(5)
+        controller.stop()
+        controller.start()
+        controller._thread.join(5)
+        assert not controller._thread.is_alive()
+        app.processEvents()
+        release.set()
+        old.join(5)
+        assert not old.is_alive()
+        app.processEvents()
+        assert histories == [["new"]]
+        assert connections == [True, False]
+    finally:
+        release.set()
+        controller.shutdown()
+
+
+def test_close_old_stream_does_not_abort_replacement(dsh_server):
+    _, state = dsh_server
+    client = DshClient(state_file=state)
+    old, current = threading.Event(), threading.Event()
+    first, second = client.events(old), client.events(current)
+    try:
+        assert next(first)["ok"]
+        assert next(second)["ok"]
+        old.set()
+        client.close_for(old)
+        assert len(client._active_streams) == 1
+        assert next(second)["kind"] == "hello"
+    finally:
+        first.close()
+        second.close()
+    assert not client._active_streams
