@@ -150,6 +150,7 @@
 
 ## PR 报告存档
 
+- [PetCore 第三轮线程及扩展生命周期审计（2026-12-23）](PR-REPORT-PETCORE-THREAD-REVIEW-2026-12-23.md) 记录定时器撤销、记忆隔离、启动失败回收与音乐线程配额的两轮验证。
 - [PetCore 搬迁后保留旧目录（2026-12-23）](PR-REPORT-PETCORE-ROOT-BACKUP-2026-12-23.md) 记录延迟重启的写入归属、历史待删记录处理、备份记录与指针提交顺序。修改目录搬迁和启动清理前必读。
 - [PetCore 延迟任务与文件归属（2026-12-23）](PR-REPORT-PETCORE-ASYNC-OWNERSHIP-2026-12-23.md) 记录搬迁提交边界、同路径下载互斥、截图撤销、DSH 出站顺序和 Qt 迟到回调。变更这些异步入口前必读。
 - [PetCore 线程生命周期和取消（2026-12-23）](PR-REPORT-PETCORE-THREAD-LIFECYCLE-2026-12-23.md) 记录进程隔离、队列容量、回调归属和实机测量。调整 Worker、调度器、LLM、QQ、DSH、语音、截图或余额取消路径前必读。

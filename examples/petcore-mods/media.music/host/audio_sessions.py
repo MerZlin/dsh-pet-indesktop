@@ -36,6 +36,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from .worker_admission import try_start_worker
+
 #: ``IAudioSessionControl2.GetState`` 的三态。未知值按 inactive 处理：
 #: 宁可少报"在播"，也不要凭一个认不出的状态码让桌宠唱起来。
 _STATE_NAMES = {1: "active", 0: "inactive", 2: "expired"}
@@ -356,10 +358,18 @@ def list_endpoints(timeout: float = 3.0) -> tuple[tuple[str, str], ...]:
         finally:
             close()
 
-    thread = threading.Thread(target=work, name="music-audio-endpoints", daemon=True)
-    thread.start()
+    # A timeout only ends this caller's wait. The COM call owns the slot
+    # until it returns, even if the whole extension is loaded again.
+    try:
+        thread = try_start_worker(
+            f"{__package__}:music-audio-endpoints", work, name="music-audio-endpoints"
+        )
+    except RuntimeError:
+        return ()
+    if thread is None:
+        return ()
     thread.join(timeout=max(0.5, float(timeout)))
-    return tuple(result)
+    return () if thread.is_alive() else tuple(result)
 
 
 def default_endpoint_id(*, refresh: bool = False) -> str:

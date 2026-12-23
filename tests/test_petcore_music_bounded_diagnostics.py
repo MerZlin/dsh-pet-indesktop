@@ -106,6 +106,10 @@ def test_a_wedged_audio_source_is_bounded_and_the_other_sources_still_report() -
         elapsed = time.monotonic() - started
     finally:
         release.set()
+        sampling._AUDIO_WORKER.close()
+        sampling._AUDIO_WORKER._thread.join(5)
+        assert not sampling._AUDIO_WORKER._thread.is_alive()
+        sampling._AUDIO_WORKER.arm()
 
     assert elapsed < 2.0, f"音频源挂死必须按 source_timeout 返回（实测 {elapsed:.2f}s）"
     assert "音频会话" in sample.audio_error
@@ -136,6 +140,10 @@ def test_a_wedged_window_source_is_bounded_without_losing_the_audio_rows() -> No
         elapsed = time.monotonic() - started
     finally:
         release.set()
+        sampling._WINDOW_WORKER.close()
+        sampling._WINDOW_WORKER._thread.join(5)
+        assert not sampling._WINDOW_WORKER._thread.is_alive()
+        sampling._WINDOW_WORKER.arm()
 
     assert elapsed < 2.0, f"窗口源挂死必须按 source_timeout 返回（实测 {elapsed:.2f}s）"
     assert "播放器窗口标题" in sample.window_error
@@ -269,3 +277,69 @@ def test_render_reduces_a_path_shaped_session_app_id_to_its_executable() -> None
     assert "Users" not in text
     assert "someone" not in text
     assert "\\" not in text
+
+
+def test_source_worker_busy_rejects_and_unload_stops_idle_thread():
+    import threading
+
+    worker = sampling._SourceWorker("test-source-owner")
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def blocked():
+        entered.set()
+        assert release.wait(10)
+        return 123
+
+    def first():
+        calls.append(worker.run(blocked, 5))
+
+    caller = threading.Thread(target=first)
+    try:
+        caller.start()
+        assert entered.wait(5)
+        assert worker.run(lambda: 456, 0.01) is None
+        release.set()
+        caller.join(5)
+        assert calls == [123]
+        worker.close()
+        worker._thread.join(5)
+        assert not worker._thread.is_alive()
+        assert worker.run(lambda: 789, 0.1) is None
+    finally:
+        release.set()
+        caller.join(5)
+        close = getattr(worker, "close", None)
+        if close is not None:
+            close()
+
+
+def test_reloaded_source_worker_cannot_replace_blocked_worker():
+    import threading
+
+    first = sampling._SourceWorker("test-reload-source")
+    second = sampling._SourceWorker("test-reload-source")
+    entered, release = threading.Event(), threading.Event()
+
+    def blocked():
+        entered.set()
+        assert release.wait(10)
+        return 123
+
+    caller = threading.Thread(target=lambda: first.run(blocked, 5))
+    try:
+        caller.start()
+        assert entered.wait(5)
+        close = getattr(first, "close", None)
+        if close is not None:
+            close()
+        assert second.run(lambda: 456, 0.5) is None
+    finally:
+        release.set()
+        caller.join(5)
+        for worker in (first, second):
+            close = getattr(worker, "close", None)
+            if close is not None:
+                close()
+            if worker._thread is not None and close is not None:
+                worker._thread.join(5)

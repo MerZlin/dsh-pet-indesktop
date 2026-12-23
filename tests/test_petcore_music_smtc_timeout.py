@@ -267,3 +267,51 @@ def test_stuck_thread_retries_are_bounded() -> None:
     finally:
         gate.gate.set()
         reader.stop(1.0)
+
+
+def test_concurrent_read_does_not_queue_second_system_call():
+    gate = _Gate()
+    reader = now_playing.SmtcReader(reader=gate, timeout=2)
+    first = threading.Thread(target=reader.read)
+    try:
+        first.start()
+        assert gate.entered.wait(5)
+        result = reader.read()
+        assert result.degraded
+        assert reader.dispatched == 1
+    finally:
+        gate.gate.set()
+        first.join(5)
+        reader.stop()
+
+
+def test_explicit_retry_cannot_accumulate_unlimited_live_retired_readers():
+    gate = _Gate()
+    reader = now_playing.SmtcReader(reader=gate, timeout=0.01, degraded_seconds=0.0)
+    try:
+        for _ in range(10):
+            reader.reset()
+            assert reader.read().degraded
+        assert reader.dispatched <= now_playing.SMTC_MAX_STUCK_THREADS + 2
+        assert len([thread for thread in reader._retired if thread.is_alive()]) <= now_playing.SMTC_MAX_STUCK_THREADS + 1
+    finally:
+        gate.gate.set()
+        reader.stop()
+        for thread in reader._retired:
+            thread.join(5)
+
+
+def test_new_readers_after_unload_share_live_thread_budget():
+    gate = _Gate()
+    readers = []
+    try:
+        for _ in range(8):
+            reader = now_playing.SmtcReader(reader=gate, timeout=0.01, name="test-reload-smtc")
+            readers.append(reader)
+            assert reader.read().degraded
+            reader.stop(0)
+        assert sum(reader.dispatched for reader in readers) <= now_playing.SMTC_MAX_STUCK_THREADS + 2
+    finally:
+        gate.gate.set()
+        for reader in readers:
+            reader.stop()

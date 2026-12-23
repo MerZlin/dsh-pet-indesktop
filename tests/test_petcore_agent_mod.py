@@ -1279,3 +1279,40 @@ def test_runtime_ignores_unknown_or_disabled_commands(tmp_path: Path) -> None:
     )
     runtime._apply_command(protocol.PetCommand(cmd="play_animation", name="写代码"))
     assert presentation.animations == []
+
+
+def test_reloaded_runtime_waits_for_blocked_reader(tmp_path, monkeypatch):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    values = {
+        "ai_agent_dsh_enabled": False, "ai_agent_events_enabled": False,
+        "ai_agent_custom_agents": [{"key": "test", "path": str(tmp_path / "events.jsonl")}],
+    }
+    first, *_ = _runtime(tmp_path, values)
+    second, *_, scheduler = _runtime(tmp_path, values)
+
+    def blocked(reader):
+        entered.set()
+        assert release.wait(10)
+        return []
+
+    monkeypatch.setattr(runtime_mod.ByteTailer, "read_lines", blocked)
+    try:
+        first.start()
+        assert entered.wait(10)
+        first.stop()
+        second.start()
+        assert second._thread is None
+        assert second._restart_handle is not None
+        release.set()
+        first._thread.join(5)
+        scheduler.run()
+        assert second._thread is not None
+    finally:
+        first.close()
+        second.close()
+        release.set()
+        for runtime in (first, second):
+            if runtime._thread is not None:
+                runtime._thread.join(5)

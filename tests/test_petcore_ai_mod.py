@@ -1666,3 +1666,38 @@ def test_first_token_animation_obeys_request_cancel(runtime, qt_app, quick):
         assert not animations
     finally:
         release.set()
+
+
+@pytest.mark.parametrize("quick", [False, True])
+def test_chat_restarts_have_bounded_blocked_workers(tmp_path, quick):
+    ctx = _context(tmp_path)
+    instance = _create_host(ctx).runtime_factory(ctx)
+    entered = [threading.Event() for _ in range(3)]
+    release = threading.Event()
+    workers = []
+    lock = threading.Lock()
+
+    def stream(*args, **kwargs):
+        with lock:
+            index = len(workers)
+            workers.append(threading.current_thread())
+        entered[index].set()
+        assert release.wait(10)
+        return SimpleNamespace(text="old", cancelled=True)
+
+    ctx.ports.api.stream_chat = stream
+    start = instance._start_quick if quick else instance._start
+    port = ctx.ports.quick_chat if quick else ctx.ports.chat
+    try:
+        start(0, [])
+        assert entered[0].wait(5)
+        start(0, [])
+        assert entered[1].wait(5)
+        start(0, [])
+        assert any(call[0] == "error" and call[1] == "rate_limit" for call in port.calls)
+        assert len(workers) == 2
+    finally:
+        instance.stop()
+        release.set()
+        for worker in workers:
+            worker.join(5)

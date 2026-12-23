@@ -9,13 +9,18 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import warnings
+from pathlib import Path
 
 from PySide6.QtCore import QCoreApplication, QObject, Signal
+
+from ...mods.workers import try_start_worker
 
 logger = logging.getLogger("petcore.ui.settings.credits_job")
 
 _LIVE: set["CommunityRefreshJob"] = set()
+_LIVE_LOCK = threading.Lock()
 
 
 class CommunityRefreshJob(QObject):
@@ -32,13 +37,20 @@ class CommunityRefreshJob(QObject):
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
-        if self._thread is not None:
+        if self._thread is not None or self._cancelled:
             return
-        _LIVE.add(self)
-        self._thread = threading.Thread(
-            target=self._run, name="petcore-community-refresh", daemon=True
-        )
-        self._thread.start()
+        root = getattr(self._service, "root", None)
+        key = f"community-refresh:{Path(root).resolve() if root is not None else id(self._service)}"
+        with _LIVE_LOCK:
+            _LIVE.add(self)
+            try:
+                self._thread = try_start_worker(key, self._run, name="petcore-community-refresh")
+            except RuntimeError:
+                self._thread = None
+            if self._thread is None:
+                _LIVE.discard(self)
+        if self._thread is None:
+            self.failed.emit("上一轮刷新尚未结束，请稍后重试")
 
     def cancel(self) -> None:
         self._cancelled = True
@@ -72,13 +84,15 @@ class CommunityRefreshJob(QObject):
             if not self._cancelled and QCoreApplication.instance() is not None:
                 self.done.emit(report)
         finally:
-            self._thread = None
-            _LIVE.discard(self)
+            with _LIVE_LOCK:
+                _LIVE.discard(self)
 
 
 def cancel_all(timeout: float = 0.5) -> None:
     """退出/关闭设置窗时统一取消；最多等 ``timeout`` 秒，不阻止 Qt 退出。"""
-    jobs = list(_LIVE)
+    with _LIVE_LOCK:
+        jobs = list(_LIVE)
+    deadline = time.monotonic() + max(0.0, float(timeout))
     for job in jobs:
         job.cancel()
     for job in jobs:
@@ -86,6 +100,6 @@ def cancel_all(timeout: float = 0.5) -> None:
         if thread is None or thread is threading.current_thread():
             continue
         try:
-            thread.join(max(0.0, float(timeout)))
+            thread.join(max(0.0, deadline - time.monotonic()))
         except RuntimeError:
             continue

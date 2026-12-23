@@ -278,3 +278,5 @@
 | L240 | 2026-12-23 | 生命周期和取消 | 写管道异步限流，校验旧进程、会话、录音和 GUI 投递的归属，按宠物合并截图，限制播放等待。 | Worker, LLM, QQ, DSH, ASR, TTS, QtScheduler, OCR, balance |
 | L241 | 2026-12-23 | 延迟任务与共享文件归属 | 搬迁取消与提交互斥，下载按路径占用，注销截图任务，串行派发 DSH 命令，过滤迟到 UI 回调。 | roots, packs, OCR, ai.chat, DSH, LLM |
 | L242 | 2026-12-23 | 搬迁后保留旧目录 | 取消自动删树，撤销旧版待删记录，备份位置记录成功后才提交指针。 | roots, location.json, backup, 重启 |
+| L243 | 2026-12-23 | 第三轮线程与扩展生命周期审计 | 同步撤销定时器许可、保留单写者、限制跨卸载后台任务并丢弃过期结果。 | QtScheduler, feature, memory, music, AI, travel, worker |
+| L244 | 2026-12-23 | 线程修复复核 | 记忆排队时绑定源、关闭后拒绝写入、隔离长角色 ID，收回失败扩展的资源，限制音乐控制和设备枚举。 | memory, webhook, worker, scheduler, music |

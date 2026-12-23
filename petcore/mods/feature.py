@@ -3,7 +3,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -139,6 +139,7 @@ class FeatureManager:
         self.ports = ports
         self.host = host
         self.features: dict[str, LoadedFeature] = {}
+        self._schedulers: dict[str, Any] = {}
 
     def load(
         self,
@@ -149,9 +150,16 @@ class FeatureManager:
         config: dict[str, Any] | None = None,
     ) -> list[str]:
         diagnostics: list[str] = []
+        if owner in self.features:
+            self.stop_owner(owner)
         try:
             factory = import_entrypoint(pack, entrypoint, owner)
-            context = FeatureContextImpl(owner, self.ports, config, host=self.host)
+            ports = self.ports
+            bind = getattr(getattr(ports, "scheduler", None), "for_owner", None)
+            if callable(bind):
+                self._schedulers[owner] = bind(owner)
+                ports = replace(ports, scheduler=self._schedulers[owner])
+            context = FeatureContextImpl(owner, ports, config, host=self.host)
             definition = factory(context)
             if not isinstance(definition, FeatureDefinition):
                 raise TypeError("create_host must return FeatureDefinition")
@@ -163,12 +171,13 @@ class FeatureManager:
                 feature.commands = dict(getattr(runtime, "commands", {}) or {})
                 runtime.start()
         except KeyboardInterrupt:
+            self.stop_owner(owner)
             raise
         except BaseException as exc:  # noqa: BLE001 - 单个扩展的任何异常都不许打断启动
             # `sys.exit()` / `SystemExit` 在扩展里很常见（"提前退出"写法），
             # 它们不是 `Exception`：不拦就会让整个 core 静默退出（审计 AUD-21）。
             diagnostics.append(f"{owner}: {type(exc).__name__}: {exc}")
-            self.features.pop(owner, None)
+            self.stop_owner(owner)
         return diagnostics
 
     def load_builtin_demo(self) -> list[str]:
@@ -347,20 +356,36 @@ class FeatureManager:
                     logger.warning("feature %s pet-removed hook failed", feature.owner, exc_info=True)
 
     def stop_owner(self, owner: str) -> None:
-        """Stop this extension and revoke its deliveries before unloading."""
-        # interaction 也要撤：否则旧运行时的点击/投喂回调仍挂在窗口上，
-        # 重载后一次点击会触发两次（审计 AUD-22）。
-        for service in (self.ports.speech, self.ports.reminders, self.ports.interaction):
-            cancel = getattr(service, "cancel_owner", None)
-            if callable(cancel):
-                cancel(owner)
+        """Revoke deliveries even when a runtime only partially started."""
         feature = self.features.pop(str(owner), None)
+        scheduler = self._schedulers.pop(owner, None)
+        if scheduler is not None:
+            scheduler.retire()
+
+        def revoke():
+            for name in ("scheduler", "speech", "reminders", "interaction", "webhook", "worker"):
+                service = getattr(self.ports, name, None)
+                method = "stop" if name in ("worker", "webhook") else "cancel_owner"
+                cancel = getattr(service, method, None)
+                if callable(cancel):
+                    try:
+                        cancel(owner)
+                    except Exception:
+                        logger.debug("feature %s %s revoke failed", owner, name, exc_info=True)
+
+        revoke()
         if feature is None or feature.runtime is None:
             return
         try:
             feature.runtime.stop()
-        except Exception:
+        except KeyboardInterrupt:
+            raise
+        except BaseException:
             logger.debug("feature stop failed: %s", owner, exc_info=True)
+        finally:
+            # stop() may itself register/queue cleanup work before failing.
+            # Revoke anything it left behind before a replacement is loaded.
+            revoke()
 
     def stop(self) -> None:
         for owner in tuple(self.features):

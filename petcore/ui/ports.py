@@ -6,7 +6,9 @@ import itertools
 import json
 import logging
 import sys
+import threading
 import time
+from copy import copy
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
@@ -33,6 +35,10 @@ class _SchedulerBridge(QObject):
         super().__init__()
         self._timers: dict[str, tuple[QTimer, str]] = {}
         self.owners: dict[str, set[str]] = {}
+        # Admission is independent of QTimer lifetime: cancel takes effect before
+        # the queued Qt stop can run. All Qt operations remain on the GUI thread.
+        self._gate = threading.Lock()
+        self._admitted: dict[str, str] = {}
         self.schedule.connect(self._start, Qt.ConnectionType.QueuedConnection)
         self.stop.connect(self._stop, Qt.ConnectionType.QueuedConnection)
         self.stop_owner.connect(self._stop_owner, Qt.ConnectionType.QueuedConnection)
@@ -41,6 +47,9 @@ class _SchedulerBridge(QObject):
         # 定时器不挂到 bridge 名下：bridge 被 GC 时若还留着一个 deleteLater
         # 的子定时器，Qt 会留下悬空的延迟删除事件（进程崩溃）。生命周期由
         # ``_timers`` 字典持有。
+        with self._gate:
+            if handle not in self._admitted:
+                return
         timer = QTimer()
         timer.setSingleShot(not repeating)
         timer.setInterval(max(1 if repeating else 0, int(interval_ms)))
@@ -53,6 +62,11 @@ class _SchedulerBridge(QObject):
     def _fire(self, handle: str, callback, repeating: bool) -> None:
         if handle not in self._timers:
             return
+        with self._gate:
+            if handle not in self._admitted:
+                return
+            if not repeating:
+                self._admitted.pop(handle)
         if not repeating:
             self._stop(handle)
         try:
@@ -84,27 +98,64 @@ class QtScheduler:
     def __init__(self) -> None:
         self._counter = itertools.count(1)
         self._bridge = _SchedulerBridge()
+        self._bound_owner = ""
+        self._retired = False
         # 句柄索引只由 GUI 线程上的 bridge 维护，注册和撤销排入同一事件队列。
         self._owners = self._bridge.owners
 
     def _new_handle(self) -> str:
         return f"timer-{next(self._counter)}"
 
-    def call_later(self, delay_ms: int, callback, *, owner: str = "") -> str:
-        handle = self._new_handle()
-        self._bridge.schedule.emit(handle, max(0, int(delay_ms)), callback, False, str(owner or ""))
+    def for_owner(self, owner: str) -> QtScheduler:
+        # Share the GUI bridge and handle counter. Each load gets a distinct
+        # admission flag so a late worker cannot schedule into its replacement.
+        scoped = copy(self)
+        scoped._bound_owner = owner
+        return scoped
+
+    def retire(self) -> None:
+        with self._bridge._gate:
+            self._retired = True
+
+    def _schedule(self, interval_ms, callback, repeating, owner) -> str:
+        bridge = self._bridge
+        with bridge._gate:
+            if self._retired:
+                return ""
+            handle = self._new_handle()
+            owner = self._bound_owner or str(owner or "")
+            bridge._admitted[handle] = owner
+            try:
+                bridge.schedule.emit(handle, interval_ms, callback, repeating, owner)
+            except RuntimeError:
+                bridge._admitted.pop(handle, None)
+                raise
         return handle
+
+    def call_later(self, delay_ms: int, callback, *, owner: str = "") -> str:
+        return self._schedule(max(0, int(delay_ms)), callback, False, owner)
 
     def call_every(self, interval_ms: int, callback, *, owner: str = "") -> str:
-        handle = self._new_handle()
-        self._bridge.schedule.emit(handle, max(1, int(interval_ms)), callback, True, str(owner or ""))
-        return handle
+        return self._schedule(max(1, int(interval_ms)), callback, True, owner)
 
     def cancel(self, handle: str) -> None:
-        self._bridge.stop.emit(handle)
+        bridge = self._bridge
+        with bridge._gate:
+            bridge._admitted.pop(handle, None)
+            bridge.stop.emit(handle)
 
     def cancel_owner(self, owner: str) -> None:
-        self._bridge.stop_owner.emit(str(owner or ""))
+        owner = str(owner or "")
+        if not owner:
+            return
+        bridge = self._bridge
+        with bridge._gate:
+            if self._retired or (self._bound_owner and self._bound_owner != owner):
+                return
+            for handle, current in tuple(bridge._admitted.items()):
+                if current == owner:
+                    bridge._admitted.pop(handle)
+            bridge.stop_owner.emit(owner)
 
 
 class QtConfigPort:
@@ -823,6 +874,9 @@ class WorkerNoticePort:
 
         kwargs.update(on_error=on_error, on_exit=on_exit)
         return self._inner.start(owner, argv, env=env, **kwargs)
+
+    def stop(self, owner: str) -> None:
+        self._inner.stop(owner, timeout=0.5)
 
     def _safe_notify(self, message: str) -> None:
         try:

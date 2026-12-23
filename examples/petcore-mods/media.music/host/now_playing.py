@@ -34,6 +34,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from .worker_admission import try_start_worker
+
 # Windows.Media.MediaPlaybackType
 MEDIA_TYPE_UNKNOWN = 0
 MEDIA_TYPE_MUSIC = 1
@@ -674,6 +676,7 @@ class SmtcReader:
         self._wake = threading.Event()
         self._closing = threading.Event()
         self._request: _SmtcRequest | None = None
+        self._active_request: _SmtcRequest | None = None
         self._thread: threading.Thread | None = None
         #: 卡死后被退役的线程（不 join：Python 不能杀线程；只留引用便于诊断）
         self._retired: list[threading.Thread] = []
@@ -723,12 +726,15 @@ class SmtcReader:
                     return self._giveup_sample()
             elif now < self._degraded_until:
                 return self._degraded_sample()
+            if self._active_request is not None:
+                return SmtcSample(reason="上一轮系统媒体读取尚未完成。", degraded=True)
             timeout = self._first_timeout if self._reads == 0 else self._timeout
             self._reads += 1
             request = _SmtcRequest(kwargs)
-            self._request = request
+            if not self._ensure_thread_locked():
+                return self._giveup_sample()
+            self._request = self._active_request = request
             self._dispatched += 1
-            self._ensure_thread_locked()
             closing = self._closing
             self._wake.set()
         if request.done.wait(timeout) and request.result is not None:
@@ -739,6 +745,8 @@ class SmtcReader:
             if request.done.is_set() and request.result is not None:
                 # 刚好赶在超时边沿拿到结果：以真结果为准，不进降级窗。
                 return request.result
+            if self._active_request is not request:
+                return self._degraded_sample()
             # 这一拍等不到：把读取线程标记成"卡住"，进入降级窗。它恢复时会自己
             # 清掉标记（见 ``_loop``）；窗到期仍卡则由 ``read()`` 退役并重试。
             self._stuck = True
@@ -755,7 +763,10 @@ class SmtcReader:
         ``read()`` 重新派发；若那条线程仍卡着，这次读会在超时后再次进入降级。
         """
         with self._lock:
-            self._stuck = False
+            self._retired = [thread for thread in self._retired if thread.is_alive()]
+            # A manual retry may use one extra live retirement, not unbounded
+            # threads. An active timed-out call remains stuck until retired.
+            self._stuck = self._stuck and self._active_request is not None
             self._degraded_until = 0.0
             self._reason = ""
             self._stuck_threads = 0
@@ -764,7 +775,8 @@ class SmtcReader:
         """收口：唤醒并等待读取线程（有界）；返回线程是否已退出。"""
         with self._lock:
             self._stopped = True
-            request, self._request = self._request, None
+            request, self._active_request = self._active_request, None
+            self._request = None
         if request is not None:
             request.done.set()          # 唤醒可能还在等的调用方（结果缺失即按超时处理）
         self._closing.set()
@@ -772,7 +784,7 @@ class SmtcReader:
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout)
-        return not self.alive()
+        return not self.alive() and not any(thread.is_alive() for thread in self._retired)
 
     # ---------------------------------------------------------------- 内部
 
@@ -791,7 +803,9 @@ class SmtcReader:
         Python 没有安全的办法打断它。它返回后会看到 ``closing`` 已置位而自行退出；
         期间它手里的请求一并作废（``request`` 单槽被清空）。
         """
-        if self._stuck_threads >= SMTC_MAX_STUCK_THREADS:
+        self._retired = [thread for thread in self._retired if thread.is_alive()]
+        if (self._stuck_threads >= SMTC_MAX_STUCK_THREADS
+                or len(self._retired) >= SMTC_MAX_STUCK_THREADS + 1):
             return False
         thread, self._thread = self._thread, None
         if thread is not None:
@@ -799,6 +813,9 @@ class SmtcReader:
         closing, self._closing = self._closing, threading.Event()
         self._wake = threading.Event()
         self._request = None
+        request, self._active_request = self._active_request, None
+        if request is not None:
+            request.done.set()
         closing.set()
         self._stuck_threads += 1
         self._stuck = False
@@ -806,24 +823,23 @@ class SmtcReader:
         self._reason = ""
         return True
 
-    def _ensure_thread_locked(self) -> None:
+    def _ensure_thread_locked(self) -> bool:
         thread = self._thread
         if thread is not None and thread.is_alive():
-            return
-        # 每条线程一对独立的事件：退役的旧线程还持有旧 ``closing``，绝不能让它
-        # 和新线程共享 ``wake``（两个消费者会抢同一个单槽请求）。
+            return True
         closing = threading.Event()
         wake = threading.Event()
-        self._closing = closing
-        self._wake = wake
-        thread = threading.Thread(
-            target=self._loop,
-            args=(closing, wake),
-            name=self._name,
-            daemon=True,
-        )
-        self._thread = thread
-        thread.start()
+        try:
+            thread = try_start_worker(
+                f"{__package__}:{self._name}", lambda: self._loop(closing, wake),
+                name=self._name, max_live=SMTC_MAX_STUCK_THREADS + 2,
+            )
+        except RuntimeError:
+            return False
+        if thread is None:
+            return False
+        self._closing, self._wake, self._thread = closing, wake, thread
+        return True
 
     def _loop(self, closing: threading.Event, wake: threading.Event) -> None:
         try:
@@ -848,6 +864,7 @@ class SmtcReader:
                         self._stuck = False
                         self._degraded_until = 0.0
                         self._reason = ""
+                        self._active_request = None
                         request.result = result
                         request.done.set()
         finally:
@@ -861,6 +878,40 @@ class SmtcReader:
             return reader(**request.kwargs)
         except Exception:
             return SmtcSample(reason="读取系统媒体信息失败。", failed=True)
+
+
+# Diagnostics have their own reader but share the extension lifetime. The
+# settings worker may arrive late after unload, so refuse creation then.
+_detect_lock = threading.Lock()
+_detect_enabled = True
+_detect_instance: SmtcReader | None = None
+
+
+def detect_reader() -> SmtcReader:
+    global _detect_instance
+    with _detect_lock:
+        if not _detect_enabled:
+            closed = SmtcReader(name="music-smtc-detect")
+            closed.stop(0)
+            return closed
+        if _detect_instance is None:
+            _detect_instance = SmtcReader(name="music-smtc-detect")
+        return _detect_instance
+
+
+def arm_detect_reader() -> None:
+    global _detect_enabled
+    with _detect_lock:
+        _detect_enabled = True
+
+
+def close_detect_reader() -> None:
+    global _detect_enabled, _detect_instance
+    with _detect_lock:
+        _detect_enabled = False
+        reader, _detect_instance = _detect_instance, None
+    if reader is not None:
+        reader.stop(0)
 
 
 def closed_sample(**_kwargs) -> SmtcSample:

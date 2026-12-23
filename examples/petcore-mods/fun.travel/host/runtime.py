@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from petcore.mods.workers import try_start_worker
+
 try:
     from petcore.contracts.speech import SpeechRequest
 except ImportError:
@@ -63,9 +65,10 @@ class TravelRuntime:
 
         self._panels: dict[int, Any] = {}
         self._trip_timers: dict[int, set[str]] = {}
+        self._timer_epochs: dict[int, int] = {}
         self._maintenance_timer: str | None = None
         self._hidden_by_travel: set[int] = set()
-        self._draft_jobs: dict[int, tuple[threading.Event, threading.Thread]] = {}
+        self._draft_jobs: dict[int, tuple[threading.Event, threading.Thread | None]] = {}
         self._listeners: set[Callable[[], None]] = set()
         self._last_friend_visit_ts: float = 0.0
         self._last_auto_travel_ts: float = 0.0
@@ -250,6 +253,7 @@ class TravelRuntime:
     ) -> str | None:
         scheduler = self.ports.scheduler
         gen = self._generation
+        epoch = self._timer_epochs.get(slot, 0)
         if not scheduler:
             if self._active and self._generation == gen:
                 callback()
@@ -259,7 +263,8 @@ class TravelRuntime:
         def _run() -> None:
             if handle_box:
                 self._trip_timers.get(slot, set()).discard(handle_box[0])
-            if self._active and self._generation == gen:
+            if (self._active and self._generation == gen
+                    and self._timer_epochs.get(slot, 0) == epoch):
                 callback()
 
         handle = scheduler.call_later(max(0, int(delay_ms)), _run)
@@ -268,7 +273,9 @@ class TravelRuntime:
         return handle
 
     def _cancel_slot_timers(self, slot: int) -> None:
-        handles = self._trip_timers.pop(int(slot), set())
+        slot = int(slot)
+        self._timer_epochs[slot] = self._timer_epochs.get(slot, 0) + 1
+        handles = self._trip_timers.pop(slot, set())
         scheduler = self.ports.scheduler
         if scheduler:
             for handle in handles:
@@ -282,6 +289,20 @@ class TravelRuntime:
         if pair is not None:
             cancel_event, _thread = pair
             cancel_event.set()
+
+    def _start_draft_worker(self, slot, cancel, target, *, name) -> bool:
+        self._draft_jobs[slot] = (cancel, None)
+        try:
+            thread = try_start_worker(f"{OWNER}:{slot}", target, name=name)
+        except RuntimeError:
+            thread = None
+        current = self._draft_jobs.get(slot)
+        if current is not None and current[0] is cancel:
+            if thread is None:
+                self._draft_jobs.pop(slot, None)
+            else:
+                self._draft_jobs[slot] = (cancel, thread)
+        return thread is not None
 
     def _arm_trip_timers(
         self, slot: int, trip: Mapping[str, Any], now_ts: float
@@ -347,6 +368,9 @@ class TravelRuntime:
             )
 
             def _apply() -> None:
+                current = self._draft_jobs.get(slot)
+                if current is None or current[0] is not cancel:
+                    return
                 self._draft_jobs.pop(slot, None)
                 if not self._active or self._generation != gen or cancel.is_set():
                     return
@@ -367,13 +391,7 @@ class TravelRuntime:
             else:
                 _apply()
 
-        thread = threading.Thread(
-            target=_worker,
-            name=f"fun-travel-draft-{slot}",
-            daemon=True,
-        )
-        self._draft_jobs[slot] = (cancel, thread)
-        thread.start()
+        self._start_draft_worker(slot, cancel, _worker, name=f"fun-travel-draft-{slot}")
 
     # ---------------------------------------------------------------- 出发 / 召回 / 结算
 
@@ -556,6 +574,9 @@ class TravelRuntime:
                 )
 
                 def _finish() -> None:
+                    current = self._draft_jobs.get(resolved_slot)
+                    if current is None or current[0] is not cancel:
+                        return
                     self._draft_jobs.pop(resolved_slot, None)
                     if not self._active or self._generation != gen or cancel.is_set():
                         return
@@ -573,14 +594,11 @@ class TravelRuntime:
 
                 self.ports.scheduler.call_later(0, _finish)
 
-            thread = threading.Thread(
-                target=_worker,
-                name=f"fun-travel-recall-{resolved_slot}",
-                daemon=True,
-            )
-            self._draft_jobs[resolved_slot] = (cancel, thread)
-            thread.start()
-            return True, "正在拆开旅途来信，稍候片刻…"
+            if self._start_draft_worker(resolved_slot, cancel, _worker, name=f"fun-travel-recall-{resolved_slot}"):
+                return True, "正在拆开旅途来信，稍候片刻…"
+            # Previous request is still running; return via offline content instead
+            # of starting another network thread or leaving the trip without timers.
+            return self.complete_trip(resolved_slot, recalled=True)
 
         return self.complete_trip(resolved_slot, recalled=True)
 

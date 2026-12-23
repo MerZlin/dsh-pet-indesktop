@@ -11,6 +11,8 @@ import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from petcore.mods.workers import try_start_worker
+
 from .links import LinkEngine, LinkPrefs
 from .native import parse_codex_line, parse_cursor_line
 from .native_sources import OpenCodeSource, RecursiveJsonlSource
@@ -109,18 +111,26 @@ class AgentLinkRuntime:
             return
         self._wanted = True
         if self._thread is not None and self._thread.is_alive():
-            if self._stop.is_set() and self._restart_handle is None:
-                scheduler = getattr(self.ports, "scheduler", None)
-                schedule = getattr(scheduler, "call_later", None)
-                if callable(schedule):
-                    self._restart_handle = schedule(100, self._retry_start)
+            if self._stop.is_set():
+                self._schedule_restart()
             return
         self._generation += 1
-        self._stop = threading.Event()
-        self._thread = threading.Thread(
-            target=self._loop, args=(self._stop,), name="ai-agent-link", daemon=True
-        )
-        self._thread.start()
+        stop = threading.Event()
+        self._stop = stop
+        try:
+            self._thread = try_start_worker("ai.agent", lambda: self._loop(stop), name="ai-agent-link")
+        except RuntimeError:
+            self._thread = None
+        if self._thread is None:
+            stop.set()
+            self._schedule_restart()
+
+    def _schedule_restart(self) -> None:
+        if self._restart_handle is None:
+            scheduler = getattr(self.ports, "scheduler", None)
+            schedule = getattr(scheduler, "call_later", None)
+            if callable(schedule):
+                self._restart_handle = schedule(100, self._retry_start)
 
     def _retry_start(self) -> None:
         self._restart_handle = None

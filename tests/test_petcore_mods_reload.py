@@ -160,3 +160,56 @@ def test_zip_install_does_not_leave_a_trust_marker(tmp_path: Path) -> None:
     ok, message = install(archive, root)
     assert ok, message
     assert not (root / "mods" / "demo.feature" / ".trusted").exists()
+
+
+def test_partial_start_reclaims_process_webhook_and_implicit_timers(app, tmp_path):
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    from petcore.contracts.host import HostPorts
+    from petcore.platform.worker import WorkerHost
+    from petcore.ui.ports import CoreWebhookPort, QtScheduler, WorkerNoticePort
+
+    pack = _write_mod(tmp_path)
+    (pack / "factory.py").write_text(
+        """import sys
+from petcore.contracts.feature import FeatureDefinition
+def create_host(ctx):
+    class Runtime:
+        def start(self):
+            ctx.host.scheduler = ctx.ports.scheduler
+            ctx.host.scheduler.call_later(0, lambda: ctx.host.events.append('old'))
+            ctx.host.server = ctx.ports.webhook.start(
+                ctx.owner, port=0, token='test', path='/probe', handler=lambda req: {})
+            ctx.host.session = ctx.ports.worker.start(
+                ctx.owner, [sys.executable, '-c', 'import sys; sys.stdin.readline()'])
+            raise RuntimeError('partial')
+        def stop(self):
+            raise RuntimeError('broken teardown')
+    return FeatureDefinition(owner=ctx.owner, runtime_factory=lambda _: Runtime())
+""", encoding="utf-8")
+    host = types.SimpleNamespace(events=[])
+    workers, webhook, scheduler = WorkerHost(), CoreWebhookPort(), QtScheduler()
+    ports = HostPorts(scheduler=scheduler, webhook=webhook,
+                      worker=WorkerNoticePort(workers, lambda *_: None, scheduler))
+    manager = FeatureManager(ports, host)
+    try:
+        assert manager.load(pack=pack, owner="demo", entrypoint="factory.py:create_host") == [
+            "demo: RuntimeError: partial"
+        ]
+        host.scheduler.call_later(0, lambda: host.events.append("late"))
+        loop = QEventLoop()
+
+        def replacement():
+            host.events.append("new")
+            loop.quit()
+
+        scheduler.call_later(0, replacement, owner="demo")
+        QTimer.singleShot(5000, loop, loop.quit)
+        loop.exec()
+        app.processEvents()
+        assert host.events == ["new"]
+        assert workers.get("demo") is None and not host.session.alive
+        assert host.server._server is None
+    finally:
+        workers.shutdown_all(timeout=1)
+        webhook.close()

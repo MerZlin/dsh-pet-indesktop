@@ -11,14 +11,16 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ..interop.external_memory import assistant_texts, read_external_sources
-from ..interop.memory import MemoryStore, redact
+from ..interop.memory import MemoryStore, _safe_name, redact
 
 logger = logging.getLogger("petcore.interop.memory")
 
@@ -27,6 +29,14 @@ STARTUP_DELAY_MS = 2_000
 SYNC_DELAY_MS = 3_000
 
 _BUDGETS = {"pet": 2200, "dsh": 2600, "qq": 2000}
+
+
+@dataclass(frozen=True)
+class _Sources:
+    enabled: bool
+    identity_dir: str
+    feiyu_root: str
+    session: str
 
 
 class MemoryService(QObject):
@@ -38,6 +48,9 @@ class MemoryService(QObject):
         self.host = host
         self.root = Path(root) / "interop" / "memory"
         self._stores: dict[str, MemoryStore] = {}
+        self._store_lock = threading.RLock()
+        self._sync_lock = threading.Lock()
+        self._closed = threading.Event()
         self._timer = QTimer(self)
         self._timer.setInterval(MAINTAIN_INTERVAL_MS)
         self._timer.timeout.connect(self.maintain)
@@ -54,7 +67,7 @@ class MemoryService(QObject):
     # ---------------------------------------------------------------- 生命周期
 
     def start(self) -> None:
-        if self._started:
+        if self._started or self._closed.is_set():
             return
         self._started = True
         self.store()
@@ -66,23 +79,30 @@ class MemoryService(QObject):
         self._timer.stop()
         self._startup.stop()
         self._started = False
+        with self._sync_lock:
+            self._closed.set()
+            self._sync_inflight.clear()
         try:
             self._executor.shutdown(wait=False, cancel_futures=True)
         except Exception:  # noqa: BLE001 - 收口失败不影响退出
             logger.debug("memory sync shutdown failed", exc_info=True)
 
     def maintain(self) -> None:
-        stores = list(self._stores.values())
-        current = self._character()
-        if current not in self._stores:
-            stores.append(self.store())
-        include_sources = bool(self._config_get("ai_memory_import_dsh", True))
+        if self._closed.is_set():
+            return
+        with self._store_lock:
+            stores = list(self._stores.values())
+            current = self._character()
+            if current not in self._stores:
+                stores.append(self.store())
         for store in stores:
+            if self._closed.is_set():
+                return
             try:
                 store.maintain()
             except Exception:
                 logger.warning("memory maintain failed: %s", store.character, exc_info=True)
-            self._sync_store(store, include_sources=include_sources)
+            self._sync_store(store)
 
     # ---------------------------------------------------------------- 角色/存储
 
@@ -100,9 +120,9 @@ class MemoryService(QObject):
             return default
         return default if value is None else value
 
-    def _identity_dir(self) -> Path:
+    @staticmethod
+    def _identity_dir(configured: str) -> Path:
         """身份接力目录：配置优先，空则默认 ``~/.dsh/identity-memory``。"""
-        configured = str(self._config_get("ai_memory_identity_dir", "") or "").strip()
         if configured:
             try:
                 return Path(configured).expanduser()
@@ -113,13 +133,9 @@ class MemoryService(QObject):
         except RuntimeError:
             return Path(".dsh") / "identity-memory"
 
-    def _feiyu_source(self) -> tuple[Path | None, str]:
+    @staticmethod
+    def _feiyu_source(configured: str, session: str) -> tuple[Path | None, str]:
         """feiyu 记忆根与会话；未安装且未配置时返回 ``None``（不建空源）。"""
-        session = str(
-            self._config_get("ai_memory_feiyu_session", "__default__")
-            or "__default__"
-        ).strip()[:80] or "__default__"
-        configured = str(self._config_get("ai_memory_feiyu_root", "") or "").strip()
         if configured:
             try:
                 return Path(configured).expanduser(), session
@@ -163,25 +179,27 @@ class MemoryService(QObject):
         return str(self._config_get("character", "default") or "default")
 
     def _character(self, pet_slot: int | None = None) -> str:
-        return str(self.character_for(pet_slot) or "default")
+        return _safe_name(self.character_for(pet_slot))
 
     def store(self, pet_slot: int | None = None) -> MemoryStore:
         character = self._character(pet_slot)
-        store = self._stores.get(character)
-        if store is None:
-            store = MemoryStore(
-                self.root,
-                character,
-                max_entries=int(self._config_get("ai_memory_max_entries", 500) or 500),
-            )
-            self._stores[character] = store
-            self._migrate(store)
-        return store
+        with self._store_lock:
+            store = self._stores.get(character)
+            if store is None:
+                store = MemoryStore(
+                    self.root,
+                    character,
+                    max_entries=int(self._config_get("ai_memory_max_entries", 500) or 500),
+                )
+                if not self._closed.is_set():
+                    self._migrate(store)
+                self._stores[character] = store
+            return store
 
     def _migrate(self, store: MemoryStore) -> None:
         legacy = Path(getattr(self.host, "root", self.root)) / "feature-data" / "ai.chat" / "memory"
         paths = [legacy / "global.jsonl", legacy / f"{store.character}.jsonl"]
-        marker = self.root / f"migration-ai-chat-{store.character}.json"
+        marker = self.root / f"migration-ai-chat-{store.directory.name}.json"
         try:
             added = store.migrate_legacy(paths, marker=marker)
             if added:
@@ -205,12 +223,16 @@ class MemoryService(QObject):
         ts: float | None = None,
         pet_slot: int | None = None,
     ) -> bool:
+        if self._closed.is_set():
+            return False
         body = redact(text)
         if not body:
             return False
         platform = channel if channel in {"pet", "dsh", "qq"} else "pet"
         owner = bool(role == "user") if is_owner is None else bool(is_owner)
         store = self.store(pet_slot)
+        if self._closed.is_set():
+            return False
         store.append_inbox(
             {
                 "at": float(ts or time.time()),
@@ -245,10 +267,14 @@ class MemoryService(QObject):
         pet_slot: int | None = None,
         pinned: bool = False,
     ) -> bool:
+        if self._closed.is_set():
+            return False
         body = redact(text)
         if not body:
             return False
         store = self.store(pet_slot)
+        if self._closed.is_set():
+            return False
         store.append_inbox(
             {
                 "at": time.time(),
@@ -283,6 +309,8 @@ class MemoryService(QObject):
         limit: int = 3,
         pet_slot: int | None = None,
     ) -> list[dict]:
+        if self._closed.is_set():
+            return []
         try:
             entries = self.store(pet_slot).recall(
                 query,
@@ -304,6 +332,8 @@ class MemoryService(QObject):
         limit: int = 0,
         pet_slot: int | None = None,
     ) -> str:
+        if self._closed.is_set():
+            return ""
         budget = int(max_chars or _BUDGETS.get(scope, 2200))
         try:
             return self.store(pet_slot).render(
@@ -359,6 +389,8 @@ class MemoryService(QObject):
         scope: str | None = None,
         pet_slot: int | None = None,
     ) -> bool:
+        if self._closed.is_set():
+            return False
         try:
             return self.store(pet_slot).update_entry(
                 entry_id,
@@ -372,6 +404,8 @@ class MemoryService(QObject):
             return False
 
     def delete_entry(self, entry_id: str, *, pet_slot: int | None = None) -> bool:
+        if self._closed.is_set():
+            return False
         try:
             store = self.store(pet_slot)
             entry = store.find_entry(entry_id)
@@ -385,6 +419,8 @@ class MemoryService(QObject):
             return False
 
     def restore_entry(self, entry_id: str, *, pet_slot: int | None = None) -> bool:
+        if self._closed.is_set():
+            return False
         try:
             return self.store(pet_slot).restore_entry(entry_id)
         except Exception:
@@ -392,6 +428,8 @@ class MemoryService(QObject):
             return False
 
     def tidy(self, *, pet_slot: int | None = None) -> dict:
+        if self._closed.is_set():
+            return {"merged": 0, "superseded": 0, "entries": 0}
         try:
             return self.store(pet_slot).tidy()
         except Exception:
@@ -399,6 +437,8 @@ class MemoryService(QObject):
             return {"merged": 0, "superseded": 0, "entries": 0}
 
     def clear(self, scope: str = "", *, pet_slot: int | None = None) -> int:
+        if self._closed.is_set():
+            return 0
         try:
             return self.store(pet_slot).clear(scope)
         except OSError:
@@ -424,44 +464,47 @@ class MemoryService(QObject):
         self, *, pet_slot: int | None = None, force: bool = False
     ) -> bool:
         """后台同步外部记忆；同一角色在上一轮结束前直接返回 False。"""
-        character = self._character(pet_slot)
-        store = self._stores.get(character)
-        if store is None:
-            store = self.store(pet_slot)
-        return self._sync_store(
-            store,
-            include_sources=bool(self._config_get("ai_memory_import_dsh", True))
-            or bool(force),
-        )
-
-    def _sync_store(self, store: MemoryStore, *, include_sources: bool) -> bool:
-        character = store.character
-        if character in self._sync_inflight:
+        if self._closed.is_set():
             return False
+        store = self.store(pet_slot)
+        return self._sync_store(store, force=force)
+
+    def _sync_store(self, store: MemoryStore, *, force: bool = False) -> bool:
+        character = store.character
+        signature = self._source_signature()
+        include_sources = signature.enabled or force
         reply_marker = store.directory / "migration-replies.json"
         tidy_marker = store.directory / "tidy-v2.json"
         need_replies = not reply_marker.is_file()
         need_tidy = not tidy_marker.is_file()
         if not include_sources and not need_replies and not need_tidy:
             return False
-        self._sync_inflight.add(character)
-        try:
-            self._executor.submit(
-                self._sync_worker,
-                store,
-                include_sources,
-                need_replies,
-                need_tidy,
-            )
-        except RuntimeError:
-            self._sync_inflight.discard(character)
-            return False
+        with self._sync_lock:
+            if self._closed.is_set() or character in self._sync_inflight:
+                return False
+            self._sync_inflight.add(character)
+            try:
+                self._executor.submit(
+                    self._sync_worker, store, signature if include_sources else None,
+                    need_replies, need_tidy,
+                )
+            except RuntimeError:
+                self._sync_inflight.discard(character)
+                return False
         return True
+
+    def _source_signature(self) -> _Sources:
+        return _Sources(
+            enabled=bool(self._config_get("ai_memory_import_dsh", True)),
+            identity_dir=str(self._config_get("ai_memory_identity_dir") or "").strip(),
+            feiyu_root=str(self._config_get("ai_memory_feiyu_root") or "").strip(),
+            session=str(self._config_get("ai_memory_feiyu_session") or "").strip()[:80] or "__default__",
+        )
 
     def _sync_worker(
         self,
         store: MemoryStore,
-        include_sources: bool,
+        signature: _Sources | None,
         need_replies: bool,
         need_tidy: bool,
     ) -> None:
@@ -473,9 +516,11 @@ class MemoryService(QObject):
         }
         root = Path(getattr(self.host, "root", self.root))
         try:
-            if include_sources:
-                identity_dir = self._identity_dir()
-                feiyu_root, feiyu_session = self._feiyu_source()
+            if self._closed.is_set():
+                return
+            if signature is not None and signature == self._source_signature():
+                identity_dir = self._identity_dir(signature.identity_dir)
+                feiyu_root, feiyu_session = self._feiyu_source(signature.feiyu_root, signature.session)
                 sources = read_external_sources(
                     root,
                     Path.home(),
@@ -485,6 +530,10 @@ class MemoryService(QObject):
                 )
                 current_keys = {source.key for source in sources}
                 for source in sources:
+                    if self._closed.is_set():
+                        return
+                    if signature != self._source_signature():
+                        break
                     try:
                         applied = store.apply_external(
                             source.key,
@@ -511,8 +560,12 @@ class MemoryService(QObject):
                 # 按「源已切换」清掉，否则旧会话的事实会永久留在提示词里。
                 # feiyu_root 为 None（未安装/未配置）时不动，避免把"临时拔掉"
                 # 误当成"删除"。
-                if feiyu_root is not None:
+                if feiyu_root is not None and signature == self._source_signature():
                     for info in store.external_status().get("sources", []):
+                        if self._closed.is_set():
+                            return
+                        if signature != self._source_signature():
+                            break
                         key = str(info.get("key") or "")
                         if not key.startswith("feiyu:") or key in current_keys:
                             continue
@@ -534,22 +587,24 @@ class MemoryService(QObject):
                                 key,
                                 exc_info=True,
                             )
-            if need_replies:
-                result["reply_marked"] = store.mark_replies(
-                    assistant_texts(root, store.character)
-                )
-            if need_tidy:
+            if need_replies and not self._closed.is_set():
+                texts = assistant_texts(root, store.character)
+                if not self._closed.is_set():
+                    result["reply_marked"] = store.mark_replies(texts)
+            if need_tidy and not self._closed.is_set():
                 result["tidy"] = store.tidy()
         except Exception as exc:  # noqa: BLE001 - 同步失败不能影响聊天
             logger.warning("memory external sync failed: %s", type(exc).__name__)
             result["error"] = type(exc).__name__
-        self.external_sync_finished.emit(store.character, result)
+        if not self._closed.is_set():
+            self.external_sync_finished.emit(store.character, result)
 
     def _apply_external_result(self, character: str, result: object) -> None:
         """GUI 线程只写幂等标记与日志；卡写入已在工作线程完成。"""
         try:
-            store = self._stores.get(str(character))
-            if store is None or not isinstance(result, dict):
+            with self._store_lock:
+                store = self._stores.get(str(character))
+            if self._closed.is_set() or store is None or not isinstance(result, dict):
                 return
             if result.get("reply_marked") is not None:
                 self._write_marker(store.directory / "migration-replies.json")
@@ -567,7 +622,8 @@ class MemoryService(QObject):
                     source.get("removed"),
                 )
         finally:
-            self._sync_inflight.discard(str(character))
+            with self._sync_lock:
+                self._sync_inflight.discard(str(character))
 
     @staticmethod
     def _write_marker(path: Path) -> None:

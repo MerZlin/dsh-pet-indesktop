@@ -9,10 +9,13 @@ from __future__ import annotations
 
 from petcore.contracts.contributions import Contribution
 from petcore.contracts.feature import FeatureDefinition
+from petcore.mods.workers import try_start_worker
 
-from . import players
+from . import players, worker_admission
 from .runtime import MusicRuntime
 from .settings_page import MusicPage
+
+worker_admission.bind(try_start_worker)
 
 OWNER = "media.music"
 

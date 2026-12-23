@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 from petcore.ui.settings.base import SettingsPage, make_checkbox
 
 from . import audio_sessions, diagnostics, now_playing, players, recognizer, sampling
+from .worker_admission import try_start_worker
 from .runtime import (
     CONTROL_BUSY,
     CONTROL_TIMEOUT,
@@ -44,14 +45,8 @@ from .runtime import (
 #: 「识别诊断」共用的一条有界 SMTC 读取线程。
 #: 每次点击都新建 reader 的话，在媒体服务卡死的机器上每点一次就漏一条卡在 COM
 #: 里的 daemon 线程（类文档只承诺"每次生命周期最多 1 条"）；共用一条就没有累积。
-_DETECT_READER: "now_playing.SmtcReader | None" = None
-
-
 def _detect_reader() -> "now_playing.SmtcReader":
-    global _DETECT_READER
-    if _DETECT_READER is None:
-        _DETECT_READER = now_playing.SmtcReader(name="music-smtc-detect")
-    return _DETECT_READER
+    return now_playing.detect_reader()
 
 
 #: 「识别诊断」给音频会话 / 窗口枚举两源的单次预算（秒）。音频会话里有 5 处同步
@@ -96,6 +91,7 @@ class MusicPage(SettingsPage):
 
     def __init__(self, host, parent=None):
         super().__init__(host, parent)
+        self._control_generation = CONTROL_WORKER.generation
         config = self.config()
         self.group_heading("音乐")
 
@@ -458,9 +454,14 @@ class MusicPage(SettingsPage):
                 # 页面在读取期间被销毁。
                 pass
 
-        threading.Thread(
-            target=work, name="music-audio-device-list", daemon=True
-        ).start()
+        try:
+            thread = try_start_worker(
+                f"{__package__}:music-audio-device-list", work, name="music-audio-device-list"
+            )
+        except RuntimeError:
+            thread = None
+        if thread is None:
+            self._apply_audio_devices(())
 
     def _apply_audio_devices(self, devices) -> None:
         self._audio_loading = False
@@ -799,7 +800,14 @@ class MusicPage(SettingsPage):
         self.detect_status.setText(text)
         self.detect_button.setEnabled(True)
 
+    def dispose(self) -> None:
+        self._control_generation = -1
+        self._control_timer.stop()
+        super().dispose()
+
     def _transport(self, action: str) -> None:
+        if self._control_generation != CONTROL_WORKER.generation:
+            return
         if self._control_timer.isActive():
             self._on_transport_done(CONTROL_BUSY)
             return
@@ -821,6 +829,7 @@ class MusicPage(SettingsPage):
             accepted = CONTROL_WORKER.submit(
                 lambda: control_message(now_playing.transport, action, allowed_ids=allowed or None),
                 post,
+                generation=self._control_generation,
             )
         except Exception:
             self._on_transport_done(CONTROL_UNAVAILABLE)
@@ -836,6 +845,8 @@ class MusicPage(SettingsPage):
             self._on_transport_done(text)
 
     def _on_transport_done(self, text: str) -> None:
+        if self._control_generation != CONTROL_WORKER.generation:
+            return
         self.detect_status.setText(text)
         port_factory = getattr(self.host, "presentation_port", None)
         if not callable(port_factory):

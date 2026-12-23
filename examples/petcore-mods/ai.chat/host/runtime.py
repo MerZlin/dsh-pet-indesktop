@@ -23,6 +23,7 @@ from pathlib import Path
 from petcore.contracts.api import WebSearchOptions
 from petcore.contracts.speech import SpeechRequest
 from petcore.mods import meme_images
+from petcore.mods.workers import try_start_worker
 
 from .animation_semantics import choose_animation, choose_thinking
 from .constants import (
@@ -797,6 +798,8 @@ class AiChatRuntime:
 
     # ---------------------------------------------------------------- 对话
     def _on_submit(self, text: str, slot: int) -> None:
+        if self._lifetime.is_set():
+            return
         text = str(text or "").strip()
         if not text:
             return
@@ -832,6 +835,8 @@ class AiChatRuntime:
 
     def _on_quick_submit(self, text: str, slot: int) -> None:
         """快速对话气泡提交：同一会话、更短历史、同一人格。"""
+        if self._lifetime.is_set():
+            return
         quick = self._quick()
         if quick is None:
             return
@@ -949,6 +954,8 @@ class AiChatRuntime:
         self._later(deliver)
 
     def _start_quick(self, slot: int, messages) -> None:
+        if self._lifetime.is_set():
+            return
         quick = self._quick()
         api = self._api()
         if quick is None or api is None:
@@ -1040,9 +1047,13 @@ class AiChatRuntime:
                 self._request_callback(self._quick_cancels, slot, cancel,
                     finished, final=True)
 
-        threading.Thread(target=run, name=f"ai-quick-{slot}", daemon=True).start()
+        if not self._start_stream_worker(slot, "quick", run):
+            self._request_callback(self._quick_cancels, slot, cancel,
+                lambda: quick.error(OWNER, "rate_limit", "上一轮请求仍在收尾，请稍后重试", pet_slot=slot), final=True)
 
     def _start(self, slot: int, messages) -> None:
+        if self._lifetime.is_set():
+            return
         chat = self._chat()
         api = self._api()
         if chat is None or api is None:
@@ -1139,9 +1150,23 @@ class AiChatRuntime:
                 self._request_callback(self._cancels, slot, cancel,
                     finished, final=True)
 
-        thread = threading.Thread(target=run, name=f"ai-chat-{slot}", daemon=True)
-        self._threads[slot] = thread
-        thread.start()
+        thread = self._start_stream_worker(slot, "chat", run)
+        if thread is None:
+            self._request_callback(self._cancels, slot, cancel,
+                lambda: chat.error(OWNER, "rate_limit", "上一轮请求仍在收尾，请稍后重试", pet_slot=slot), final=True)
+        else:
+            self._threads[slot] = thread
+
+    @staticmethod
+    def _start_stream_worker(slot, kind, target):
+        # Allow one replacement while a cancelled request is unwinding, but
+        # never let repeated cancel/restart or reload accumulate live requests.
+        try:
+            return try_start_worker(
+                f"{OWNER}:{kind}:{slot}", target, name=f"ai-{kind}-{slot}", max_live=2,
+            )
+        except RuntimeError:
+            return None
 
     def _new_vision(self) -> threading.Event:
         cancel = threading.Event()
@@ -1199,7 +1224,8 @@ class AiChatRuntime:
                 text += "\n\n（这次回答没有正常结束，内容可能不完整。）"
             publish(lambda: on_done(text))
 
-        threading.Thread(target=run, name=f"ai-look-{slot}", daemon=True).start()
+        if not self._start_stream_worker(slot, "look", run):
+            publish(lambda: fail("rate_limit"))
 
     def _vision_bytes(self, png: bytes) -> bytes:
         """模型输入按物理像素封顶（Core 缩放），本地 OCR/复制仍用原图。"""
@@ -1320,6 +1346,7 @@ class AiChatRuntime:
     def stop(self) -> None:
         self._lifetime.set()
         self._look_busy.clear()
+        self._threads.clear()
         self._last_look.clear()
         self._proactive.stop()
         for cancel in list(self._vision_cancels):

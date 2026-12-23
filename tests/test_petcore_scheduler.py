@@ -158,3 +158,20 @@ def test_worker_errors_are_delivered_on_gui_thread(app):
         assert all(thread is app.thread() for thread in seen)
     finally:
         host.shutdown_all()
+
+
+@pytest.mark.parametrize("by_owner", [False, True])
+def test_cancel_revokes_timer_before_queued_qt_stop(app, by_owner):
+    scheduler = QtScheduler()
+    seen = []
+    handle = scheduler.call_every(60_000, lambda: seen.append("old"), owner="demo")
+    assert _pump_until(lambda: handle in scheduler._bridge._timers)
+    timer = scheduler._bridge._timers[handle][0]
+    # Simulate a timeout already delivered by Qt before the queued stop handler runs.
+    if by_owner:
+        scheduler.cancel_owner("demo")
+    else:
+        scheduler.cancel(handle)
+    timer.timeout.emit()
+    assert seen == []
+    assert _pump_until(lambda: handle not in scheduler._bridge._timers)

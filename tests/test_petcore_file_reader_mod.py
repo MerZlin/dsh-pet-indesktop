@@ -396,3 +396,33 @@ def test_repeated_requests_prune_finished_workers(tmp_path):
         runtime._threads[0].join(10)
         assert not runtime._threads[0].is_alive()
     runtime.stop()
+
+
+def test_reload_does_not_start_second_blocked_file_request(tmp_path):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+
+    class Api(_Api):
+        def stream_chat(self, *args, **kwargs):
+            entered.set()
+            assert release.wait(10)
+            return SimpleNamespace(text="late")
+
+    path = tmp_path / "input.txt"
+    path.write_text("synthetic", encoding="utf-8")
+    first = runtime_mod.FileReaderRuntime(_context(api=Api())[0])
+    second = runtime_mod.FileReaderRuntime(_context(api=Api())[0])
+    try:
+        first.on_drop([path])
+        assert entered.wait(10)
+        first.stop()
+        second.on_drop([path])
+        assert not second._threads
+        assert not second._busy
+    finally:
+        first.stop()
+        second.stop()
+        release.set()
+        for thread in first._threads + second._threads:
+            thread.join(10)

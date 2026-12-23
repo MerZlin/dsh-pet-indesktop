@@ -8,6 +8,8 @@ from __future__ import annotations
 import threading
 import time
 
+from petcore.mods.workers import try_start_worker
+
 from .reader import (
     BUDGET_EXHAUSTED_HINT,
     NO_SERVICE_HINT,
@@ -148,9 +150,19 @@ class FileReaderRuntime:
                 return
             self._later(lambda: self._finish(text), generation)
 
-        thread = threading.Thread(target=work, name="file-reader", daemon=True)
+        try:
+            thread = try_start_worker(OWNER, work, name="file-reader")
+        except RuntimeError:
+            thread = None
+        if thread is None:
+            stop.set()
+            if scheduler is not None and handle is not None:
+                scheduler.cancel(handle)
+            self._progress = None
+            self._busy = False
+            self._say("上一批还在解读，稍等一下…")
+            return
         self._threads.append(thread)
-        thread.start()
 
     def _finish(self, text: str) -> None:
         self._busy = False

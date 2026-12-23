@@ -218,7 +218,7 @@ def _replace_with_retry(source: str, target: Path, *, attempts: int = 5) -> None
 
 
 def _safe_name(value: object) -> str:
-    text = str(value or "").strip()[:64]
+    text = str(value or "").strip()
     if not text or text in {".", ".."}:
         return "default"
     if any(char in text for char in "/\\:\x00"):
@@ -380,7 +380,12 @@ class MemoryStore:
     def __init__(self, root: Path, character: str = "default", *, max_entries: int = MAX_ENTRIES) -> None:
         self.root = Path(root)
         self.character = _safe_name(character)
-        self.directory = self.root / self.character
+        # Keep short IDs and their existing data intact. A formerly truncated
+        # directory may belong to multiple characters, so never auto-import it.
+        key = self.character
+        if len(key) > 64:
+            key = "~" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+        self.directory = self.root / key
         self.inbox_path = self.directory / "inbox.jsonl"
         self.offset_path = self.directory / "inbox.offset"
         self.card_path = self.directory / "card.json"

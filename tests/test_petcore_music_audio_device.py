@@ -142,3 +142,28 @@ def test_snapshot_receives_the_selected_device(monkeypatch) -> None:
     runtime = SimpleNamespace(_audio_device_id=lambda: "dev-x")
     runtime_mod.MusicRuntime._sample_audio(runtime)
     assert seen == ["dev-x"]
+
+
+def test_endpoint_enumeration_budget_survives_timeout(monkeypatch):
+    import threading
+
+    entered, release = threading.Event(), threading.Event()
+    workers = []
+
+    def blocked(*, refresh):
+        workers.append(threading.current_thread())
+        entered.set()
+        assert release.wait(10)
+        return (("id", "speaker"),)
+
+    monkeypatch.setattr(audio_sessions, "endpoints", blocked)
+    try:
+        assert audio_sessions.list_endpoints(timeout=0.5) == ()
+        assert entered.wait(5)
+        assert audio_sessions.list_endpoints(timeout=0.5) == ()
+        assert len(workers) == 1
+    finally:
+        release.set()
+        for thread in workers:
+            thread.join(5)
+    assert audio_sessions.list_endpoints(timeout=5) == (("id", "speaker"),)

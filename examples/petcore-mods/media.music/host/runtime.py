@@ -70,6 +70,7 @@ from dataclasses import dataclass
 
 from . import audio_sessions, now_playing, players, recognizer, sampling, window_source
 from . import lyrics as lyrics_mod
+from .worker_admission import try_start_worker
 
 log = logging.getLogger("media.music")
 
@@ -191,18 +192,33 @@ class _ControlWorker:
     def __init__(self):
         self._condition = threading.Condition()
         self._thread: threading.Thread | None = None
+        self._armed = True
         self._closing = False
+        self.generation = 0
         self._work = None
 
-    def submit(self, work, on_done) -> bool:
+    def arm(self) -> None:
         with self._condition:
-            if self._work is not None:
+            # An old loop still owns its shutdown request until it exits.
+            self._armed = True
+
+    def submit(self, work, on_done, *, generation=None) -> bool:
+        with self._condition:
+            if not self._armed or self._work is not None:
                 return False
-            self._closing = False
-            if self._thread is None:
-                thread = threading.Thread(target=self._loop, name="music-control", daemon=True)
-                thread.start()
+            if generation is not None and generation != self.generation:
+                return False
+            if self._thread is None or not self._thread.is_alive():
+                self._closing = False
+                try:
+                    thread = try_start_worker(f"{__package__}:music-control", self._loop, name="music-control")
+                except RuntimeError:
+                    return False
+                if thread is None:
+                    return False
                 self._thread = thread
+            elif self._closing:
+                return False
             self._work = (work, on_done)
             self._condition.notify()
             return True
@@ -210,7 +226,9 @@ class _ControlWorker:
     def stop(self) -> None:
         # 同步 COM 可能永不返回。只唤醒空闲线程，执行中的线程自行收尾。
         with self._condition:
+            self._armed = False
             self._closing = True
+            self.generation += 1
             self._condition.notify()
 
     def _loop(self) -> None:
@@ -453,6 +471,7 @@ class MusicRuntime:
         #: 测试把它换成同步执行（``lambda work: work()``），结果就在 ``poll()`` 里就位。
         self._fetch_worker = LyricFetchWorker()
         self.background = self._fetch_worker.submit
+        CONTROL_WORKER.arm()
         self.submit_control = CONTROL_WORKER.submit
         self._control_deadline: float | None = None
         self._control_seq = 0
@@ -1751,6 +1770,9 @@ class MusicRuntime:
         self._stopped = False
         self._smtc_degraded_logged = False
         self._soft_pause_beats = 0
+        CONTROL_WORKER.arm()
+        sampling.arm_workers()
+        now_playing.arm_detect_reader()
         self._start_worker()
         # 取词线程按需建（第一次取词时），这里只允许它再次被派发：一首歌最多跑三轮
         # 取词，每轮都现场开线程既没法取消也没法在 stop() 里收尾（旧实现）。
@@ -1809,6 +1831,8 @@ class MusicRuntime:
         # 同步接缝 ``sample_smtc``——生产上就是无界 COM 调用（正是这次要修的那条链）。
         self._closing.set()
         self._wake.set()
+        sampling.close_workers()
+        now_playing.close_detect_reader()
         self._clear_inflight()
         self._control_deadline = None
         CONTROL_WORKER.stop()

@@ -17,6 +17,8 @@ from datetime import datetime
 
 from petcore.contracts.speech import SpeechError, SpeechRequest
 
+from petcore.mods.workers import try_start_worker
+
 from . import quotes, schedule
 
 #: 轮询间隔：报时精度是分钟，25 秒足够且一天不到 3500 次空转。
@@ -240,14 +242,13 @@ class ChimeRuntime:
             running = self._precache_thread
             if running is not None and running.is_alive():
                 return
-            thread = threading.Thread(
-                target=self._precache_work,
-                args=(speech, request),
-                name="voice-chime-precache",
-                daemon=True,
-            )
-            self._precache_thread = thread
-            thread.start()
+            try:
+                self._precache_thread = try_start_worker(
+                    "voice.chime", lambda: self._precache_work(speech, request),
+                    name="voice-chime-precache",
+                )
+            except RuntimeError:
+                self._precache_thread = None
 
     @staticmethod
     def _precache_work(speech, request: SpeechRequest) -> None:

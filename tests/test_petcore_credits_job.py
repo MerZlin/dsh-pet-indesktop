@@ -78,3 +78,26 @@ def test_cancel_suppresses_done_and_releases_the_thread(app) -> None:
     assert done.count() == 0
     assert failed.count() == 0
     assert job.is_running() is False
+
+
+def test_page_reopen_does_not_overlap_community_cache_writers(app, tmp_path):
+    one = BlockingService()
+    two = BlockingService()
+    one.root = two.root = tmp_path
+    first = CommunityRefreshJob(one)
+    second = CommunityRefreshJob(two)
+    failed = QSignalSpy(second.failed)
+    try:
+        first.start()
+        assert one.started.wait(5)
+        first.cancel()
+        second.start()
+        assert not second.is_running()
+        assert failed.count() == 1
+    finally:
+        one.release.set()
+        two.release.set()
+        for job in (first, second):
+            thread = job._thread
+            if thread is not None:
+                thread.join(5)

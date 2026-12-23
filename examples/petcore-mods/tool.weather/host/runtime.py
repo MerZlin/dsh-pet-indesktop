@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import threading
 
+from petcore.mods.workers import try_start_worker
+
 from .client import WeatherClient
 from .logic import NO_CITY_TEXT, WeatherReading, city_code_for, current_city
 
@@ -48,11 +50,16 @@ class WeatherRuntime:
         code = city_code_for(config, city) if config is not None else ""
         self._busy = True
         presentation.say(f"正在查 {city} 的天气…", duration_ms=3000, force=True)
-        thread = threading.Thread(
-            target=self._work, args=(http, city, code, self._generation), name="weather-fetch", daemon=True
-        )
+        generation = self._generation
+        try:
+            thread = try_start_worker("tool.weather", lambda: self._work(http, city, code, generation), name="weather-fetch")
+        except RuntimeError:
+            thread = None
+        if thread is None:
+            self._busy = False
+            presentation.say("上一轮天气查询尚未结束，请稍后再试。", duration_ms=3000, force=True)
+            return
         self._threads.append(thread)
-        thread.start()
 
     # ---------------------------------------------------------------- 线程
 

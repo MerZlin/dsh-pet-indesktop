@@ -979,3 +979,64 @@ def test_setup_bongo_optional_and_trusted():
     assert 'Name: "mod_bongo"' in iss
     assert 'DestDir: "{app}\\mods\\fun.bongo-feiyu"; DestName: ".trusted"' in iss
     assert '旅行青蛙' not in iss
+
+
+def test_cancelled_trip_timer_cannot_complete_replacement(tmp_path):
+    rt, env = _make_runtime(tmp_path)
+    rt.start()
+    try:
+        assert rt.depart(0, target_id="doro", duration_minutes=10)[0]
+        old_callback = next(cb for delay, cb in env.scheduler.later.values() if delay == 600_000)
+        assert rt.cancel_trip(0)[0]
+        assert rt.depart(0, target_id="doro", duration_minutes=15)[0]
+        replacement = rt.store().active_trip(0)["trip_id"]
+        old_callback()  # cancellation may race a timer which is already ready
+        assert rt.store().active_trip(0)["trip_id"] == replacement
+        assert not rt.store().postcards()
+    finally:
+        rt.stop()
+
+
+def test_retired_draft_does_not_remove_current_recall_job(tmp_path, monkeypatch):
+    import threading
+
+    rt, env = _make_runtime(tmp_path, api=_FakeApi(reply="draft"))
+    module = _load_mod_module("runtime")
+    entered = [threading.Event(), threading.Event()]
+    release = [threading.Event(), threading.Event()]
+    calls = []
+
+    def draft(*args, **kwargs):
+        index = len(calls)
+        calls.append(kwargs["cancel"])
+        entered[index].set()
+        assert release[index].wait(10)
+        return "draft"
+
+    monkeypatch.setattr(module.llm_mod, "draft_postcard_text", draft)
+    rt.start()
+    threads = []
+    try:
+        assert rt.depart(0, target_id="doro", duration_minutes=10)[0]
+        trip_id = rt.store().active_trip(0)["trip_id"]
+        rt._prefetch_llm_draft(0, trip_id)
+        old = rt._draft_jobs[0]
+        threads.append(old[1])
+        assert entered[0].wait(10)
+        rt._cancel_draft(0)
+        # Install replacement reservation to exercise late callback ownership,
+        # without invoking an external API or requiring simultaneous workers.
+        replacement = (threading.Event(), threading.current_thread())
+        rt._draft_jobs[0] = replacement
+        release[0].set()
+        old[1].join(10)
+        callbacks = [cb for delay, cb in env.scheduler.later.values() if delay == 0]
+        assert callbacks
+        callbacks[-1]()
+        assert rt._draft_jobs.get(0) is replacement
+    finally:
+        rt.stop()
+        for event in release:
+            event.set()
+        for thread in threads:
+            thread.join(10)

@@ -9,23 +9,29 @@ import threading
 from collections.abc import Callable
 
 _lock = threading.Lock()
-_workers: dict[str, threading.Thread] = {}
+_workers: dict[str, set[threading.Thread]] = {}
 
 
-def try_start_worker(owner: str, target: Callable[[], None], *, name: str) -> threading.Thread | None:
-    """Start at most one live worker for owner; never wait on the calling thread."""
+def try_start_worker(
+    owner: str, target: Callable[[], None], *, name: str, max_live: int = 1,
+) -> threading.Thread | None:
+    """Bound live workers per owner, including cancelled runtime generations."""
     with _lock:
-        for key, worker in tuple(_workers.items()):
-            if not worker.is_alive():
+        for key, workers in tuple(_workers.items()):
+            workers.intersection_update(worker for worker in workers if worker.is_alive())
+            if not workers:
                 del _workers[key]
-        if owner in _workers:
+        workers = _workers.setdefault(owner, set())
+        if len(workers) >= max(1, int(max_live)):
             return None
         worker = threading.Thread(target=target, name=name, daemon=True)
-        _workers[owner] = worker
+        workers.add(worker)
         try:
             worker.start()
         except BaseException:
-            del _workers[owner]
+            workers.discard(worker)
+            if not workers:
+                del _workers[owner]
             raise
         # Keep the reference until a later admission sees actual thread exit.
         return worker

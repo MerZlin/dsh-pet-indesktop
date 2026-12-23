@@ -106,3 +106,31 @@ def test_failing_package_entrypoint_leaves_no_sys_modules_entry(tmp_path: Path) 
         for name in sys.modules
         if name == module_name or name.startswith(module_name + ".")
     ]
+
+
+def test_partially_started_feature_revokes_runtime_and_owned_timer(tmp_path, monkeypatch):
+    from petcore.contracts.feature import FeatureDefinition
+    from petcore.mods import feature as feature_mod
+
+    calls = []
+
+    class Scheduler:
+        def cancel_owner(self, owner):
+            calls.append(("cancel", owner))
+
+    class Runtime:
+        def start(self):
+            calls.append("start")
+            raise RuntimeError("partial start")
+
+        def stop(self):
+            calls.append("stop")
+
+    monkeypatch.setattr(feature_mod, "import_entrypoint", lambda *a: (
+        lambda context: FeatureDefinition(owner=context.owner, runtime_factory=lambda ctx: Runtime())
+    ))
+    manager = FeatureManager(HostPorts(scheduler=Scheduler()))
+    assert manager.load(pack=tmp_path, owner="demo", entrypoint="factory.py:create_host")
+    assert manager.features == {}
+    assert "stop" in calls
+    assert ("cancel", "demo") in calls

@@ -482,3 +482,25 @@ def test_manifest_and_feature_load_with_menu_and_settings():
     assert [page.id for page in pages] == ["chime"]
     assert pages[0].title == "语音报时"
     assert manager.command("voice.chime", "now") is not None
+
+
+def test_reload_does_not_duplicate_pre_synthesis():
+    gate = threading.Event()
+    speech = FakeSpeech(gate=gate)
+    values = {"voice_chime_enabled": True, "voice_chime_schedule": "hourly"}
+    first, *_ = _context(values, speech=speech)
+    second, *_ = _context(values, speech=speech)
+    now = datetime(2026, 10, 22, 9, 59, 30)
+    try:
+        first.tick(now=now)
+        assert first._precache_thread is not None
+        first.stop()
+        second.tick(now=now)
+        assert second._precache_thread is None
+    finally:
+        first.stop()
+        second.stop()
+        gate.set()
+        for runtime in (first, second):
+            if runtime._precache_thread is not None:
+                runtime._precache_thread.join(5)

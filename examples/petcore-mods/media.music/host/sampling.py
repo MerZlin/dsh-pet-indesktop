@@ -24,6 +24,8 @@ import threading
 import time
 from dataclasses import dataclass
 
+from .worker_admission import try_start_worker
+
 from . import audio_sessions, now_playing, window_source
 
 #: 暂停期间窗口源的刷新间隔（秒）。``absent``（什么都看不到）仍按每拍问：
@@ -208,35 +210,63 @@ class _SourceWorker:
     - 卡住期间提交的请求只占单槽、不排队：不会因为积压让之后每一拍都等满预算。
     """
 
-    __slots__ = ("_name", "_lock", "_wake", "_request", "_thread", "_degraded_until")
-
     def __init__(self, name: str) -> None:
         self._name = name
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._request = None
+        self._active = None
         self._thread: threading.Thread | None = None
-        #: 超时后的降级截止时刻：卡住的那次调用没返回前不再排队——否则之后每一拍
-        #: 都要白等满预算（运行时看门狗只是丢拍，线程照样被钉住）。
+        self._closing = threading.Event()
+        self._wanted = True
         self._degraded_until = 0.0
+
+    def arm(self) -> None:
+        with self._lock:
+            self._wanted = True
+
+    def close(self) -> None:
+        with self._lock:
+            self._wanted = False
+            self._closing.set()
+            self._request = None
+            if self._active is not None:
+                self._active[2].set()
+            self._active = None
+            self._degraded_until = 0.0
+            self._wake.set()
 
     def run(self, fn, timeout: float):
         now = time.monotonic()
         with self._lock:
-            if now < self._degraded_until:
+            if not self._wanted or self._active is not None or now < self._degraded_until:
                 return None
+            if self._thread is not None and self._thread.is_alive():
+                if self._closing.is_set():
+                    return None
+            else:
+                closing = threading.Event()
+                wake = threading.Event()
+                try:
+                    thread = try_start_worker(
+                        f"{__package__}:{self._name}", lambda: self._loop(closing, wake),
+                        name=self._name,
+                    )
+                except RuntimeError:
+                    return None
+                if thread is None:
+                    return None
+                self._closing, self._wake, self._thread = closing, wake, thread
+                self._degraded_until = 0.0
             box: list[tuple[bool, object]] = []
             done = threading.Event()
-            self._request = (fn, box, done)
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(
-                    target=self._loop, name=self._name, daemon=True
-                )
-                self._thread.start()
-        self._wake.set()
+            request = (fn, box, done)
+            self._request = self._active = request
+            self._wake.set()
         if not done.wait(max(0.0, float(timeout))):
             with self._lock:
-                self._degraded_until = time.monotonic() + SOURCE_DEGRADED_SECONDS
+                if self._active is request:
+                    self._degraded_until = time.monotonic() + SOURCE_DEGRADED_SECONDS
             return None
         if not box:
             return None
@@ -245,30 +275,48 @@ class _SourceWorker:
             raise value
         return value
 
-    def _loop(self) -> None:
-        while True:
-            self._wake.wait()
-            self._wake.clear()
-            with self._lock:
-                request, self._request = self._request, None
-            if request is None:
-                continue
-            fn, box, done = request
-            try:
-                box.append((True, fn()))
-            except Exception as exc:
-                box.append((False, exc))
-            finally:
-                done.set()
+    def _loop(self, closing, wake) -> None:
+        try:
+            while not closing.is_set():
+                wake.wait()
+                wake.clear()
                 with self._lock:
-                    # 这条线程又能干活了：解除降级（超时那次的调用方早就返回了）。
-                    self._degraded_until = 0.0
+                    if closing.is_set():
+                        return
+                    request, self._request = self._request, None
+                if request is None:
+                    continue
+                fn, box, done = request
+                try:
+                    outcome = (True, fn())
+                except Exception as exc:
+                    outcome = (False, exc)
+                with self._lock:
+                    if self._active is request and not closing.is_set():
+                        box.append(outcome)
+                        self._active = None
+                        self._degraded_until = 0.0
+                        done.set()
+        finally:
+            # Release COM cache/apartment on the thread that acquired it.
+            if self._name == "music-sample-audio":
+                audio_sessions.close()
 
 
 #: 音频会话源：COM 句柄与线程绑定，必须固定一条线程（见 :class:`_SourceWorker`）。
 _AUDIO_WORKER = _SourceWorker("music-sample-audio")
 #: 窗口标题源：纯 Win32/psutil，没有线程亲和，但仍固定一条线程（省掉每拍建线程）。
 _WINDOW_WORKER = _SourceWorker("music-sample-windows")
+
+
+def arm_workers() -> None:
+    _AUDIO_WORKER.arm()
+    _WINDOW_WORKER.arm()
+
+
+def close_workers() -> None:
+    _AUDIO_WORKER.close()
+    _WINDOW_WORKER.close()
 
 
 def _bounded(fn, timeout: float, *, worker: "_SourceWorker | None" = None):

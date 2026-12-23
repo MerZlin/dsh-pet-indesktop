@@ -2024,3 +2024,78 @@ def test_settings_page_audio_device_selection_round_trips(app):
         assert page.audio_device.currentData() == ""
     finally:
         page.close()
+
+
+def test_reloaded_control_worker_refuses_command_until_retired_command_returns():
+    first = runtime_mod._ControlWorker()
+    second = runtime_mod._ControlWorker()
+    entered, release = threading.Event(), threading.Event()
+
+    def work():
+        entered.set()
+        assert release.wait(10)
+        return "ok"
+
+    try:
+        assert first.submit(work, lambda result: None)
+        assert entered.wait(5)
+        first.stop()
+        assert not second.submit(lambda: "unexpected", lambda result: None)
+    finally:
+        for worker in (first, second):
+            worker.stop()
+        release.set()
+        for worker in (first, second):
+            if worker._thread is not None:
+                worker._thread.join(5)
+
+
+def test_unloading_music_closes_diagnostic_reader(monkeypatch):
+    harness = _Harness()
+    harness.runtime.start()
+    settings_mod = sys.modules[HOST_PKG].settings_page
+    reader = settings_mod._detect_reader()
+    monkeypatch.setattr(reader, "_reader", lambda **kw: now_playing.SmtcSample())
+    try:
+        assert not reader.read().failed
+        harness.runtime.stop()
+        assert reader.read().failed
+    finally:
+        reader.stop()
+        harness.runtime.stop()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_retired_page_cannot_reopen_control_slot(app, monkeypatch, restart):
+    from PySide6.QtCore import QCoreApplication, QEvent, QMetaObject, Qt
+    from PySide6.QtWidgets import QPushButton
+
+    pkg = sys.modules[HOST_PKG]
+    calls = []
+    monkeypatch.setattr(pkg.settings_page.audio_sessions, "list_endpoints", lambda: ())
+    monkeypatch.setattr(now_playing, "transport", lambda action, **kw: calls.append(action) or (True, ""))
+    runtime = _Harness(threaded_control=True).runtime
+    runtime.start()
+    page = pkg.MusicPage(_Host({"music_enabled": True}))
+    button = next(b for b in page.findChildren(QPushButton) if b.text() == "下一首")
+    new = runtime_mod._ControlWorker()
+    try:
+        QMetaObject.invokeMethod(button, "click", Qt.ConnectionType.QueuedConnection)
+        runtime.stop()
+        if restart:
+            runtime.start()
+        else:
+            page.dispose()
+        QCoreApplication.sendPostedEvents(button, QEvent.Type.MetaCall)
+        posted = threading.Event()
+        assert new.submit(lambda: "ok", lambda _: posted.set())
+        assert posted.wait(5)
+        assert not calls
+    finally:
+        page.deleteLater()
+        runtime.stop()
+        new.stop()
+        for worker in (runtime_mod.CONTROL_WORKER, new):
+            thread = worker._thread
+            if thread is not None:
+                thread.join(5)
