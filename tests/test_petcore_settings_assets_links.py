@@ -597,3 +597,32 @@ def test_fetch_first_index_tries_proxy_and_falls_back_without_caching_bad_payloa
         "https://github.com/a/b/releases/download/v1/i.json",
     ]
     assert json.loads(cache.read_text(encoding="utf-8")) == _GOOD_INDEX
+
+
+def test_cancelled_pack_completion_cannot_replace_retry(app, tmp_path, monkeypatch):
+    import threading
+
+    from petcore.ui.settings.pack_download import PackJob
+
+    page = _general_page(app, tmp_path)
+    row = PackRow(page, target=PackTarget("fish", "http://127.0.0.1", {}), parent=page)
+    monkeypatch.setattr(PackJob, "start", lambda self: None)
+    archive = tmp_path / "old.zip"
+    archive.write_bytes(b"archive")
+    try:
+        row.start_download()
+        old = row._job
+        thread = threading.Thread(target=old.done.emit, args=(_fake_download(archive),))
+        thread.start()
+        thread.join(5)
+        assert not thread.is_alive()
+        row.cancel_download()
+        row.start_download()
+        app.processEvents()
+        assert row._job is not old
+        assert row.import_button.isHidden()
+        assert not row.download_button.isEnabled()
+    finally:
+        row.dispose()
+        page.dispose()
+        page.deleteLater()

@@ -1615,3 +1615,54 @@ def test_screen_callbacks_forward_cancellation_to_stream(runtime):
     cancel.set()
     runtime._on_action("translate", "text", b"png", 1, cancel=cancel)
     assert len(received) == 2
+
+
+def test_queued_look_cannot_capture_after_stop_and_restart(runtime, qt_app):
+    from petcore.ui.ports import QtScheduler
+
+    ports = runtime.context.ports
+    ports.scheduler = QtScheduler()
+    runtime.look_screen(0)
+    runtime.stop()
+    runtime.start()
+    done = threading.Event()
+    ports.scheduler.call_later(0, done.set)
+    assert _wait_until(qt_app, done.is_set)
+    assert ports.screen.calls == 0
+    assert not ports.api.requests
+    assert not ports.chat.records
+    runtime.look_screen(0)
+    assert _wait_until(qt_app, lambda: len(ports.chat.records) == 2)
+    assert ports.screen.calls == 1
+
+
+@pytest.mark.parametrize("quick", [False, True])
+def test_first_token_animation_obeys_request_cancel(runtime, qt_app, quick):
+    from petcore.ui.ports import QtScheduler
+
+    ports = runtime.context.ports
+    ports.scheduler = QtScheduler()
+    queued, release = threading.Event(), threading.Event()
+    animations, workers = [], []
+    runtime._play_chat_animation = lambda *a, **kw: animations.append(kw)
+
+    def stream(*args, **kwargs):
+        workers.append(threading.current_thread())
+        kwargs["on_delta"]("late")
+        queued.set()
+        release.wait(15)
+        return SimpleNamespace(text="late")
+
+    ports.api.stream_chat = stream
+    try:
+        (runtime._start_quick if quick else runtime._start)(0, [])
+        assert queued.wait(5)
+        runtime.stop()
+        release.set()
+        workers[0].join(5)
+        done = threading.Event()
+        ports.scheduler.call_later(0, done.set)
+        assert _wait_until(qt_app, done.is_set)
+        assert not animations
+    finally:
+        release.set()

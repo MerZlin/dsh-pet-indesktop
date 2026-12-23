@@ -359,7 +359,7 @@ class _AboutmeOneStopJob(_CancellableThread):
 
 class DlcPage(SettingsPage):
     title = "资源与 DLC"
-    _llm_status_changed = Signal(object)
+    _llm_status_changed = Signal()
 
     def __init__(
         self,
@@ -407,7 +407,7 @@ class DlcPage(SettingsPage):
         self._initial_autostart = bool(config.get("local_llm_autostart")) if config else False
 
         self._llm = llm_service or getattr(host, "local_llm", None) or self._fallback_llm_service()
-        self._llm_status_changed.connect(self._render_llm_status)
+        self._llm_status_changed.connect(self._refresh_llm_status)
         self._llm_unsub = self._llm.subscribe(self._on_llm_status_signal)
 
         self.add_note(
@@ -2122,9 +2122,14 @@ class DlcPage(SettingsPage):
         if self._disposed:
             return
         try:
-            self._llm_status_changed.emit(status)
+            self._llm_status_changed.emit()
         except RuntimeError:
             pass
+
+    def _refresh_llm_status(self) -> None:
+        # 后台通知只表示状态有变，GUI 消费时才读取最新快照。
+        if not self._disposed:
+            self._render_llm_status(self._llm.status())
 
     def _render_llm_status(self, status: LlmStatus) -> None:
         if self._disposed:

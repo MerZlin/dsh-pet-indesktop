@@ -893,3 +893,54 @@ def test_ghproxy_auto_rotates_and_custom_prefix_works(tmp_path, monkeypatch):
     )
     assert res_custom.url_host == "custom.example"
     assert attempted == [f"https://custom.example/{gh_url}"]
+
+
+def test_stream_inflight_blocks_pack_retry_until_release(tmp_path, loopback):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, base = loopback
+    entry = _entry(f"{base}/plain.bin")
+    path = tmp_path / entry.filename
+    entered, release, cancel = threading.Event(), threading.Event(), threading.Event()
+
+    def hold(done, total):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(15)
+
+    with ThreadPoolExecutor(1) as pool:
+        old = pool.submit(download_stream, entry.urls[0], path, expected_size=TOTAL,
+                          expected_sha256=SHA, progress=hold, cancel=cancel.is_set)
+        try:
+            assert entered.wait(5)
+            cancel.set()
+            with pytest.raises(NetworkError, match="正在下载"):
+                packs.download_pack(entry, tmp_path / "sub" / "..", connections=1)
+            assert not path.exists()
+        finally:
+            release.set()
+        with pytest.raises(TransferCancelled):
+            old.result(5)
+    result = packs.download_pack(entry, tmp_path, connections=1)
+    assert result.path.read_bytes() == PAYLOAD
+
+
+def test_stream_cancel_while_hashing_preserves_part(tmp_path, loopback, monkeypatch):
+    from petcore.net import stream_download
+
+    _, base = loopback
+    final = tmp_path / "pack.zip"
+    final.write_bytes(b"previous")
+    cancel = threading.Event()
+    digest = stream_download.file_sha256
+
+    def cancel_after_hash(path):
+        value = digest(path)
+        cancel.set()
+        return value
+
+    monkeypatch.setattr(stream_download, "file_sha256", cancel_after_hash)
+    with pytest.raises(TransferCancelled):
+        download_stream(f"{base}/plain.bin", final, expected_sha256=SHA, cancel=cancel.is_set)
+    assert final.read_bytes() == b"previous"
+    assert (tmp_path / "pack.zip.part").read_bytes() == PAYLOAD

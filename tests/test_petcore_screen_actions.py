@@ -194,3 +194,59 @@ def test_ask_superseded_by_ocr_is_cancelled_without_blocking_other_slots(app, co
         assert not controller.history("ai.chat")
     finally:
         release.set()
+
+
+def test_unsubscribed_action_cannot_run_pending_or_publish(app, controller):
+    entered, release = threading.Event(), threading.Event()
+    calls, tokens = [], []
+
+    def recognize(action, text, png, slot, *, cancel):
+        calls.append(text)
+        tokens.append(cancel)
+        entered.set()
+        release.wait(15)
+        return "retired"
+
+    remove = controller.on_action("ocr", recognize)
+    try:
+        controller.open_action("ai.chat", "ocr", _capture(), text="active")
+        assert entered.wait(5)
+        controller.open_action("ai.chat", "ocr", _capture(), text="pending")
+        remove()
+        controller.on_action("ocr", recognize)
+        release.set()
+        assert _wait(app, lambda: not controller._running)
+        assert calls == ["active"]
+        assert tokens[0].is_set()
+        window = controller.window_for("ai.chat")
+        assert not window.is_waiting()
+        assert not any(m["content"] == "retired" for m in window.messages())
+    finally:
+        release.set()
+
+
+def test_unsubscribed_ask_discards_running_result(app, controller):
+    entered, release = threading.Event(), threading.Event()
+    tokens = []
+
+    def ask(*args, cancel):
+        tokens.append(cancel)
+        entered.set()
+        release.wait(15)
+        return "retired"
+
+    remove = controller.on_ask("ai.chat", ask)
+    controller.open("ai.chat", _capture())
+    window = controller.window_for("ai.chat")
+    try:
+        window.input.setText("question")
+        assert window.send_current()
+        assert entered.wait(5)
+        remove()
+        release.set()
+        assert _wait(app, lambda: not controller._running)
+        assert tokens[0].is_set()
+        assert not window.is_waiting()
+        assert not controller.history("ai.chat")
+    finally:
+        release.set()

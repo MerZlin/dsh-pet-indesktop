@@ -389,3 +389,96 @@ def test_cleanup_refuses_a_drive_root(tmp_path: Path) -> None:
     assert storage_roots.cleanup_moved_source(root) is False
     assert root.is_dir()
     assert storage_roots.read_journal(root) is None
+
+
+@pytest.mark.parametrize("stage", ["verify_copy", "write_pointer"])
+def test_move_cancel_commit_boundary(tmp_path, monkeypatch, stage):
+    import threading
+
+    from PySide6.QtWidgets import QApplication
+
+    from petcore.ui.settings.roots_job import RootsMoveJob
+
+    app = QApplication.instance() or QApplication([])
+    source = _tree(tmp_path / "source")
+    pointer = tmp_path / "location.json"
+    target = tmp_path / "new"
+    target.mkdir()
+    entered, release = threading.Event(), threading.Event()
+    original = getattr(storage_roots, stage)
+
+    def hold(*args, **kwargs):
+        entered.set()
+        assert release.wait(15)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(storage_roots, stage, hold)
+    job = RootsMoveJob(source=source, target=target, pointer_path=pointer,
+                       pointer_after=storage_roots.Pointer(data_root=target))
+    events = []
+    job.cancelled.connect(lambda: events.append("cancelled"))
+    job.done.connect(lambda _: events.append("done"))
+    job.start()
+    thread = job._thread
+    try:
+        assert entered.wait(5)
+        job.cancel()
+    finally:
+        release.set()
+        thread.join(5)
+    assert not thread.is_alive()
+    app.processEvents()
+    if stage == "verify_copy":
+        assert not pointer.exists()
+        assert storage_roots.read_journal(target) is None
+        assert events == ["cancelled"]
+    else:
+        assert not job.is_cancelled()
+        assert storage_roots.read_pointer(pointer).data_root == target
+        assert storage_roots.read_journal(target)
+        assert events == ["done"]
+
+
+def test_cancelled_move_blocks_second_job_until_exit(tmp_path, monkeypatch):
+    import threading
+
+    from PySide6.QtWidgets import QApplication
+
+    from petcore.ui.settings.roots_job import RootsMoveJob
+
+    app = QApplication.instance() or QApplication([])
+    source = _tree(tmp_path / "src")
+    entered, release = threading.Event(), threading.Event()
+    original = storage_roots.verify_copy
+
+    def hold(plan):
+        entered.set()
+        assert release.wait(15)
+        return original(plan)
+
+    monkeypatch.setattr(storage_roots, "verify_copy", hold)
+
+    def make(name):
+        target = tmp_path / name
+        target.mkdir()
+        return RootsMoveJob(source=source, target=target, pointer_path=tmp_path / "location.json",
+                            pointer_after=storage_roots.Pointer(data_root=target))
+
+    first, second = make("first"), make("second")
+    failed = []
+    second.failed.connect(failed.append)
+    first.start()
+    threads = [first._thread]
+    try:
+        assert entered.wait(5)
+        first.cancel()
+        second.start()
+        if second._thread:
+            threads.append(second._thread)
+        app.processEvents()
+        assert failed and not second.is_running()
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(5)
+    assert not list((tmp_path / "second").iterdir())

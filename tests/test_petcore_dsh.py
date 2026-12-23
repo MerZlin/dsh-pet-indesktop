@@ -672,3 +672,124 @@ def test_close_old_stream_does_not_abort_replacement(dsh_server):
         first.close()
         second.close()
     assert not client._active_streams
+
+
+def test_dsh_outbound_fifo_and_capacity(app):
+    from petcore.ui.chat.dsh_controller import DshController
+
+    entered, release, cancelled = threading.Event(), threading.Event(), threading.Event()
+    calls, failures = [], []
+
+    class Client(_FakeDshClient):
+        def prompt(self, text, *, context=None):
+            if text == "0":
+                entered.set()
+                release.wait(15)
+            calls.append(text)
+
+        def cancel(self):
+            calls.append("cancel")
+            cancelled.set()
+
+    controller = DshController(Client())
+    controller.failed.connect(failures.append)
+    try:
+        controller.send("0")
+        assert entered.wait(5)
+        for i in range(1, 10):
+            controller.send(str(i))
+        controller.cancel()
+        assert failures == ["busy", "busy"]
+        assert not calls
+        release.set()
+        assert cancelled.wait(5)
+        assert calls == [str(i) for i in range(8)] + ["cancel"]
+    finally:
+        release.set()
+        controller.shutdown()
+
+
+def test_dsh_outbound_reconnect_drops_old_queue(app):
+    from petcore.ui.chat.dsh_controller import DshController
+
+    entered, release, done = threading.Event(), threading.Event(), threading.Event()
+    calls = []
+
+    class Client(_FakeDshClient):
+        def prompt(self, text, *, context=None):
+            if text == "old":
+                entered.set()
+                release.wait(15)
+            calls.append(text)
+            if text == "current":
+                done.set()
+
+        def cancel(self):
+            calls.append("cancel")
+
+    controller = DshController(Client())
+    try:
+        controller.start()
+        controller.send("old")
+        assert entered.wait(5)
+        controller.send("stale")
+        controller.cancel()
+        controller.stop()
+        controller.start()
+        controller.send("current")
+        release.set()
+        assert done.wait(5)
+        assert calls == ["old", "current"]
+    finally:
+        release.set()
+        controller.shutdown()
+
+
+def test_dsh_outbound_new_session_waits_for_previous_prompt(app):
+    from PySide6.QtCore import QEventLoop, QTimer
+
+    from petcore.ui.chat.dsh_controller import DshHub
+    from petcore.ui.chat.dsh_view import DshView
+
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    class Client(_FakeDshClient):
+        def prompt(self, text, *, context=None):
+            if text == "first":
+                entered.set()
+                release.wait(15)
+            calls.append(text)
+
+        def new_session(self):
+            calls.append("new")
+            return "session-new"
+
+    client = Client()
+    hub = DshHub(client)
+    view = DshView(client, hub=hub)
+    loop = QEventLoop()
+    sessions, errors = [], []
+    view.session_started.connect(lambda name: (sessions.append(name), loop.quit()))
+    hub.failed.connect(errors.append)
+    timer = QTimer()
+    timer.setSingleShot(True)
+    timer.timeout.connect(loop.quit)
+    try:
+        view.activate()
+        hub.send("first")
+        assert entered.wait(5)
+        view.new_button.click()
+        hub.send("ambiguous")
+        assert errors == ["busy"]
+        release.set()
+        timer.start(5000)
+        loop.exec()
+        assert calls == ["first", "new"]
+        assert sessions == ["session-new"]
+        assert view.new_button.isEnabled()
+    finally:
+        timer.stop()
+        release.set()
+        hub.shutdown()
+        view.deleteLater()

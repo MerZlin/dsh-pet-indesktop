@@ -390,12 +390,32 @@ class PackRow(QWidget):
             policy=policy,
             custom_mirror_prefix=custom_prefix,
         )
-        job.progress.connect(self.panel.update_progress)
-        job.status.connect(self._set_status)
-        job.done.connect(self._on_done)
-        job.failed.connect(self._on_failed)
+        job.progress.connect(self._job_progress)
+        job.status.connect(self._job_status)
+        job.done.connect(self._job_done)
+        job.failed.connect(self._job_failed)
         self._job = job
         job.start()
+
+    # disconnect 不会撤回已经进入 Qt 队列的信号。
+    def _current_job(self) -> bool:
+        return not self._disposed and self._job is not None and self.sender() is self._job
+
+    def _job_progress(self, done: int, total: int) -> None:
+        if self._current_job():
+            self.panel.update_progress(done, total)
+
+    def _job_status(self, text: str) -> None:
+        if self._current_job():
+            self._set_status(text)
+
+    def _job_done(self, result) -> None:
+        if self._current_job():
+            self._on_done(result)
+
+    def _job_failed(self, message: str) -> None:
+        if self._current_job():
+            self._on_failed(message)
 
     def cancel_download(self) -> None:
         if self._job is None:

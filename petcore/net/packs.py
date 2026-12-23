@@ -47,7 +47,7 @@ from ..contracts.archive import BudgetExceeded
 from ..market.errors import TransferCancelled
 from . import errors, http, market, ranged
 from .github_mirrors import expand_github_urls, normalize_policy
-from .stream_download import download_stream, file_sha256
+from .stream_download import _download_stream, check_cancelled, file_sha256, reserve_download
 
 logger = logging.getLogger("petcore.net.packs")
 
@@ -260,11 +260,32 @@ def download_pack(
     if not _safe_filename(entry.filename):
         raise errors.NetworkError("素材包文件名不合法", reason=errors.PROTOCOL)
     dest_dir = Path(dest_dir)
+    with reserve_download(dest_dir / entry.filename, *(dest_dir / part.filename for part in entry.parts)):
+        return _download_pack(
+            entry, dest_dir, connections=connections, timeout=timeout, progress=progress,
+            cancel=cancel, max_bytes=max_bytes, policy=policy, custom_mirror_prefix=custom_mirror_prefix,
+        )
+
+
+def _download_pack(
+    entry: PackEntry,
+    dest_dir,
+    *,
+    connections: int = 4,
+    timeout: float = 20.0,
+    progress: ProgressCallback | None = None,
+    cancel: CancelCallback | None = None,
+    max_bytes: int | None = None,
+    policy: str = "auto",
+    custom_mirror_prefix: str = "",
+) -> PackDownload:
+    check_cancelled(cancel)
     final_path = dest_dir / entry.filename
     expected_sha = str(entry.sha256 or "").strip().lower()
 
     cached = _cached(final_path, entry, expected_sha)
     if cached is not None:
+        check_cancelled(cancel)
         return cached
 
     singles = tuple(str(url) for url in entry.urls)
@@ -370,7 +391,7 @@ def _download_source(
             )
         except market.RangesUnsupported:
             try:
-                download_stream(
+                _download_stream(
                     target_url,
                     dest,
                     expected_size=source.size,
@@ -401,6 +422,7 @@ def _download_source(
         # 分段引擎只保证长度，摘要由这里核对（跳转后的 CDN 域不落盘/不写日志）。
         try:
             digest = file_sha256(part_path)
+            check_cancelled(cancel)
         except OSError as exc:
             _unlink(part_path)
             logger.info("素材包摘要读取失败：host=%s type=%s", host or "-", type(exc).__name__)
@@ -482,6 +504,7 @@ def _download_parts(
     try:
         size = assembled.stat().st_size
         digest = file_sha256(assembled)
+        check_cancelled(cancel)
     except OSError as exc:
         _unlink(assembled)
         raise errors.NetworkError("读取拼装结果失败", reason=errors.INTERNAL) from exc

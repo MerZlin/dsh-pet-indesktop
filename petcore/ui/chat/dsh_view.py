@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import logging
-import threading
 from collections import deque
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
@@ -46,6 +45,7 @@ _REASON_TEXT = {
     "protocol": "DSH 通道返回格式异常",
     "bad_request": "内容为空",
     "closed": "DSH 连接已断开",
+    "busy": "发送队列已满或正在切换会话，操作未提交，请稍后重试",
 }
 #: 时间线左右边距（与 ``timeline_layout.setContentsMargins`` 同一对数）。
 _TIMELINE_MARGIN = 30
@@ -371,25 +371,20 @@ class DshView(QWidget):
 
     # ---------------------------------------------------------------- 输入
     def _new_session(self) -> None:
-        client = self._client
-        if client is None:
+        target = self._hub or self._controller
+        if self._client is None or target is None:
             return
         self.new_button.setEnabled(False)
         self.set_status("正在新建 DSH 会话…")
-
-        def run() -> None:
-            try:
-                session_id = str(client.new_session() or "")
-            except Exception:
-                logger.debug("dsh new session failed", exc_info=True)
-                session_id = ""
+        if not target.new_session(self._session_result):
             self.session_finished.emit()
-            if session_id:
-                self.session_started.emit(session_id)
-            else:
-                self.session_failed.emit("新建 DSH 会话失败")
 
-        threading.Thread(target=run, name="petcore-dsh-new", daemon=True).start()
+    def _session_result(self, session_id: str | None) -> None:
+        self.session_finished.emit()
+        if session_id:
+            self.session_started.emit(session_id)
+        elif session_id is not None:
+            self.session_failed.emit("新建 DSH 会话失败")
 
     def _on_new_finished(self) -> None:
         self.new_button.setEnabled(True)

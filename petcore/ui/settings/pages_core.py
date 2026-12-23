@@ -480,7 +480,7 @@ class GeneralPage(SettingsPage):
             widget.setEnabled(not busy)
 
     def _change_root(self, kind: str) -> None:
-        if self._roots_job is not None and self._roots_job.is_running():
+        if self._roots_job is not None:
             QMessageBox.information(
                 self, "搬迁中", "上一次搬家还在进行，请等它结束或先点进度条下面的「取消」。"
             )
@@ -523,7 +523,7 @@ class GeneralPage(SettingsPage):
             kind=kind,
             include=include,
         )
-        job.progress.connect(self.roots_panel.update_progress)
+        job.progress.connect(self._on_root_progress)
         job.done.connect(self._on_root_moved)
         job.failed.connect(self._on_root_failed)
         job.cancelled.connect(self._on_root_cancelled)
@@ -533,15 +533,22 @@ class GeneralPage(SettingsPage):
         self.roots_panel.set_status(f"正在复制到 {target}…")
         job.start()
 
+    def _on_root_progress(self, done: int, total: int) -> None:
+        job = self._roots_job
+        if job is not None and self.sender() is job and not job.is_cancelled():
+            self.roots_panel.update_progress(done, total)
+
     def _cancel_root_move(self) -> None:
         if self._roots_job is None:
             return
-        self._roots_job.cancel()
-        self._roots_job = None
-        self._set_roots_busy(False)
-        self.roots_panel.fail("已取消；已复制的文件留在新目录里，可以重新点「更改位置…」继续。")
+        if self._roots_job.cancel():
+            self.roots_panel.set_status("正在取消搬迁，请等待后台任务结束…")
+        else:
+            self.roots_panel.set_status("正在提交搬迁结果，请稍候…")
 
     def _on_root_moved(self, outcome) -> None:
+        if self._roots_job is None or self.sender() is not self._roots_job:
+            return
         self._roots_job = None
         self._set_roots_busy(False)
         if outcome.kind == "data":
@@ -568,11 +575,15 @@ class GeneralPage(SettingsPage):
             self._restart_app()
 
     def _on_root_failed(self, message: str) -> None:
+        if self._roots_job is None or self.sender() is not self._roots_job:
+            return
         self._roots_job = None
         self._set_roots_busy(False)
         self.roots_panel.fail(f"搬迁失败：{message}（旧目录没有被改动）")
 
     def _on_root_cancelled(self) -> None:
+        if self._roots_job is None or self.sender() is not self._roots_job:
+            return
         self._roots_job = None
         self._set_roots_busy(False)
         self.roots_panel.fail("已取消；已复制的文件留在新目录里。")
@@ -640,7 +651,7 @@ class GeneralPage(SettingsPage):
         job = self._roots_job
         self._roots_job = None
         if job is not None:
-            job.cancel()
+            job.dispose()
 
     def _refresh_dsh_status(self) -> None:
         from ...platform import dsh_install

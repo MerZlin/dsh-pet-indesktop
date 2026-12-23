@@ -16,12 +16,16 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections import deque
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from ...net.dsh import DshClient, DshError
 
 logger = logging.getLogger("petcore.ui.chat.dsh")
+
+
+_OUTBOUND_LIMIT = 8  # 等待队列预留最后一位给取消，避免发送积压时无法停止。
 
 
 class DshController(QObject):
@@ -45,6 +49,10 @@ class DshController(QObject):
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._generation = 0
+        self._outbox = deque()
+        self._outbox_lock = threading.Lock()
+        self._sender: threading.Thread | None = None
+        self._session_callback = None
         self._cursor = 0
         self._boot_id = ""
 
@@ -60,7 +68,6 @@ class DshController(QObject):
             self.stop()
         stop = threading.Event()
         self._stop = stop
-        self._generation += 1
         generation = self._generation
         thread = threading.Thread(
             target=self._run,
@@ -79,9 +86,14 @@ class DshController(QObject):
         """
         if self._stop.is_set():
             return
-        self._generation += 1
         stop = self._stop
-        stop.set()
+        with self._outbox_lock:
+            self._generation += 1
+            stop.set()
+            self._outbox.clear()
+            callback, self._session_callback = self._session_callback, None
+        if callback is not None:
+            callback(None)
         close_for = getattr(self._client, "close_for", None)
         close = getattr(self._client, "close_active", None)
         if callable(close_for):
@@ -120,6 +132,10 @@ class DshController(QObject):
             if isinstance(seq, int):
                 self._cursor = max(self._cursor, seq)
             self.frame.emit(data)
+        elif kind == "session":
+            callback, self._session_callback = self._session_callback, None
+            if callback is not None:
+                callback(data)
         elif kind == "failed":
             self.failed.emit(data)
 
@@ -159,33 +175,70 @@ class DshController(QObject):
         finally:
             post("connected", (False, "closed", ""))
 
-    def _post(self, kind: str, payload) -> None:
+    def _post(self, kind: str, payload, *, on_session=None) -> bool:
+        # 命令按入队顺序执行。新建会话从入队到 GUI 切换完成期间拒绝归属不明的命令。
+        if self._client is None:
+            return False
+        capacity = _OUTBOUND_LIMIT if kind == "cancel" else _OUTBOUND_LIMIT - 1
+        with self._outbox_lock:
+            if self._stop.is_set():
+                reason = "closed"
+            elif self._session_callback is not None or len(self._outbox) >= capacity:
+                reason = "busy"
+            else:
+                if kind == "session":
+                    self._session_callback = on_session
+                self._outbox.append((self._generation, kind, payload))
+                if self._sender is not None:
+                    return True
+                self._sender = threading.Thread(
+                    target=self._drain_outbox, name="petcore-dsh-send", daemon=True
+                )
+                try:
+                    self._sender.start()
+                except RuntimeError:
+                    self._sender = None
+                    self._outbox.clear()
+                    self._session_callback = None
+                    reason = "busy"
+                else:
+                    return True
+        self.failed.emit(reason)
+        return False
+
+    def _drain_outbox(self) -> None:
+        # 不在锁内等待网络。重连沿用同一发送线程，直到已发出的旧请求返回。
         client = self._client
-        if client is None:
-            return
-
-        generation = self._generation
-
-        def run() -> None:
+        while True:
+            with self._outbox_lock:
+                if not self._outbox:
+                    self._sender = None
+                    return
+                generation, kind, payload = self._outbox.popleft()
             if generation != self._generation:
-                return
+                continue
             try:
                 if kind == "prompt":
                     text, context = payload
-                    client.prompt(str(text), context=context)
+                    client.prompt(text, context=context)
                 elif kind == "answer":
-                    request_id, allow = payload
-                    client.answer(str(request_id), bool(allow))
+                    client.answer(*payload)
                 elif kind == "cancel":
                     client.cancel()
-            except DshError as exc:
-                self._delivery.emit(generation, "failed", exc.reason)
-            except Exception:  # noqa: BLE001
-                self._delivery.emit(generation, "failed", "network")
+                elif kind == "session":
+                    session = str(client.new_session() or "")
+                    self._delivery.emit(generation, "session", session)
+            except Exception as exc:
+                if generation != self._generation:
+                    continue
+                if kind == "session":
+                    self._delivery.emit(generation, "session", "")
+                else:
+                    reason = exc.reason if isinstance(exc, DshError) else "network"
+                    self._delivery.emit(generation, "failed", reason)
 
-        threading.Thread(
-            target=run, name=f"petcore-dsh-{kind}", daemon=True
-        ).start()
+    def new_session(self, callback) -> bool:
+        return self._post("session", None, on_session=callback)
 
     def send(self, text: str, *, context: dict | None = None) -> None:
         value = str(text or "").strip()
@@ -358,6 +411,9 @@ class DshHub(QObject):
 
     def send(self, text: str, *, context: dict | None = None) -> None:
         self._controller.send(text, context=context)
+
+    def new_session(self, callback) -> bool:
+        return self._controller.new_session(callback)
 
     def answer(self, request_id: str, allow: bool) -> None:
         self._controller.answer(request_id, allow)

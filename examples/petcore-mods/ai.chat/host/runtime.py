@@ -94,6 +94,7 @@ class AiChatRuntime:
         self._threads: dict[int, threading.Thread] = {}
         self._vision_cancels: dict[threading.Event, threading.Event] = {}
         self._unsubs: list = []
+        self._lifetime = threading.Event()
         self._look_busy: set[int] = set()
         self._last_look: dict[int, float] = {}
         self._proactive = ProactiveWatcher(self)
@@ -388,12 +389,18 @@ class AiChatRuntime:
     # ---------------------------------------------------------------- 线程/宠物
     def _later(self, callback, delay_ms: int = 0) -> None:
         """把回调排到 GUI 线程；scheduler 缺失时退化为直接调用（测试宿主）。"""
+        lifetime = self._lifetime
+
+        def deliver():
+            if not lifetime.is_set():
+                callback()
+
         scheduler = getattr(self.context.ports, "scheduler", None)
         if scheduler is None:
-            callback()
+            deliver()
             return
         try:
-            scheduler.call_later(max(0, int(delay_ms)), callback)
+            scheduler.call_later(max(0, int(delay_ms)), deliver)
         except Exception:
             logging.getLogger(__name__).warning("GUI callback discarded: scheduler unavailable")
 
@@ -691,6 +698,8 @@ class AiChatRuntime:
 
     def look_screen(self, slot: int | None = None) -> None:
         """截屏 → 视觉问答 → 气泡答复，并静默同步进该宠的对话记录。"""
+        if self._lifetime.is_set():
+            return
         target = self._slot(slot)
         screen = self._screen()
         if screen is None:
@@ -712,14 +721,21 @@ class AiChatRuntime:
         self._last_look[target] = now
         self._look_busy.add(target)
         self._say("让我看看…", duration_ms=6000)
-        self._later(lambda: self._look_capture(target))
+        cancel = self._new_vision()
+        self._request_callback(self._vision_cancels, cancel, cancel, lambda: self._look_capture(target, cancel))
 
-    def _look_capture(self, slot: int) -> None:
+    def _look_capture(self, slot: int, cancel: threading.Event) -> None:
+        if cancel.is_set():
+            return
         screen = self._screen()
         try:
             capture = screen.capture(pet_slot=slot)
         except Exception as exc:  # noqa: BLE001 - 稳定 reason 已在端口里分类
-            self._look_failed(slot, getattr(exc, "reason", "") or type(exc).__name__)
+            self._vision_cancels.pop(cancel, None)
+            if not cancel.is_set():
+                self._look_failed(slot, getattr(exc, "reason", "") or type(exc).__name__)
+            return
+        if cancel.is_set():
             return
         app_info = str(getattr(capture, "app_info", "") or "")
         if not app_info:
@@ -736,7 +752,7 @@ class AiChatRuntime:
             return look_screen_messages(self._prompt(), image, app_info)
 
         self._start_vision(
-            slot, messages, on_done=lambda text: self._look_done(slot, text, app_info)
+            slot, messages, cancel=cancel, on_done=lambda text: self._look_done(slot, text, app_info)
         )
 
     def screen_capture(self, slot: int | None = None) -> None:
@@ -955,10 +971,9 @@ class AiChatRuntime:
                 partial.append(value)
                 if not first_token[0]:
                     first_token[0] = True
-                    self._later(
-                        lambda: self._play_chat_animation(
-                            "", user_text, thinking=True
-                        )
+                    self._request_callback(
+                        self._quick_cancels, slot, cancel,
+                        lambda: self._play_chat_animation("", user_text, thinking=True),
                     )
                 self._request_callback(self._quick_cancels, slot, cancel,
                     lambda: quick.token(OWNER, value, pet_slot=slot))
@@ -1050,10 +1065,9 @@ class AiChatRuntime:
                 partial.append(value)
                 if not first_token[0]:
                     first_token[0] = True
-                    self._later(
-                        lambda: self._play_chat_animation(
-                            "", user_text, thinking=True
-                        )
+                    self._request_callback(
+                        self._cancels, slot, cancel,
+                        lambda: self._play_chat_animation("", user_text, thinking=True),
                     )
                 self._request_callback(self._cancels, slot, cancel,
                     lambda: chat.token(OWNER, value, pet_slot=slot))
@@ -1129,26 +1143,38 @@ class AiChatRuntime:
         self._threads[slot] = thread
         thread.start()
 
-    def _start_vision(self, slot: int, messages, *, on_done, on_fail=None) -> None:
+    def _new_vision(self) -> threading.Event:
+        cancel = threading.Event()
+        self._vision_cancels[cancel] = cancel
+        return cancel
+
+    def _start_vision(self, slot: int, messages, *, on_done, on_fail=None, cancel=None) -> None:
+        if self._lifetime.is_set():
+            return
+        cancel = cancel or self._new_vision()
+        if cancel.is_set():
+            return
+
+        def publish(callback):
+            self._request_callback(self._vision_cancels, cancel, cancel, callback, final=True)
+
         fail = on_fail or (lambda reason: self._look_failed(slot, reason))
         api = self._api()
         if api is None:
-            self._later(lambda: fail("no_api"))
+            publish(lambda: fail("no_api"))
             return
         service_id = self._service_id()
         model = str(self._config_value("ai_model", "") or "")
         temperature = self._temperature()
 
-        cancel = threading.Event()
-        self._vision_cancels[cancel] = cancel
-
-        def publish(callback):
-            self._request_callback(self._vision_cancels, cancel, cancel, callback, final=True)
-
         def run() -> None:
+            if cancel.is_set():
+                return
             try:
                 self._require_service(service_id)
                 payload = messages() if callable(messages) else messages
+                if cancel.is_set():
+                    return
                 result = api.stream_chat(
                     service_id,
                     payload,
@@ -1266,6 +1292,8 @@ class AiChatRuntime:
 
     # ---------------------------------------------------------------- 生命周期
     def start(self) -> None:
+        if self._lifetime.is_set():
+            self._lifetime = threading.Event()
         chat = self._chat()
         ask = self._screen_ask()
         self._unsubs = []
@@ -1290,8 +1318,11 @@ class AiChatRuntime:
         self._proactive.start()
 
     def stop(self) -> None:
+        self._lifetime.set()
+        self._look_busy.clear()
+        self._last_look.clear()
         self._proactive.stop()
-        for cancel in self._vision_cancels:
+        for cancel in list(self._vision_cancels):
             cancel.set()
         self._vision_cancels.clear()
         for cancel in list(self._cancels.values()):

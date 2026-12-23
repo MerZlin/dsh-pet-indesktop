@@ -20,8 +20,10 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import threading
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -66,6 +68,31 @@ def file_sha256(path) -> str:
     return digest.hexdigest()
 
 
+_active_paths: set[Path] = set()
+_paths_lock = threading.Lock()
+
+
+@contextmanager
+def reserve_download(*targets: Path):
+    """一次占用整包、分片及各自 .part。仅在变更索引时持锁，冲突立即返回。"""
+    paths = {path.resolve() for target in targets
+             for path in (Path(target), Path(f"{target}{PART_SUFFIX}"))}
+    with _paths_lock:
+        if paths & _active_paths:
+            raise errors.NetworkError("同一文件正在下载或取消中，请稍后重试")
+        _active_paths.update(paths)
+    try:
+        yield
+    finally:
+        with _paths_lock:
+            _active_paths.difference_update(paths)
+
+
+def check_cancelled(cancel: CancelCallback | None) -> None:
+    if cancel is not None and cancel():
+        raise TransferCancelled("download cancelled")
+
+
 def download_stream(
     url: str,
     final_path: Path,
@@ -81,6 +108,25 @@ def download_stream(
 
     ``expected_sha256`` 为空表示只校验大小。
     """
+    with reserve_download(final_path):
+        return _download_stream(
+            url, final_path, expected_size=expected_size, expected_sha256=expected_sha256,
+            timeout=timeout, progress=progress, cancel=cancel, max_bytes=max_bytes,
+        )
+
+
+def _download_stream(
+    url: str,
+    final_path: Path,
+    *,
+    expected_size: int | None = None,
+    expected_sha256: str = "",
+    timeout: float = 20.0,
+    progress: ProgressCallback | None = None,
+    cancel: CancelCallback | None = None,
+    max_bytes: int | None = None,
+) -> StreamResult:
+    """调用方已占用目标，含分段回退时由整包任务持有的占用。"""
     http.validate_target(str(url))
     final_path = Path(final_path)
     part_path = Path(f"{final_path}{PART_SUFFIX}")
@@ -88,8 +134,7 @@ def download_stream(
     expected_sha = str(expected_sha256 or "").strip().lower()
     if max_bytes is not None and int(max_bytes) <= 0:
         raise ValueError("max_bytes must be positive")
-    if cancel is not None and cancel():
-        raise TransferCancelled("download cancelled")
+    check_cancelled(cancel)
     report = _monotonic(progress)
     existing = part_path.stat().st_size if part_path.is_file() else 0
     if max_bytes is not None and existing > int(max_bytes):
@@ -101,6 +146,7 @@ def download_stream(
         try:
             response = _open(url, existing, timeout=timeout)
         except _ResumeRejected:
+            check_cancelled(cancel)
             # 416：本地片段可能已经下完（大小等于预期就只差校验），否则从头重下。
             if expected_size is not None and existing == int(expected_size):
                 return _finalize(
@@ -108,7 +154,7 @@ def download_stream(
                     final_path,
                     expected_size=expected_size,
                     expected_sha256=expected_sha,
-                    redirected=str(url),
+                    redirected=str(url), cancel=cancel,
                 )
             if restarted:
                 _unlink(part_path)
@@ -120,6 +166,7 @@ def download_stream(
         status = int(getattr(response, "status", 200) or 200)
         final_url = _final_url(response, url)
         try:
+            check_cancelled(cancel)
             if 300 <= status < 400:
                 raise errors.NetworkError(
                     f"未处理的跳转状态：{status}", reason=errors.PROTOCOL
@@ -167,8 +214,7 @@ def download_stream(
                 try:
                     with part_path.open(mode) as stream:
                         while True:
-                            if cancel is not None and cancel():
-                                raise TransferCancelled("download cancelled")
+                            check_cancelled(cancel)
                             want = CHUNK_BYTES
                             if max_bytes is not None:
                                 want = max(1, min(CHUNK_BYTES, int(max_bytes) + 1 - done))
@@ -176,6 +222,7 @@ def download_stream(
                                 block = response.read(want)
                             except Exception as exc:  # noqa: BLE001 - 读流失败统一分类
                                 raise _transport_error(exc) from exc
+                            check_cancelled(cancel)
                             if not block:
                                 break
                             if max_bytes is not None and done + len(block) > int(max_bytes):
@@ -197,7 +244,7 @@ def download_stream(
                     final_path,
                     expected_size=expected_size,
                     expected_sha256=expected_sha,
-                    redirected=final_url,
+                    redirected=final_url, cancel=cancel,
                 )
         finally:
             _close_quietly(response)
@@ -237,10 +284,12 @@ def _finalize(
     expected_size: int | None,
     expected_sha256: str,
     redirected: str,
+    cancel: CancelCallback | None,
 ) -> StreamResult:
     try:
         size = part_path.stat().st_size
         digest = file_sha256(part_path)
+        check_cancelled(cancel)
     except OSError as exc:
         _unlink(part_path)
         _unlink(final_path)
@@ -252,6 +301,7 @@ def _finalize(
         _unlink(final_path)
         raise errors.NetworkError("下载内容与预期不符（大小或摘要）", reason=errors.PROTOCOL)
     try:
+        check_cancelled(cancel)
         os.replace(part_path, final_path)
     except OSError as exc:
         raise errors.NetworkError("写入目标文件失败", reason=errors.INTERNAL) from exc

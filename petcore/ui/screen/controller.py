@@ -55,12 +55,18 @@ class _AskState:
     action: str = ""
 
 
+@dataclass(eq=False)
+class _Registration:
+    callback: Callable
+
+
 @dataclass
 class _ScreenTask:
     key: tuple[str, int]
     generation: int
     work: Callable
     args: tuple
+    registrations: tuple[_Registration, ...]
     cancel: threading.Event = field(default_factory=threading.Event)
 
 
@@ -92,8 +98,8 @@ class ScreenAskController(QObject):
         self.host = host
         self.root = Path(root) if root is not None else None
         self._states: dict[tuple[str, int], _AskState] = {}
-        self._ask_registry: dict[str, AskCallback] = {}
-        self._action_registry: list[tuple[int, str, tuple[str, ...], ActionCallback]] = []
+        self._ask_registry: dict[str, _Registration] = {}
+        self._action_registry: list[tuple[int, str, tuple[str, ...], _Registration]] = []
         self._running: dict[int, _ScreenTask] = {}
         self._pending: dict[int, _ScreenTask] = {}
         self._settled.connect(self._advance)
@@ -147,11 +153,16 @@ class ScreenAskController(QObject):
 
     def on_ask(self, owner: str, callback: AskCallback) -> Callable[[], None]:
         owner = str(owner)
-        self._ask_registry[owner] = callback
+        previous = self._ask_registry.get(owner)
+        registration = _Registration(callback)
+        self._ask_registry[owner] = registration
+        if previous is not None:
+            self._retire(previous)
 
         def unsubscribe() -> None:
-            if self._ask_registry.get(owner) is callback:
+            if self._ask_registry.get(owner) is registration:
                 self._ask_registry.pop(owner, None)
+                self._retire(registration)
 
         return unsubscribe
 
@@ -171,7 +182,8 @@ class ScreenAskController(QObject):
             ACTION_ASK,
             ACTION_COPY,
         )
-        entry = (int(priority), owner, declared, callback)
+        registration = _Registration(callback)
+        entry = (int(priority), owner, declared, registration)
         self._action_registry.append(entry)
         self._action_registry.sort(key=lambda item: item[0])
 
@@ -179,7 +191,8 @@ class ScreenAskController(QObject):
             try:
                 self._action_registry.remove(entry)
             except ValueError:
-                pass
+                return
+            self._retire(registration)
 
         return unsubscribe
 
@@ -217,6 +230,7 @@ class ScreenAskController(QObject):
         self._submit(_ScreenTask(
             (state.owner, state.slot), state.generation, self._action_worker,
             (action, str(text or ""), bytes(capture.png), handlers),
+            tuple(reg for _, reg in handlers),
         ))
         return True
 
@@ -252,8 +266,8 @@ class ScreenAskController(QObject):
             return
         text = str(question or "").strip() or DEFAULT_QUESTION
         state.window.append_user(text)
-        callback = self._ask_registry.get(state.owner)
-        if callback is None:
+        registration = self._ask_registry.get(state.owner)
+        if registration is None:
             # 没有扩展接管：立刻给可见错误，绝不停在「正在看图…」。
             state.window.end_waiting("没有扩展接管截图提问")
             return
@@ -264,13 +278,25 @@ class ScreenAskController(QObject):
         history = [dict(item) for item in state.history]
         png = bytes(state.capture.png)
         state.window.begin_waiting()
-        self._submit(_ScreenTask(key, generation, self._ask_worker, (callback, text, png, history)))
+        self._submit(_ScreenTask(
+            key, generation, self._ask_worker, (registration.callback, text, png, history),
+            (registration,),
+        ))
 
-    def _cancel_slot(self, slot: int) -> None:
+    def _retire(self, registration: _Registration) -> None:
+        # 注册对象按身份匹配。同名扩展重载后，旧注销函数不能取消新任务。
+        for slot in tuple(self._running):
+            self._cancel_slot(slot, registration)
+
+    def _cancel_slot(self, slot: int, registration: _Registration | None = None) -> None:
         # GUI 独占两个字典。正在运行的同步引擎只能协作取消，不另开线程绕过它。
-        for task in (self._running.get(slot), self._pending.pop(slot, None)):
+        for task in (self._running.get(slot), self._pending.get(slot)):
             if task is None or task.cancel.is_set():
                 continue
+            if registration is not None and registration not in task.registrations:
+                continue
+            if self._pending.get(slot) is task:
+                self._pending.pop(slot)
             task.cancel.set()
             state = self._states.get(task.key)
             if state is not None and state.generation == task.generation:
@@ -381,14 +407,14 @@ class ScreenAskController(QObject):
         action: str,
         source_text: str,
         png: bytes,
-        handlers: list[tuple[str, ActionCallback]],
+        handlers: list[tuple[str, _Registration]],
     ) -> None:
         reasons: list[str] = []
-        for owner, callback in handlers:
+        for owner, registration in handlers:
             try:
                 if cancel.is_set():
                     return
-                reply = _invoke(callback, cancel, action, source_text, png, key[1])
+                reply = _invoke(registration.callback, cancel, action, source_text, png, key[1])
             except Exception as exc:  # noqa: BLE001 - 一个引擎失败就换下一个
                 logger.debug(
                     "screen action %s failed in %s: %s", action, owner, type(exc).__name__

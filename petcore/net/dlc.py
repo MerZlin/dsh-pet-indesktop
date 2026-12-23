@@ -34,7 +34,7 @@ from ..dlc.model import (
 from ..market.errors import TransferCancelled
 from . import errors, http, packs
 from .github_mirrors import expand_github_urls, normalize_policy
-from .stream_download import file_sha256
+from .stream_download import check_cancelled, file_sha256, reserve_download
 
 logger = logging.getLogger("petcore.net.dlc")
 
@@ -408,6 +408,7 @@ def _copy_local_file(
                 if progress is not None:
                     progress(done, expected_size)
         digest = file_sha256(part)
+        check_cancelled(cancel)
         if expected_sha256 and digest != expected_sha256:
             raise errors.NetworkError("本地资源 SHA-256 不一致", reason=errors.PROTOCOL)
         os.replace(part, dest)
@@ -445,16 +446,17 @@ def _download_single_file(
         return dest
 
     if file_spec.urls and urlsplit(file_spec.urls[0]).scheme.lower() == "file":
-        return _copy_local_file(
-            file_spec.urls[0],
-            dest,
-            expected_size=int(file_spec.size),
-            expected_sha256=file_spec.sha256,
-            local_file_root=local_file_root,
-            max_bytes=max_bytes,
-            progress=progress,
-            cancel=cancel,
-        )
+        with reserve_download(dest):
+            return _copy_local_file(
+                file_spec.urls[0],
+                dest,
+                expected_size=int(file_spec.size),
+                expected_sha256=file_spec.sha256,
+                local_file_root=local_file_root,
+                max_bytes=max_bytes,
+                progress=progress,
+                cancel=cancel,
+            )
 
     if file_spec.parts or kind != KIND_LOCAL_LLM_MODEL:
         pack_entry = packs.PackEntry(
@@ -496,15 +498,16 @@ def _download_single_file(
     chosen = normalize_policy(mirror_policy)
     urls = expand_github_urls(file_spec.urls, chosen, custom_prefix=custom_mirror_prefix)
     source = packs._Source(urls, int(file_spec.size), file_spec.sha256)  # noqa: SLF001
-    packs._download_source(  # noqa: SLF001
-        source,
-        dest,
-        connections=connections,
-        timeout=timeout,
-        progress=progress,
-        cancel=cancel,
-        max_bytes=max_bytes,
-    )
+    with reserve_download(dest):
+        packs._download_source(  # noqa: SLF001
+            source,
+            dest,
+            connections=connections,
+            timeout=timeout,
+            progress=progress,
+            cancel=cancel,
+            max_bytes=max_bytes,
+        )
     return dest
 
 

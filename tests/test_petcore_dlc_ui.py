@@ -153,7 +153,8 @@ def test_llm_status_signal_updates_label_without_scheduler(app, tmp_path: Path) 
     svc = LocalLlmService(root, config=host.config)
     page = DlcPage(host, llm_service=svc)
     try:
-        page._on_llm_status_signal(
+        svc._publish(
+            svc._generation,
             LlmStatus(state="running", port=9931, model_name="Gemma4", alias="gemma-4")
         )
         app.processEvents()
@@ -909,6 +910,30 @@ def test_dlc_list_status_badges_roles_palette_and_placeholder(app, tmp_path: Pat
         assert "暂无可显示的资源" in page.dlc_list.item(0).text()
         assert page.dlc_list.item(0).data(_DLC_ROLE_STATE) is None
         assert not page.dlc_list.grab().isNull()
+    finally:
+        page.dispose()
+        page.deleteLater()
+
+
+def test_queued_llm_running_does_not_reenable_after_stop(app, tmp_path):
+    import threading
+
+    root = tmp_path / "root"
+    host = _host(root)
+    service = LocalLlmService(root, config=host.config)
+    page = DlcPage(host, llm_service=service)
+    try:
+        running = LlmStatus(state="running", port=9931, model_name="old")
+        worker = threading.Thread(target=service._publish, args=(service._generation, running))
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+        assert service.status() is running
+        page._stop_llm()
+        app.processEvents()
+        assert service.status().state == "stopped"
+        assert "未运行" in page.llm_status_label.text()
+        assert not page.stop_llm_button.isEnabled()
     finally:
         page.dispose()
         page.deleteLater()
