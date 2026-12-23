@@ -1173,11 +1173,12 @@ system 追加彩蛋目录清单（`easter_egg_image_dir`，空 = `assets/big_blu
   此时所有路径与拆分前逐字节一致。
 - **引导指针 `location.json`**：常规安装 `%APPDATA%\dsh-pet-core\location.json`，
   绿色版 `<exe 目录>\location.json`，内容 `{"schema":1,"data_root":…,"cache_root":…}`。
-  **必须放在默认根之外**——指针跟着根一起搬走，下次启动就只剩一个空默认根。
+  指针位置固定。常规安装的指针在默认数据目录内，即使完成搬迁也不能随旧目录移走或删除。
   优先级 `--root` > 指针 > 默认根；`--instance` 一律走默认根；坏指针回落默认根且不覆盖原文件。
-- **搬迁 = 复制 → 校验 → 写指针 → 重启 → 下次启动删旧根**：校验（文件数 + 字节）不通过不写指针；
-  旧根删除放在下一次启动，删树前先保存并回写旧根里的指针文件。搬迁期间设置页两行禁用，
-  文案写「完成后需要重启」「搬迁期间请不要改其它设置」。
+- **搬迁时保留旧目录**。复制并校验文件数与字节数后，在新目录登记备份位置，最后原子替换
+  `location.json`。取消或写入失败时不切换。搬迁期间两行禁用，完成后建议立即重启。
+  重启前的更改仍写入旧目录，不会自动同步。启动时只撤销旧版待删记录，禁止删除搬迁源。
+  兼容与恢复边界见[搬迁报告](PR-REPORT-PETCORE-ROOT-BACKUP-2026-12-23.md)。
 - **素材包**：`petcore/net/packs.py` 解析索引（schema=1、id 正则、filename 白名单、https + 主机
   白名单、64 位 sha256），`download_pack` 主路走 `net/market.download_segmented`（4 连接），
   `RangesUnsupported` 时同一地址回退 `net/stream_download.py` 单流一次；摘要不符删产物并换镜像。

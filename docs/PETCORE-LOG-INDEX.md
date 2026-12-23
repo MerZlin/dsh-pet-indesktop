@@ -277,3 +277,4 @@
 | L239 | 2026-12-23 | 音乐读取与控制并发 | 退役线程不改新降级窗，菜单和设置页共用一个控制线程，迟到采样不释放新请求。 | media.music, SMTC, timeout, transport |
 | L240 | 2026-12-23 | 生命周期和取消 | 写管道异步限流，校验旧进程、会话、录音和 GUI 投递的归属，按宠物合并截图，限制播放等待。 | Worker, LLM, QQ, DSH, ASR, TTS, QtScheduler, OCR, balance |
 | L241 | 2026-12-23 | 延迟任务与共享文件归属 | 搬迁取消与提交互斥，下载按路径占用，注销截图任务，串行派发 DSH 命令，过滤迟到 UI 回调。 | roots, packs, OCR, ai.chat, DSH, LLM |
+| L242 | 2026-12-23 | 搬迁后保留旧目录 | 取消自动删树，撤销旧版待删记录，备份位置记录成功后才提交指针。 | roots, location.json, backup, 重启 |

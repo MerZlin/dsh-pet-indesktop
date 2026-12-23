@@ -1,13 +1,8 @@
-"""数据根 / 缓存根的引导指针、搬迁与清理（零 Qt，只依赖标准库）。
+"""数据根 / 缓存根的引导指针和搬迁（零 Qt，只依赖标准库）。
 
-**指针必须放在默认根之外**：常规安装是 ``%APPDATA%/dsh-pet-core/location.json``，
-绿色版是 ``<exe 目录>/location.json``。指针要是跟着数据根一起搬走，
-下次启动就只能看到默认根（一个空目录），用户的会话与配置等于凭空消失。
-
-搬迁语义是「复制 → 校验 → 写指针 → 重启 → 下次启动删旧目录」：
-复制期间应用仍写在旧根上，所以调用方写完指针必须立刻要求重启；
-旧目录的删除放到下一次启动（``cleanup_moved_source``），此时已经没有文件句柄，
-且能顺手保住放在旧根里的指针文件。
+location.json 在固定的引导位置读写，不能随当前数据目录改变位置。
+复制校验通过后先记录备份位置，最后原子替换指针。重启前应用仍会写入
+旧目录，这些变化不会同步到新目录，所以搬迁永远不自动删除源文件。
 """
 
 from __future__ import annotations
@@ -15,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Sequence
@@ -128,16 +123,29 @@ def read_pointer(path: Path) -> Pointer | None:
     return parse_pointer(payload, base_dir=path.parent)
 
 
-def write_pointer(path: Path, pointer: Pointer) -> None:
-    """原子写指针（临时文件 + ``os.replace``）。"""
-    path = Path(path)
+def _write_json(path: Path, payload: dict[str, object]) -> None:
+    """同目录临时写入，替换失败也不覆盖原文件或遗留本次临时文件。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(
-        json.dumps(pointer.to_payload(), ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    stream = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.",
+        suffix=".tmp", delete=False,
     )
-    os.replace(temp, path)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        os.replace(temp, path)
+    except OSError:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("清理搬迁临时文件失败：%s", temp.name)
+        raise
+
+
+def write_pointer(path: Path, pointer: Pointer) -> None:
+    """原子写指针（临时文件 + os.replace）。"""
+    _write_json(Path(path), pointer.to_payload())
 
 
 def resolve_roots(
@@ -384,18 +392,13 @@ def journal_path(root: Path) -> Path:
 
 
 def write_journal(root: Path, *, old_root: Path, pointer_path: Path, kind: str) -> None:
-    """在**新根**登记「旧目录待删」，下次启动时收尾。"""
-    payload = {
-        "schema": 1,
+    """记录备份位置。旧版会把 old_root 当作递归删除指令，不能再写该字段。"""
+    _write_json(journal_path(root), {
+        "schema": 2,
         "kind": str(kind),
-        "old_root": str(Path(old_root)),
+        "backup_root": str(Path(old_root)),
         "pointer": str(Path(pointer_path)),
-    }
-    path = journal_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    })
 
 
 def read_journal(root: Path) -> dict[str, object] | None:
@@ -416,56 +419,14 @@ def clear_journal(root: Path) -> None:
         logger.warning("清理搬迁日志失败：%s", journal_path(root))
 
 
-def cleanup_moved_source(root: Path) -> bool:
-    """删掉搬迁后的旧目录；返回是否真的删了。
-
-    旧目录里可能躺着指针文件（常规安装的指针就在默认根里），删树前先读出内容，
-    删完再写回去——否则下次启动会退化成「默认根 + 空数据」。
-    """
-    root = Path(root)
+def retire_legacy_journal(root: Path) -> None:
+    """仅撤销旧版的待删记录。绝不解析、访问或删除记录中指向的路径。"""
     journal = read_journal(root)
-    if journal is None:
-        return False
-    raw_old = str(journal.get("old_root") or "").strip()
-    if not raw_old:
+    if journal is not None and "old_root" in journal:
         clear_journal(root)
-        return False
-    old_root = Path(raw_old)
-    # journal 是磁盘上的外部输入：相对路径会按进程工作目录解析，盘符根只有一段。
-    # 这两种都不可能是搬迁写出的旧根，绝不能交给下面的 rmtree。
-    if not old_root.is_absolute() or len(old_root.parts) < 2:
-        logger.warning("忽略不可信的旧根记录：%r", raw_old)
-        clear_journal(root)
-        return False
-    pointer = Path(str(journal.get("pointer") or "").strip())
-    try:
-        if old_root.resolve() == root.resolve():
-            clear_journal(root)
-            return False
-    except OSError:
-        return False
-    if not old_root.is_dir():
-        clear_journal(root)
-        return False
-    kept: tuple[Path, bytes] | None = None
-    if pointer and pointer.is_file():
-        try:
-            if pointer.resolve().is_relative_to(old_root.resolve()):
-                kept = (pointer, pointer.read_bytes())
-        except OSError:
-            kept = None
-    try:
-        shutil.rmtree(old_root)
-    except OSError as exc:
-        logger.warning("清理旧目录失败（下次启动再试）：%s", type(exc).__name__)
-        return False
-    if kept is not None:
-        path, payload = kept
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(payload)
-        except OSError:
-            logger.warning("恢复位置文件失败：%s", path)
-    clear_journal(root)
-    logger.info("已清理搬迁后的旧目录：%s", old_root)
-    return True
+
+
+def cleanup_moved_source(root: Path) -> bool:
+    """兼容旧调用方。源目录始终保留，返回值表示没有删除目录。"""
+    retire_legacy_journal(root)
+    return False

@@ -122,7 +122,7 @@ flowchart TB
 | **L1** | [`petcore/community/`](../petcore/community/) | 4 / 1,065 | `service.py`, `model.py`, `store.py`, `data/credits.json`, `data/fans.json` | 随包静态快照只读 + 运行期写 `<data_root>/community/` |
 | **L1** | [`petcore/update/`](../petcore/update/) | 3 / 838 | `service.py`, `model.py` | 多源 manifest 检测与安装包下载校验 |
 | **L1** | [`petcore/speech/`](../petcore/speech/) | 4 / 706 | `service.py` (5 家合成后端路由/preflight), `cache.py`, `asr.py` | **零 Qt**；具体网络请求经 `net/tts.py` |
-| **L1** | [`petcore/storage/`](../petcore/storage/) | 3 / 590 | `roots.py` (`location.json` 指针/缓存根绑定/目录搬迁), `config_lock.py` | 目录锁 + 原子写 + 下次启动清理旧根 |
+| **L1** | [`petcore/storage/`](../petcore/storage/) | 3 / 590 | `roots.py` (`location.json` 指针/缓存根绑定/目录搬迁), `config_lock.py` | 目录锁 + 原子写 + 搬迁后保留旧根备份 |
 | **L1** | [`petcore/chat/`](../petcore/chat/) | 3 / 523 | `session_store.py`, `history_buckets.py` | **零 Qt**；会话 JSON 存储与 30 天回收站 |
 | **L1** | [`petcore/menu_templates/`](../petcore/menu_templates/) | 1 / 1 (+JSON) | `petcore-default-v1.json` | 随包菜单默认结构模板 |
 | **L2** | [`petcore/platform/`](../petcore/platform/) | 32 / 9,382 | 8 个零 Qt 探针（`gpu`, `gpu_monitor`, `fps`, `fps_permission`, `sysmon`, `netmon`, `sampling`, `foreground`）+ `desktop.py`, `win.py`, `x11_input.py`, `macos.py`, `input_region.py`, `window_policy.py`, `screens.py`, `screenshot.py`, `hotkeys.py`, `autostart.py`, `session.py`, `fullscreen.py`, `diskmon.py`, `keyboard_state.py`, `bundle.py` | **8 个监控/前景探针严格零 Qt**；跨平台能力矩阵统一由 `desktop.py` 声明 |

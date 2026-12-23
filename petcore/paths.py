@@ -120,7 +120,7 @@ def normalize_instance(instance: str | None) -> str | None:
 
 
 def location_path(portable: bool) -> Path:
-    """引导指针的位置。**必须在默认根之外**，否则根本一搬指针就跟着没了。"""
+    """固定的引导位置。常规安装在默认数据目录内，搬迁后也必须保留该指针。"""
     if portable:
         return install_root() / storage_roots.LOCATION_FILENAME
     return base_dir() / APP_NAME / storage_roots.LOCATION_FILENAME

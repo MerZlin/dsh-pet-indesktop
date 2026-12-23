@@ -1,12 +1,8 @@
-"""数据根 / 缓存根：引导指针、搬迁校验、复制与校验、旧目录清理、设置页入口。
-
-搬迁是「复制 → 校验 → 写指针 → 重启 → 下次启动删旧目录」，所以这里的重点不是
-「搬得快」，而是**任何一步失败都不许写指针**——指针一旦指到半成品目录，
-用户的会话与配置就等于消失。
-"""
+"""数据与缓存目录的搬迁测试。旧根保留为备份，引导指针是最后的提交点。"""
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
@@ -255,7 +251,9 @@ def test_move_job_writes_the_pointer_and_the_journal(tmp_path: Path) -> None:
     )
     journal = storage_roots.read_journal(target)
     assert journal is not None
-    assert journal["old_root"] == str(source)
+    assert journal["backup_root"] == str(source)
+    # 旧版启动器只看 old_root，不检查 schema。回退版本也不能误删备份。
+    assert "old_root" not in json.loads(storage_roots.journal_path(target).read_text(encoding="utf-8"))
     assert job.is_running() is False
     assert instance is not None
 
@@ -290,23 +288,94 @@ def test_move_job_does_not_write_the_pointer_when_verify_fails(tmp_path: Path) -
 
 
 # ------------------------------------------------------------------ 清理
-def test_cleanup_removes_the_old_root_and_keeps_the_pointer(tmp_path: Path) -> None:
+def _legacy_journal(root: Path, old: Path, pointer: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    payload = {"schema": 1, "kind": "data", "old_root": str(old), "pointer": str(pointer)}
+    storage_roots.journal_path(root).write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_cleanup_retires_legacy_journal_without_touching_backup_or_pointer(tmp_path: Path) -> None:
     old = _tree(tmp_path / "old")
     new = tmp_path / "new"
-    new.mkdir()
-    pointer_path = old / storage_roots.LOCATION_FILENAME
-    storage_roots.write_pointer(
-        pointer_path, storage_roots.Pointer(data_root=new)
-    )
-    storage_roots.write_journal(new, old_root=old, pointer_path=pointer_path, kind="data")
-    assert storage_roots.cleanup_moved_source(new) is True
-    # 旧根里只会剩下指针文件（删树后原地写回），其余内容必须消失。
-    assert pointer_path.is_file()
-    assert [item.name for item in old.iterdir()] == [storage_roots.LOCATION_FILENAME]
-    assert not (old / "config.json").exists()
-    # 指针原来躺在旧根里：删树后必须原地写回来，否则下次启动退回空默认根。
-    assert storage_roots.read_pointer(pointer_path) == storage_roots.Pointer(data_root=new)
+    pointer = old / storage_roots.LOCATION_FILENAME
+    storage_roots.write_pointer(pointer, storage_roots.Pointer(data_root=new))
+    _legacy_journal(new, old, pointer)
+    before = {p: p.read_bytes() for p in old.rglob("*") if p.is_file()}
+    assert storage_roots.cleanup_moved_source(new) is False
     assert storage_roots.read_journal(new) is None
+    assert {p: p.read_bytes() for p in old.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("kind", ["data", "cache"])
+def test_delayed_restart_preserves_new_and_equal_length_edits(tmp_path, kind):
+    from PySide6.QtWidgets import QApplication
+
+    from petcore.ui.settings.roots_job import RootsMoveJob
+
+    app = QApplication.instance() or QApplication([])
+    source = _tree(tmp_path / "old")
+    target = tmp_path / "new"
+    pointer = source / storage_roots.LOCATION_FILENAME
+    folder = Path("sessions" if kind == "data" else "cache/tts")
+    original = source / folder / "existing.txt"
+    original.write_bytes(b"before")
+    after = (storage_roots.Pointer(data_root=target) if kind == "data"
+             else storage_roots.Pointer(cache_root=target))
+    job = RootsMoveJob(
+        source=source, target=target, pointer_path=pointer, pointer_after=after,
+        kind=kind, include=None if kind == "data" else storage_roots.CACHE_PARTS,
+    )
+    results = []
+    job.done.connect(results.append)
+    job.start()
+    job._thread.join(10)
+    app.processEvents()
+    assert len(results) == 1
+    original.write_bytes(b"edited")
+    added = source / folder / "new.txt"
+    added.write_bytes(b"after move")
+    for _ in range(2):
+        resolved = storage_roots.resolve_roots(source, pointer_path=pointer)
+        assert (resolved.data_root if kind == "data" else resolved.cache_root) == target
+        storage_roots.cleanup_moved_source(target)
+        assert original.read_bytes() == b"edited"
+        assert added.read_bytes() == b"after move"
+        assert (target / folder / "existing.txt").read_bytes() == b"before"
+        assert (source / "config.json").is_file()
+        assert storage_roots.read_pointer(pointer) == after
+
+
+@pytest.mark.parametrize("failure", ["journal_first", "journal_existing", "pointer"])
+def test_move_write_failure_does_not_switch_roots(tmp_path, failure):
+    from PySide6.QtWidgets import QApplication
+
+    from petcore.ui.settings.roots_job import RootsMoveJob
+
+    app = QApplication.instance() or QApplication([])
+    source = _tree(tmp_path / "source")
+    target = tmp_path / "target"
+    target.mkdir()
+    pointer = tmp_path / "location.json"
+    if failure == "journal_existing":
+        storage_roots.write_pointer(pointer, storage_roots.Pointer(data_root=source, cache_root=source))
+    before = pointer.read_bytes() if pointer.is_file() else None
+    # 用真实文件系统拒绝原子替换，无需模拟磁盘错误。
+    blocked = pointer if failure == "pointer" else storage_roots.journal_path(target)
+    blocked.mkdir()
+    job = RootsMoveJob(source=source, target=target, pointer_path=pointer,
+                       pointer_after=storage_roots.Pointer(data_root=target))
+    failures, done = [], []
+    job.failed.connect(failures.append)
+    job.done.connect(done.append)
+    job.start()
+    job._thread.join(10)
+    app.processEvents()
+    assert failures and not done
+    assert (pointer.read_bytes() if pointer.is_file() else None) == before
+    assert storage_roots.resolve_roots(source, pointer_path=pointer).data_root == source
+    assert storage_roots.read_journal(target) is None
+    assert blocked.is_dir()
+    assert not list(tmp_path.rglob("*.tmp"))
 
 
 def test_cleanup_is_a_noop_without_a_journal(tmp_path: Path) -> None:
@@ -315,12 +384,49 @@ def test_cleanup_is_a_noop_without_a_journal(tmp_path: Path) -> None:
 
 def test_cleanup_ignores_a_journal_pointing_at_the_current_root(tmp_path: Path) -> None:
     root = _tree(tmp_path / "root")
-    storage_roots.write_journal(root, old_root=root, pointer_path=tmp_path / "p.json", kind="data")
+    _legacy_journal(root, root, tmp_path / "p.json")
     assert storage_roots.cleanup_moved_source(root) is False
     assert root.is_dir()
 
 
 # ------------------------------------------------------------------ 设置页
+def test_move_restart_dialog_explains_delayed_writes(tmp_path: Path) -> None:
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication, QMessageBox
+
+    from petcore.ui.settings.pages_core import GeneralPage
+    from petcore.ui.settings.roots_job import RootsMoveJob
+    from tests.test_petcore_settings import _host
+
+    app = QApplication.instance() or QApplication([])
+    source = _tree(tmp_path / "old")
+    target = tmp_path / "new"
+    page = GeneralPage(_host(source))
+    job = RootsMoveJob(source=source, target=target, pointer_path=tmp_path / "location.json",
+                       pointer_after=storage_roots.Pointer(data_root=target))
+    page._roots_job = job
+    job.done.connect(page._on_root_moved)
+    prompts = []
+
+    def later():
+        box = app.activeModalWidget()
+        if isinstance(box, QMessageBox):
+            prompts.append(box.text() + box.informativeText())
+            box.reject()
+
+    try:
+        QTimer.singleShot(0, later)
+        job._run()
+        assert len(prompts) == 1
+        text = prompts[0]
+        assert "保留" in text and "备份" in text and str(source) in text
+        assert "不会自动同步" in text and str(target) in text
+        assert "自动清理" not in text
+    finally:
+        page.dispose()
+        page.deleteLater()
+
+
 def test_settings_page_shows_both_paths_and_stays_clean(tmp_path: Path) -> None:
     from PySide6.QtWidgets import QApplication
 
@@ -371,9 +477,7 @@ def test_cleanup_refuses_a_relative_old_root(tmp_path: Path, monkeypatch) -> Non
     (victim / "keep.txt").write_text("x", encoding="utf-8")
     root = tmp_path / "new"
     root.mkdir()
-    storage_roots.write_journal(
-        root, old_root="victim", pointer_path=tmp_path / "p.json", kind="data"
-    )
+    _legacy_journal(root, Path("victim"), tmp_path / "p.json")
     monkeypatch.chdir(work)
     assert storage_roots.cleanup_moved_source(root) is False
     assert (victim / "keep.txt").read_text(encoding="utf-8") == "x"
@@ -383,9 +487,7 @@ def test_cleanup_refuses_a_relative_old_root(tmp_path: Path, monkeypatch) -> Non
 def test_cleanup_refuses_a_drive_root(tmp_path: Path) -> None:
     root = tmp_path / "new"
     root.mkdir()
-    storage_roots.write_journal(
-        root, old_root=Path(tmp_path.anchor), pointer_path=tmp_path / "p.json", kind="data"
-    )
+    _legacy_journal(root, Path(tmp_path.anchor), tmp_path / "p.json")
     assert storage_roots.cleanup_moved_source(root) is False
     assert root.is_dir()
     assert storage_roots.read_journal(root) is None

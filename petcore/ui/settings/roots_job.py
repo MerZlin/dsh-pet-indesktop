@@ -146,13 +146,6 @@ class RootsMoveJob(QObject):
                 self._sealed = True
             if not ok:
                 raise storage_roots.RootsError(f"校验未通过：{detail}")
-            storage_roots.write_pointer(self._pointer_path, self._pointer_after)
-            storage_roots.write_journal(
-                self._target,
-                old_root=self._source,
-                pointer_path=self._pointer_path,
-                kind=self._kind,
-            )
             outcome = MoveOutcome(
                 kind=self._kind,
                 source=self._source,
@@ -162,6 +155,18 @@ class RootsMoveJob(QObject):
                 skipped=plan.skipped,
                 elapsed=time.perf_counter() - started,
             )
+            # 指针是唯一的切换点。此前失败仍从原位置启动，之后不再写入其他文件。
+            storage_roots.write_journal(
+                self._target,
+                old_root=self._source,
+                pointer_path=self._pointer_path,
+                kind=self._kind,
+            )
+            try:
+                storage_roots.write_pointer(self._pointer_path, self._pointer_after)
+            except Exception:
+                storage_roots.clear_journal(self._target)
+                raise
         except storage_roots.MoveCancelled:
             if QCoreApplication.instance() is not None:
                 self.cancelled.emit()

@@ -2489,14 +2489,8 @@ def run(
         return 0
     mark("lock")
 
-    # 上次搬迁留下的旧目录：启动已经成功，后台删掉即可（失败只记日志、下次再试）。
-    if storage_roots.read_journal(root) is not None:
-        threading.Thread(
-            target=storage_roots.cleanup_moved_source,
-            args=(root,),
-            name="petcore-root-cleanup",
-            daemon=True,
-        ).start()
+    # 早期版本会按旧日志递归删除搬迁源。只撤销该记录，保留重启前的写入。
+    storage_roots.retire_legacy_journal(root)
 
     # ④ 装配 CoreHost + PetManager，创建主宠窗口并只接最小壳（确保首帧立刻可画）
     host = CoreHost(app, config, root, mod_dirs)

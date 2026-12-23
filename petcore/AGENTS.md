@@ -975,17 +975,17 @@ QT_QPA_PLATFORM=offscreen .venv/Scripts/python -m pytest \
 
 - **数据根 / 缓存根由引导指针决定**：`paths.resolve_roots()` 的优先级是
   `--root` > `location.json` 指针 > 默认根；`--instance` 一律走默认根。指针**必须**
-  放在默认根之外（`%APPDATA%\dsh-pet-core\location.json`，绿色版 `<exe>/location.json`）——
-  写进数据根里，根一搬指针自己也跟着走，下次启动只剩空默认根。坏指针回落默认根且
+  固定在引导位置（`%APPDATA%\dsh-pet-core\location.json`，绿色版 `<exe>/location.json`）。
+  常规安装的引导位置在默认根内，搬迁后也不能移走或删除该指针。坏指针回落默认根且
   **不删不覆盖**原文件。
 - **缓存根绑定数据根**：`set_cache_root(path, data_root=…)` 记成一对，`cache_dir(root, …)`
   只在 `root` 命中绑定根时才用缓存根，否则回落 `<root>/…`。不绑的话 `--check` 指向
   另一个根（或测试换 `tmp_path`）会把缓存写进上一个根——第一版就是这样打红 12 个市场测试。
   未拆分时三处缓存路径必须与拆分前逐字节一致。
 - **搬迁只在校验通过后写指针**：`validate_target` → `plan_move` → `copy_tree`（可取消）→
-  `verify_copy`（文件数 + 字节）→ `write_pointer` → `write_journal` → 提示重启。
-  校验失败/取消时旧目录不动、指针不写。旧根删除放在**下一次启动**（`cleanup_moved_source`），
-  删树前先保存并回写旧根里的指针文件。日志 handler 进程内只配一次，改根必须重启。
+  `verify_copy`（文件数 + 字节）→ `write_journal`（仅记录备份位置）→ `write_pointer` → 提示重启。
+  指针是最后提交点，失败或取消不得切换。重启前的更改只写在旧目录，数据根与缓存根都保留为备份。
+  旧版日志中的 `old_root` 只允许撤销记录，禁止按其中路径删除目录。详见[搬迁报告](../docs/PR-REPORT-PETCORE-ROOT-BACKUP-2026-12-23.md)。
 - **下载进度只有一个实现**：`petcore/ui/download_progress.py` 的 `SpeedMeter` /
   `describe_progress` / `DownloadPanel`；市场页与素材包行共用，不许再各抄一份
   「已下载 / 总量 · 速度 · 剩余 · 连接数」。

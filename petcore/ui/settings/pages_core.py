@@ -12,7 +12,7 @@ from PySide6.QtCore import (
     QObject,
     QProcess,
     QRunnable,
-
+    Qt,
     QThreadPool,
     QUrl,
     Signal,
@@ -504,7 +504,7 @@ class GeneralPage(SettingsPage):
             self,
             f"搬迁{title}",
             f"将把 {plan.files} 个文件（{format_bytes(plan.total_bytes)}）复制到\n{target}\n\n"
-            "复制完成后需要重启才生效；搬迁期间请不要改其它设置。继续吗？",
+            "重启后切换到新目录，旧目录会保留为备份。搬迁期间请不要修改设置。继续吗？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -560,12 +560,15 @@ class GeneralPage(SettingsPage):
             self.cache_dir_label.setText(str(self._cache_root))
             label = "缓存目录"
         self.roots_panel.finish(
-            f"已复制 {outcome.files} 个文件（{format_bytes(outcome.bytes)}），重启后生效。"
+            f"已复制 {outcome.files} 个文件（{format_bytes(outcome.bytes)}）。重启后生效，旧目录保留为备份。"
         )
         box = QMessageBox(self)
         box.setWindowTitle(f"{label}已搬迁")
-        box.setText(
-            f"{label}已复制到：\n{outcome.target}\n\n重启后生效；重启时会自动清理旧目录。"
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(f"{label}已复制到以下位置，重启后生效。\n{outcome.target}")
+        box.setInformativeText(
+            f"旧目录会保留为备份。\n{outcome.source}\n\n"
+            "建议立即重启。选择「稍后」后，重启前的更改仍写入旧目录，不会自动同步到新目录。"
         )
         restart = box.addButton("立即重启", QMessageBox.ButtonRole.AcceptRole)
         later = box.addButton("稍后", QMessageBox.ButtonRole.RejectRole)
@@ -579,7 +582,7 @@ class GeneralPage(SettingsPage):
             return
         self._roots_job = None
         self._set_roots_busy(False)
-        self.roots_panel.fail(f"搬迁失败：{message}（旧目录没有被改动）")
+        self.roots_panel.fail(f"搬迁失败：{message}（启动目录未切换）")
 
     def _on_root_cancelled(self) -> None:
         if self._roots_job is None or self.sender() is not self._roots_job:
