@@ -77,7 +77,7 @@ Linux 和 macOS 的 5.0 候选构建包含 14 项扩展，可在「扩展管理�
 | 平台 | 实现目标 | 已验证 | 尚未交付或验证 |
 | --- | --- | --- | --- |
 | Linux x86_64 | Ubuntu 22.04+；X11，以及 Wayland 会话中的 XWayland/xcb | Ubuntu 22.04 构建/ELF 审计；Ubuntu 24.04.5 GNOME Wayland + xcb 的源码与候选包交互、中文输入、安装升级、真实重登自启 | Ubuntu 22.04 真实桌面、独立 Xorg 桌面、KDE、Hyprland、多屏/热插拔；没有发布正式 Release |
-| macOS | macOS 14.4+；arm64 `.app` 为构建目标，Intel 保留源码运行 | Intel macOS 15.8.2 / Qt 6.12.0 VM 的原生交互、中文输入、菜单/设置/聊天、全屏转场、截图、人工穿透恢复、真实重登自启 | 当前 VM 为 x86_64，尚无 arm64 `.app` / 签名 / 安装验收；独立桌面 Space 切换、双 Retina、混合缩放和热插拔未验 |
+| macOS | macOS 14.4+；arm64 `.app` 候选包，Intel 保留源码运行 | Apple Silicon 15.8.3 解压验签、严格检查、启动、内嵌网页和退出。Intel 15.8.2 虚拟机验证交互、菜单、全屏、截图和自启 | 目前使用临时签名，尚未使用 Developer ID 签名和公证。14.4 实机、双 Retina、混合缩放和热插拔未验 |
 | Windows | 保留现有实现与专有平台能力 | 原有路径与本次跨平台回归分开记录 | 历史失败与本轮复测分别记录，见下方验证记录 |
 
 ### Linux 实现
@@ -102,7 +102,7 @@ Linux 和 macOS 的 5.0 候选构建包含 14 项扩展，可在「扩展管理�
 - **截图与恢复**：采集前检查录屏权限，拒绝时不先隐藏宠物或返回黑图；修复截图层的
   Spaces 策略。用户已手动验证托盘开启/关闭穿透及恢复点击；CGEventPost 自动化异常另行保留。
 - **自启与资源**：用户级 LaunchAgent 保留源码/冻结启动参数；`.app` 资源与用户数据分离。
-  arm64 构建入口包含 bundle 配置、ad-hoc 签名与签名检查，但当前 Intel VM 未执行成功构建。
+  arm64 候选归档已在 Apple Silicon 上解压并运行，启动前和关闭后均通过严格验签。
 - **原生测试发现的共用修复**：GIF 帧统一为 QImage 供 alpha 命中；修正 CJK 字体回退下的
   气泡高度、窄设置窗布局，以及跨时区缓存时间比较。
 
@@ -188,7 +188,7 @@ QT_QPA_PLATFORM=cocoa python -m pytest -q tests/test_petcore_native_desktop.py
 | Mac 时序压力 | 4 vCPU 满载三轮，每轮 127 passed / 1 skipped |
 | Windows 最终整仓 | 11760 passed / 24 skipped / 7 failed；七项与既有基线相同；另有布局族在压力下 Qt 原生退出超时，未解决 |
 | 短性能 | Linux、Mac 各完成单/四宠 × 待机/动画/拖动/隐藏 × 3 组，每组至少 60 秒；原始口径与 CPU/RSS/线程/输入计数见各报告 |
-| 长期与硬件限制 | 30 分钟内存观察已取消；未验证长期增长、物理热插拔、混合缩放多屏；Mac arm64 候选尚未交付 |
+| 长期与硬件限制 | 30 分钟内存观察已取消；未验证长期增长、物理热插拔、混合缩放多屏。当时尚未构建 arm64 包，十二月的实测见上方发布报告 |
 
 Linux 性能使用进程组口径，Mac 的 CPU 只统计应用主进程、子进程 RSS 单列；不能直接据此
 做跨平台性能排名。Mac 的 24 组有效样本来自 18+6 两次进程，首轮中止记录保留。
@@ -203,7 +203,7 @@ Linux 性能使用进程组口径，Mac 的 CPU 只统计应用主进程、子�
 | --- | --- | --- |
 | Windows | `scripts/build_petcore.ps1` | onedir + 可选 Inno Setup；11-05 曾构建 0.5.0 开发证书签名 setup，该历史包不含后续全部 POSIX 修改 |
 | Linux | `scripts/build_petcore_linux.sh` | Ubuntu 22.04 x86_64 原生构建，输出 `dsh-pet-core-linux-x86_64.tar.gz`；候选包验收见十二月报告，未上传正式 Release |
-| macOS | `scripts/build_petcore_macos.sh` | 要求原生 arm64、macOS 14.4+；目标 `dsh-pet-core-macos-arm64.app.zip`；当前 Intel VM 被架构门正确拒绝 |
+| macOS | `scripts/build_petcore_macos.sh` | 在 Apple Silicon 构建 `dsh-pet-core-macos-arm64.app.zip`，最低系统目标 14.4，已在 15.8.3 验证 |
 
 ```bash
 # POSIX：先按 workflow 安装系统编译/运行依赖，使用全新的输出目录

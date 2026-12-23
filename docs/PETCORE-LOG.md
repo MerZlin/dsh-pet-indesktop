@@ -8133,3 +8133,9 @@ Windows 上 `python -m pytest -q` 互动相关 96 passed，分批全仓 12212 pa
 - `scripts/smoke_petcore_webkit.py` +79/−12 等待原生窗口显示，核对回环请求和页面状态。`.github/workflows/petcore-posix-candidate.yml` +4/−0 保留超时诊断文件与应用。实测见[第六轮](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
 - 本机完整应用从 file 加载失败，到本机 HTTP 200 并显示就绪和正常退出。五组全量共 12323 通过、24 跳过，压力三轮各 47 通过。
 - 后续核对 Apple Silicon 归档实测结果。
+
+## L238 Linux 和 Apple Silicon 交付验收（2026-12-23）
+
+- 仅补文档，README、平台说明、报告及本日志和索引的逐文件增删见[最终验收](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md#delivery)。两包具有同一构建输入摘要。
+- Linux 下载件在 Ubuntu 24.04 验证升级、复位、音乐、OCR、网页及退出。Apple Silicon 下载件在 15.8.3 验证 490 个原生文件、解压后严格检查、WebKit 和启动前后严格签名。三端 CI 测试均无失败。
+- 未使用 Apple Developer ID 或公证服务，未发布公开 Release。账号和硬件验证边界见报告。

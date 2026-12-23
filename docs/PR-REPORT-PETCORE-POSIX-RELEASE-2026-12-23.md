@@ -1,6 +1,6 @@
 # petcore 5.0 跨平台扩展与桌宠复位验收
 
-基线 `df45e43f`，分支 `feat/petcore-vpet-architecture`，2026-12-23。共 56 个文件，含新增资源和本报告。参见[平台说明](PETCORE-POSIX.md)、[开发日志](PETCORE-LOG.md#l232)和[十一月 Mac 基线](PR-REPORT-PETCORE-MACOS-2026-11-08.md)。
+基线 `df45e43f`，分支 `feat/petcore-vpet-architecture`，2026-12-23。首轮 56 个文件，累计 66 个文件，含新增资源和本报告。交付以[第七轮验收](#delivery)为准。参见[平台说明](PETCORE-POSIX.md)、[开发日志](PETCORE-LOG.md#l232)和[十一月 Mac 基线](PR-REPORT-PETCORE-MACOS-2026-11-08.md)。
 
 ## 一、核心特性
 
@@ -177,3 +177,22 @@ Windows `menu-parallel.py` 的五组 pytest 退出码均为 0。临时汇总脚�
 相对 `6d65993a`，`scripts/smoke_petcore_webkit.py` +79/−12 增加阶段记录、循环地址服务及超时栈，`.github/workflows/petcore-posix-candidate.yml` +4/−0 让失败诊断保留归档与审计文件。开发日志 +6/−0、索引 +1/−0 和本报告 +8/−0 记录本轮。测试服务只在 CI 端短时启动一个线程和一个本地监听端口，不进入分发应用，应用运行时新增线程为 0。
 
 五组全量收集和执行均为 12347 项，其中 12323 通过、24 跳过。CPU 100% 负载三轮各 47 通过，21.60、12.39、8.58 秒。
+
+<a id="delivery"></a>
+
+## 第七轮，实际交付包与验证范围（2026-12-23）
+
+[Linux 构建任务](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/51163743937/job/158020681755)和[Apple Silicon 构建任务](https://github.com/MerZlin/dsh-pet-indesktop/actions/runs/51169087538/job/158039967154)分别完成打包。两包来自干净工作树，构建输入摘要同为 `2ac6b6f5172d2c9f871808932570db5ba9c8aeec842c6f7ac0842c0b28e240d7`。两次提交之间只改验收脚本、工作流和记录。下载时同时校验 Actions 外层归档及 `build.json` 中的安装包摘要，复制到交付目录后重新计算。此前报告中的 F 包为早期本地验收样本。
+
+| 平台与构建提交 | 文件大小 | SHA256 |
+| --- | ---: | --- |
+| Linux x86_64 `6d65993a` | 584463034 B | `23d9bc033543b365ab0f3dd7e180507e11a58805236848b3f61995bd3164dee1` |
+| macOS arm64 `9560a754` | 415813645 B | `927035c48862d2df7007e7ea35472f4d1c74d2c62d155fc526d9043569b15439` |
+
+**Linux**　600 个 ELF 文件通过检查，14 项随包扩展均启用。把下载的归档传到 Ubuntu 24.04 VMware 客机，`install.py` 注册中文空格路径。独立配置目录从前版升级后读回 1.47 倍缩放、旅行停用标记及存档。通过 `verify_ci.py` 启动真实安装程序，三个复位入口都测得主宠中心 `(673, 416)`，子宠坐标未动。OCR 读到 `HELLO 123`，播放器读到 32.24 秒并切到下一首，网页返回「就绪」。宿主日志 `restore=2492ms`、`features=544ms`。完整交互输出 `all assertions passed`，重复开关设置后带窗退出 0。
+
+**Apple Silicon**　macOS 15.8.3、Qt 6.9.3，490 个 Mach-O 文件均为 arm64，声明的最低系统最高为 14.0，应用 Info.plist 目标仍为 14.4。`ditto -x -k` 解压后在带中文和空格的路径执行 `--check --strict`，14 项扩展就绪，无错误。宿主 `restore=1062ms`、`features=253ms`。临时验收扩展打开原生 WebKit 页面，回环服务器收到 `GET /probe.html` 200，加载状态从「加载中」变为「就绪」，进程正常退出。运行前后 `codesign --verify --deep --strict` 均通过。本次使用临时签名，未配置正式 Developer ID 和公证，不能据此承诺面向公众下载后的 Gatekeeper 放行。未创建公开 Release。
+
+**三平台结果**　`9560a754` 的离屏 XML 在每个系统收集 4192 项。Windows 4188 通过、4 跳过，macOS 和 Ubuntu 各 4176 通过、16 跳过。另有 Windows 14、Cocoa 2、X11 1 项原生测试通过，无失败。未使用第三方真实账号完成登录、发信或计费操作。Apple Music 和 Spotify 的真实会话仍需用户授权。桌面测试无法覆盖所有 Wayland 窗口或多屏硬件。
+
+**本轮文件**　仅补交付记录。`README.md` +4/−4 更新平台状态，`docs/PETCORE-POSIX.md` +1/−1 说明解压和签名范围，`docs/PETCORE-LOG.md` +6/−0 与 `docs/PETCORE-LOG-INDEX.md` +1/−0 登记 L238，本报告 +20/−1 记录实物校验值和运行结果。没有修改运行时代码或依赖。

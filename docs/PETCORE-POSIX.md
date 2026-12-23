@@ -125,7 +125,7 @@ Linux 输出 `dsh-pet-core-linux-x86_64.tar.gz`；解压到最终位置后执行
 移动目录后重新注册入口与自启。macOS 输出 `dsh-pet-core-macos-arm64.app.zip`，配置
 LSUIElement/最低 14.4/高分屏，ad-hoc 签名并 `codesign --verify --deep --strict`。
 测试签名不是 Developer ID 或公证，不能承诺 Gatekeeper 分发通过。
-最低版本依据 [Qt 6.12 官方支持表](https://doc.qt.io/qt-6/macos.html)。
+最低版本 14.4 由构建参数、Info.plist 和逐个 Mach-O 部署目标共同检查。在 macOS 15.8.3 arm64 上将归档解压至带空格的中文路径，应用启动前和退出后都通过严格验签，14 项扩展检查通过。另有一次从本机 HTTP 服务器加载页面的 WebKit 检查，详见[最终记录](PR-REPORT-PETCORE-POSIX-RELEASE-2026-12-23.md)。
 
 输出 `check.json`、`native-audit.json`、`build.json`（系统/Qt/源码及产物 SHA256）和
 `source-files.json`（实际构建输入的逐文件摘要）。Git HEAD/dirty 与文件内容摘要分开；
