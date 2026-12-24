@@ -133,3 +133,38 @@ def test_webhook_rejects_a_wrong_raw_authorization() -> None:
         assert exc.value.code == 401
     finally:
         server.stop()
+
+
+def test_webhook_restarts_on_same_port_after_server_closes_http_connection():
+    import socket
+    from urllib.parse import urlsplit
+
+    def start(port):
+        return WebhookServer(
+            owner="restart", port=port, path="/onebot", token="synthetic",
+            handler=lambda _request: {"ok": True},
+        ).start()
+
+    first = start(0)
+    port = urlsplit(first.url).port
+    try:
+        # Read to EOF before closing the client. This makes the server the
+        # active closer, so the accepted socket can remain in TIME_WAIT.
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as client:
+            client.sendall(
+                b"POST /onebot HTTP/1.0\r\nX-Webhook-Token: synthetic\r\n"
+                b"Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+            )
+            response = b"".join(iter(lambda: client.recv(4096), b""))
+            assert b" 200 " in response.splitlines()[0]
+        with pytest.raises(OSError):
+            duplicate = start(port)
+            duplicate.stop()
+    finally:
+        first.stop()
+    second = start(port)
+    try:
+        with _post(second.url, {}, "synthetic") as reply:
+            assert reply.status == 200 and json.loads(reply.read())["ok"]
+    finally:
+        second.stop()

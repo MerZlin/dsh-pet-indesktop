@@ -12,6 +12,7 @@ from __future__ import annotations
 import hmac
 import json
 import logging
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable
@@ -138,7 +139,9 @@ class WebhookServer:
 
         class _Server(ThreadingHTTPServer):
             # Windows 上 allow_reuse_address=1 会让两个实例绑同一端口并随机分流。
-            allow_reuse_address = False
+            # POSIX releases may leave accepted connections in TIME_WAIT.
+            allow_reuse_address = sys.platform in ("darwin", "linux")
+            allow_reuse_port = False
 
         server = _Server(("127.0.0.1", self.port), _Handler)
         server.daemon_threads = True

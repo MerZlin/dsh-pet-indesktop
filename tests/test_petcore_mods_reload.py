@@ -106,20 +106,23 @@ def test_keyboard_interrupt_still_propagates(tmp_path: Path) -> None:
 
 
 def test_scheduler_cancel_owner_stops_timers(app) -> None:
+    from PySide6.QtCore import QCoreApplication, QEvent
+
     from petcore.ui.ports import QtScheduler
 
     scheduler = QtScheduler()
     fired: list[int] = []
     scheduler.call_every(10, lambda: fired.append(1), owner="demo")
     scheduler.call_every(10, lambda: fired.append(2), owner="other")
-    app.processEvents()  # schedule 也走 QueuedConnection
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
     assert len(scheduler._bridge._timers) == 2  # noqa: SLF001
     scheduler.cancel_owner("demo")
-    app.processEvents()  # stop 走 QueuedConnection：不泵事件不会生效
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
     assert len(scheduler._bridge._timers) == 1  # noqa: SLF001
     remaining = list(scheduler._bridge._timers)  # noqa: SLF001
     scheduler.cancel(remaining[0])
-    app.processEvents()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.MetaCall)
+    assert not scheduler._bridge._timers  # noqa: SLF001
 
 
 def test_on_tick_returns_a_disposer(app) -> None:

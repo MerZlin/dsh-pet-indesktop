@@ -280,3 +280,4 @@
 | L242 | 2026-12-23 | 搬迁后保留旧目录 | 取消自动删树，撤销旧版待删记录，备份位置记录成功后才提交指针。 | roots, location.json, backup, 重启 |
 | L243 | 2026-12-23 | 第三轮线程与扩展生命周期审计 | 同步撤销定时器许可、保留单写者、限制跨卸载后台任务并丢弃过期结果。 | QtScheduler, feature, memory, music, AI, travel, worker |
 | L244 | 2026-12-23 | 线程修复复核 | 记忆排队时绑定源、关闭后拒绝写入、隔离长角色 ID，收回失败扩展的资源，限制音乐控制和设备枚举。 | memory, webhook, worker, scheduler, music |
+| L245 | 2026-12-24 | QQ 扩展重启 | 允许 Linux 和 macOS 重新绑定已关闭的回环监听，验证活动端口互斥，定时器测试显式投递 Qt 元调用。 | Webhook, TIME_WAIT, QQ, QtScheduler |
