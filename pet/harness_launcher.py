@@ -269,7 +269,7 @@ def _dsh_version(base_command: list[str]) -> str | None:
     try:
         result = subprocess.run(
             [*base_command, "--version"],
-            capture_output=True, text=True, timeout=8,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8,
             cwd=str(Path.home()),
             env={**os.environ, "PATH": _augmented_path()},
             **_HIDDEN_KWARGS,
@@ -322,6 +322,8 @@ def _probe_no_open(base_command: list[str]) -> tuple[bool, bool]:
             [*base_command, "web", "--help"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=30,
             cwd=str(Path.home()),
             env={**os.environ, "PATH": _augmented_path()},
@@ -376,7 +378,7 @@ def _npm_global_roots() -> list[Path]:
     if npm is not None:
         try:
             result = subprocess.run(
-                [npm, "root", "-g"], capture_output=True, text=True, timeout=15,
+                [npm, "root", "-g"], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
                 env={**os.environ, "PATH": _augmented_path()},
                 **_HIDDEN_KWARGS,
             )
