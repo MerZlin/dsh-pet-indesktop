@@ -25,6 +25,11 @@ from pet.agent_exec.schema import (
     validate_params,
 )
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 
 def _rejects(code, func, *args, **kwargs):
     with pytest.raises(RequestRejected) as excinfo:

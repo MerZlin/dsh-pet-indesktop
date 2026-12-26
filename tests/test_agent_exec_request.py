@@ -24,6 +24,11 @@ from pet.agent_exec.policy import L2, L3, TierReason, decide_effective_tier
 from pet.agent_exec.request import ExecutionRequest
 from pet.agent_exec.schema import CWD_ROLE_SANDBOX, CWD_ROLE_WORKSPACE, OutputBudget
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 SANDBOX = r"C:\Users\me\AppData\Roaming\feiyu\exec-sandbox\req-1234"
 
 

@@ -28,6 +28,11 @@ from pet.chat import agent_exec_tool as tool_module
 from pet.chat import agent_tools as at
 from pet.chat import exec_runtime as exec_runtime_module
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 
 class _Config:
     """最小配置替身：只要 `get` / `dir` / `instance_id`（与 Config 的读口一致）。"""

@@ -29,6 +29,11 @@ from pet.agent_exec.policy import WriteHistory
 from pet.agent_exec.port import RecipeRequestPort
 from pet.agent_exec.schema import EXE_PLACEHOLDER, ParamRef, RequestRejected
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 PY_EXE = os.path.realpath(sys.executable)
 
 

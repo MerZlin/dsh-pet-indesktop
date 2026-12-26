@@ -32,6 +32,11 @@ from pet.agent_exec.policy import (
 )
 from pet.agent_exec.recipes import GIT_STATUS, PY_RUN_FILE, PY_VERSION
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 WORKSPACE = r"C:\Users\me\Desktop\肥鱼工作区"
 SANDBOX_A = r"C:\Users\me\AppData\Roaming\feiyu\exec-sandbox\req-AAAA"
 SANDBOX_B = r"C:\Users\me\AppData\Roaming\feiyu\exec-sandbox\req-BBBB"

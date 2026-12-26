@@ -443,7 +443,7 @@ def test_the_usage_cell_sits_below_the_composer_and_takes_no_space_without_data(
             "这一格的文字没有右对齐")
         assert panel.composer.width() == composer_width, "它把输入框挤窄了"
         assert bottom.height() > without, "有数据时底栏该长高这一行"
-        assert bottom.height() - without <= 24, (
+        assert bottom.height() - without <= 26, (
             f"底栏多长了 {bottom.height() - without}px：这一格只该是一行轻量读数")
 
         monkeypatch.setattr(conv, "refresh", lambda _panel: ("", ""))

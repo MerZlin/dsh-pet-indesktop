@@ -25,6 +25,11 @@ from pet.agent_exec.port import ExecCandidate, RecipeRequestPort
 from pet.agent_exec.request import ExecutionRequest
 from pet.agent_exec.schema import RequestRejected
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 
 def _python_registry() -> exe_module.ExeRegistry:
     """把 python 钉到当前解释器（其余 ref 走真实解析；缺失的照旧记 recipe_not_found）。"""

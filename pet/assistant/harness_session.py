@@ -3643,11 +3643,8 @@ class HarnessAssistant:
         return merged
 
     def _open_client(self) -> HarnessClient:
-        reason = self.unavailable_reason()
-        if reason:
-            raise HarnessUnavailable(reason)
-        env = self._child_env()
         if self._client_factory is not None:
+            env = self._child_env()
             return self._client_factory(
                 str(self.root),
                 binary=None,
@@ -3658,6 +3655,10 @@ class HarnessAssistant:
                 extra_args=self.args,
                 env=env,
             )
+        reason = self.unavailable_reason()
+        if reason:
+            raise HarnessUnavailable(reason)
+        env = self._child_env()
         if self.transport == ENGINE_STDIO:
             # `pet-harness serve --stdio` 是本进程拉起的控制台子进程（经 supervisor，
             # 和管道同样的仲裁：一个 root 一个服务）。桌宠是 windowed 进程：没有

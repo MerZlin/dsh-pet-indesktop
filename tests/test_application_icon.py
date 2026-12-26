@@ -387,6 +387,7 @@ def test_posix_resolution_still_uses_path(monkeypatch):
     assert bash is None and "没有 bash" in why, why
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 候选路径分隔符断言")
 def test_windows_candidates_cover_git_and_msys2(monkeypatch):
     """候选表来自安装位置而不是 PATH：Git 的两级 bin 与 MSYS2 都要在里面。"""
     monkeypatch.setenv("ProgramFiles", r"C:\Program Files")

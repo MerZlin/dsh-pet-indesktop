@@ -13,6 +13,11 @@ import pytest
 
 from pet.agent_exec import env
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 SYSTEM_ROOT = r"C:\\WINDOWS"
 
 

@@ -1485,10 +1485,10 @@ def resolve_in_roots(raw, roots, *, alias_roots=None) -> Path:
         if len(candidate.parts) == 1:
             # 单段且是根目录名或其中文别名（「Downloads」「下载」「桌面」「文档」）：
             # 指的是那个根本身，不是首根下的子目录（实机探针 2026-10-21）
-            wanted = _norm(str(candidate))
+            wanted = str(candidate).casefold()
             wanted = _FS_ROOT_ALIASES.get(wanted, wanted)
             for root in named:
-                if _norm(root.name) == wanted:
+                if str(root.name).casefold() == wanted:
                     resolved_candidate = root
                     break
         if resolved_candidate is None:

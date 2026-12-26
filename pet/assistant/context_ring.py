@@ -45,7 +45,7 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QMenu, QToolTip,
                                QVBoxLayout, QWidget, QWidgetAction)
@@ -1325,6 +1325,11 @@ class ContextRingButton(QWidget):
     def _return_focus(self) -> None:
         """Esc / 选中之后把焦点还给环（一次性浮层，不留悬空焦点）。"""
         if self.isVisible():
+            self.setFocus(Qt.FocusReason.PopupFocusReason)
+        QTimer.singleShot(0, self._focus_after_sheet_close)
+
+    def _focus_after_sheet_close(self) -> None:
+        if self.isVisible() and self.isEnabled():
             self.setFocus(Qt.FocusReason.PopupFocusReason)
 
 

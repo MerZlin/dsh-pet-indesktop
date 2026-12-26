@@ -203,6 +203,7 @@ def _run_tool_in_thread(fn):
 
 
 @pytest.mark.parametrize("family", ["text", "docx", "xlsx", "pptx"])
+@pytest.mark.skipif(sys.platform != "win32", reason="守卫句柄的 Win32 共享模式锁仅 Windows")
 def test_an_external_write_in_the_commit_window_is_blocked(tmp_path, monkeypatch, family):
     """备份/staging/fsync 之后、挂上新内容之前：**别的进程写不进来**（四条写链都验）。
 
@@ -250,6 +251,7 @@ def test_an_external_write_in_the_commit_window_is_blocked(tmp_path, monkeypatch
     assert target.read_text(encoding="utf-8") == "后来的内容\n"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="守卫句柄的 Win32 共享模式锁仅 Windows")
 def test_an_external_write_between_backup_and_staging_is_blocked(tmp_path, monkeypatch):
     """备份那一步之后（`fsync` 期间）也一样：窗口从备份之前就关上了。"""
     workspace = tmp_path / "ws"
@@ -455,6 +457,7 @@ def test_the_backup_matches_the_version_that_was_replaced(tmp_path, monkeypatch)
     assert backups[-1].read_text(encoding="utf-8") == "第二版\n", "备份必须是被替换的那一版"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="守卫句柄的 Win32 共享模式锁仅 Windows")
 def test_undo_also_respects_the_version_condition(tmp_path, monkeypatch):
     """撤销同样是"覆盖写"，也要过版本条件：撤销期间别人改了文件就不动它。"""
     workspace = tmp_path / "ws"
@@ -481,6 +484,7 @@ def test_undo_also_respects_the_version_condition(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- 3. 其它写链
 
+@pytest.mark.skipif(sys.platform != "win32", reason="守卫句柄的 Win32 共享模式锁仅 Windows")
 def test_office_edit_does_not_overwrite_a_target_changed_during_the_window(
         tmp_path, monkeypatch):
     """表格：窗口里别人写不进来，最终落盘的是助手那一版（不是混血）。"""

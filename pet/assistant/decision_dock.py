@@ -671,9 +671,11 @@ class DecisionDock(QWidget):
             self._reveal_focused_in_dock()
             target = self._reveal_target
             if target is not None:
+                self._reveal_target = None
                 try:
-                    top = target.mapTo(self._content, target.rect().topLeft()).y()
-                    self._scroll.verticalScrollBar().setValue(max(0, top))
+                    if self._scroll.isAncestorOf(target):
+                        top = target.mapTo(self._content, target.rect().topLeft()).y()
+                        self._scroll.verticalScrollBar().setValue(max(0, top))
                 except RuntimeError:
                     pass
         finally:
@@ -870,7 +872,7 @@ class DecisionDock(QWidget):
     def _reveal_widget(self, watched) -> None:
         """只滚到「焦点控件 + 问句上沿」都能看见的位置，不再一律滚到底。"""
         try:
-            if watched is None or not watched.isVisibleTo(self):
+            if watched is None or not watched.isVisibleTo(self) or not self._scroll.isAncestorOf(watched):
                 return
             viewport = self._scroll.viewport()
             viewport_height = viewport.height()

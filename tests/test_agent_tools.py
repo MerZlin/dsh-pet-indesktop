@@ -894,7 +894,7 @@ def test_outside_message_lists_available_roots(tmp_path):
     root = tmp_path / "Desktop"
     root.mkdir()
     with pytest.raises(at.ToolError) as excinfo:
-        at.resolve_in_roots("C:/Windows/system.ini", (root,))
+        at.resolve_in_roots(str(tmp_path / "outside.ini"), (root,))
     assert str(root) in str(excinfo.value)
 
 
@@ -1022,7 +1022,7 @@ def test_audit_records_character_and_error_code(tmp_path):
     audit = at.AgentAuditLog(tmp_path / "audit.jsonl", character="shenshen")
     registry = at.ToolRegistry(at._fs_tools((tmp_path,)), audit=audit)
     registry.run('fs_list', {'path': str(tmp_path)})
-    registry.run('fs_read', {'path': 'C:/Windows/system.ini'})
+    registry.run('fs_read', {'path': str(tmp_path.parent / 'outside.ini')})
     registry.run('no_such_tool', {})
     lines = [json.loads(line) for line in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [line['character'] for line in lines] == ['shenshen'] * 3

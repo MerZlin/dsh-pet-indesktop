@@ -35,6 +35,11 @@ from pet.agent_exec.confirm import (
 )
 from pet.chat import exec_confirm as ui
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 
 @pytest.fixture(scope="module")
 def qt_app():

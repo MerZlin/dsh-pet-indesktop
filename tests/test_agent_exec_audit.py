@@ -15,6 +15,11 @@ import pytest
 
 from pet.agent_exec import audit
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 
 # --------------------------------------------------------------------------
 # §2.7.4：唯一合法组合表

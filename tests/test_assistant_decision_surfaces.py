@@ -779,6 +779,7 @@ def test_the_dock_scrolls_instead_of_squeezing_the_cards(tmp_path):
                         continue
                     dock._reveal_widget(button)
                     app.processEvents()
+                    viewport_h = scroll.viewport().height()
                     top = button.mapTo(scroll.viewport(), _QPoint()).y()
                     rect = button.rect()
                     assert 0 <= top and top + rect.height() <= viewport_h, (

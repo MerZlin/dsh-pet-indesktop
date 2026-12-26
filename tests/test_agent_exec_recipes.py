@@ -23,6 +23,11 @@ from pet.agent_exec.schema import (
     validate_params,
 )
 
+from pet import platform_facts
+
+pytestmark = pytest.mark.skipif(not platform_facts.is_windows(), reason="执行器依赖 Windows Job Object")
+
+
 PY_EXE = r"C:\Program Files\Python313\python.exe"
 NODE_EXE = r"C:\Program Files\nodejs\node.exe"
 UV_EXE = r"C:\Users\me\.local\bin\uv.exe"

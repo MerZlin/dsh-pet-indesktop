@@ -96,7 +96,7 @@ MAX_RENDER_CHARS = 6000
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _ABS_WIN_RE = re.compile(r'(?<![A-Za-z0-9])[A-Za-z]:[\\/][^\s"\'<>|\r\n]*')
 _ABS_UNC_RE = re.compile(r'\\\\[A-Za-z0-9._$-]+\\[^\s"\'<>|\r\n]*')
-_ABS_POSIX_RE = re.compile(r'(?<![A-Za-z0-9])/(?:Users|home|root)/[^\s"\'<>|\r\n]*')
+_ABS_POSIX_RE = re.compile(r'(?:(?<=^)|(?<=[\s=:\'"（(<>]))/(?:[^\s/"\'<>|\r\n]+/)+[^\s/"\'<>|\r\n]+')
 
 
 _ABS_ANY_RE = re.compile(
