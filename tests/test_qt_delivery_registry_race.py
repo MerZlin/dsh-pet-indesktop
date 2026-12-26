@@ -78,8 +78,8 @@ class _WatchedPort(ResultPort):
     """记下 `posted` 被哪根线程访问过：属主被 worker 摸到就是竞态的那条路。"""
 
     def __init__(self) -> None:
-        object.__setattr__(self, "touched", [])
         super().__init__()
+        self.touched = []
 
     def __getattribute__(self, name):
         if name == "posted":

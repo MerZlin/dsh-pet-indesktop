@@ -827,7 +827,8 @@ def test_zero_exit_with_reader_error_is_never_completed():
 # --------------------------------------------------------------------------
 
 
-def test_enablement_probe_passes_and_cleans_up(tmp_path):
+def test_enablement_probe_passes_and_cleans_up(tmp_path, monkeypatch):
+    monkeypatch.setattr(executor.job_module, "token_is_elevated", lambda: False)
     config_dir = str(tmp_path / "config")
     result = executor.check_enablement(config_dir)
     assert result.enabled is True, result.detail
@@ -857,7 +858,8 @@ def test_probe_uses_cmd_with_disable_autorun_argument(tmp_path):
         env.dispose_sandbox(layout)
 
 
-def test_probe_failure_disables_execution(tmp_path):
+def test_probe_failure_disables_execution(tmp_path, monkeypatch):
+    monkeypatch.setattr(executor.job_module, "token_is_elevated", lambda: False)
     config_dir = str(tmp_path / "config")
     with patched_api("SetInformationJobObject", lambda *args: 0):
         result = executor.check_enablement(config_dir)
@@ -881,7 +883,7 @@ def test_probe_non_zero_exit_disables_execution(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="AutoRun 是 Windows 注册表机制")
-def test_probe_ignores_hkcu_autorun(tmp_path):
+def test_probe_ignores_hkcu_autorun(tmp_path, monkeypatch):
     """AutoRun 夹具：不带 `/d` 的 `cmd /c exit 0` 会执行 AutoRun，探针的 `/d` 不许执行。
 
     两半都必须成立，否则用例是空转：控制组（不带 `/d`）**必须**触发 AutoRun，
@@ -898,6 +900,7 @@ def test_probe_ignores_hkcu_autorun(tmp_path):
     """
     import winreg
 
+    monkeypatch.setattr(executor.job_module, "token_is_elevated", lambda: False)
     probe_shape = "/c exit 0"
     config_dir = str(tmp_path / "config")
     marker = tmp_path / "autorun-fired.txt"

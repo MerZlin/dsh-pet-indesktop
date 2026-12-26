@@ -1038,7 +1038,7 @@ def _first_status(url: str) -> int | None:
         port = parsed.port
     except (TypeError, ValueError):
         return None
-    if parsed.scheme != "http" or not hostname or not parsed.netloc:
+    if parsed.scheme != "http" or not hostname or not parsed.netloc or parsed.netloc.endswith(":"):
         return None
     conn = None
     try:

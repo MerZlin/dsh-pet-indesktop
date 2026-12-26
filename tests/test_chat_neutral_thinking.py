@@ -38,7 +38,7 @@ from pet.chat.prompt import ROLEPLAY_GUIDE, PromptBuilder
 
 SCENE = "雨夜的便利店，灯管忽明忽暗。"
 CAST = "店员阿澈：总在擦同一个杯子。"
-NOW = datetime.fromisoformat("2026-10-24T12:00:00+08:00")
+NOW = datetime(2026, 10, 24, 12, 0, 0)
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "pet" / "chat" / "thought_style.py"

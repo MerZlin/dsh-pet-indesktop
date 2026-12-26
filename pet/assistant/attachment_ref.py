@@ -44,6 +44,8 @@ import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..attachment_mime import guess_mime
+
 # ---------------------------------------------------------------- 附件类型
 KIND_TEXT = "text"
 KIND_IMAGE = "image"
@@ -345,7 +347,7 @@ def mime_for(path) -> tuple[str, str]:
         return magic, "magic"
     guessed = ""
     try:
-        guessed = str(mimetypes.guess_type(_basename(text))[0] or "")
+        guessed = guess_mime(_basename(text))
     except (TypeError, ValueError):
         guessed = ""
     return (guessed, "suffix") if guessed else ("", "")

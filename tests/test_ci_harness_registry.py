@@ -127,7 +127,8 @@ def test_a_live_export_that_matches_the_snapshot_passes(tmp_path, monkeypatch):
     monkeypatch.delenv(registry.ENV_BIN, raising=False)
     event_rs = _event_rs(tmp_path)
     snapshot = _snapshot(tmp_path, event_rs)
-    assert registry.main(["--src", _tree(event_rs), "--fixture", str(snapshot)]) == 0
+    assert registry.main(["--src", _tree(event_rs), "--fixture", str(snapshot),
+                          "--out", str(tmp_path / "out.json")]) == 0
     assert registry.main(["--src", _tree(event_rs), "--fixture", str(snapshot),
                           "--check", str(snapshot)]) == 0
 

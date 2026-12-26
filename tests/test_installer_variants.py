@@ -1182,9 +1182,11 @@ def _foreign_uninstall_app_id() -> str | None:
     """本机**已经存在**的第三方 Inno 登记 `{GUID}_is1` 里的 GUID（只读，不新建）。"""
     script = (
         "$root = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall';"
-        "Get-ChildItem -LiteralPath $root -ErrorAction Stop |"
+        "if (Test-Path -LiteralPath $root) {"
+        " Get-ChildItem -LiteralPath $root -ErrorAction Stop |"
         " Where-Object { $_.PSChildName -match '^\\{[0-9A-Fa-f-]{36}\\}_is1$' } |"
         " ForEach-Object { $_.PSChildName }"
+        "}"
     )
     result = subprocess.run([POWERSHELL, "-NoProfile", "-Command", script],
                             capture_output=True, text=True, timeout=120)

@@ -61,6 +61,8 @@ jobs:
           # 才能过门」的语义；手动 dispatch 用 source_ref 指向同一棵树，供三端
           # 跨平台对齐。留空即回落 github.sha（= 事件默认检出的那个提交）。
           ref: ${{ github.event.inputs.source_ref || github.sha }}
+          # 版本基线/历史对象用例（如 v4.4.0 提交对象）需要完整历史与标签，不能浅克隆。
+          fetch-depth: 0
 
       # 三端各自记录「这次到底验的是哪棵树」：PR 事件下 checkout HEAD 是合并
       # 提交，与 PR 分支 tip 不是同一个 SHA——报告里要能对账，不能只靠印象。
@@ -138,19 +140,26 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: ${{ vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop' }}
-          ref: ${{ vars.HARNESS_REF || '2944463efe02a0c04a10cfb9f24a850f191aec98' }}
+          ref: ${{ vars.HARNESS_REF || 'c851b796a2beaa26ba3472643688694ab84cd341' }}
           path: .harness-src
           token: ${{ secrets.HARNESS_TOKEN || github.token }}
 
       # 检出源码后构建三端同一份引擎：Windows 分片身份预检与主套件真引擎用例都要求
-      # 真实二进制，构建产物绝对路径经 PET_HARNESS_BIN 交给后续所有测试步骤。
+      # 真实二进制。源码与 target 在编译后移出 $GITHUB_WORKSPACE，避免产品仓库级扫描
+      # （引用守卫、同名文件歧义检查等）扫进 Harness 树的评测样本副本。
       - name: Build harness engine (optional)
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --release -p pet-harness --manifest-path .harness-src/Cargo.toml
+          TARGET_DIR="$RUNNER_TEMP/harness-target"
+          cargo build --release -p pet-harness --manifest-path .harness-src/Cargo.toml --target-dir "$TARGET_DIR"
+          SRC_DIR="$RUNNER_TEMP/harness-src"
+          rm -rf "$SRC_DIR"
+          mv .harness-src "$SRC_DIR"
           SUFFIX="${{ runner.os == 'Windows' && '.exe' || '' }}"
-          echo "PET_HARNESS_BIN=$GITHUB_WORKSPACE/.harness-src/target/release/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_BIN=$TARGET_DIR/release/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SOURCE=$SRC_DIR" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SRC=$SRC_DIR" >> "$GITHUB_ENV"
 
       # 三端同一条注册表路径（scripts/ci_harness_registry.py）：有源码树用源码导出，
       # 否则用本平台 `pet-harness reason-codes`；两者都没有时读随仓库提交的机器生成
@@ -160,7 +169,7 @@ jobs:
       # PET_HARNESS_BIN，Windows 分片与用例查询的是同一份引擎。
       - name: Harness reason-code registry
         shell: bash
-        run: python scripts/ci_harness_registry.py --env-file "$GITHUB_ENV"
+        run: python scripts/ci_harness_registry.py --env-file "$GITHUB_ENV" --out "$RUNNER_TEMP/ci-pinned-reason-codes.json"
 
       - name: Ruff
         run: ruff check pet/ tests/

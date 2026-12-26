@@ -30,6 +30,43 @@ from .protocol import read_available
 from .stdio_reap import close_stdio_stream, reap_stdio_child
 
 PIPE_PREFIX = r"\\.\pipe\pet-harness-"
+_PIPE_NOWAIT = 0x00000001
+
+
+def _set_fd_blocking(fd: int, blocking: bool) -> None:
+    """与 CPython 3.12+ `os.set_blocking` 同口径；Windows 3.11 用管道句柄状态接口回退。"""
+    setter = getattr(os, "set_blocking", None)
+    if setter is not None:
+        setter(fd, blocking)
+        return
+    if not platform_facts.is_windows():
+        raise OSError("os.set_blocking is unavailable on this platform")
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetNamedPipeHandleStateW.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD,
+    ]
+    kernel32.GetNamedPipeHandleStateW.restype = wintypes.BOOL
+    kernel32.SetNamedPipeHandleState.argtypes = [
+        wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    kernel32.SetNamedPipeHandleState.restype = wintypes.BOOL
+    handle = wintypes.HANDLE(msvcrt.get_osfhandle(fd))
+    mode = wintypes.DWORD()
+    if not kernel32.GetNamedPipeHandleStateW(handle, ctypes.byref(mode), None, None, None, None, 0):
+        err = ctypes.get_last_error()
+        raise OSError(err, os.strerror(err))
+    if blocking:
+        mode.value &= ~_PIPE_NOWAIT
+    else:
+        mode.value |= _PIPE_NOWAIT
+    if not kernel32.SetNamedPipeHandleState(handle, ctypes.byref(mode), None, None):
+        err = ctypes.get_last_error()
+        raise OSError(err, os.strerror(err))
 
 
 def canonical_store_root(store_root) -> str:
@@ -395,7 +432,7 @@ class StdioTransport(Transport):
             raise HarnessTransportClosed(f"stdio schedule write failed: {error}") from error
 
     def _write_schedule_fd(self, fd: int, data: bytes, deadline: float, stop: threading.Event) -> None:
-        os.set_blocking(fd, False)
+        _set_fd_blocking(fd, False)
         try:
             remaining = memoryview(data)
             while remaining:
@@ -420,7 +457,7 @@ class StdioTransport(Transport):
             # 恢复阻塞态失败也不可补救：下一次写会自己报错。
             with suppress(OSError):
                 if not self._closed:
-                    os.set_blocking(fd, True)
+                    _set_fd_blocking(fd, True)
 
     def abort_schedule_io(self) -> None:
         proc = self._proc

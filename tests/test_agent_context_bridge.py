@@ -151,6 +151,7 @@ def test_file_digest_synced_to_main_session_not_interpret_session(tmp_path):
     store.append_message(interpret, ChatMessage("assistant", "解读结果"))
 
     # 前提：解读会话确实排在最前，否则这个用例测不到过滤器。
+    assert store.flush()
     assert store.list(char)[0].session_id == interpret.session_id
 
     marker = "[文件识别] 文件：a.txt（共 1 个）"

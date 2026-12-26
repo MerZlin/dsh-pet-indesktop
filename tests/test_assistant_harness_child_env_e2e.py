@@ -262,6 +262,14 @@ def _assert_trimmed_world(monkeypatch, tmp_path: Path, config: Config) -> None:
     的定义（合成结果为空）。用 `<=` + `"skills" in live` 而不是等号：等号会在"这台机器没有
     QtPdf"时把用例变成环境问题，而第二步的逐条断言已经补上通用性。
     """
+    pkg_root = tmp_path / "bundled-pkg"
+    demo_skill = pkg_root / "assets" / "skills" / "demo-skill"
+    demo_skill.mkdir(parents=True, exist_ok=True)
+    (demo_skill / "SKILL.md").write_text("# demo\n", encoding="utf-8")
+    monkeypatch.setattr(
+        session_mod, "__file__",
+        str(pkg_root / "pet" / "assistant" / "harness_session.py"))
+    monkeypatch.setattr(session_mod, "assistant_state_dir", lambda _cfg: tmp_path / "state")
     live = session_mod.host_tools_declaration(config)
     assert live, "这一档本该至少有一个来源在场，否则下面两个杠杆没有意义"
     assert set(live) <= {"documentWorker", "skills"}, sorted(live)

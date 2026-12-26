@@ -471,7 +471,7 @@ def test_capture_of_a_special_file_is_recorded_as_unrecoverable(tmp_path):
     report = rewind_mod.snapshot_turn(cfg, SESSION, TURN, [device])
     assert report.ok is False
     assert report.code == "rewind_unsupported"
-    item = _changes(cfg)[str(Path(os.path.realpath(device)))]
+    item = _changes(cfg)[os.path.realpath(device)]
     assert item.code == "rewind_unsupported" and item.restorable is False
     assert rewind_mod.restore_turn(cfg, SESSION, TURN).ok is False
 

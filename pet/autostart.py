@@ -166,6 +166,8 @@ def _canonical(path_text) -> str | None:
     # 相对路径由 Windows 目录（System32）解析，不是"本次安装目录"的等价形态
     if not os.path.isabs(text):
         return None
+    if platform_facts.is_windows() and not (re.match(r"^[A-Za-z]:[\\/]", text) or text.startswith("\\\\")):
+        return None
     try:
         text = os.path.realpath(text) if os.path.exists(text) else os.path.abspath(text)
     except (OSError, RuntimeError, ValueError):

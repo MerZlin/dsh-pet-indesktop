@@ -128,6 +128,8 @@ def test_a_failed_write_leaves_the_previous_record_untouched(tmp_path, monkeypat
     real = branch_mod.Path
 
     class _Boom(real):          # noqa: N801
+        _flavour = getattr(real, "_flavour", None)
+
         def write_text(self, *args, **kwargs):
             raise OSError("disk full")
 

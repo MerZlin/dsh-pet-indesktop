@@ -121,7 +121,15 @@ def test_turning_search_off_leaves_the_wire_without_the_tool(tmp_path):
     assert _without_worker(session_mod.host_tools_env(cfg)) == {}
 
 
-def test_an_engine_neither_side_can_serve_declares_nothing_and_says_why():
+def test_an_engine_neither_side_can_serve_declares_nothing_and_says_why(tmp_path, monkeypatch):
+    pkg_root = tmp_path / "pkg"
+    bundled_root = pkg_root / "assets" / "skills"
+    bundled_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(
+        session_mod, "__file__",
+        str(pkg_root / "pet" / "assistant" / "harness_session.py"))
+    monkeypatch.setattr(session_mod, "assistant_state_dir", lambda _cfg: tmp_path / "state")
+    monkeypatch.setattr(session_mod, "_default_workspace", lambda _cfg: str(tmp_path / "ws"))
     """配置层会把不认识的引擎落回默认值，所以这一格直接喂 `web_tool_facts` 的入参。
 
     （`chat.web_search.engine` 的清洗把未知值折成 `baidu`——所以"两侧都不认的引擎"只能

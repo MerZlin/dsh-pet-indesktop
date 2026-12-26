@@ -671,7 +671,6 @@ class DecisionDock(QWidget):
             self._reveal_focused_in_dock()
             target = self._reveal_target
             if target is not None:
-                self._reveal_target = None
                 try:
                     if self._scroll.isAncestorOf(target):
                         top = target.mapTo(self._content, target.rect().topLeft()).y()

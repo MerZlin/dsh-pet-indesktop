@@ -112,6 +112,10 @@ def test_pet_third_party_imports_are_declared():
         except Exception:  # noqa: BLE001 - 导入失败即视为当前平台不可用
             continue
         dists = _distributions_for(module)
+        # PySide6 6.12 起元包不直接带 top_level.txt，packages_distributions 只列子发行包；
+        # requirements 声明 `PySide6` 安装出来的正是这些 PySide6_* 子包。
+        if module == "PySide6" and any(_canonical(d).startswith("pyside6") for d in dists):
+            dists = [*dists, "PySide6"]
         if not dists:
             continue  # 解析不出归属（例如仓库内相对路径注入的模块）
         if not any(_canonical(dist) in declared for dist in dists):

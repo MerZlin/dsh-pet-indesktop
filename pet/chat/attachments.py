@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import logging
-import mimetypes
 import tempfile
 import time
 import zipfile
@@ -37,6 +36,7 @@ from .attachment_archive import (
     unsupported_reason,
 )
 from .. import video_input
+from ..attachment_mime import guess_mime
 
 # 附件上限（与发送逻辑共用，超限时明确提示而非静默跳过）
 MAX_ATTACHMENTS = 10
@@ -88,7 +88,7 @@ CLIPBOARD_IMAGE_MAX_AGE_S = 24 * 3600
 
 
 def attachment_is_image(path: Path) -> bool:
-    mime = mimetypes.guess_type(path.name)[0] or ""
+    mime = guess_mime(path.name)
     return mime.startswith("image/")
 
 
@@ -148,7 +148,7 @@ def attachment_suffix_is_supported(suffix: str) -> bool:
 
 
 def _suffix_is_image(suffix: str) -> bool:
-    mime = mimetypes.guess_type("probe" + suffix)[0] or ""
+    mime = guess_mime("probe" + suffix)
     return mime.startswith("image/")
 
 
