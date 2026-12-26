@@ -1,0 +1,62 @@
+{
+  "formatVersion": 2,
+  "fixtureId": "rate-limit-then-success",
+  "providerProtocol": "scripted",
+  "requestMatch": {
+    "canonicalDigest": "sha256:0ea5eeb829ed0873b63a668906b69f3f3e01920a6664623d06ae708dd3cca420"
+  },
+  "responses": [],
+  "usage": [],
+  "faults": [],
+  "clock": {
+    "nowMs": 0,
+    "advancesMs": []
+  },
+  "retryResponses": [
+    {
+      "responses": [],
+      "fault": {
+        "status": 429,
+        "message": "replayed rate limit"
+      }
+    },
+    {
+      "responses": [
+        {
+          "kind": "text",
+          "delta": "replay f"
+        },
+        {
+          "kind": "text",
+          "delta": "ixture o"
+        },
+        {
+          "kind": "text",
+          "delta": "k"
+        },
+        {
+          "kind": "complete",
+          "finish_reason": "stop"
+        }
+      ],
+      "usage": {
+        "inputTokens": 11,
+        "outputTokens": 5,
+        "source": "provider_reported"
+      }
+    }
+  ],
+  "providerId": "fixture:scripted",
+  "modelId": "fixture-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "capabilities": {
+    "imageInput": "unknown",
+    "thinking": "unknown",
+    "toolCalling": "unknown"
+  },
+  "normalizations": [],
+  "exchanges": []
+}

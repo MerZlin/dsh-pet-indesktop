@@ -23,7 +23,7 @@
 //! the history this task exists to protect.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -73,7 +73,7 @@ async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
 /// variable the provider never looks at. `conn:main` is the parent's connection: a role child
 /// must never fall back to it, which is why its variable is deliberately left unset here.
 fn set_role_keys() {
-    for connection in ["conn:work", "conn:review"] {
+    for connection in ["conn:main", "conn:work", "conn:review"] {
         std::env::set_var(
             pet_harness::provider_factory::credential_env_name(connection),
             "test-key-for-a-role",
@@ -186,12 +186,17 @@ fn scope(turn: &str, workspace: &Path) -> ParentScope {
 fn request(task: &str, role_id: Option<&str>) -> SpawnRequest {
     SpawnRequest {
         task: task.to_string(),
-        workspace_mode: WorkspaceMode::ReadOnly,
+        workspace_mode: if role_id == Some("executor") {
+            WorkspaceMode::IsolatedWrite
+        } else {
+            WorkspaceMode::ReadOnly
+        },
         allowed_paths: Vec::new(),
         budget: TaskBudget::requests(2),
         deadline_ms: None,
         role_id: role_id.map(str::to_string),
         detach: false,
+        origin: Default::default(),
     }
 }
 
@@ -208,7 +213,11 @@ fn connections_document(enabled: bool, roles: Value) -> Value {
                 "protocol": "openai_chat",
                 "baseUrl": "https://main.example.invalid/v1",
                 "credentialRef": "provider/main",
-                "models": [{"id": "main-model", "facts": {}}],
+                "models": [{"id": "main-model", "facts": {
+                    "contextWindow": {"value": 131072, "source": "user"},
+                    "maxOutputTokens": {"value": 8192, "source": "user"},
+                    "toolCalling": {"state": "supported", "source": "user"}
+                }}],
             },
             {
                 "connectionId": "conn:work",
@@ -222,11 +231,13 @@ fn connections_document(enabled: bool, roles: Value) -> Value {
                 "models": [
                     {"id": "work-model", "facts": {
                         "contextWindow": {"value": 32768, "source": "user"},
-                        "maxOutputTokens": {"value": 4096, "source": "user"}
+                        "maxOutputTokens": {"value": 4096, "source": "user"},
+                        "toolCalling": {"state": "supported", "source": "user"}
                     }},
                     {"id": "review-model", "facts": {
                         "contextWindow": {"value": 16384, "source": "user"},
-                        "maxOutputTokens": {"value": 2048, "source": "user"}
+                        "maxOutputTokens": {"value": 2048, "source": "user"},
+                        "toolCalling": {"state": "supported", "source": "user"}
                     }}
                 ],
             },
@@ -338,18 +349,36 @@ fn durable_rows(store: &Store, turn: &str) -> Vec<pet_store::TaskChildRow> {
     store.task_children(turn).expect("children read")
 }
 
+/// One `context_projection` event with the envelope identity it was written under, beside its
+/// payload: `turn_id`/`request_id` distinguish the generations of one child session, which a
+/// payload-only view would discard.
+#[derive(Debug)]
+struct RecordedProjection {
+    event_id: String,
+    sequence: u64,
+    turn_id: Option<String>,
+    request_id: Option<String>,
+    payload: Value,
+}
+
 /// Every `context_projection` a session recorded on one branch.
 ///
 /// Read from the store rather than from the runner: what a request was booked under is a durable
 /// fact, and a child's own projection is the only row that states the identity **the child** sent
 /// its request under (CACHE review P2-1).
-fn projections_of(store: &Store, session: &str, branch: &str) -> Vec<Value> {
+fn projections_of(store: &Store, session: &str, branch: &str) -> Vec<RecordedProjection> {
     store
         .read_all_events(session, branch)
         .expect("events")
         .into_iter()
         .filter(|event| event.category == pet_kernel::event::Category::ContextProjection)
-        .map(|event| event.payload)
+        .map(|event| RecordedProjection {
+            event_id: event.event_id,
+            sequence: event.sequence,
+            turn_id: event.identity.turn_id,
+            request_id: event.identity.request_id,
+            payload: event.payload,
+        })
         .collect()
 }
 
@@ -387,40 +416,29 @@ async fn a_ready_role_is_accepted_and_its_identity_is_recorded() {
     let rows = durable_rows(&store, "turn:role-ok");
     let row = &rows[0];
     assert_eq!(row.task_id, receipt.task_id);
-    // 角色身份（名字与职责是**执行时**的，不是"现在的"）
+    // 角色身份由 Harness 的内置模板生成（旧 roles[] 里的名字/模型不参与）。
     assert_eq!(row.role_id.as_deref(), Some("executor"));
-    assert_eq!(row.role_name.as_deref(), Some("力工肥鱼"));
+    assert_eq!(row.role_name.as_deref(), Some("Executor"));
     assert_eq!(row.role_kind.as_deref(), Some("executor"));
-    // 执行身份：这一批 child 仍跑父 provider（Task 2 才换），记录的就是它
     assert_eq!(row.model_provider.as_deref(), Some("conn:main"));
     assert_eq!(row.model_id.as_deref(), Some("main-model"));
     assert_eq!(row.model_connection_id.as_deref(), Some("conn:main"));
     assert_eq!(row.model_protocol.as_deref(), Some("openai_chat"));
     assert_eq!(row.config_revision, Some(revision));
-    // 角色被配置成什么，与 child 真的跑成什么，是**两条都记录**的事实：
-    // Task 1 还没有 provider 工厂，chind 仍跑父 provider，所以两者不同——而且必须不同，
-    // 否则这一行就在说"角色用了它自己的模型"（那是 Task 2 之后才成立的句子）。
-    assert_eq!(row.role_model_connection_id.as_deref(), Some("conn:work"));
-    assert_eq!(row.role_model_id.as_deref(), Some("work-model"));
-    assert_ne!(
-        (
-            row.role_model_connection_id.as_deref(),
-            row.role_model_id.as_deref()
-        ),
-        (row.model_connection_id.as_deref(), row.model_id.as_deref()),
-        "Task 1 里 child 还没换成角色的模型，两半必须是不同的（否则记录本身在说谎）"
-    );
+    // The automatic role falls back to the main model when it is buildable.
+    assert_eq!(row.role_model_connection_id.as_deref(), Some("conn:main"));
+    assert_eq!(row.role_model_id.as_deref(), Some("main-model"));
 
     // 活的投影也带着同一份快照
     let tree = service.tree("turn:role-ok");
     let child = &tree["children"][0];
     assert_eq!(child["role"]["roleId"], json!("executor"), "{child}");
-    assert_eq!(child["role"]["name"], json!("力工肥鱼"), "{child}");
+    assert_eq!(child["role"]["name"], json!("Executor"), "{child}");
     assert_eq!(child["role"]["kind"], json!("executor"), "{child}");
     assert_eq!(
         child["role"]["modelRef"],
-        json!({"connectionId": "conn:work", "modelId": "work-model"}),
-        "角色被配置的模型也留在快照里：{child}"
+        json!({"connectionId": "conn:main", "modelId": "main-model"}),
+        "自动选中的模型留在快照里：{child}"
     );
     assert_eq!(child["identity"]["modelId"], json!("main-model"), "{child}");
     assert_eq!(
@@ -468,7 +486,8 @@ async fn a_closed_school_unknown_role_disabled_role_and_unconfigured_role_are_al
         .await
         .expect("a spawn without a role does not consult the school");
 
-    // 一个关着鱼群的文档 + 未知/停用/未配置角色：三份不同的文档，三次拒绝
+    // 开着的鱼群：未知角色/coordinator/自定义旧角色被拒；旧 roles[] 里的停用、未配置或
+    // 悬空条目不再驱动调度，也不阻止内置角色的自动派发。
     let cases: Vec<(&str, Value, &str)> = vec![
         (
             "unknown",
@@ -476,45 +495,21 @@ async fn a_closed_school_unknown_role_disabled_role_and_unconfigured_role_are_al
             "no-such-role",
         ),
         (
-            "disabled",
-            connections_document(
-                true,
-                json!([{
-                    "roleId": "executor", "name": "力工肥鱼", "kind": "executor",
-                    "modelRef": {"connectionId": "conn:work", "modelId": "work-model"},
-                    "enabled": false, "instructions": ""
-                }]),
-            ),
-            "executor",
+            "coordinator",
+            connections_document(true, executor_ready()),
+            "coordinator",
         ),
         (
-            "unconfigured",
+            "legacy-custom",
             connections_document(
                 true,
-                json!([role("executor", "力工肥鱼", "executor", None)]),
+                json!([role("custom:chinese", "中文润色", "custom", None)]),
             ),
-            "executor",
-        ),
-        (
-            "dangling",
-            // 角色指向目录里没有的模型：F1 的校验本该拦住，但手改过的文档也会到这里
-            connections_document(
-                true,
-                json!([{
-                    "roleId": "executor", "name": "力工肥鱼", "kind": "executor",
-                    "modelRef": {"connectionId": "conn:gone", "modelId": "gone-model"},
-                    "enabled": true, "instructions": ""
-                }]),
-            ),
-            "executor",
+            "custom:chinese",
         ),
     ];
     for (label, document, role_id) in cases {
-        if label == "dangling" {
-            force_connections(&store, document);
-        } else {
-            seed_connections(&store, document);
-        }
+        seed_connections(&store, document);
         let service = task_service(&root, &store, Arc::clone(&runner));
         let before_rows = store.task_children("turn:refuse").expect("rows").len();
         let error = match service
@@ -550,6 +545,51 @@ async fn a_closed_school_unknown_role_disabled_role_and_unconfigured_role_are_al
             "{label}: 被拒的 spawn 动了预算池：{ledger:?}"
         );
     }
+    // Legacy disabled/unconfigured/dangling entries are readable but never drive dispatch.
+    for (label, document) in [
+        (
+            "disabled",
+            connections_document(
+                true,
+                json!([{
+                    "roleId": "executor", "name": "力工肥鱼", "kind": "executor",
+                    "modelRef": {"connectionId": "conn:work", "modelId": "work-model"},
+                    "enabled": false, "instructions": ""
+                }]),
+            ),
+        ),
+        (
+            "unconfigured",
+            connections_document(
+                true,
+                json!([role("executor", "力工肥鱼", "executor", None)]),
+            ),
+        ),
+        (
+            "dangling",
+            connections_document(
+                true,
+                json!([{
+                    "roleId": "executor", "name": "力工肥鱼", "kind": "executor",
+                    "modelRef": {"connectionId": "conn:gone", "modelId": "gone-model"},
+                    "enabled": true, "instructions": ""
+                }]),
+            ),
+        ),
+    ] {
+        if label == "dangling" {
+            force_connections(&store, document);
+        } else {
+            seed_connections(&store, document);
+        }
+        let service = task_service(&root, &store, Arc::clone(&runner));
+        service
+            .spawn(&parent, request("整理待办", Some("executor")))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("{label}: legacy role entries must not block auto dispatch: {error}")
+            });
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -562,7 +602,7 @@ async fn a_spawn_without_a_role_records_no_role_and_keeps_the_old_fields() {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let store = open_store(&root);
-    let revision = seed_connections(&store, repository_document());
+    let revision = seed_connections(&store, connections_document(false, executor_ready()));
     let runner = FixedRunner::new("conn:main", "main-model");
     let service = task_service(&root, &store, runner);
     let parent = scope("turn:plain", &workspace);
@@ -610,7 +650,7 @@ async fn renaming_repointing_and_restarting_do_not_rewrite_history() {
         .await
         .expect("spawn");
 
-    // 执行之后：改名、换模型、把角色停用
+    // 执行之后：旧角色表改名/换模型/停用——都不驱动调度；历史仍保留执行时快照
     seed_connections(
         &store,
         connections_document(
@@ -628,8 +668,8 @@ async fn renaming_repointing_and_restarting_do_not_rewrite_history() {
     let child = &tree["children"][0];
     assert_eq!(
         child["role"]["name"],
-        json!("力工肥鱼"),
-        "改名不许改历史：{child}"
+        json!("Executor"),
+        "角色快照来自内置模板：{child}"
     );
     assert_eq!(child["identity"]["modelId"], json!("main-model"), "{child}");
 
@@ -638,7 +678,7 @@ async fn renaming_repointing_and_restarting_do_not_rewrite_history() {
     let rows = durable_rows(&store, "turn:history");
     let row = &rows[0];
     assert_eq!(row.task_id, receipt.task_id);
-    assert_eq!(row.role_name.as_deref(), Some("力工肥鱼"));
+    assert_eq!(row.role_name.as_deref(), Some("Executor"));
     assert_eq!(row.role_kind.as_deref(), Some("executor"));
     assert_eq!(row.model_connection_id.as_deref(), Some("conn:main"));
     assert_eq!(row.model_protocol.as_deref(), Some("openai_chat"));
@@ -655,11 +695,11 @@ async fn renaming_repointing_and_restarting_do_not_rewrite_history() {
     .expect("durable read runs")
     .expect("the row is there");
     assert_eq!(read["role"]["roleId"], json!("executor"), "{read}");
-    assert_eq!(read["role"]["name"], json!("力工肥鱼"), "{read}");
+    assert_eq!(read["role"]["name"], json!("Executor"), "{read}");
     assert_eq!(read["role"]["kind"], json!("executor"), "{read}");
     assert_eq!(
         read["role"]["modelRef"],
-        json!({"connectionId": "conn:work", "modelId": "work-model"}),
+        json!({"connectionId": "conn:main", "modelId": "main-model"}),
         "{read}"
     );
     assert_eq!(
@@ -689,19 +729,10 @@ async fn the_same_role_spawned_twice_keeps_two_independent_snapshots() {
         .spawn(&parent, request("第一件", Some("executor")))
         .await
         .expect("first");
-    // 两次 spawn 之间改配置：第一行不该被改写
-    seed_connections(
-        &store,
-        connections_document(
-            true,
-            json!([role(
-                "executor",
-                "第二版力工",
-                "executor",
-                Some(("conn:work", "review-model"))
-            )]),
-        ),
-    );
+    // 两次 spawn 之间改主模型：第一行不该被改写，第二行记录新模型
+    let mut rotated = connections_document(true, json!([]));
+    rotated["assistantModelRef"] = json!({"connectionId": "conn:work", "modelId": "work-model"});
+    seed_connections(&store, rotated);
     service
         .spawn(&parent, request("第二件", Some("executor")))
         .await
@@ -713,10 +744,15 @@ async fn the_same_role_spawned_twice_keeps_two_independent_snapshots() {
         .iter()
         .map(|row| row.role_name.as_deref().expect("roleName"))
         .collect();
+    assert_eq!(names, vec!["Executor", "Executor"], "内置角色模板");
+    let models: Vec<&str> = rows
+        .iter()
+        .map(|row| row.role_model_id.as_deref().expect("role model"))
+        .collect();
     assert_eq!(
-        names,
-        vec!["力工肥鱼", "第二版力工"],
-        "每一行保留它自己的快照"
+        models,
+        vec!["main-model", "work-model"],
+        "每一行保留它自己的自动模型快照"
     );
 }
 
@@ -759,6 +795,7 @@ async fn an_old_row_reads_as_unknown_and_is_never_backfilled_from_the_directory(
             wall_clock_ms: None,
             tool_time_ms: None,
             detached: false,
+            origin: None,
         })
         .expect("the old row is recorded");
 
@@ -861,6 +898,7 @@ fn the_real_child_runner_states_provider_and_model() {
         display: None,
         tools: Arc::new(move |_root: &Path| pet_tools::test_registry(&tools_root)),
         context_memory: None,
+        request_observer: None,
     };
     let holder: Arc<Mutex<Option<TaskRunnerParts>>> = Arc::new(Mutex::new(None));
     let runner = TurnChildRunner::new(Arc::clone(&holder));
@@ -988,7 +1026,7 @@ fn open_harness(root: &Path, epoch: u64) -> pet_harness::Harness {
     config.instance_epoch = epoch;
     config.loop_config.model_id = "main-model".to_string();
     config.loop_config.max_output_tokens = Some(256);
-    config.loop_config.budget.max_model_requests = 8;
+    config.loop_config.budget.max_model_requests = Some(8);
     Harness::open(config)
         .expect("the harness opens")
         .with_workflow(ApprovalPolicy::Allow)
@@ -1082,24 +1120,23 @@ async fn task_list_after_a_restart_answers_the_recorded_snapshot_over_the_rpc() 
     assert_eq!(children.len(), 1, "{reply}");
     let child = &children[0];
     assert_eq!(child["taskId"], json!(receipt.task_id), "{reply}");
-    // 角色快照：执行时的名字与配置，不是刚才改过的那一份
+    // 角色快照：执行时的内置模板与自动选中的模型，不是刚才改过的那一份
     assert_eq!(child["role"]["roleId"], json!("executor"), "{reply}");
-    assert_eq!(child["role"]["name"], json!("力工肥鱼"), "{reply}");
+    assert_eq!(child["role"]["name"], json!("Executor"), "{reply}");
     assert_eq!(
         child["role"]["modelRef"],
-        json!({"connectionId": "conn:work", "modelId": "work-model"}),
+        json!({"connectionId": "conn:main", "modelId": "main-model"}),
         "{reply}"
     );
-    // Task 2 之后这一胎**真的**跑在角色的连接/模型上（修前它跑父 provider）
-    assert_eq!(child["identity"]["modelId"], json!("work-model"), "{reply}");
+    assert_eq!(child["identity"]["modelId"], json!("main-model"), "{reply}");
     assert_eq!(
         child["identity"]["connectionId"],
-        json!("conn:work"),
+        json!("conn:main"),
         "{reply}"
     );
     assert_eq!(
         child["identity"]["protocol"],
-        json!("anthropic_messages"),
+        json!("openai_chat"),
         "{reply}"
     );
 }
@@ -1239,6 +1276,24 @@ fn labeled_parts(
     label: &str,
     seen: Arc<std::sync::Mutex<Vec<String>>>,
 ) -> pet_harness::tasks::TaskRunnerParts {
+    labeled_parts_with_mode(
+        store,
+        workspace,
+        label,
+        seen,
+        pet_kernel::ports::PermissionMode::NonInteractive,
+    )
+}
+
+/// [`labeled_parts`] with an explicit permission mode, so a test that drives a real write can run
+/// the child under `Yolo` instead of the non-interactive default-deny.
+fn labeled_parts_with_mode(
+    store: &Store,
+    workspace: &Path,
+    label: &str,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    mode: pet_kernel::ports::PermissionMode,
+) -> pet_harness::tasks::TaskRunnerParts {
     use pet_loop::{LoopConfig, ProcessVerifier, RefusingBroker};
     use pet_permission::PolicyConfig;
     use pet_providers::{Script, ScriptedTurn};
@@ -1254,6 +1309,7 @@ fn labeled_parts(
     let loop_config = LoopConfig {
         provider_id: provider.provider_id().to_string(),
         model_id: format!("model-{label}"),
+        mode,
         ..LoopConfig::default()
     };
     let workspace_text = workspace.to_string_lossy().to_string();
@@ -1269,6 +1325,7 @@ fn labeled_parts(
         display: None,
         tools: Arc::new(move |_root: &Path| pet_tools::test_registry(&tools_root)),
         context_memory: None,
+        request_observer: None,
     }
 }
 
@@ -1290,7 +1347,7 @@ async fn one_spawn_pins_one_runner_snapshot() {
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let store = open_store(&root);
-    seed_connections(&store, repository_document());
+    seed_connections(&store, connections_document(false, executor_ready()));
     let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let parts = Arc::new(Mutex::new(Some(labeled_parts(
         &store,
@@ -1355,6 +1412,158 @@ async fn one_spawn_pins_one_runner_snapshot() {
     );
 }
 
+struct ChildRequestTap {
+    inner: pet_providers::ScriptedProvider,
+    requests: Arc<std::sync::Mutex<Vec<pet_kernel::ports::ProviderRequest>>>,
+}
+
+impl pet_kernel::ports::Provider for ChildRequestTap {
+    fn provider_id(&self) -> &str {
+        "provider:child-request-tap"
+    }
+
+    fn default_model_id(&self) -> &str {
+        self.inner.default_model_id()
+    }
+
+    fn model_limits(&self) -> Option<pet_kernel::ports::ModelLimits> {
+        self.inner.model_limits()
+    }
+
+    fn model_capabilities(&self) -> Option<pet_kernel::ports::ModelCapabilities> {
+        self.inner.model_capabilities()
+    }
+
+    fn stream<'a>(
+        &'a self,
+        request: pet_kernel::ports::ProviderRequest,
+        sink: &'a mut dyn pet_kernel::ports::ProviderSink,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, Result<pet_kernel::ports::ProviderOutcome, pet_kernel::ports::ProviderError>>
+    {
+        self.requests
+            .lock()
+            .expect("child requests")
+            .push(request.clone());
+        self.inner.stream(request, sink, cancel)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_children_cannot_ask_the_parent_or_update_a_plan_with_fish_on_or_off() {
+    use pet_harness::tasks::TurnChildRunner;
+    use pet_loop::{LoopConfig, ProcessVerifier, RefusingBroker};
+    use pet_permission::PolicyConfig;
+    use pet_providers::{Script, ScriptedToolCall, ScriptedTurn};
+    use std::sync::Mutex;
+
+    let _env = env_lock().await;
+    set_role_keys();
+    for fish_enabled in [false, true] {
+        let root = temp_root(&format!("child-tool-boundary-{fish_enabled}"));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let store = open_store(&root);
+        let mut connections = connections_document(fish_enabled, executor_ready());
+        if fish_enabled {
+            connections["assistantModelRef"] = Value::Null;
+            connections["connections"] = json!([]);
+            connections["fishSchool"]["roles"] = json!([]);
+        }
+        seed_connections(&store, connections);
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let rejected_calls = || {
+            ScriptedTurn::tool_use(vec![
+                ScriptedToolCall {
+                    name: "user.ask".into(),
+                    arguments: json!({"question":"choose","defaultAnswer":"invented default"}),
+                    delay_ms: None,
+                },
+                ScriptedToolCall {
+                    name: "plan.update".into(),
+                    arguments: json!({"items":[]}),
+                    delay_ms: None,
+                },
+            ])
+        };
+        let inner = pet_providers::ScriptedProvider::new(Script::new(vec![
+            rejected_calls(),
+            ScriptedTurn::text("read-only child finished"),
+            rejected_calls(),
+            ScriptedTurn::text("isolated child finished"),
+        ]));
+        let provider: Arc<dyn pet_kernel::ports::Provider> = Arc::new(ChildRequestTap {
+            inner,
+            requests: Arc::clone(&requests),
+        });
+        let tools_root = workspace.clone();
+        let parts = pet_harness::tasks::TaskRunnerParts {
+            live_policy: None,
+            store: store.clone(),
+            provider: provider.clone(),
+            policy: PolicyConfig::for_workspace(&workspace.to_string_lossy(), 1),
+            loop_config: LoopConfig {
+                provider_id: provider.provider_id().to_string(),
+                fish_school_enabled: fish_enabled,
+                ..LoopConfig::default()
+            },
+            verifier: Arc::new(ProcessVerifier::new()),
+            approvals: Arc::new(RefusingBroker),
+            display: None,
+            tools: Arc::new(move |_root: &Path| pet_tools::test_registry(&tools_root)),
+            context_memory: None,
+            request_observer: None,
+        };
+        let runner = Arc::new(TurnChildRunner::new(Arc::new(Mutex::new(Some(parts)))));
+        let service = TaskService::new(TaskConfig::new(2), runner, root.join("tasks"))
+            .with_store(store.clone());
+        let turn = format!("turn:child-tools-{fish_enabled}");
+        let parent = ParentScope::turn(&turn, "session:parent", &workspace, 16);
+        for mode in [WorkspaceMode::ReadOnly, WorkspaceMode::IsolatedWrite] {
+            let mut child = request("exercise the child tool boundary", None);
+            child.workspace_mode = mode;
+            service.spawn(&parent, child).await.expect("spawn child");
+            wait_children_terminal(&service, &turn, 1).await;
+        }
+
+        let requests = requests.lock().expect("child requests").clone();
+        assert_eq!(
+            requests.len(),
+            4,
+            "two rejected calls and two final answers"
+        );
+        for (index, pair) in requests.chunks_exact(2).enumerate() {
+            let names: Vec<&str> = pair[0]
+                .tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect();
+            assert!(
+                !names.contains(&"user.ask"),
+                "fish={fish_enabled} tools={names:?}"
+            );
+            assert!(
+                !names.contains(&"plan.update"),
+                "fish={fish_enabled} tools={names:?}"
+            );
+            assert_eq!(names.contains(&"fs.write"), index == 1);
+            let follow_up = pair[1]
+                .messages
+                .iter()
+                .map(|message| message.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(follow_up.contains("unknown tool"), "{follow_up}");
+            assert!(
+                !follow_up.contains("Carry on with that default"),
+                "{follow_up}"
+            );
+        }
+        drop(service);
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ⑪ F2 Task 2: each role reaches its own endpoint, with its own model and protocol
 // ---------------------------------------------------------------------------
@@ -1377,12 +1586,54 @@ struct Tap {
     seen_auth: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
+/// What the tap answers each request with.
+#[derive(Clone, Copy)]
+enum TapReply {
+    /// A non-2xx refusal with an empty body.
+    Status(&'static str),
+    /// An OpenAI-compatible SSE stream: text, finish reason, usage, `[DONE]`.
+    OpenAiText,
+    /// An Anthropic Messages SSE stream: text block, end_turn, usage, `message_stop`.
+    AnthropicText,
+    /// An OpenAI-compatible SSE stream that, while [`Tap::write_then_text`] holds a path and the call
+    /// has not been sent, answers with an `fs.write` tool call to that absolute path; every other
+    /// request gets plain text.
+    ToolWriteThenText,
+}
+
 impl Tap {
     async fn start() -> Tap {
         Self::with_status("503 Service Unavailable").await
     }
 
     async fn with_status(status: &'static str) -> Tap {
+        Self::with_reply(TapReply::Status(status)).await
+    }
+
+    async fn openai_success() -> Tap {
+        Self::with_reply(TapReply::OpenAiText).await
+    }
+
+    async fn anthropic_success() -> Tap {
+        Self::with_reply(TapReply::AnthropicText).await
+    }
+
+    async fn with_reply(reply: TapReply) -> Tap {
+        Self::build(reply, None).await
+    }
+
+    /// A tap that answers the first request made after [`Tap::write_then_text`] holds a path with an
+    /// `fs.write` tool call to that exact absolute path, and every other request with plain text.
+    /// The test stores the resumed child's real `workspace-gN` path after the spawn, so the write
+    /// proves the child acted on the directory its own prompt states.
+    async fn write_then_text(cell: Arc<std::sync::Mutex<Option<String>>>) -> Tap {
+        Self::build(TapReply::ToolWriteThenText, Some(cell)).await
+    }
+
+    async fn build(
+        reply: TapReply,
+        tool_write: Option<Arc<std::sync::Mutex<Option<String>>>>,
+    ) -> Tap {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind loopback");
@@ -1391,8 +1642,11 @@ impl Tap {
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen_auth: Arc<std::sync::Mutex<Vec<(String, String)>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
+        let tool_sent: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
         let recorded = Arc::clone(&seen);
         let recorded_auth = Arc::clone(&seen_auth);
+        let task_write = tool_write.clone();
+        let task_sent = Arc::clone(&tool_sent);
         tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -1400,6 +1654,8 @@ impl Tap {
                 };
                 let recorded = Arc::clone(&recorded);
                 let recorded_auth = Arc::clone(&recorded_auth);
+                let task_write = task_write.clone();
+                let task_sent = Arc::clone(&task_sent);
                 tokio::spawn(async move {
                     let Some((path, body, auth, api_key)) = read_one_request(&mut stream).await
                     else {
@@ -1410,12 +1666,40 @@ impl Tap {
                         .lock()
                         .expect("tap auth")
                         .push((auth_fingerprint(&auth), auth_fingerprint(&api_key)));
-                    // A refusal is enough: this test is about what was **sent**. The child
-                    // settles as failed, which is honest — the endpoint refused it.
-                    let refusal = format!(
-                        "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                    );
-                    let _ = stream.write_all(refusal.as_bytes()).await;
+                    let response = match reply {
+                        TapReply::Status(status) => format!(
+                            "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                        ),
+                        TapReply::OpenAiText => sse_response(&openai_text_stream(
+                            "the child answered over the loopback openai stream",
+                            120,
+                            7,
+                            20,
+                        )),
+                        TapReply::AnthropicText => sse_response(&anthropic_text_stream(
+                            "the child answered over the loopback anthropic stream",
+                            90,
+                            10,
+                            9,
+                        )),
+                        TapReply::ToolWriteThenText => {
+                            let pending = task_write
+                                .as_ref()
+                                .and_then(|cell| cell.lock().expect("tap write path").clone());
+                            match pending {
+                                Some(path) if !task_sent.swap(true, Ordering::SeqCst) => {
+                                    sse_response(&openai_tool_write_stream(&path))
+                                }
+                                _ => sse_response(&openai_text_stream(
+                                    "the child answered over the loopback openai stream",
+                                    120,
+                                    7,
+                                    20,
+                                )),
+                            }
+                        }
+                    };
+                    let _ = stream.write_all(response.as_bytes()).await;
                     let _ = stream.flush().await;
                 });
             }
@@ -1435,6 +1719,156 @@ impl Tap {
     fn requests(&self) -> Vec<(String, Value)> {
         self.seen.lock().expect("tap").clone()
     }
+}
+
+fn sse_response(events: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\
+         connection: close\r\n\r\n{events}"
+    )
+}
+
+/// The byte shape a real OpenAI-compatible stream sends: text delta, finish reason, then the
+/// usage chunk that `include_usage` appends, then `[DONE]`.
+fn openai_text_stream(text: &str, input: u64, output: u64, cached: u64) -> String {
+    format!(
+        "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+        json!({
+            "id": "chatcmpl-loopback",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {"role": "assistant", "content": text}, "finish_reason": null}],
+        }),
+        json!({
+            "id": "chatcmpl-loopback",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+        }),
+        json!({
+            "id": "chatcmpl-loopback",
+            "object": "chat.completion.chunk",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": input,
+                "completion_tokens": output,
+                "total_tokens": input + output,
+                "prompt_tokens_details": {"cached_tokens": cached},
+            },
+        }),
+    )
+}
+
+/// An OpenAI-compatible SSE stream that asks the loop to `fs.write` `content` to the **absolute**
+/// `path`, then declares the call complete, then reports usage and `[DONE]`.
+///
+/// The tool name is the wire spelling the openai adapter maps back to `fs.write`
+/// (`wire_tool_name` turns the dotted contract name into `fs_write`), so a real adapter round-trip
+/// is what executes the write — not a scripted provider short-circuit.
+fn openai_tool_write_stream(path: &str) -> String {
+    let arguments = json!({"path": path, "content": "written where the prompt points"}).to_string();
+    format!(
+        "data: {}
+
+data: {}
+
+data: {}
+
+data: [DONE]
+
+",
+        json!({
+            "id": "chatcmpl-loopback",
+            "object": "chat.completion.chunk",
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call_loopback",
+                        "type": "function",
+                        "function": {"name": "fs_write", "arguments": arguments},
+                    }],
+                },
+                "finish_reason": null,
+            }],
+        }),
+        json!({
+            "id": "chatcmpl-loopback",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+        }),
+        json!({
+            "id": "chatcmpl-loopback",
+            "object": "chat.completion.chunk",
+            "choices": [],
+            "usage": {
+                "prompt_tokens": 120,
+                "completion_tokens": 7,
+                "total_tokens": 127,
+                "prompt_tokens_details": {"cached_tokens": 20},
+            },
+        }),
+    )
+}
+
+/// The system text an OpenAI-compatible request body carries (its `role: system` messages).
+fn system_text_of(body: &Value) -> String {
+    body.get("messages")
+        .and_then(|messages| messages.as_array())
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|message| {
+                    message.get("role").and_then(|role| role.as_str()) == Some("system")
+                })
+                .filter_map(|message| message.get("content").and_then(|content| content.as_str()))
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                )
+        })
+        .unwrap_or_default()
+}
+
+/// The byte shape a real Messages stream sends: `message_start` with input usage, one text
+/// block, `message_delta` with `end_turn` and output usage, `message_stop`.
+fn anthropic_text_stream(text: &str, input: u64, cached: u64, output: u64) -> String {
+    format!(
+        "event: message_start\ndata: {}\n\n\
+         event: content_block_start\ndata: {}\n\n\
+         event: content_block_delta\ndata: {}\n\n\
+         event: content_block_stop\ndata: {}\n\n\
+         event: message_delta\ndata: {}\n\n\
+         event: message_stop\ndata: {}\n\n",
+        json!({
+            "type": "message_start",
+            "message": {
+                "id": "msg_loopback",
+                "type": "message",
+                "role": "assistant",
+                "content": [],
+                "usage": {"input_tokens": input, "cache_read_input_tokens": cached, "output_tokens": 0},
+            },
+        }),
+        json!({
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "text", "text": ""},
+        }),
+        json!({
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "text_delta", "text": text},
+        }),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({
+            "type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+            "usage": {"output_tokens": output},
+        }),
+        json!({"type": "message_stop"}),
+    )
 }
 
 /// Reads one HTTP request off a loopback socket: its path, its JSON body, and the **values** of
@@ -1527,9 +1961,26 @@ fn real_service(
     workspace: &Path,
     seen: Arc<std::sync::Mutex<Vec<String>>>,
 ) -> (Arc<TaskService>, Arc<std::sync::Mutex<Vec<String>>>) {
+    real_service_with_mode(
+        root,
+        store,
+        workspace,
+        seen,
+        pet_kernel::ports::PermissionMode::NonInteractive,
+    )
+}
+
+/// [`real_service`] with an explicit permission mode for the child's tools.
+fn real_service_with_mode(
+    root: &Path,
+    store: &Store,
+    workspace: &Path,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    mode: pet_kernel::ports::PermissionMode,
+) -> (Arc<TaskService>, Arc<std::sync::Mutex<Vec<String>>>) {
     use pet_harness::tasks::TurnChildRunner;
 
-    let parts = labeled_parts(store, workspace, "parent", Arc::clone(&seen));
+    let parts = labeled_parts_with_mode(store, workspace, "parent", Arc::clone(&seen), mode);
     let holder = Arc::new(std::sync::Mutex::new(Some(parts)));
     let runner = Arc::new(TurnChildRunner::new(holder));
     let as_runner: Arc<dyn ChildRunner> = Arc::clone(&runner) as Arc<dyn ChildRunner>;
@@ -1556,6 +2007,7 @@ fn document_with_endpoints(work: &str, review: &str) -> Value {
             ),
         ]),
     );
+    document["assistantModelRef"] = json!({"connectionId": "conn:work", "modelId": "work-model"});
     document["connections"] = json!([
         {
             "connectionId": "conn:main",
@@ -1565,7 +2017,8 @@ fn document_with_endpoints(work: &str, review: &str) -> Value {
             "credentialRef": "provider/main",
             "models": [{"id": "main-model", "facts": {
                 "contextWindow": {"value": 131072, "source": "user"},
-                "maxOutputTokens": {"value": 8192, "source": "user"}
+                "maxOutputTokens": {"value": 8192, "source": "user"},
+                "toolCalling": {"state": "supported", "source": "user"}
             }}],
         },
         {
@@ -1576,7 +2029,8 @@ fn document_with_endpoints(work: &str, review: &str) -> Value {
             "credentialRef": "provider/work",
             "models": [{"id": "work-model", "facts": {
                 "contextWindow": {"value": 32768, "source": "user"},
-                "maxOutputTokens": {"value": 4096, "source": "user"}
+                "maxOutputTokens": {"value": 4096, "source": "user"},
+                "toolCalling": {"state": "supported", "source": "user"}
             }}],
         },
         {
@@ -1587,7 +2041,8 @@ fn document_with_endpoints(work: &str, review: &str) -> Value {
             "credentialRef": "provider/review",
             "models": [{"id": "review-model", "facts": {
                 "contextWindow": {"value": 16384, "source": "user"},
-                "maxOutputTokens": {"value": 2048, "source": "user"}
+                "maxOutputTokens": {"value": 2048, "source": "user"},
+                "toolCalling": {"state": "supported", "source": "user"}
             }}],
         },
     ]);
@@ -1595,51 +2050,40 @@ fn document_with_endpoints(work: &str, review: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_roles_reach_their_own_endpoints_with_their_own_models() {
+async fn auto_roles_reach_the_selected_connection_with_its_own_model_and_protocol() {
     let root = temp_root("tap");
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let store = open_store(&root);
     let work = Tap::start().await;
     let review = Tap::start().await;
-    seed_connections(
-        &store,
-        document_with_endpoints(&work.base_url, &review.base_url),
-    );
+    let mut document = document_with_endpoints(&work.base_url, &review.base_url);
+    document["connections"][0]["models"][0]["facts"]["toolCalling"]["state"] = json!("unsupported");
+    document["assistantModelRef"] = json!({"connectionId": "conn:work", "modelId": "work-model"});
+    seed_connections(&store, document.clone());
     let _env = env_lock().await;
     set_role_keys();
-    // The parent's provider is a recording double on its own model: if a role child ever fell
-    // back to it, its request would show up in `parent_seen` and not on an endpoint.
     let parent_seen: Arc<std::sync::Mutex<Vec<String>>> =
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let (service, parent_seen) = real_service(&root, &store, &workspace, parent_seen);
     let parent = ParentScope::turn("turn:tap", "session:parent", &workspace, 8);
 
-    for (task, role) in [("施工", "executor"), ("审查", "reviewer")] {
-        service
-            .spawn(&parent, request(task, Some(role)))
-            .await
-            .unwrap_or_else(|error| panic!("{role}: {error}"));
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        let children = service.list("turn:tap");
-        if children.len() == 2 && children.iter().all(|child| child.phase.is_terminal()) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    // First child: automatic executor (isolated_write) follows assistantModelRef -> work.
+    service
+        .spawn(&parent, request("施工", Some("executor")))
+        .await
+        .expect("executor spawns");
+    wait_children_terminal(&service, "turn:tap", 1).await;
 
-    for child in service.list("turn:tap") {
-        eprintln!(
-            "DEBUG {:?} phase={:?} summary={:?}",
-            child.task_id,
-            child.phase,
-            child.result.as_ref().map(|result| result.summary.clone())
-        );
-    }
-    eprintln!("DEBUG parent_seen={:?}", parent_seen.lock().expect("x"));
-    // ① 每条连接只收到自己那一胎的请求，模型名是角色配的那个
+    document["assistantModelRef"] =
+        json!({"connectionId": "conn:review", "modelId": "review-model"});
+    seed_connections(&store, document);
+    service
+        .spawn(&parent, request("审查", Some("reviewer")))
+        .await
+        .expect("reviewer spawns");
+    wait_children_terminal(&service, "turn:tap", 2).await;
+
     let work_requests = work.requests();
     let review_requests = review.requests();
     assert!(
@@ -1667,27 +2111,12 @@ async fn two_roles_reach_their_own_endpoints_with_their_own_models() {
             "anthropic 的请求体形状：{body}"
         );
     }
-    // 屏上事实（`--nocapture` 时是证据，平时被测试框架收走）
-    println!(
-        "tap evidence: executor={:?} reviewer={:?}",
-        work_requests
-            .iter()
-            .map(|(path, body)| (path.clone(), body["model"].clone()))
-            .collect::<Vec<_>>(),
-        review_requests
-            .iter()
-            .map(|(path, body)| (path.clone(), body["model"].clone()))
-            .collect::<Vec<_>>()
-    );
-    // ② 父 provider 一次都没被这两胎用过
     assert!(
         parent_seen.lock().expect("parent seen").is_empty(),
         "a role child ran on the parent's provider: {:?}",
         parent_seen.lock().expect("parent seen")
     );
-    // ③ durable 快照与实际请求一致
     let rows = durable_rows(&store, "turn:tap");
-    /// `(roleId, provider, connectionId, modelId)` of one durable row.
     type RoleIdentity = (String, Option<String>, Option<String>, Option<String>);
     let mut by_role: Vec<RoleIdentity> = rows
         .iter()
@@ -1733,19 +2162,18 @@ async fn two_roles_reach_their_own_endpoints_with_their_own_models() {
 /// 证据口径：tap 只记 `Authorization` 的 sha256 指纹（`auth_fingerprint`），本文件里
 /// 不出现被记录的凭据值；断言拿已知的测试 key 各算一遍指纹来比。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn each_role_sends_its_own_connection_key_and_never_the_parents() {
+async fn auto_roles_send_the_selected_connection_key_and_never_another() {
     let root = temp_root("keys");
     let workspace = root.join("workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     let store = open_store(&root);
     let work = Tap::start().await;
     let review = Tap::start().await;
-    seed_connections(
-        &store,
-        document_with_endpoints(&work.base_url, &review.base_url),
-    );
+    let mut document = document_with_endpoints(&work.base_url, &review.base_url);
+    document["connections"][0]["models"][0]["facts"]["toolCalling"]["state"] = json!("unsupported");
+    document["assistantModelRef"] = json!({"connectionId": "conn:work", "modelId": "work-model"});
+    seed_connections(&store, document.clone());
     let _env = env_lock().await;
-    // 三条连接三把不同的钥匙（父连接那把故意设上：一旦被借走，指纹就对不上）。
     let parent_key = "fixture-parent-key-not-a-real-one";
     let work_key = "fixture-work-key-not-a-real-one";
     let review_key = "fixture-review-key-not-a-real-one";
@@ -1766,28 +2194,24 @@ async fn each_role_sends_its_own_connection_key_and_never_the_parents() {
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let (service, _parent_seen) = real_service(&root, &store, &workspace, parent_seen);
     let parent = ParentScope::turn("turn:keys", "session:parent", &workspace, 8);
-    for (task, role) in [("施工", "executor"), ("审查", "reviewer")] {
-        service
-            .spawn(&parent, request(task, Some(role)))
-            .await
-            .unwrap_or_else(|error| panic!("{role}: {error}"));
-    }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while std::time::Instant::now() < deadline {
-        let children = service.list("turn:keys");
-        if children.len() == 2 && children.iter().all(|child| child.phase.is_terminal()) {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    service
+        .spawn(&parent, request("施工", Some("executor")))
+        .await
+        .expect("executor spawns");
+    wait_children_terminal(&service, "turn:keys", 1).await;
+    document["assistantModelRef"] =
+        json!({"connectionId": "conn:review", "modelId": "review-model"});
+    seed_connections(&store, document);
+    service
+        .spawn(&parent, request("审查", Some("reviewer")))
+        .await
+        .expect("reviewer spawns");
+    wait_children_terminal(&service, "turn:keys", 2).await;
 
     let work_auth = work.auth_fingerprints();
     let review_auth = review.auth_fingerprints();
     assert!(!work_auth.is_empty(), "力工那条连接一次都没被调用");
     assert!(!review_auth.is_empty(), "审核那条连接一次都没被调用");
-
-    // 指纹由**已知的**测试 key 独立算出来。两种协议放 key 的头不同：
-    // `openai_chat` → `Authorization: Bearer <key>`，`anthropic_messages` → `x-api-key: <key>`。
     let work_expected = auth_fingerprint(&format!("Bearer {work_key}"));
     let review_expected = auth_fingerprint(review_key);
     let parent_bearer = auth_fingerprint(&format!("Bearer {parent_key}"));
@@ -1797,7 +2221,6 @@ async fn each_role_sends_its_own_connection_key_and_never_the_parents() {
         work_expected, review_expected,
         "测试前提：两把 key 必须不同"
     );
-
     assert!(
         work_auth
             .iter()
@@ -1817,13 +2240,281 @@ async fn each_role_sends_its_own_connection_key_and_never_the_parents() {
             !seen
                 .iter()
                 .any(|(auth, api_key)| auth == &parent_bearer || api_key == &parent_raw),
-            "{label} 借用了父连接的 key"
+            "{label} 借用了别的连接的 key"
         );
     }
-    // 证据（只有指纹，没有值）
-    println!(
-        "role key fingerprints: executor={work_auth:?} reviewer={review_auth:?}          expected_work={work_expected} expected_review={review_expected}"
+}
+
+/// Success closure over real loopback streams for both protocols: text + usage + terminator
+/// frames produce a committed child, record the provider's usage on the child's turn terminal,
+/// freeze role/model/protocol/selection-reason in the snapshot, and keep each connection's key
+/// on its own protocol's header.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn successful_role_children_close_the_loop_with_usage_snapshots_and_isolated_keys() {
+    let root = temp_root("success-loopback");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let store = open_store(&root);
+    let work = Tap::openai_success().await;
+    let review = Tap::anthropic_success().await;
+    let mut document = document_with_endpoints(&work.base_url, &review.base_url);
+    document["connections"][0]["models"][0]["facts"]["toolCalling"]["state"] = json!("unsupported");
+    document["assistantModelRef"] = json!({"connectionId": "conn:work", "modelId": "work-model"});
+    seed_connections(&store, document.clone());
+    let _env = env_lock().await;
+    let parent_key = "fixture-success-parent-key-not-a-real-one";
+    let work_key = "fixture-success-work-key-not-a-real-one";
+    let review_key = "fixture-success-review-key-not-a-real-one";
+    for (connection, key) in [
+        ("conn:main", parent_key),
+        ("conn:work", work_key),
+        ("conn:review", review_key),
+    ] {
+        std::env::set_var(
+            pet_harness::provider_factory::credential_env_name(connection),
+            key,
+        );
+    }
+    let parent_seen: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (service, parent_seen) = real_service(&root, &store, &workspace, parent_seen);
+    let parent = ParentScope::turn("turn:success", "session:parent", &workspace, 8);
+
+    let executor = service
+        .spawn(&parent, request("施工", Some("executor")))
+        .await
+        .expect("executor spawns");
+    wait_children_terminal(&service, "turn:success", 1).await;
+    document["assistantModelRef"] =
+        json!({"connectionId": "conn:review", "modelId": "review-model"});
+    seed_connections(&store, document);
+    let reviewer = service
+        .spawn(&parent, request("审查", Some("reviewer")))
+        .await
+        .expect("reviewer spawns");
+    wait_children_terminal(&service, "turn:success", 2).await;
+
+    // Both children reached a committed terminal state with the model's own answer.
+    let children = service.list("turn:success");
+    assert_eq!(children.len(), 2, "{children:?}");
+    for (role_id, receipt) in [("executor", &executor), ("reviewer", &reviewer)] {
+        let child = children
+            .iter()
+            .find(|child| child.task_id == receipt.task_id)
+            .unwrap_or_else(|| panic!("no child state for {role_id}"));
+        assert_eq!(
+            child.phase,
+            pet_harness::tasks::model::ChildPhase::Settled,
+            "{role_id}: {:?}",
+            child
+        );
+        let result = child
+            .result
+            .as_ref()
+            .unwrap_or_else(|| panic!("{role_id} settled without a result"));
+        assert_eq!(result.kind, ResultKind::Committed, "{role_id}: {result:?}");
+        assert!(
+            result
+                .summary
+                .contains("the child answered over the loopback"),
+            "{role_id}: the model text is the result: {}",
+            result.summary
+        );
+        assert_eq!(
+            result.requests_used, 1,
+            "{role_id}: a one-turn success spends one model request"
+        );
+    }
+
+    // Protocol and model on the wire.
+    let work_requests = work.requests();
+    assert_eq!(work_requests.len(), 1, "{work_requests:?}");
+    assert_eq!(work_requests[0].0, "/v1/chat/completions");
+    assert_eq!(work_requests[0].1["model"], json!("work-model"));
+    assert_eq!(work_requests[0].1["stream"], json!(true));
+    let review_requests = review.requests();
+    assert_eq!(review_requests.len(), 1, "{review_requests:?}");
+    assert_eq!(review_requests[0].0, "/v1/messages");
+    assert_eq!(review_requests[0].1["model"], json!("review-model"));
+    assert_eq!(review_requests[0].1["stream"], json!(true));
+    assert!(
+        parent_seen.lock().expect("parent seen").is_empty(),
+        "a role child ran on the parent's provider"
     );
+
+    // Credential isolation: each protocol carries its own connection key on its own header.
+    let empty = auth_fingerprint("");
+    let work_expected = auth_fingerprint(&format!("Bearer {work_key}"));
+    let review_expected = auth_fingerprint(review_key);
+    let parent_bearer = auth_fingerprint(&format!("Bearer {parent_key}"));
+    let parent_raw = auth_fingerprint(parent_key);
+    let work_auth = work.auth_fingerprints();
+    assert_eq!(work_auth.len(), 1, "{work_auth:?}");
+    assert_eq!(
+        work_auth[0],
+        (work_expected, empty.clone()),
+        "openai_chat carries its own key as Authorization: Bearer"
+    );
+    let review_auth = review.auth_fingerprints();
+    assert_eq!(review_auth.len(), 1, "{review_auth:?}");
+    assert_eq!(
+        review_auth[0],
+        (empty, review_expected),
+        "anthropic_messages carries its own key as x-api-key"
+    );
+    for (label, seen) in [("executor", &work_auth), ("reviewer", &review_auth)] {
+        assert!(
+            !seen.iter().any(|(auth, api_key)| auth == &parent_bearer
+                || auth == &parent_raw
+                || api_key == &parent_raw),
+            "{label} borrowed another connection's key"
+        );
+    }
+
+    // Snapshot facts and the child's own usage ledger on its turn terminal.
+    let rows = durable_rows(&store, "turn:success");
+    for (
+        role_id,
+        receipt,
+        expected_model,
+        expected_connection,
+        expected_protocol,
+        expected_input,
+        expected_cached,
+    ) in [
+        (
+            "executor",
+            &executor,
+            "work-model",
+            "conn:work",
+            "openai_chat",
+            120u64,
+            20u64,
+        ),
+        (
+            "reviewer",
+            &reviewer,
+            "review-model",
+            "conn:review",
+            "anthropic_messages",
+            100u64,
+            10u64,
+        ),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.task_id == receipt.task_id)
+            .unwrap_or_else(|| panic!("no durable row for {role_id}"));
+        assert_eq!(row.role_id.as_deref(), Some(role_id));
+        assert_eq!(row.model_id.as_deref(), Some(expected_model), "{role_id}");
+        assert_eq!(
+            row.model_connection_id.as_deref(),
+            Some(expected_connection),
+            "{role_id}"
+        );
+        assert_eq!(
+            row.model_protocol.as_deref(),
+            Some(expected_protocol),
+            "{role_id}"
+        );
+        let snapshot: Value = serde_json::from_str(
+            row.exec_snapshot
+                .as_deref()
+                .unwrap_or_else(|| panic!("{role_id} has no execution snapshot")),
+        )
+        .expect("snapshot is JSON");
+        assert_eq!(snapshot["roleId"], json!(role_id), "{snapshot}");
+        assert_eq!(snapshot["modelId"], json!(expected_model), "{snapshot}");
+        assert_eq!(
+            snapshot["connectionId"],
+            json!(expected_connection),
+            "{snapshot}"
+        );
+        assert_eq!(snapshot["protocol"], json!(expected_protocol), "{snapshot}");
+        let selection_reason = snapshot["selectionReason"].as_str().unwrap_or_default();
+        assert!(selection_reason.contains("assistantModelRef"), "{snapshot}");
+        assert!(
+            snapshot
+                .get("excludedCandidates")
+                .is_none_or(Value::is_array),
+            "{role_id}: skipped candidates, when any, travel as an array: {snapshot}"
+        );
+
+        let child_session = receipt.child_session_id.clone();
+        let child_branch = pet_harness::tasks::model::namespaced_child_id(
+            "branch",
+            &child_session,
+            &receipt.task_id,
+        );
+        let child_turn = pet_harness::tasks::model::namespaced_child_id(
+            "turn",
+            &child_session,
+            &receipt.task_id,
+        );
+        let terminal = store
+            .durable_turn_terminal(&child_session, &child_branch, &child_turn)
+            .expect("read child terminal")
+            .unwrap_or_else(|| panic!("{role_id} wrote no turn terminal"));
+        let usage = terminal
+            .payload
+            .get("usage")
+            .unwrap_or_else(|| panic!("{role_id} terminal carries no usage ledger"));
+        assert_eq!(usage["usageComplete"], json!(true), "{role_id}: {usage}");
+        let requests = usage["requests"].as_array().expect("usage rows");
+        assert_eq!(requests.len(), 1, "{role_id}: {requests:?}");
+        let row = &requests[0];
+        let expected_output = if role_id == "executor" { 7u64 } else { 9u64 };
+        assert_eq!(
+            row["inputTokens"],
+            json!(expected_input),
+            "{role_id}: {row}"
+        );
+        assert_eq!(
+            row["outputTokens"],
+            json!(expected_output),
+            "{role_id}: {row}"
+        );
+        assert_eq!(
+            row["cachedInputTokens"],
+            json!(expected_cached),
+            "{role_id}: {row}"
+        );
+        assert_eq!(
+            row["usageSource"],
+            json!("provider_stream_final"),
+            "{role_id}: streamed usage is recorded as the provider's final report: {row}"
+        );
+        assert!(row["missing"].is_null(), "{role_id}: {row}");
+    }
+    service
+        .resume_child(
+            "turn:success",
+            "session:parent",
+            &executor.task_id,
+            "继续施工",
+        )
+        .await
+        .expect("resume executor");
+    wait_children_terminal(&service, "turn:success", 2).await;
+    let tree = service.tree("turn:success");
+    let expected =
+        json!({"inputTokens":240,"cachedInputTokens":40,"outputTokens":14,"reasoningTokens":null});
+    assert_eq!(tree["children"][0]["usage"], expected, "{tree}");
+    assert_eq!(
+        tree["childrenUsage"],
+        json!({"inputTokens":340,"cachedInputTokens":50,"outputTokens":23,"reasoningTokens":null})
+    );
+    let durable = pet_harness::tasks::durable_child(
+        &store,
+        &pet_harness::tasks::DurableParent {
+            turn_id: "turn:success",
+            session_id: "session:parent",
+        },
+        &executor.task_id,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(durable["usage"], expected);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1885,10 +2576,11 @@ async fn a_role_without_its_own_key_is_refused_before_anything_is_created() {
     let store = open_store(&root);
     let work = Tap::start().await;
     let review = Tap::start().await;
-    seed_connections(
-        &store,
-        document_with_endpoints(&work.base_url, &review.base_url),
-    );
+    // Only the work connection/model is available: no other connection can silently stand in.
+    let mut document = document_with_endpoints(&work.base_url, &review.base_url);
+    document["connections"] = json!([document["connections"][1].clone()]);
+    document["fishSchool"] = json!({"enabled": true});
+    seed_connections(&store, document);
     // 父连接那把钥匙装着；角色的连接没有。绝不许回退到父 key。
     let _env = env_lock().await;
     let parent_env = pet_harness::provider_factory::credential_env_name("conn:main");
@@ -1927,11 +2619,10 @@ async fn a_child_without_a_role_still_runs_on_the_parent_provider() {
     let store = open_store(&root);
     let work = Tap::start().await;
     let review = Tap::start().await;
-    // 文档里有一个 ready 的 executor —— 无角色的那一胎仍然不许用它
-    seed_connections(
-        &store,
-        document_with_endpoints(&work.base_url, &review.base_url),
-    );
+    // 鱼群关着：无角色的那一胎仍旧走父 provider，不碰任何角色连接
+    let mut document = document_with_endpoints(&work.base_url, &review.base_url);
+    document["fishSchool"]["enabled"] = json!(false);
+    seed_connections(&store, document);
     let _env = env_lock().await;
     set_role_keys();
     let runner = FixedRunner::new("scripted-parent", "main-model");
@@ -1997,9 +2688,12 @@ fn rotated_work_document(original_work: &str, moved_work: &str) -> Value {
         "credentialRef": "provider/work",
         "models": [{"id": "rotated-model", "facts": {
             "contextWindow": {"value": 8192, "source": "user"},
-            "maxOutputTokens": {"value": 1024, "source": "user"}
+            "maxOutputTokens": {"value": 1024, "source": "user"},
+            "toolCalling": {"state": "supported", "source": "user"}
         }}],
     });
+    document["assistantModelRef"] =
+        json!({"connectionId": "conn:work", "modelId": "rotated-model"});
     document["fishSchool"]["roles"][0] = role(
         "executor",
         "力工肥鱼",
@@ -2131,6 +2825,24 @@ async fn a_resumed_child_keeps_its_endpoint_protocol_model_and_key_after_the_dir
         moved.requests()
     );
 
+    // ④b The prompt stays truthful: the first run named the task's `workspace`, the resumed run
+    // names the **real** `workspace-g2` generation directory it works in. The epoch assertion at
+    // the end proves the cache domain did not move with that directory rename — the normalization
+    // lives in the epoch identity, not in the rendered text.
+    let task_dir = root.join("tasks").join(task_id.replace(':', "_"));
+    let first_workspace = pet_kernel::paths::display_path(&task_dir.join("workspace"));
+    let resumed_workspace = pet_kernel::paths::display_path(&task_dir.join("workspace-g2"));
+    assert!(
+        system_text_of(&first[0].1).contains(&first_workspace),
+        "the first run did not name its own workspace {first_workspace}: {}",
+        system_text_of(&first[0].1)
+    );
+    assert!(
+        system_text_of(&after[first.len()].1).contains(&resumed_workspace),
+        "the resumed child did not name its real workspace {resumed_workspace}: {}",
+        system_text_of(&after[first.len()].1)
+    );
+
     // ⑤ 历史不动：那一行的模型/连接仍然是第一次的那一套。
     let rows = durable_rows(&store, "turn:resume-loopback");
     let row = rows.iter().find(|row| row.task_id == task_id).expect("row");
@@ -2154,6 +2866,13 @@ async fn a_resumed_child_keeps_its_endpoint_protocol_model_and_key_after_the_dir
         snapshot["roleId"],
         json!("executor"),
         "the frozen snapshot names the role it ran as: {snapshot}"
+    );
+    assert!(
+        snapshot["selectionReason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("assistantModelRef"),
+        "the rotated directory did not rewrite why the first child was selected: {snapshot}"
     );
 
     // Both runs spent from the same finite parent pool; the 400s were not retried.
@@ -2207,35 +2926,201 @@ async fn a_resumed_child_keeps_its_endpoint_protocol_model_and_key_after_the_dir
         receipt.child_session_id
     );
     let expected_endpoint = pet_harness::provider_factory::endpoint_identity(&original.base_url);
+    let expected_g1_turn =
+        pet_harness::tasks::model::namespaced_child_id("turn", &receipt.child_session_id, &task_id);
+    let mut g1_projections = Vec::new();
+    let mut g2_projections = Vec::new();
+    let mut g2_turns = std::collections::BTreeSet::new();
     for projection in &child_projections {
-        let identity = &projection["projection"]["epochIdentity"];
+        assert!(!projection.event_id.trim().is_empty(), "{projection:?}");
+        assert!(projection.sequence > 0, "{projection:?}");
+        let turn_id = projection
+            .turn_id
+            .as_deref()
+            .filter(|turn| !turn.trim().is_empty())
+            .unwrap_or_else(|| panic!("the child projection names no turn: {projection:?}"));
+        if let Some(request_id) = projection.request_id.as_deref() {
+            assert!(!request_id.trim().is_empty(), "{projection:?}");
+        }
+        let identity = &projection.payload["projection"]["epochIdentity"];
         assert_eq!(
             identity["connectionId"],
             json!("conn:work"),
-            "the child's identity has to name its own connection: {projection}"
+            "the child's identity has to name its own connection: {projection:?}"
         );
         assert_eq!(
             identity["endpoint"],
             json!(expected_endpoint.endpoint),
-            "the child's identity has to name the endpoint it dialled: {projection}"
+            "the child's identity has to name the endpoint it dialled: {projection:?}"
         );
         assert_eq!(
             identity["endpointDigest"],
             json!(expected_endpoint.endpoint_digest),
-            "the digest covers the same endpoint: {projection}"
+            "the digest covers the same endpoint: {projection:?}"
         );
-        assert_eq!(identity["roleId"], json!("executor"), "{projection}");
+        assert_eq!(identity["roleId"], json!("executor"), "{projection:?}");
+        if turn_id == expected_g1_turn {
+            g1_projections.push(projection);
+        } else {
+            g2_turns.insert(turn_id.to_string());
+            g2_projections.push(projection);
+        }
     }
+    assert!(
+        !g1_projections.is_empty(),
+        "G1 booked no context_projection under turn {expected_g1_turn}: {child_projections:?}"
+    );
+    assert_eq!(
+        g2_turns.len(),
+        1,
+        "the resumed G2 run must be exactly one child turn: {g2_turns:?} in {child_projections:?}"
+    );
+    assert!(
+        !g2_projections.is_empty(),
+        "G2 booked no context_projection under its resumed turn: {child_projections:?}"
+    );
+    let valid_epoch = |projection: &RecordedProjection| -> String {
+        let payload = &projection.payload;
+        let epoch = payload["epochId"]
+            .as_str()
+            .filter(|epoch| !epoch.trim().is_empty())
+            .unwrap_or_else(|| panic!("the child projection has no epochId: {projection:?}"));
+        let body = payload["projection"]
+            .as_object()
+            .unwrap_or_else(|| panic!("the child projection has no body: {projection:?}"));
+        let projection_id = body
+            .get("projectionId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| panic!("the child projection has no projectionId: {projection:?}"));
+        assert_eq!(
+            body.get("epochId").and_then(Value::as_str),
+            Some(epoch),
+            "the projection body and payload name different epochs: {projection:?}"
+        );
+        assert!(!projection_id.is_empty(), "{projection:?}");
+        epoch.to_string()
+    };
+    let g1_epochs: Vec<String> = g1_projections
+        .iter()
+        .map(|projection| valid_epoch(projection))
+        .collect();
+    let g2_epochs: Vec<String> = g2_projections
+        .iter()
+        .map(|projection| valid_epoch(projection))
+        .collect();
+    assert!(
+        !g1_epochs.is_empty(),
+        "G1 has no valid projection epoch: {child_projections:?}"
+    );
+    assert!(
+        !g2_epochs.is_empty(),
+        "G2 has no valid projection epoch: {child_projections:?}"
+    );
+    assert!(
+        g1_epochs.iter().all(|epoch| epoch == &g1_epochs[0]),
+        "G1 changed epoch inside its own run: {g1_epochs:?}"
+    );
+    assert!(
+        g2_epochs.iter().all(|epoch| epoch == &g2_epochs[0]),
+        "G2 changed epoch inside its own run: {g2_epochs:?}"
+    );
     // The resumed run continued the same domain: the epoch of its projection is the one the
     // first run booked, because the snapshot's endpoint is the one the resume dialled.
-    let epochs: Vec<&str> = child_projections
-        .iter()
-        .filter_map(|projection| projection["epochId"].as_str())
-        .collect();
-    assert!(!epochs.is_empty(), "{child_projections:?}");
+    assert_eq!(
+        g1_epochs[0], g2_epochs[0],
+        "the resumed child changed cache domain without anything on the wire changing: \
+         G1={g1_epochs:?} G2={g2_epochs:?}"
+    );
+}
+
+/// The prompt the resumed child reads names its **real** `workspace-g2` directory, and a tool call
+/// that writes to the absolute path taken from that prompt lands in `workspace-g2` — never in the
+/// sibling `workspace` a "logical path" rendering would have pointed it at.
+///
+/// This is the hard boundary of the epoch normalization: the cache-epoch identity normalizes the
+/// run-generation suffix out of the workspace path, but the bytes the model reads still carry the
+/// real directory, so the model's absolute paths resolve where it works. The tap answers the
+/// resumed request with an `fs.write` to the resumed child's own `workspace-g2/report.txt`, and the
+/// file has to appear there — not in the first run's `workspace`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_resumed_child_writes_where_its_prompt_points_and_not_the_sibling_workspace() {
+    let root = temp_root("resume-write-location");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let store = open_store(&root);
+    // The first run gets plain text; once the test stores the resumed child's real path below,
+    // the next request is answered with an `fs.write` to exactly that absolute path.
+    let write_path: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
+    let original = Tap::write_then_text(Arc::clone(&write_path)).await;
+    let document = document_with_endpoints(&original.base_url, &original.base_url);
+    seed_connections(&store, document);
+    let _env = env_lock().await;
+    let work_key = "fixture-resume-write-key-not-a-real-one";
+    std::env::set_var(
+        pet_harness::provider_factory::credential_env_name("conn:work"),
+        work_key,
+    );
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (service, _parent_seen) = real_service_with_mode(
+        &root,
+        &store,
+        &workspace,
+        seen,
+        pet_kernel::ports::PermissionMode::Yolo,
+    );
+    let parent = ParentScope::turn(
+        "turn:resume-write-location",
+        "session:parent",
+        &workspace,
+        8,
+    );
+
+    let receipt = service
+        .spawn(&parent, request("写材料 A", Some("executor")))
+        .await
+        .expect("spawn");
+    let task_id = receipt.task_id.clone();
+    wait_children_terminal(&service, "turn:resume-write-location", 1).await;
+
+    let task_dir = root.join("tasks").join(task_id.replace(':', "_"));
+    let base_workspace = task_dir.join("workspace");
+    let resumed_workspace = task_dir.join("workspace-g2");
+    let report = pet_kernel::paths::display_path(&resumed_workspace.join("report.txt"));
+    *write_path.lock().expect("write path") = Some(report.clone());
+
+    service
+        .resume_child(
+            "turn:resume-write-location",
+            "session:parent",
+            &task_id,
+            "再补一段结论",
+        )
+        .await
+        .expect("a settled child can be resumed");
+    wait_children_terminal(&service, "turn:resume-write-location", 1).await;
+
     assert!(
-        epochs.windows(2).all(|pair| pair[0] == pair[1]),
-        "the resumed child changed cache domain without anything on the wire changing: {epochs:?}"
+        resumed_workspace.join("report.txt").is_file(),
+        "the resumed child did not write to the path its prompt named: {}",
+        pet_kernel::paths::display_path(&resumed_workspace)
+    );
+    assert_eq!(
+        std::fs::read_to_string(resumed_workspace.join("report.txt")).expect("report bytes"),
+        "written where the prompt points"
+    );
+    assert!(
+        !base_workspace.join("report.txt").exists(),
+        "the write fell back into the first run's sibling `workspace`"
+    );
+
+    // And the request really carried that real path, so the write above is not a coincidence.
+    let requests = original.requests();
+    let resumed = requests.last().expect("the resumed child made a request");
+    let resumed_system = system_text_of(&resumed.1);
+    assert!(
+        resumed_system.contains(&pet_kernel::paths::display_path(&resumed_workspace)),
+        "the resumed child's prompt did not name its real workspace {resumed:?}: {resumed_system}"
     );
 }
 
@@ -2656,4 +3541,223 @@ async fn task_resume_continues_a_settled_role_child_over_the_rpc() {
         after.child_session_id, child_session,
         "same child, same session"
     );
+}
+
+// ---------------------------------------------------------------------------
+// ⑬ 全自动：不传 roleId 也能派发；旧角色配置不再驱动；模型目录自动选择
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_auto_spawn_without_a_role_id_assigns_the_builtin_role_and_model() {
+    let _env = env_lock().await;
+    set_role_keys();
+    let root = temp_root("auto-role");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let store = open_store(&root);
+    let revision = seed_connections(&store, connections_document(true, json!([])));
+    let runner = FixedRunner::new("conn:main", "main-model");
+    let service = task_service(&root, &store, Arc::clone(&runner));
+    let parent = scope("turn:auto-role", &workspace);
+
+    let planner = service
+        .spawn(&parent, request("读一下这个目录并整理结论", None))
+        .await
+        .expect("a read-only spawn needs no roleId");
+    let executor = service
+        .spawn(
+            &parent,
+            SpawnRequest {
+                task: "实现这个小改动".to_string(),
+                workspace_mode: WorkspaceMode::IsolatedWrite,
+                allowed_paths: Vec::new(),
+                budget: TaskBudget::requests(2),
+                deadline_ms: None,
+                role_id: None,
+                detach: false,
+                origin: Default::default(),
+            },
+        )
+        .await
+        .expect("an isolated-write spawn needs no roleId");
+    let reviewer = service
+        .spawn(&parent, request("审查这个补丁并找反例", None))
+        .await
+        .expect("a review-like read-only spawn runs as reviewer");
+
+    let rows = durable_rows(&store, "turn:auto-role");
+    for (task_id, role_id, name, kind) in [
+        (&planner.task_id, "planner", "Planner", "planner"),
+        (&executor.task_id, "executor", "Executor", "executor"),
+        (&reviewer.task_id, "reviewer", "Reviewer", "reviewer"),
+    ] {
+        let row = rows
+            .iter()
+            .find(|row| row.task_id == *task_id)
+            .unwrap_or_else(|| panic!("no row for {task_id}"));
+        assert_eq!(row.role_id.as_deref(), Some(role_id));
+        assert_eq!(row.role_name.as_deref(), Some(name));
+        assert_eq!(row.role_kind.as_deref(), Some(kind));
+        assert_eq!(row.role_model_connection_id.as_deref(), Some("conn:main"));
+        assert_eq!(row.role_model_id.as_deref(), Some("main-model"));
+        assert_eq!(row.config_revision, Some(revision));
+    }
+
+    // A legacy role id maps to the built-in template by its old kind, but its old model,
+    // name and instructions are not consulted.
+    let mut legacy_doc = connections_document(
+        true,
+        json!([role(
+            "legacy-worker",
+            "旧力工",
+            "executor",
+            Some(("conn:work", "work-model"))
+        )]),
+    );
+    legacy_doc["assistantModelRef"] = json!({"connectionId": "conn:main", "modelId": "main-model"});
+    seed_connections(&store, legacy_doc);
+    let mapped = service
+        .spawn(
+            &parent,
+            SpawnRequest {
+                task: "改一个文件".to_string(),
+                workspace_mode: WorkspaceMode::IsolatedWrite,
+                allowed_paths: Vec::new(),
+                budget: TaskBudget::requests(2),
+                deadline_ms: None,
+                role_id: Some("legacy-worker".to_string()),
+                detach: false,
+                origin: Default::default(),
+            },
+        )
+        .await
+        .expect("a legacy role id maps to the built-in executor template");
+    let rows = durable_rows(&store, "turn:auto-role");
+    let row = rows
+        .iter()
+        .find(|row| row.task_id == mapped.task_id)
+        .expect("row");
+    assert_eq!(row.role_id.as_deref(), Some("executor"));
+    assert_eq!(row.role_name.as_deref(), Some("Executor"));
+    assert_eq!(row.role_model_id.as_deref(), Some("main-model"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_auto_model_selector_falls_back_to_an_eligible_connection_and_refuses_missing_ones() {
+    let root = temp_root("auto-model-fallback");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let store = open_store(&root);
+    let work = Tap::start().await;
+    let review = Tap::start().await;
+    let mut document = document_with_endpoints(&work.base_url, &review.base_url);
+    document["assistantModelRef"] = json!({"connectionId": "conn:main", "modelId": "main-model"});
+    seed_connections(&store, document);
+    let _env = env_lock().await;
+    let main_env = pet_harness::provider_factory::credential_env_name("conn:main");
+    let work_env = pet_harness::provider_factory::credential_env_name("conn:work");
+    let review_env = pet_harness::provider_factory::credential_env_name("conn:review");
+    std::env::remove_var(&main_env);
+    std::env::remove_var(&review_env);
+    std::env::set_var(&work_env, "fallback-work-key");
+
+    let parent_seen: Arc<std::sync::Mutex<Vec<String>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (service, _parent_seen) = real_service(&root, &store, &workspace, parent_seen);
+    let parent = ParentScope::turn("turn:auto-fallback", "session:parent", &workspace, 8);
+    service
+        .spawn(&parent, request("施工", Some("executor")))
+        .await
+        .expect("main has no key, so the automatic selector falls back to conn:work");
+    wait_children_terminal(&service, "turn:auto-fallback", 1).await;
+    let work_requests = work.requests();
+    assert!(
+        !work_requests.is_empty(),
+        "the fallback connection was not dialled"
+    );
+    for (path, body) in &work_requests {
+        assert_eq!(body["model"], json!("work-model"), "{body}");
+        assert_eq!(path, "/v1/chat/completions", "{body}");
+    }
+    let expected = auth_fingerprint("Bearer fallback-work-key");
+    assert!(
+        work.auth_fingerprints()
+            .iter()
+            .all(|(auth, _)| auth == &expected),
+        "the fallback connection must use its own key"
+    );
+    let row = durable_rows(&store, "turn:auto-fallback").remove(0);
+    assert_eq!(row.role_model_connection_id.as_deref(), Some("conn:work"));
+    assert_eq!(row.role_model_id.as_deref(), Some("work-model"));
+    assert_eq!(row.model_connection_id.as_deref(), Some("conn:work"));
+    assert_eq!(row.model_id.as_deref(), Some("work-model"));
+    assert_eq!(row.model_protocol.as_deref(), Some("openai_chat"));
+    let snapshot: Value = serde_json::from_str(
+        row.exec_snapshot
+            .as_deref()
+            .expect("the row carries its execution snapshot"),
+    )
+    .expect("snapshot is JSON");
+    let reason = snapshot["selectionReason"]
+        .as_str()
+        .expect("the snapshot records why the model was selected");
+    assert!(reason.contains("fallback"), "{reason}");
+    let excluded = snapshot["excludedCandidates"]
+        .as_array()
+        .expect("the excluded candidates are recorded");
+    assert!(
+        excluded
+            .iter()
+            .any(|entry| entry.as_str().unwrap_or_default().contains("conn:main")),
+        "{excluded:?}"
+    );
+    let written = serde_json::to_string(&snapshot).expect("snapshot serializes");
+    assert!(
+        !written.contains("fallback-work-key"),
+        "the snapshot must not carry the credential value: {written}"
+    );
+
+    // No connection has a credential: refused before a task id, a row or a request.
+    std::env::remove_var(&work_env);
+    let before_requests = work.requests().len();
+    let error = service
+        .spawn(&parent, request("再施工", Some("executor")))
+        .await
+        .expect_err("no eligible model -> preflight refusal");
+    let text = error.to_string();
+    assert!(text.contains("executor"), "{text}");
+    assert!(
+        text.contains(&work_env) || text.contains(&main_env),
+        "the refusal names the connection key env: {text}"
+    );
+    assert!(text.contains("Nothing was spawned"), "{text}");
+    assert_eq!(durable_rows(&store, "turn:auto-fallback").len(), 1);
+    assert_eq!(service.list("turn:auto-fallback").len(), 1);
+    assert_eq!(work.requests().len(), before_requests);
+    let _ = review;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_without_a_context_window_is_not_an_auto_candidate() {
+    let _env = env_lock().await;
+    set_role_keys();
+    let root = temp_root("auto-no-window");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let store = open_store(&root);
+    let mut document = connections_document(true, json!([]));
+    document["connections"][0]["models"][0]["facts"] = json!({});
+    document["connections"] = json!([document["connections"][0].clone()]);
+    seed_connections(&store, document);
+    let runner = FixedRunner::new("conn:main", "main-model");
+    let service = task_service(&root, &store, Arc::clone(&runner));
+    let parent = scope("turn:no-window", &workspace);
+    let error = service
+        .spawn(&parent, request("读一下", None))
+        .await
+        .expect_err("a model without a window cannot be auto-assigned");
+    let text = error.to_string();
+    assert!(text.contains("context window"), "{text}");
+    assert!(text.contains("planner"), "planner role is named: {text}");
+    assert!(durable_rows(&store, "turn:no-window").is_empty());
 }

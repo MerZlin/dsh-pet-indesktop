@@ -778,12 +778,14 @@ async fn non_live_retry_freezes_updated_bytes_and_cost_for_redirect() {
 }
 
 #[tokio::test]
-async fn redirect_cap_never_submits_a_fifth_post() {
+async fn redirect_cap_never_submits_a_seventh_post() {
     let endpoint = Endpoint::script(vec![
         Reply::Redirect(307, "/hop-2"),
         Reply::Redirect(307, "/hop-3"),
         Reply::Redirect(307, "/hop-4"),
         Reply::Redirect(307, "/hop-5"),
+        Reply::Redirect(307, "/hop-6"),
+        Reply::Redirect(307, "/hop-7"),
         Reply::Sse(OPENAI_STREAM),
     ])
     .await;
@@ -793,10 +795,17 @@ async fn redirect_cap_never_submits_a_fifth_post() {
         .await
         .0
         .unwrap_err();
-    assert_eq!(error.attempts, 4);
+    assert_eq!(error.attempts, 6);
     assert_eq!(
         endpoint.targets(),
-        ["/v1/chat/completions", "/hop-2", "/hop-3", "/hop-4"]
+        [
+            "/v1/chat/completions",
+            "/hop-2",
+            "/hop-3",
+            "/hop-4",
+            "/hop-5",
+            "/hop-6"
+        ]
     );
 }
 

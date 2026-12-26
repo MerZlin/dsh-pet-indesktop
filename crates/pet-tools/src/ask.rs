@@ -82,15 +82,13 @@ impl Ask {
             // while a gate asks whether something may run.
             approval_requirement: ApprovalRequirement::None,
             description: [
-                "Ask the person one question and get their answer back as this call's result. \
-                 Use it only when the answer is something only they know (their own facts, \
-                 their preference, what they meant) or when the choice is irreversible or a \
-                 real fork in the work — not for small things, and not when a sensible default \
-                 exists: do that instead and say what you assumed. `defaultAnswer` is \
-                 required and is what you will do if nobody answers (an unattended turn uses \
-                 it immediately). When nobody can answer, the result says `unavailable` and \
-                 quotes your default: carry on with it and tell the user you assumed it, \
-                 rather than stopping. An answer is not a permission: it approves nothing.",
+                "Ask the person one question; the answer returns as this call's result. Use \
+                 only when only they know (their facts, preference, intent) or the choice is \
+                 irreversible/real fork — not small things or when a sensible default exists: \
+                 do that and say what you assumed. `defaultAnswer` is required: what you do \
+                 if nobody answers (unattended turns use it immediately). If nobody can \
+                 answer, the result says `unavailable` and quotes your default: carry on and \
+                 tell the user you assumed it, not stop. An answer is not a permission.",
             ]
             .concat(),
             parameters: json!({
@@ -100,25 +98,24 @@ impl Ask {
                     "question": {
                         "type": "string",
                         "description": format!(
-                            "The question, in the user's language, at most \
-                             {QUESTION_MAX_CHARS} characters. One question: a card with three \
-                             questions inside it gets one answer to the wrong one."
+                            "Question in user's language, max {QUESTION_MAX_CHARS} chars; one \
+                             question (three get one wrong answer)."
                         )
                     },
                     "options": {
                         "type": "array",
                         "maxItems": QUESTION_OPTIONS_MAX,
-                        "description": "Answers the user can click instead of typing. Omit for \
-                                        free text. Each at most \
-                                        {QUESTION_OPTION_MAX_CHARS} characters.",
+                        "description": format!(
+                            "Clickable answers; omit for free text; each max {} chars.",
+                            pet_kernel::question::QUESTION_OPTION_MAX_CHARS
+                        ),
                         "items": {"type": "string"}
                     },
                     "defaultAnswer": {
                         "type": "string",
                         "description": format!(
-                            "What you will do if nobody answers, at most \
-                             {DEFAULT_ANSWER_MAX_CHARS} characters. Required: it is what an \
-                             unattended turn continues with."
+                            "What you do if nobody answers, max \
+                             {DEFAULT_ANSWER_MAX_CHARS} chars; required for unattended turns."
                         )
                     }
                 }

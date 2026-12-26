@@ -1,20 +1,36 @@
 mod application;
 mod checkpoint;
-#[cfg(test)]
-mod context_replay_tests;
+mod compact;
 pub use application::refresh_application_request;
+pub use compact::{SessionCompaction, SessionCompactionRecord};
 mod context;
 mod events;
+mod file_observation;
 mod finish;
+mod fish_review;
+mod goal_history;
+pub use fish_review::{
+    BaselineState, FishReviewPort, FishReviewRequest, HostExecObservation,
+    HostVerificationObservation, PathBaseline, ReviewerStanding,
+};
 pub(super) mod interrupted;
+mod live_records;
 mod model;
+mod plan_history;
 mod refusals;
 mod state;
 mod tool_call;
 mod turn;
+mod workspace_evidence;
+
+pub use workspace_evidence::path_identity as baseline_path_identity;
 
 pub use context::NEXT_SHRINK_PERCENTS;
+pub use file_observation::{
+    file_observation_recovery_runs, forget_file_observation_recovery_for_tests,
+};
 pub(crate) use finish::cancel_attribution;
+pub use model::RequestIntent;
 pub use state::{ContextMemory, CONTEXT_MEMORY_SESSIONS, TOOL_CATALOG_LINE_CHARS};
 #[cfg(test)]
 pub(crate) use tool_call::durable_artifact_summary;
@@ -23,7 +39,7 @@ pub use tool_call::{effect_needs_approval, target_is_known, version_state_name};
 use self::state::{DisplayRevisions, ToolCatalog};
 pub(crate) use self::tool_call::OperationLedger;
 use self::tool_call::RejectedCall;
-use crate::attachments::LoadedImage;
+use crate::attachments::{LoadedImage, ReadMediaFact};
 use crate::brokers::QuestionBroker;
 use crate::snapshot::EffectiveRuntimeSnapshot;
 use crate::usage::RequestUsageRecord;
@@ -32,12 +48,13 @@ use crate::{LoopConfig, TurnControl, TurnRequest};
 use pet_kernel::artifacts::ArtifactEntry;
 use pet_kernel::event::{DeliveryPayload, Verdict};
 use pet_kernel::ports::{
-    MemoryInjection, MemorySource, Provider, ToolDeclaration, ToolMediaFact, ToolRegistry, Verifier,
+    MemoryInjection, MemorySource, Provider, ToolDeclaration, ToolRegistry, Verifier,
 };
 use pet_kernel::question::QuestionAnswer;
 use pet_kernel::Identity;
 use pet_permission::PolicyConfig;
 use pet_store::Store;
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::time::Instant;
 
@@ -79,38 +96,30 @@ pub trait PlanSource: Send + Sync {
     fn plan_mode(&self, session_id: &str) -> bool;
 }
 
-#[derive(Default)]
-pub(super) struct RejectionReplay {
-    replayed: usize,
+/// Observes each model request a turn is about to send.
+///
+/// The observer receives a borrowed, fully-built [`ProviderRequest`] before the provider
+/// sees it, which is the boundary a cache-safe snapshot has to be copied at: mutable
+/// turn state has not advanced yet and the bytes are the ones about to leave.
+pub trait RequestObserver: Send + Sync {
+    fn observe(
+        &self,
+        identity: &pet_kernel::Identity,
+        intent: crate::runner::RequestIntent,
+        request: &pet_kernel::ports::ProviderRequest,
+    );
 }
 
-impl RejectionReplay {
-    fn append_to(
-        &self,
-        calls: &[RejectedCall],
-        messages: &mut Vec<pet_kernel::ports::ChatMessage>,
-    ) {
-        use pet_kernel::ports::{ChatMessage, Role, WireToolCall};
-        for rejected in calls.get(self.replayed..).unwrap_or_default() {
-            messages.push(ChatMessage::new(Role::Assistant, "").with_tool_calls(vec![
-                WireToolCall {
-                    id: rejected.operation_id.clone(),
-                    name: rejected.tool_name.clone(),
-                    arguments: rejected.arguments.clone(),
-                },
-            ]));
-            messages.push(
-                ChatMessage::new(Role::Tool, rejected.answer.clone())
-                    .answering(rejected.operation_id.clone()),
-            );
-        }
-    }
-
-    fn note_dispatch(&mut self, calls: &[RejectedCall], dispatched: bool) {
-        if dispatched {
-            self.replayed = calls.len();
-        }
-    }
+/// Images one request offered, waiting for the provider's answer before they count as sent.
+///
+/// Building a request is not sending it: a request the endpoint refuses for length never put
+/// these pictures on the wire as delivered content, so a later request of the same turn must
+/// not describe them as "sent earlier". They enter `sent_attachment_sources`/`sent_tool_media`
+/// only when the provider answers the request that carried them.
+#[derive(Default)]
+struct PendingSentImages {
+    attachment_sources: Vec<String>,
+    tool_media: Vec<String>,
 }
 
 /// The snapshot a turn starts with, plus the reason it is not the stored one when that
@@ -188,6 +197,10 @@ pub struct TurnRunner {
     /// eligible, renders them, and records acceptance — the same division memory already
     /// uses, for the same reason (what a model is told about a fact is part of the fact).
     children: Option<Arc<dyn pet_kernel::ports::ChildResultSource>>,
+    /// The unified async input source, when this deployment has one. The loop uses it for real
+    /// steering epochs and the event-driven closing drain; the tool's own port carries the
+    /// projection and model-facing wait implementation.
+    async_inputs: Option<Arc<dyn pet_kernel::ports::AsyncInputSource>>,
     /// The character slot a turn runs for, when the host has one. It is part of the memory
     /// scope and never something the model may name.
     memory_persona: Option<String>,
@@ -205,7 +218,65 @@ pub struct TurnRunner {
     /// nothing. `None` is a runner nobody shares one with — a bare runner in a test, a child
     /// runner built without it — and then the first request of a turn simply makes no claim.
     context_memory: Option<Arc<ContextMemory>>,
+    /// The runtime hook registry. Shared and keyed by session because hooks are a property of
+    /// a conversation, and a runner is built per turn.
+    ///
+    /// Empty is the default and the status quo: a session with nothing registered pays one
+    /// map lookup per point and behaves exactly as this loop did before hooks existed.
+    hooks: Arc<crate::hooks::HookRegistry>,
+    /// When set, every model request this runner is about to send is handed to the
+    /// observer first (cache-safe snapshot capture).
+    request_observer: Option<Arc<dyn RequestObserver>>,
+    context_seed: Option<pet_context::ContextSeed>,
 }
+
+/// One round request's prompt, counted twice: by this build's estimator and by the endpoint.
+///
+/// The pair is kept together because the difference between the two is what makes the
+/// measured number usable: the endpoint's count anchors the prompt that was sent, and the
+/// estimator's own growth is credited on top for the records appended since. A measured
+/// count alone would be a claim about a request that no longer exists.
+#[derive(Clone, Copy, Debug)]
+struct MeasuredRound {
+    estimated: u64,
+    measured: u64,
+}
+
+impl MeasuredRound {
+    /// The floor this measurement puts on an assembly now estimated at `estimated_now`.
+    ///
+    /// Non-decreasing while the conversation only grows — which is the case between two
+    /// rounds of one turn — and it credits a genuine shrink (a cheap layer rewriting an old
+    /// tool output) instead of treating the stale count as the current size.
+    fn floor_for(self, estimated_now: u64) -> u64 {
+        let delta = i128::from(estimated_now) - i128::from(self.estimated);
+        let floor = i128::from(self.measured) + delta;
+        floor.clamp(0, i128::from(u64::MAX)) as u64
+    }
+
+    /// [`MeasuredRound::floor_for`] against the declared model window.
+    ///
+    /// A shrink is credited only while the measured count itself fit the window. Once the
+    /// endpoint counted the previous prompt at or over the declared window, an estimator-only
+    /// shrink (for example a tool catalog that gave way to the measured reading itself) may
+    /// not pull the floor back under the window: without a legal fold such a prompt must
+    /// overflow instead of being sent again.
+    fn floor_for_window(self, estimated_now: u64, window: u64) -> u64 {
+        let floor = self.floor_for(estimated_now);
+        if self.measured >= window {
+            floor.max(window)
+        } else {
+            floor
+        }
+    }
+}
+
+/// What one recorded decline is identified by, for writing it once per turn.
+type DeclineKey = (
+    pet_context::FoldDeclineReason,
+    pet_kernel::event::CompactionReason,
+    bool,
+);
 
 struct TurnSession<'a> {
     runner: &'a TurnRunner,
@@ -231,6 +302,11 @@ struct TurnSession<'a> {
     /// actually been answered: an offer is not a delivery, and a failed request must be
     /// able to carry the same block again.
     pending_child_refs: Vec<String>,
+    /// A source may keep offering a revision even after it was acknowledged.
+    accepted_child_refs: std::collections::HashSet<String>,
+    /// Non-detached children still running when the closing wait timed out: carried into
+    /// the turn's terminal and delivery records as `quiescence_pending`.
+    children_pending: Option<finish::ChildQuiescencePending>,
     /// The environment line this turn's **next** request states (P2-3), or `None` when
     /// [`LoopConfig::environment_tail`] is off.
     ///
@@ -249,6 +325,14 @@ struct TurnSession<'a> {
     /// Whether the workspace may have changed since [`TurnSession::environment_line`] was
     /// taken. Set by a workspace-changing execution, cleared by the probe.
     environment_stale: bool,
+    /// The line the next model request carries because a hook asked for it, already taken
+    /// once it has been appended.
+    ///
+    /// One request only: a directive is an instruction about the step that asked for it, and
+    /// leaving it in the conversation would turn one hook's remark into a permanent part of
+    /// the prompt. `None` — the state of every turn nobody registered a hook for — appends
+    /// nothing, which is what keeps that turn byte-for-byte the one this loop used to send.
+    hook_directive: Option<String>,
     turn_suffix: String,
     event_counter: u64,
     rounds: u64,
@@ -266,6 +350,25 @@ struct TurnSession<'a> {
     /// the token/request ceilings: a turn can sit inside every spend ceiling while
     /// re-reading one file, and that turn is stuck, not thrifty.
     progress: progress::ProgressLedger,
+    /// Ordinal for the unique submission id of each model-visible progress warning note.
+    progress_warning_count: u32,
+    /// Warnings produced by tool steps of the current round, written as notes before the
+    /// next model request so their user_intent never lands between a tool_use and its
+    /// tool_result.
+    pending_progress_warnings: Vec<progress::ProgressWarning>,
+    /// Injected texts and cumulative argument sets, so reminders do not repeat literally
+    /// or lose the number of targets and calls.
+    injected_notes: progress::InjectedNotes,
+    /// Fish-school reminder state (2026-12-18): the switch is an authorisation, not a
+    /// suggestion. Once a mutating tool step has settled in a fish-school turn with no
+    /// `task.spawn` called yet, one model-visible reminder is queued (never repeated).
+    fish_spawn_seen: bool,
+    fish_review: fish_review::ReviewState,
+    fish_reminder_pending: bool,
+    fish_reminder_sent: bool,
+    /// Set when the stop checkpoint queued its own steering step; that step is machine
+    /// guidance, not user input, so it must not reset the repeated-call streak.
+    checkpoint_steering_queued: bool,
     checkpoint_recovery: Option<(&'static str, u64)>,
     checkpoint_route: Option<(String, u64)>,
     /// The last stop checkpoint's reason when it could not reach an actionable decision.
@@ -310,6 +413,22 @@ struct TurnSession<'a> {
     side_effect_unknown: bool,
     execution_quiescent: bool,
     last_answer: String,
+    last_plan_revision: Option<Value>,
+    /// The live block this call wants written with its result, already decided against the
+    /// block the branch holds.
+    ///
+    /// A passenger like `last_plan_revision`, and for the same reason: the block has to land in
+    /// the same durable batch as the plan revision it belongs to, or the next request could be
+    /// assembled from a plan the log does not yet show. `None` is every call that changes no
+    /// plan, and every plan update whose text the block already states.
+    last_plan_block: Option<Value>,
+    /// The original user goal and the newest real steering, initialized once from the lineage
+    /// and then extended only by submissions this turn has not seen before. The window is the
+    /// goal plus the newest feedback; older feedback stays in the durable history.
+    goal_history: goal_history::GoalHistory,
+    /// Durable `LiveContextBlock` records folded from the full lineage, kept separately from
+    /// `goal_history` so a truncated history window does not rescan the lineage each round.
+    live_records: live_records::LiveRecordCache,
     /// How many of this turn's requests were answered — a provider report came back,
     /// whatever it said.
     ///
@@ -322,6 +441,22 @@ struct TurnSession<'a> {
     /// The output ceiling the most recent request actually carried, so a record
     /// written afterwards states the same number the endpoint was given.
     last_request_max_tokens: u64,
+    /// Unserved streamed text/reasoning of the latest failed or cancelled main `Round`
+    /// request, as a schema-valid partial `ModelMessage` payload (`finishReason` is always
+    /// `cancelled`/`error`/`content_filter`, never `stop`). Written once inside the terminal
+    /// batch and cleared on commit; never confirms receipts, never adds `Delivery` or display.
+    pending_partial_assistant: Option<serde_json::Value>,
+    /// Incomplete tool calls the provider adapter reported pruning on the last round's
+    /// output-limit finish (via `ProviderSink::on_pruned_tool_calls`). Only read for the
+    /// `Length` branch of the round that just returned; reset to 0 before each request.
+    last_round_pruned_tool_calls: usize,
+    /// How many bounded tools-attached work continuations this turn has spent on
+    /// `Length` rounds with unfinished tool work (bounded by `MAX_LENGTH_CONTINUATIONS`).
+    length_work_continuations: u32,
+    /// The turn's one thinking-off work retry has already been used (`cut_tool_call` /
+    /// `reasoning_only`). Kept apart from `round_reasoning_suspended`, which only means
+    /// "thinking off for the immediately following single request".
+    length_thinking_off_used: bool,
     /// The id of the verifier run this turn is on. Attempt 1 keeps
     /// `verification:<turn>`; later attempts carry their ordinal.
     verification_id: String,
@@ -330,6 +465,25 @@ struct TurnSession<'a> {
     verification_attempts: u64,
     /// How many follow-ups the verifier's findings have driven so far.
     verification_follow_ups: u32,
+    /// Whether this turn demonstrably wrote workspace deliverable files, independent of
+    /// the fish-school switch and its incomplete-coverage flag. Set only by writes whose
+    /// committed paths lie inside the workspace (or observed workspace changes), read by
+    /// the one-time verification-spec supplement in `finish::verify_and_finish`.
+    workspace_deliverable_written: bool,
+    /// Bounded, deduplicated verification candidates from this turn's own successful
+    /// (`exit_code == Some(0)`, `Outcome::Succeeded`) `exec.run` calls. The supplement
+    /// model may only select one of these exact argv+cwd entries; it can never invent a
+    /// new process command for the verifier to run.
+    verification_candidates: Vec<pet_kernel::ports::VerifySpec>,
+    /// Once-only latch for the verification-spec supplement request.
+    verification_spec_prompt_attempted: bool,
+    /// True when `request.verification` was supplied by the model in answer to the
+    /// harness's supplement request rather than declared on the submission.
+    verification_supplemented: bool,
+    /// Monotonic count of broker asks made for a supplemented verification run. Used
+    /// only to mint unique request/notification ids per ask — never stored, cached or
+    /// read back as an approval grant (`ApprovalRecord` is never built or persisted).
+    verification_approval_asks: u32,
     /// How many times this turn has already retried an empty completion.
     ///
     /// One is the whole allowance (D4.5-A5): a completed response with no text, no
@@ -347,6 +501,13 @@ struct TurnSession<'a> {
     /// [`TurnSession::malformed_call_retry_allowed`], and a second unreadable answer ends
     /// the turn with the parser's own words on the record.
     malformed_call_retries: u32,
+    /// Whether a length-truncated work round already spent the turn's thinking budget
+    /// downgrade: the next round is retried with reasoning disabled and, once it succeeds,
+    /// every later work round in this turn keeps reasoning off so the caller's output
+    /// ceiling goes to tool calls and text instead of being cut mid-call again.
+    /// Thinking off for the next single model request only; cleared when that request
+    /// is built so later rounds of the turn return to their normal reasoning setting.
+    round_reasoning_suspended: bool,
     /// How many times this turn has already re-asked after a pre-content silence.
     ///
     /// One is the whole allowance, for the same reason the empty-completion retry is
@@ -363,6 +524,11 @@ struct TurnSession<'a> {
     /// a `completed` with an empty body. Once, not in a loop: a second request is how
     /// a budget turns into a retry policy.
     wrap_up_attempted: bool,
+    /// Whether this turn already wrote its one near-limit note before a work request.
+    ///
+    /// Written once when `1..=NEAR_REQUEST_LIMIT_LAST_REQUESTS` work requests remain, so
+    /// the model gets a chance to converge before the hard request ceiling ends the turn.
+    near_request_limit_noted: bool,
     /// The verdict the most recent verifier run returned, if it returned one.
     last_verdict: Option<Verdict>,
     /// Why no follow-up may be issued, when the turn's own facts forbid one.
@@ -375,6 +541,14 @@ struct TurnSession<'a> {
     finalization_refs: Vec<pet_kernel::BlobRef>,
     /// Delivery prepared for the same append batch as its terminal.
     pending_delivery: Option<DeliveryPayload>,
+    /// The claim on the bytes `pending_delivery` names.
+    ///
+    /// The answer is landed when the delivery is prepared and named when the terminal batch
+    /// commits, so the claim has to live exactly as long as the payload does. Keeping it beside
+    /// the payload is what makes that true for every caller: nothing a later settlement does to
+    /// `pending_delivery` can leave the bytes unprotected while the delivery still points at them,
+    /// or protected after it stops.
+    pending_delivery_put: Option<pet_store::BlobPut>,
     pending_cancel_resolution: Option<serde_json::Value>,
     /// How many `verification_evidence` records this turn wrote.
     ///
@@ -399,13 +573,14 @@ struct TurnSession<'a> {
     /// assembly of the turn, and even then the durable `context_compaction` record is
     /// what the assembly starts from.
     context: Option<pet_context::ContextState>,
-    /// Whether the assembly in `context` was really handed to a provider.
+    /// The last formal Round request whose bytes reached a provider, as the prefix guard and
+    /// cheap layers need it.
     ///
-    /// The prefix guard may only compare against a request the endpoint saw, and the assembler
-    /// cannot tell a rebuild-after-a-refusal from a settled earlier round by looking at the
-    /// state. This flag is that fact: `false` from the moment an assembly is built until
-    /// `note_dispatch` confirms the wire took it.
-    context_was_requested: bool,
+    /// Kept apart from `context`: a fresh `build_context` (checkpoint, forced fold, or a draft
+    /// after a refusal) may replace the assembly draft, but it has not been sent and must not
+    /// overwrite this comparison point. Updated only by `note_dispatch` for an intent that is
+    /// `RequestIntent::Round` once the wire took the request, answered or not.
+    last_dispatched_round: Option<pet_context::PrefixBaseline>,
     /// Where `baseline` came from (CACHE Task 2).
     ///
     /// `baseline` is the last request of the **conversation before this turn**; this says whether
@@ -441,15 +616,31 @@ struct TurnSession<'a> {
     /// start of the turn (D4.5-A9). A file that changed, vanished or is not an image is in
     /// here as a refusal with its reason, not as a silently dropped attachment.
     images: Vec<LoadedImage>,
-    /// Every media fact a **tool** produced by reading a file during this turn (B12/F14).
+    /// Every media fact a **tool** produced by reading a file during this turn (B12/F14),
+    /// paired with the operation that produced it.
     ///
     /// Kept apart from `images` because the two facts are different: `images` came with the
     /// submission and belong to the message that asked, while these were produced mid-turn
-    /// and may only travel in a request that comes *after* the call that read them. That is
-    /// what stops an image the submission already carried from standing in for one a tool
-    /// read. The delivery decision is not taken here — the model's declared capability is —
-    /// so what the model is told is derived from the same list at request time.
-    read_media: Vec<ToolMediaFact>,
+    /// and only travel on a trailing user message of a request that comes *after* the call
+    /// that read them. That is what stops an image the submission already carried from
+    /// standing in for one a tool read, and what keeps the ask's cached prefix unchanged.
+    /// The delivery decision is not taken here — the model's declared capability is — so
+    /// what the model is told is derived from the same list at request time.
+    read_media: Vec<ReadMediaFact>,
+    /// Sources of the submission's attachment images that really traveled on a request of
+    /// this turn. Finalization reads this to separate "not resent now" from "never sent".
+    sent_attachment_sources: std::collections::HashSet<String>,
+    /// Encoded media identities (operation, source and digest) that really traveled on a request of this turn.
+    sent_tool_media: std::collections::HashSet<String>,
+    /// Whether the assembly being built may project tool-read images into the history at the
+    /// tool rounds that returned them (a round request with declared image input).
+    tool_images_projection: bool,
+    /// Tool-read media identities admitted for this assembly: they too are projected into
+    /// the fixed history position, and enter the sending ledger only after a usable reply.
+    admitted_tool_media: std::collections::HashSet<String>,
+    /// What the request being built offered, awaiting the provider's answer before it is
+    /// recorded in the two sets above.
+    pending_sent_images: Option<PendingSentImages>,
     /// How many bounded overflow recoveries this turn has spent.
     ///
     /// Two, ever: the first narrows the window to three quarters, the second to a half, and
@@ -462,25 +653,37 @@ struct TurnSession<'a> {
     /// assembler for one more cut than the estimate would, because the endpoint's refusal is
     /// better evidence than our own bytes-per-token guess (D4.5-A9).
     force_fold_next: bool,
+    /// Whether this session is a standalone manual compaction rather than a turn.
+    ///
+    /// Only the compaction's own cut is recorded under `reason: manual`; no turn row,
+    /// user intent, model message or terminal is ever written for it.
+    compaction_only: bool,
+    /// Set when the caller cancelled before the cut record was written.
+    compaction_cancelled: bool,
+    /// The durable record the one compaction step wrote, when it wrote one.
+    recorded_compaction: Option<compact::SessionCompactionRecord>,
+    /// The endpoint's own count of the last round request's prompt, beside this build's
+    /// estimate of the same request.
+    ///
+    /// The estimate is bytes/4 and reads low by 9–15 % on a growing conversation (measured
+    /// on `CTX-01`: 41,818 estimated against 47,808 counted on the same request), so it can
+    /// say a prompt fits while the endpoint counts it over the window. The provider's
+    /// number is the one fact that cannot read low; it is kept here to put a floor under
+    /// the next assembly's prompt. Cleared when a fold rewrites the prompt, because then
+    /// the measured request is no longer a prefix of what would be sent.
+    measured_round: Option<MeasuredRound>,
+    /// The last fold decline this turn recorded, so one standing refusal is written once
+    /// instead of once per assembly.
+    reported_fold_decline: Option<DeclineKey>,
     /// Calls the model asked for that this harness refused **before** an operation existed.
     ///
-    /// H0-A07/B03: an unknown tool name and a failed `prepare` write a self-paired
-    /// `unpaired_synthetic` `tool_result` and nothing else. The contract is right that such
-    /// a call must not be given an `effectClass` or a ledger entry — nothing started, so
-    /// there is nothing to resolve or attest (C5/C10) — but the *model* then never saw its
-    /// own refusal: the context builder replays a `tool_result` only when this round's
-    /// calls contain its id, and there is no `tool_call` to pair with. The correction loop
-    /// the whole design rests on was broken at exactly the point where the model was
-    /// wrong.
-    ///
-    /// So the rejected call keeps its identity here — id, name, the arguments it sent and
-    /// the reason it was refused — and [`TurnSession::request_messages`] replays it as an
-    /// assistant `tool_calls` message followed by the refusal as the answer. The store's
-    /// record is untouched: still one synthetic result, still no operation, still no
-    /// invented effect class. The two carriers say different things on purpose — the store
-    /// says "nothing ran", the wire says "you asked for this and here is why it did not".
+    /// H0-A07/B03: each refusal writes one `unpaired_synthetic` `tool_result` with
+    /// `toolName` and the bounded refusal summary, and `pet-context` projects that
+    /// durable row (with a safe `{}` argument set) into model history on every round,
+    /// turn and cold assembly — still no `tool_call`, no operation, no `effectClass`
+    /// (C5/C10). This in-memory list only retains what this turn's terminal delivery
+    /// classification needs (`operations_ended_clean` / `operations_settled_for_delivery`).
     rejected_calls: Vec<RejectedCall>,
-    rejection_replay: RejectionReplay,
     /// What the assistant already remembered about this user and their work, snapshotted
     /// before the turn's first request.
     ///
@@ -545,4 +748,79 @@ pub(super) fn tool_schema_digest(declarations: &[ToolDeclaration]) -> String {
         .ok()
         .and_then(|value| pet_kernel::canonical::payload_digest(&value).ok())
         .unwrap_or_else(|| "tool-schema:unavailable".to_string())
+}
+
+#[cfg(test)]
+mod measured_round_tests {
+    use super::MeasuredRound;
+
+    #[test]
+    fn floor_for_credits_growth_at_the_measured_offset() {
+        let measured = MeasuredRound {
+            estimated: 41_818,
+            measured: 47_808,
+        };
+        assert_eq!(measured.floor_for(45_000), 50_990);
+        assert_eq!(measured.floor_for(41_818), 47_808);
+    }
+
+    #[test]
+    fn floor_for_credits_a_shrunk_estimate_instead_of_holding_the_old_measurement() {
+        let measured = MeasuredRound {
+            estimated: 41_818,
+            measured: 47_808,
+        };
+        assert_eq!(measured.floor_for(30_000), 35_990);
+        assert_eq!(measured.floor_for(20_000), 25_990);
+    }
+
+    #[test]
+    fn floor_for_window_holds_an_over_window_measurement_at_the_window() {
+        let measured = MeasuredRound {
+            estimated: 10_000,
+            measured: 22_000,
+        };
+        assert_eq!(measured.floor_for(3_000), 15_000);
+        assert_eq!(measured.floor_for_window(3_000, 20_000), 20_000);
+        assert_eq!(measured.floor_for_window(10_000, 20_000), 22_000);
+        let at_window = MeasuredRound {
+            estimated: 10_000,
+            measured: 20_000,
+        };
+        assert_eq!(at_window.floor_for(3_000), 13_000);
+        assert_eq!(
+            at_window.floor_for_window(3_000, 20_000),
+            20_000,
+            "a count exactly at the window is already over the room this turn has"
+        );
+    }
+
+    #[test]
+    fn floor_for_window_credits_a_shrunk_prompt_measured_inside_the_window() {
+        let measured = MeasuredRound {
+            estimated: 10_000,
+            measured: 19_999,
+        };
+        assert_eq!(measured.floor_for(3_000), 12_999);
+        assert_eq!(measured.floor_for_window(3_000, 20_000), 12_999);
+        assert_eq!(measured.floor_for_window(10_000, 20_000), 19_999);
+    }
+
+    #[test]
+    fn floor_for_clamps_signed_differences_to_the_token_range() {
+        let tiny = MeasuredRound {
+            estimated: 1_000,
+            measured: 100,
+        };
+        assert_eq!(tiny.floor_for(0), 0, "a shrink below zero clamps to zero");
+        let saturated = MeasuredRound {
+            estimated: 0,
+            measured: u64::MAX,
+        };
+        assert_eq!(
+            saturated.floor_for(10),
+            u64::MAX,
+            "growth beyond u64::MAX clamps to the token ceiling"
+        );
+    }
 }

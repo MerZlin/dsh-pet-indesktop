@@ -14,7 +14,7 @@
 //!   lifetime total — and a snapshot past `maxDisplaySnapshotBytes` is refused.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -259,6 +259,45 @@ pub struct SessionSummaryData {
 #[path = "schedule_host.rs"]
 pub mod schedule_host;
 
+/// How many `/btw` side questions one connection may have in flight at once.
+///
+/// Side questions run concurrently with the connection loop so control frames can
+/// cancel them, which means they bypass the loop's single in-flight request slot. This
+/// explicit bound replaces that slot for them: above it the connection answers
+/// `-32020 backpressure` (`data.reason = "side_question_backpressure"`) without
+/// registering the request, and the main turn is unaffected.
+pub const MAX_SIDE_QUESTIONS_PER_CONNECTION: usize = 4;
+
+/// Stable `data.reason` for both connection- and harness-level side-question
+/// backpressure refusals.
+pub const SIDE_QUESTION_BACKPRESSURE_REASON: &str = "side_question_backpressure";
+
+/// Builds the `-32020 backpressure` fault for a full side-question budget.
+pub fn side_question_backpressure_fault(scope: &str, limit: usize, active: usize) -> RpcFault {
+    RpcFault::new(
+        RpcCode::Backpressure,
+        "side question concurrency limit reached",
+    )
+    .with_data(json!({
+        "reason": SIDE_QUESTION_BACKPRESSURE_REASON,
+        "scope": scope,
+        "limit": limit,
+        "active": active,
+    }))
+}
+
+/// One prepared side question: its registered id/branch, registration generation and
+/// the boxed run.
+pub struct SideQuestionStart {
+    pub session_id: String,
+    pub branch_id: String,
+    pub side_question_id: String,
+    /// Per-process registration generation; connection teardown cancels by this identity
+    /// so a reused visible id can never be hit by a stale connection.
+    pub registration_id: u64,
+    pub run: BoxFut<'static, Result<Value, RpcFault>>,
+}
+
 pub trait Backend: Send + Sync + 'static {
     fn service(&self) -> ServiceInfo;
     fn accept(
@@ -426,6 +465,82 @@ pub trait Backend: Send + Sync + 'static {
         after: Option<(&str, &str)>,
         limit: u32,
     ) -> Result<Vec<SessionSummaryData>, RpcFault>;
+    /// Runs one manual compaction for an explicit session/branch as a structured
+    /// `SessionCompactResult`. The default says the backend does not serve it.
+    fn compact_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        branch_id: Option<&'a str>,
+    ) -> BoxFut<'a, Result<Value, RpcFault>> {
+        let _ = (session_id, branch_id);
+        Box::pin(async move {
+            Err(RpcFault::new(
+                RpcCode::MethodNotFound,
+                "this backend does not serve compaction",
+            ))
+        })
+    }
+    /// Prepares one `/btw` side question synchronously (validation, branch resolution,
+    /// independent cancel-token registration) and returns the boxed run.
+    ///
+    /// The default says the backend does not serve side questions.
+    fn begin_side_question(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        _requested_id: Option<&str>,
+    ) -> Result<SideQuestionStart, RpcFault> {
+        let _ = (session_id, branch_id, question);
+        Err(RpcFault::new(
+            RpcCode::MethodNotFound,
+            "this backend does not serve side questions",
+        ))
+    }
+    fn begin_side_conversation(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        _requested_id: Option<&str>,
+        _resume: bool,
+    ) -> Result<SideQuestionStart, RpcFault> {
+        let _ = (session_id, branch_id, question);
+        Err(RpcFault::new(
+            RpcCode::MethodNotFound,
+            "this backend does not serve side conversations",
+        ))
+    }
+
+    /// Cancels one in-flight `/btw` side question by id with strict ownership checks.
+    fn side_question_cancel(
+        &self,
+        _session_id: &str,
+        _side_question_id: &str,
+        _branch_id: Option<&str>,
+    ) -> Result<Value, RpcFault> {
+        Err(RpcFault::new(
+            RpcCode::MethodNotFound,
+            "this backend does not serve side question cancellation",
+        ))
+    }
+    /// Cancels only the side-question registration named by `registration_id`.
+    ///
+    /// Connection teardown uses this: the visible id can be reused after the bounded
+    /// finished ledger evicts it, so a stale connection must prove it owns this exact
+    /// registration before touching the token.
+    fn side_question_cancel_registration(
+        &self,
+        _session_id: &str,
+        _side_question_id: &str,
+        _branch_id: Option<&str>,
+        _registration_id: u64,
+    ) -> Result<(), RpcFault> {
+        Err(RpcFault::new(
+            RpcCode::MethodNotFound,
+            "this backend does not serve side question cancellation",
+        ))
+    }
     /// The bytes of a digest this profile's log references, or `None` when nothing
     /// references it any more.
     ///
@@ -1231,6 +1346,41 @@ impl QueueStats {
     }
 }
 
+/// The teardown signal shared by every handle to one connection's lanes: it wakes
+/// the read loop on a forced disconnect and records that the connection loop ended,
+/// so spawned requests can no longer enqueue frames while the writer drains.
+struct DisconnectSignal {
+    closed: AtomicBool,
+    notify: Notify,
+}
+
+impl Default for DisconnectSignal {
+    fn default() -> Self {
+        DisconnectSignal {
+            closed: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+}
+
+impl DisconnectSignal {
+    fn notify_one(&self) {
+        self.notify.notify_one();
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    async fn notified(&self) {
+        self.notify.notified().await;
+    }
+}
+
 #[derive(Clone)]
 struct ConnectionLanes {
     /// The connection that owns these lanes; a subscription may only be detached
@@ -1241,7 +1391,7 @@ struct ConnectionLanes {
     display: Arc<DisplayLane>,
     labels: Arc<StdMutex<HashMap<String, SubscriptionLabel>>>,
     queue: Arc<QueueStats>,
-    disconnect: Arc<Notify>,
+    disconnect: Arc<DisconnectSignal>,
 }
 
 #[derive(Clone, Debug)]
@@ -1667,13 +1817,90 @@ impl Server {
     }
 
     fn push_control(&self, lanes: &ConnectionLanes, bytes: Vec<u8>) -> bool {
+        if lanes.disconnect.is_closed() {
+            return false;
+        }
         lanes
             .control
             .try_send(Outgoing::new(bytes, &lanes.queue))
             .is_ok()
     }
 
+    /// Sends one control frame (a response or error) on any live connection's lanes.
+    /// Used by tasks that outlive a single dispatch (side questions, compactions) and
+    /// by `Connection::send`.
+    ///
+    /// A response that does not fit one frame is answered with a `-32030
+    /// frame_too_large` error **carrying the original request id**: the caller is
+    /// waiting on that id, and degrading to an anonymous `server.notice` left it
+    /// waiting forever on a request that had in fact been served. Only notifications
+    /// — frames nobody correlates — still degrade to the notice.
+    fn send_frame_on_lanes(&self, lanes: &ConnectionLanes, frame: Value) {
+        if lanes.disconnect.is_closed() {
+            return;
+        }
+        let max_frame_bytes = self.info.limits.max_frame_bytes as usize;
+        let bytes = match encode_frame(&frame, max_frame_bytes) {
+            Ok(bytes) => bytes,
+            Err(_) => match frame.get("id").filter(|id| !id.is_null()) {
+                Some(id) => {
+                    let fault = RpcFault::new(
+                        RpcCode::FrameTooLarge,
+                        "the result does not fit in one frame",
+                    )
+                    .with_data(json!({
+                        "reason": "result_exceeds_frame",
+                        "maxFrameBytes": self.info.limits.max_frame_bytes,
+                    }));
+                    match encode_frame(&fault.to_value(Some(id)), max_frame_bytes) {
+                        Ok(bytes) => bytes,
+                        // A request id large enough to sink even the error reply is
+                        // the caller's own frame problem; the notice says what happened.
+                        Err(_) => self.oversize_notice_bytes(),
+                    }
+                }
+                None => self.oversize_notice_bytes(),
+            },
+        };
+        if !self.push_control(lanes, bytes) {
+            if let Ok(notice) = encode_frame(
+                &notification(
+                    "server.notice",
+                    json!({
+                        "kind": "control_overflow",
+                        "detail": "the control lane is full",
+                        "closeAfter": true,
+                        "resync": "full_required",
+                    }),
+                ),
+                self.info.limits.max_frame_bytes as usize,
+            ) {
+                let _ = self.push_reliable(lanes, notice);
+            }
+            lanes.disconnect.notify_one();
+        }
+    }
+
+    /// The last-resort notice for an outbound frame that cannot be sent and carries
+    /// no request id to answer: the connection is told what happened and closed.
+    fn oversize_notice_bytes(&self) -> Vec<u8> {
+        let fallback = json!({
+            "jsonrpc": JSONRPC_VERSION,
+            "method": "server.notice",
+            "params": {
+                "kind": "durable_overflow",
+                "detail": "an outbound frame exceeded maxFrameBytes and was not sent",
+                "closeAfter": true,
+                "resync": "full_required",
+            }
+        });
+        encode_frame(&fallback, self.info.limits.max_frame_bytes as usize).unwrap_or_default()
+    }
+
     fn push_reliable(&self, lanes: &ConnectionLanes, bytes: Vec<u8>) -> bool {
+        if lanes.disconnect.is_closed() {
+            return false;
+        }
         lanes
             .reliable
             .try_send(Outgoing::new(bytes, &lanes.queue))
@@ -2137,6 +2364,16 @@ impl Server {
 /// starts), so the turn id is filled in here and only here — a client that reads
 /// `receipt.turnId` is therefore reading the answer to "which turn is mine",
 /// which is the one fact it cannot derive from a branching event stream (D1.5-3).
+fn project_receipt(mut receipt: AcceptanceReceipt, plan_revision_supported: bool) -> Value {
+    if !plan_revision_supported {
+        receipt.delivery_status = None;
+        receipt.plan_revision = None;
+    } else if receipt.delivery_status.is_none() {
+        receipt.delivery_status = Some(json!({"status":"accepted","reason":null}));
+    }
+    serde_json::to_value(receipt).expect("receipt serializes")
+}
+
 fn receipt_with_turn(mut receipt: AcceptanceReceipt, turn_id: Option<String>) -> AcceptanceReceipt {
     if let Some(turn_id) = turn_id {
         receipt.turn_id = Some(turn_id);
@@ -2215,10 +2452,53 @@ pub struct Connection {
     lanes: ConnectionLanes,
     phase: Phase,
     schedule_supported: bool,
+    plan_revision_supported: bool,
     schedule_submit_reply: Option<Arc<tokio::sync::Notify>>,
     inflight: BTreeMap<String, ()>,
     subscriptions: Vec<String>,
+    /// Active side-question bindings this connection started. Shared with each spawned
+    /// task so a finished (or panicked) run removes its own binding; teardown drains
+    /// what is left and cancels by registration generation.
+    side_questions: Arc<StdMutex<Vec<SideQuestionBinding>>>,
+    /// Compactions this connection started. Dispatch reaps finished entries so the
+    /// list tracks live runs; teardown aborts what is left, because a compact that
+    /// outlives its connection is a detached model call nobody can cancel and nobody
+    /// receives the answer of.
+    compacts: Vec<tokio::task::JoinHandle<()>>,
     limits: Limits,
+}
+
+#[derive(Clone, Debug)]
+struct SideQuestionBinding {
+    session_id: String,
+    branch_id: String,
+    side_question_id: String,
+    registration_id: u64,
+}
+
+/// Removes one side-question binding when its task ends, including on panic.
+struct SideQuestionBindingGuard {
+    bindings: Arc<StdMutex<Vec<SideQuestionBinding>>>,
+    registration_id: u64,
+}
+
+impl SideQuestionBindingGuard {
+    fn new(bindings: Arc<StdMutex<Vec<SideQuestionBinding>>>, registration_id: u64) -> Self {
+        SideQuestionBindingGuard {
+            bindings,
+            registration_id,
+        }
+    }
+}
+
+impl Drop for SideQuestionBindingGuard {
+    fn drop(&mut self) {
+        let mut bindings = self
+            .bindings
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        bindings.retain(|binding| binding.registration_id != self.registration_id);
+    }
 }
 
 impl Connection {
@@ -2254,7 +2534,7 @@ impl Connection {
             display: display.clone(),
             labels: labels.clone(),
             queue: Arc::clone(&server.queue),
-            disconnect: Arc::new(Notify::new()),
+            disconnect: Arc::new(DisconnectSignal::default()),
         };
         let disconnect = Arc::clone(&lanes.disconnect);
         let writer_task = tokio::spawn(writer_loop(
@@ -2269,9 +2549,12 @@ impl Connection {
             lanes,
             phase: Phase::AwaitingHello,
             schedule_supported: false,
+            plan_revision_supported: false,
             schedule_submit_reply: None,
             inflight: BTreeMap::new(),
             subscriptions: Vec::new(),
+            side_questions: Arc::new(StdMutex::new(Vec::new())),
+            compacts: Vec::new(),
             limits,
         };
         let mut reader = FrameReader::new(
@@ -2371,41 +2654,7 @@ impl Connection {
     }
 
     fn send(&self, frame: Value) {
-        let bytes = match encode_frame(&frame, self.limits.max_frame_bytes as usize) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                let fallback = json!({
-                    "jsonrpc": JSONRPC_VERSION,
-                    "method": "server.notice",
-                    "params": {
-                        "kind": "durable_overflow",
-                        "detail": "an outbound frame exceeded maxFrameBytes and was not sent",
-                        "closeAfter": true,
-                        "resync": "full_required",
-                    }
-                });
-                encode_frame(&fallback, self.limits.max_frame_bytes as usize).unwrap_or_default()
-            }
-        };
-        if !self.server.push_control(&self.lanes, bytes) {
-            // Control overflow closes the connection: dropping a response or an
-            // approval would be worse than making the client reconnect (K5).
-            if let Ok(notice) = encode_frame(
-                &notification(
-                    "server.notice",
-                    json!({
-                        "kind": "control_overflow",
-                        "detail": "the control lane is full",
-                        "closeAfter": true,
-                        "resync": "full_required",
-                    }),
-                ),
-                self.limits.max_frame_bytes as usize,
-            ) {
-                let _ = self.server.push_reliable(&self.lanes, notice);
-            }
-            self.lanes.disconnect.notify_one();
-        }
+        self.server.send_frame_on_lanes(&self.lanes, frame);
     }
 
     fn send_error(&self, id: Value, fault: &RpcFault) {
@@ -2417,6 +2666,9 @@ impl Connection {
     }
 
     async fn cleanup(&mut self) {
+        // Nothing spawned by this connection may enqueue another frame once the read
+        // loop is gone; queued frames already in the lanes still flush to the writer.
+        self.lanes.disconnect.close();
         {
             let mut subscriptions = self
                 .server
@@ -2445,6 +2697,34 @@ impl Connection {
             for entry in pending.values_mut() {
                 entry.delivered_to.remove(&self.lanes.connection_id);
             }
+        }
+        // A connection that goes away can no longer receive its side-question answers:
+        // cancel only the exact registrations it started (by registration generation,
+        // never the reusable visible id). Main turns and other connections' side
+        // questions are untouched.
+        let side_questions: Vec<SideQuestionBinding> = {
+            let mut bindings = self
+                .side_questions
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            bindings.drain(..).collect()
+        };
+        for binding in side_questions {
+            let _ = self.server.backend.side_question_cancel_registration(
+                &binding.session_id,
+                &binding.side_question_id,
+                Some(&binding.branch_id),
+                binding.registration_id,
+            );
+        }
+        // A compaction still running when the connection ends is aborted, not left
+        // detached: there is no `session.compactCancel` method, so dropping the
+        // backend future is the cancellation this operation has. Awaiting the
+        // handles is what makes "no detached model call" a fact at teardown instead
+        // of a scheduling hope.
+        for join in self.compacts.drain(..) {
+            join.abort();
+            let _ = join.await;
         }
     }
 
@@ -2483,6 +2763,136 @@ impl Connection {
             let fault = RpcFault::closing(RpcCode::HelloRequired, "the first frame must be hello");
             self.send_error(id, &fault);
             return true;
+        }
+        // A compaction is a long model call for the same reason a side question is,
+        // so it runs off the read loop the same way: while it runs, this loop keeps
+        // reading cancels, further requests and the client's EOF. Per-branch overlap
+        // stays the backend's decision (`alreadyRunning`); teardown aborts whatever
+        // this connection started in `cleanup`, so "concurrent" never becomes
+        // "detached".
+        if method == "session.compact" {
+            if self.server.control_only {
+                let fault = RpcFault::new(RpcCode::MethodNotFound, "not a schedule control method");
+                self.send_error(id, &fault);
+                return false;
+            }
+            let parsed = match parse_compact_request(&params) {
+                Ok(parsed) => parsed,
+                Err(fault) => {
+                    let closes = fault.closes;
+                    self.send_error(id, &fault);
+                    return closes;
+                }
+            };
+            self.compacts.retain(|join| !join.is_finished());
+            let backend = Arc::clone(&self.server.backend);
+            let server = Arc::clone(&self.server);
+            let lanes = self.lanes.clone();
+            let request_id = id.clone();
+            let session_id = parsed.session_id.to_string();
+            let branch_id = parsed.branch_id.map(str::to_string);
+            let join = tokio::spawn(async move {
+                let outcome = backend
+                    .compact_session(&session_id, branch_id.as_deref())
+                    .await;
+                let frame = match outcome {
+                    Ok(result) => success(&request_id, result),
+                    Err(fault) => fault.to_value(Some(&request_id)),
+                };
+                server.send_frame_on_lanes(&lanes, frame);
+            });
+            self.compacts.push(join);
+            return false;
+        }
+        // `/btw` side questions run concurrently with the connection loop so that
+        // `session.sideQuestionCancel` (and other control requests) can be read and
+        // handled while the model request is still in flight. Registration happens
+        // synchronously inside `begin_side_question`, before this frame returns,
+        // so an immediate cancel always finds the active entry.
+        if matches!(method, "session.sideQuestion" | "session.sideConversation") {
+            if self.server.control_only {
+                let fault = RpcFault::new(RpcCode::MethodNotFound, "not a schedule control method");
+                self.send_error(id, &fault);
+                return false;
+            }
+            let conversation = method == "session.sideConversation";
+            let parsed = match if conversation {
+                parse_side_conversation_request(&params)
+            } else {
+                parse_side_question_request(&params)
+            } {
+                Ok(parsed) => parsed,
+                Err(fault) => {
+                    let closes = fault.closes;
+                    self.send_error(id, &fault);
+                    return closes;
+                }
+            };
+            let active = self
+                .side_questions
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .len();
+            if active >= MAX_SIDE_QUESTIONS_PER_CONNECTION {
+                let fault = side_question_backpressure_fault(
+                    "connection",
+                    MAX_SIDE_QUESTIONS_PER_CONNECTION,
+                    active,
+                );
+                let closes = fault.closes;
+                self.send_error(id, &fault);
+                return closes;
+            }
+            match if conversation {
+                self.server.backend.begin_side_conversation(
+                    parsed.session_id,
+                    parsed.branch_id,
+                    parsed.question,
+                    parsed.side_question_id,
+                    parsed.resume,
+                )
+            } else {
+                self.server.backend.begin_side_question(
+                    parsed.session_id,
+                    parsed.branch_id,
+                    parsed.question,
+                    parsed.side_question_id,
+                )
+            } {
+                Ok(start) => {
+                    let registration_id = start.registration_id;
+                    self.side_questions
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push(SideQuestionBinding {
+                            session_id: start.session_id.clone(),
+                            branch_id: start.branch_id.clone(),
+                            side_question_id: start.side_question_id.clone(),
+                            registration_id,
+                        });
+                    let server = Arc::clone(&self.server);
+                    let lanes = self.lanes.clone();
+                    let bindings = Arc::clone(&self.side_questions);
+                    let request_id = id.clone();
+                    tokio::spawn(async move {
+                        let binding_guard =
+                            SideQuestionBindingGuard::new(bindings, registration_id);
+                        let outcome = start.run.await;
+                        drop(binding_guard);
+                        let frame = match outcome {
+                            Ok(result) => success(&request_id, result),
+                            Err(fault) => fault.to_value(Some(&request_id)),
+                        };
+                        server.send_frame_on_lanes(&lanes, frame);
+                    });
+                }
+                Err(fault) => {
+                    let closes = fault.closes;
+                    self.send_error(id, &fault);
+                    return closes;
+                }
+            }
+            return false;
         }
         let key = id.to_string();
         self.inflight.insert(key.clone(), ());
@@ -2555,6 +2965,7 @@ impl Connection {
             "session.attach" => self.handle_attach(params),
             "session.detach" => self.handle_detach(params),
             "session.list" => self.handle_session_list(params),
+            "session.sideQuestionCancel" => self.handle_side_question_cancel(params),
             "history.memorySources" | "history.invalidate" => {
                 let identity = parse_identity(params)?;
                 let mode = if method == "history.invalidate" {
@@ -2947,6 +3358,7 @@ impl Connection {
         self.schedule_supported = accepted
             .iter()
             .any(|feature| feature == schedule_host::FEATURE);
+        self.plan_revision_supported = accepted.iter().any(|feature| feature == "plan-revision-v1");
         self.phase = Phase::Ready;
         Ok((
             json!({
@@ -2963,12 +3375,12 @@ impl Connection {
                 "featuresRejected": rejected,
                 "limits": serde_json::to_value(&info.limits).expect("limits serialize"),
                 "serverStartedAt": info.server_started_at,
-                // Where this instance lives. A connection carries no such fact of its
-                // own: `pipe_name_for` hashes the profile id only, so without these keys
-                // "the endpoint I reached" and "the endpoint I wanted" are indistinguishable
-                // and a client writes into whatever root happens to hold the pipe
-                // (H0-W75-G5-LEGACY-14). They are identity, not credentials — same rule as
-                // `instanceId` (ipc-v1.md H12).
+                // Where this instance lives. The pipe name now hashes both the profile id
+                // and the normalized store root, so parallel roots no longer share one
+                // endpoint; these keys still state the identity the client reached so it
+                // can verify that this is the root/workspace it asked for rather than
+                // writing into whatever store answered (H0-W75-G5-LEGACY-14). They are
+                // identity, not credentials — same rule as `instanceId` (ipc-v1.md H12).
                 "storeRoot": info.store_root,
                 "workspaceRoot": info.workspace_root,
                 "workspaceId": info.workspace_id,
@@ -3019,8 +3431,10 @@ impl Connection {
         // leave a window in which the turn's first approval is refused with nobody to
         // send the refusal to — the exact silence this audience exists to end.
         self.server.note_turn_origin(&identity, self.lanes.clone());
-        let schedule_supported =
-            self.schedule_supported && !self.server.info.workspace_id.is_empty();
+        // The host accepted `scheduleHost.v1`: bind the host for this turn even when the
+        // session has no workspace. The host owns scope enforcement, so an empty identity
+        // can propose only global notify reminders; the engine never widens that.
+        let schedule_supported = self.schedule_supported;
         let mut bind = |turn: &Identity| {
             let reply = Arc::new(tokio::sync::Notify::new());
             let host =
@@ -3043,7 +3457,7 @@ impl Connection {
                 Ok((
                     json!({
                         "kind": "submit",
-                        "receipt": receipt,
+                        "receipt": project_receipt(receipt, self.plan_revision_supported),
                         "duplicateOf": null,
                     }),
                     false,
@@ -3057,8 +3471,12 @@ impl Connection {
                 // submission whose earlier attempt was refused between acceptance and
                 // `start_turn` — answering `duplicateOf` and doing nothing left it
                 // un-runnable for good, because every later resend looked the same.
-                //
-                if receipt.result_ref.is_none() {
+                // A steering duplicate also asks the backend for its durable receipt state:
+                // the admission may be archived while its latest delivery status is deferred
+                // or drained, and the stored acceptance row alone does not carry that state.
+                let steering_duplicate =
+                    payload.get("intentKind").and_then(Value::as_str) == Some("steering");
+                if receipt.result_ref.is_none() || steering_duplicate {
                     let freshest = match backend.start_submitted_turn(
                         &identity,
                         receipt.clone(),
@@ -3083,16 +3501,17 @@ impl Connection {
                     self.note_session(&identity);
                     let answered = json!({
                         "kind": "submit",
-                        "receipt": freshest,
-                        "duplicateOf": receipt.receipt_id,
+                        "receipt": project_receipt(freshest, self.plan_revision_supported),
+                        "duplicateOf": receipt.receipt_id
                     });
                     return Ok((answered, false));
                 }
+                let duplicate_of = receipt.receipt_id.clone();
                 Ok((
                     json!({
                         "kind": "submit",
-                        "receipt": receipt,
-                        "duplicateOf": receipt.receipt_id,
+                        "receipt": project_receipt(receipt, self.plan_revision_supported),
+                        "duplicateOf": duplicate_of
                     }),
                     false,
                 ))
@@ -3205,7 +3624,7 @@ impl Connection {
                 return Err(RpcFault::new(
                     RpcCode::InvalidParams,
                     format!("subscription.wantDiagnostics must be a boolean: {other}"),
-                ))
+                ));
             }
         };
         let raw_streams = subscription
@@ -3665,7 +4084,7 @@ impl Connection {
                     return Err(RpcFault::new(
                         RpcCode::InvalidParams,
                         "encoding must be utf8 or base64",
-                    ))
+                    ));
                 }
             },
         };
@@ -3859,18 +4278,36 @@ impl Connection {
         }
         let (events, high_watermark, visible_through, history_version) =
             backend.history_snapshot(&identity, from, limit)?;
-        let next_sequence = events
-            .last()
-            .map(|event| event.sequence + 1)
-            .unwrap_or(from);
-        let exhausted = events.len() < limit as usize;
+        let mut rows = Vec::new();
+        let mut remaining =
+            (self.limits.max_frame_bytes as usize).saturating_sub(FRAME_ENVELOPE_MARGIN);
+        let mut next_sequence = from;
+        let mut truncated = false;
+        for event in &events {
+            let row = durable_params(event, "", "replay");
+            let size = serde_json::to_vec(&row)
+                .map_err(|error| RpcFault::new(RpcCode::InternalError, error.to_string()))?
+                .len()
+                + 1;
+            if size > remaining {
+                if rows.is_empty() {
+                    return Err(RpcFault::new(
+                        RpcCode::InvalidParams,
+                        "history event exceeds frame limit",
+                    ));
+                }
+                truncated = true;
+                break;
+            }
+            remaining -= size;
+            next_sequence = event.sequence + 1;
+            rows.push(row);
+        }
+        let exhausted = !truncated && events.len() < limit as usize;
         Ok((
             json!({
                 "kind": "fetch",
-                "events": events
-                    .iter()
-                    .map(|event| durable_params(event, "", "replay"))
-                    .collect::<Vec<_>>(),
+                "events": rows,
                 "nextSequence": next_sequence,
                 "highWatermark": high_watermark,
                 "visibleThroughSequence": visible_through,
@@ -3903,8 +4340,8 @@ impl Connection {
         let limit = params
             .get("limitRows")
             .and_then(|value| value.as_u64())
-            .unwrap_or(64)
-            .clamp(1, 64) as u32;
+            .unwrap_or(u64::from(USAGE_QUERY_DEFAULT_ROWS))
+            .clamp(1, u64::from(USAGE_QUERY_MAX_ROWS)) as u32;
         let backend = Arc::clone(&self.server.backend);
         let usage = backend.turn_usage(
             &identity.session_id,
@@ -4103,6 +4540,56 @@ impl Connection {
             )
             .with_data(json!({"implementedIn": "pet-harness"}))
         })
+    }
+
+    fn handle_side_question_cancel(&mut self, params: &Value) -> Result<(Value, bool), RpcFault> {
+        if !params.is_object() {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestionCancel params must be an object",
+            ));
+        }
+        reject_unknown_params(params, &["sessionId", "sideQuestionId", "branchId"])?;
+        let session_id = params
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|value| pet_kernel::is_namespaced_id(value))
+            .ok_or_else(|| {
+                RpcFault::new(
+                    RpcCode::InvalidParams,
+                    "session.sideQuestionCancel requires a namespaced sessionId",
+                )
+                .with_data(json!({"reason": "invalid_session_id"}))
+            })?;
+        let side_question_id = params
+            .get("sideQuestionId")
+            .and_then(Value::as_str)
+            .filter(|value| pet_kernel::is_namespaced_id(value))
+            .ok_or_else(|| {
+                RpcFault::new(
+                    RpcCode::InvalidParams,
+                    "session.sideQuestionCancel requires a namespaced sideQuestionId",
+                )
+                .with_data(json!({"reason": "invalid_side_question_id"}))
+            })?;
+        let branch_id = match params.get("branchId") {
+            None => None,
+            Some(Value::String(value)) if pet_kernel::is_namespaced_id(value) => {
+                Some(value.as_str())
+            }
+            Some(_) => {
+                return Err(RpcFault::new(
+                    RpcCode::InvalidParams,
+                    "session.sideQuestionCancel branchId must be a namespaced id",
+                )
+                .with_data(json!({"reason": "invalid_branch_id"})));
+            }
+        };
+        let result =
+            self.server
+                .backend
+                .side_question_cancel(session_id, side_question_id, branch_id)?;
+        Ok((result, false))
     }
 
     fn handle_cancel(&mut self, params: &Value) -> Result<(Value, bool), RpcFault> {
@@ -4452,7 +4939,7 @@ impl Connection {
                     RpcCode::InvalidParams,
                     format!("resolvedState {other:?} is not committed|not_executed|unknown"),
                 )
-                .with_data(json!({"reason": "resolved_state_invalid"})))
+                .with_data(json!({"reason": "resolved_state_invalid"})));
             }
         };
         // A machine cannot attest for a person, and this entry exists only for the
@@ -4464,7 +4951,7 @@ impl Connection {
                     RpcCode::InvalidParams,
                     "attestation=user_attested is required: only the user can confirm this",
                 )
-                .with_data(json!({"reason": "attestation_required"})))
+                .with_data(json!({"reason": "attestation_required"})));
             }
         };
         let reconcile_owner = match params
@@ -4477,14 +4964,14 @@ impl Connection {
                     RpcCode::InvalidParams,
                     format!("reconcileOwner {other:?} may not attest; this entry is the user's"),
                 )
-                .with_data(json!({"reason": "reconcile_owner_not_user"})))
+                .with_data(json!({"reason": "reconcile_owner_not_user"})));
             }
             None => {
                 return Err(RpcFault::new(
                     RpcCode::InvalidParams,
                     "reconcileOwner=user is required",
                 )
-                .with_data(json!({"reason": "reconcile_owner_required"})))
+                .with_data(json!({"reason": "reconcile_owner_required"})));
             }
         };
         let note = params
@@ -4556,6 +5043,12 @@ impl Connection {
 /// one frame.
 const SESSION_LIST_DEFAULT_LIMIT: u32 = 50;
 const SESSION_LIST_MAX_LIMIT: u32 = 200;
+
+/// Row defaults and ceilings for `usage.query`. The default stays 64 for existing
+/// clients; the ceiling lets a client read a long turn's whole ledger (up to the
+/// contract's 4096 rows) while still bounding one reply.
+const USAGE_QUERY_DEFAULT_ROWS: u32 = 64;
+const USAGE_QUERY_MAX_ROWS: u32 = 4096;
 
 /// Bounds for one `blob.read` body. `BLOB_READ_MAX_BYTES` matches the schema and
 /// the default matches what a chat view needs for one screen of text.
@@ -4647,9 +5140,157 @@ fn parse_session_cursor(value: &Value) -> Result<(String, String), RpcFault> {
     Ok((session_id.to_string(), branch_id.to_string()))
 }
 
-/// The two history methods declare closed params objects in the schema, so a
-/// field they do not define is a claim they cannot honour. Rejecting it here keeps
-/// the implementation as strict as the contract instead of silently ignoring it.
+struct ParsedSideQuestionRequest<'a> {
+    session_id: &'a str,
+    branch_id: Option<&'a str>,
+    side_question_id: Option<&'a str>,
+    question: &'a str,
+    resume: bool,
+}
+
+struct ParsedCompactRequest<'a> {
+    session_id: &'a str,
+    branch_id: Option<&'a str>,
+}
+
+/// Parses and validates one `session.compact` params object without touching the
+/// backend, so the connection can enforce its own concurrency bound before spawning.
+fn parse_compact_request(params: &Value) -> Result<ParsedCompactRequest<'_>, RpcFault> {
+    if !params.is_object() {
+        return Err(RpcFault::new(
+            RpcCode::InvalidParams,
+            "session.compact params must be an object",
+        ));
+    }
+    reject_unknown_params(params, &["sessionId", "branchId"])?;
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|value| pet_kernel::is_namespaced_id(value))
+        .ok_or_else(|| {
+            RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.compact requires a namespaced sessionId",
+            )
+            .with_data(json!({"reason": "invalid_session_id"}))
+        })?;
+    let branch_id = match params.get("branchId") {
+        None => None,
+        Some(Value::String(value)) if pet_kernel::is_namespaced_id(value) => Some(value.as_str()),
+        Some(_) => {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.compact branchId must be a namespaced id",
+            )
+            .with_data(json!({"reason": "invalid_branch_id"})));
+        }
+    };
+    Ok(ParsedCompactRequest {
+        session_id,
+        branch_id,
+    })
+}
+
+/// Parses and validates one `session.sideQuestion` params object without touching the
+/// backend, so the connection can enforce its own concurrency bound before registering.
+fn parse_side_question_request(params: &Value) -> Result<ParsedSideQuestionRequest<'_>, RpcFault> {
+    parse_side_question_request_inner(params, false)
+}
+
+fn parse_side_conversation_request(
+    params: &Value,
+) -> Result<ParsedSideQuestionRequest<'_>, RpcFault> {
+    parse_side_question_request_inner(params, true)
+}
+
+fn parse_side_question_request_inner(
+    params: &Value,
+    allow_resume: bool,
+) -> Result<ParsedSideQuestionRequest<'_>, RpcFault> {
+    if !params.is_object() {
+        return Err(RpcFault::new(
+            RpcCode::InvalidParams,
+            "session.sideQuestion params must be an object",
+        ));
+    }
+    reject_unknown_params(
+        params,
+        if allow_resume {
+            &[
+                "sessionId",
+                "branchId",
+                "question",
+                "sideQuestionId",
+                "resume",
+            ]
+        } else {
+            &["sessionId", "branchId", "question", "sideQuestionId"]
+        },
+    )?;
+    let session_id = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|value| pet_kernel::is_namespaced_id(value))
+        .ok_or_else(|| {
+            RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestion requires a namespaced sessionId",
+            )
+            .with_data(json!({"reason": "invalid_session_id"}))
+        })?;
+    let branch_id = match params.get("branchId") {
+        None => None,
+        Some(Value::String(value)) if pet_kernel::is_namespaced_id(value) => Some(value.as_str()),
+        Some(_) => {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestion branchId must be a namespaced id",
+            )
+            .with_data(json!({"reason": "invalid_branch_id"})));
+        }
+    };
+    let side_question_id = match params.get("sideQuestionId") {
+        None => None,
+        Some(Value::String(value)) if pet_kernel::is_namespaced_id(value) => Some(value.as_str()),
+        Some(_) => {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestion sideQuestionId must be a namespaced id",
+            )
+            .with_data(json!({"reason": "invalid_side_question_id"})));
+        }
+    };
+    let question = params
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestion requires a non-empty question",
+            )
+            .with_data(json!({"reason": "empty_question"}))
+        })?;
+    let resume = match params.get("resume") {
+        None => false,
+        Some(Value::Bool(value)) if allow_resume => *value,
+        Some(_) => {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideConversation resume must be a boolean",
+            ));
+        }
+    };
+    Ok(ParsedSideQuestionRequest {
+        session_id,
+        branch_id,
+        side_question_id,
+        question,
+        resume,
+    })
+}
+
 fn reject_unknown_params(params: &Value, allowed: &[&str]) -> Result<(), RpcFault> {
     let Some(object) = params.as_object() else {
         return Err(RpcFault::new(

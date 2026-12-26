@@ -77,6 +77,12 @@ D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)
 | `session.attach` | 高水位 attach / 重连 | `attach` |
 | `session.detach` | 释放订阅 | `detach` |
 | `session.list` | 发现已有会话/分支（有界分页） | `sessionList` |
+| `session.compact` | 手动 `/compact`：只压缩当前明确会话/分支，复用自动 compaction 路径 | `sessionCompact` |
+| ↳ `session.compact` 的语义 | 参数 `{sessionId, branchId?}`；`sessionId` 必须是 namespaced id、`branchId` 若给也必须是，否则 `-32602`（`data.reason="invalid_session_id"` / `"invalid_branch_id"`）。省略 `branchId` 时会话唯一的当前历史头解析到它（recall/fork 声明指向的新头即使尚无本地事件也算当前头），多个不同历史头返回 `-32602`（`data.reason="branch_required"`，不猜分支）。复用自动 compaction 的切点选择、摘要请求、预算、持久事件与取消语义：只写一条已发布 `context_compaction`（`reason="manual"`），不创建普通 turn，不写用户/模型正文。主回合在跑或分支被占时返回 `-32002`（沿用分支 claim 拒绝，带 `runningTurnId`/`quiescencePending`），不排队；同一分支已在压缩返回结构化 `status="alreadyRunning"`；无历史或无可折叠边界返回 `status="empty"`；取消只停本次且不写压缩记录。成功返回 `sessionCompactResult`（`status="completed"`、`summaryRef`、`eventId`、`sequence`、`contextRevision`、`eventRange`、`summarySource` 等）。 | 规则 |
+| `session.sideQuestion` | `/btw` 一次性只读旁路问答（不创建普通 turn，不写主会话 transcript） | `sideQuestion` |
+| ↳ `session.sideQuestion` 的语义 | 参数 `{sessionId, branchId?, sideQuestionId?, question}`；`sessionId` 必须是 namespaced id、`question` 去除空白后非空，否则 `-32602`（`data.reason="invalid_session_id"` / `"empty_question"`）；可选 `branchId` 必须 namespaced（`"invalid_branch_id"`），省略时按会话唯一的当前历史头解析（recall/fork 声明指向的新头即使尚无本地事件也解析到它；多个不同历史头 ⇒ `-32602` + `data.reason="branch_required"` + `branches`；无历史的首回合落到默认 `branch:main`），不猜分支。可选 `sideQuestionId` 允许调用方预先生成 id 以便在响应前取消（活跃或保留在最近完成账本中的重复 id ⇒ `-32602` + `"side_question_conflict"`）。若同一身份（`sessionId` + `branchId` + `sideQuestionId`；取消时省略 `branchId` 则对该 session+id 任意分支通配）命中先前未知 id 取消留下的有界预取消 tombstone，prepare 直接得到权威 `cancelled`：不调用 provider、不占 active 容量，结果形状与 `side_question_started` / `side_question_cancelled` 事件语义与正常取消一致，且该 id 记入完成账本使紧随其后的重复 id 仍冲突。快照按 `(sessionId, branchId)` 隔离并以有界 LRU 只保留最近部分（每会话最多 4 个分支、全局最多 64 条）复用最近一次 cache-safe 主模型请求；首回合无快照、目标分支无快照或快照已淘汰时新鲜构建，一次模型响应；任何工具调用都以 `side_question_tools_denied` 拒绝且零副作用；问答不进主 `MessageHistory`/compact/goal/review，`side_question_*` 观测事件始终写到目标分支。并发有界：单连接最多 4 个、整个 harness 最多 8 个在途旁路问答，超限在注册前即以 `-32020 backpressure` 拒绝（`data.reason="side_question_backpressure"`，`data.scope="connection"` / `"harness"`，附 `limit`/`active`），主回合不受影响。返回结构化 `sideQuestionResult`，`status` 为 `completed`/`failed`/`cancelled`，`cache.usedSnapshot` 与 `cache.sourceTurnId` 说明快照来源。 | 规则 |
+| `session.sideQuestionCancel` | 只取消一个在途 `/btw` 旁路问答（不动主 turn 或其他旁路） | `sideQuestionCancel` |
+| ↳ `session.sideQuestionCancel` 的语义 | 参数 `{sessionId, sideQuestionId, branchId?}`，三个 id 均须 namespaced（否则 `-32602` + `invalid_session_id` / `invalid_side_question_id` / `invalid_branch_id`）。每个在途旁路请求注册独立 `CancelToken`、`(sessionId, branchId)` 归属与进程内 registration generation；只有尚未做出终态决定的请求（Running）可被取消：找到且归属相符 → 触发该 token 并答 `status="cancel_requested"`（重复取消 `alreadyRequested=true`）；一旦做出单一权威终态决定（Finalizing，包括 provider 已决定但最终事件仍等待分支发布门）或已进入有界完成账本 → `status="already_finished"` + `finalStatus`（`completed`/`failed`/`cancelled`），`cancelRequested=false` / `alreadyRequested=false`，既不改变终态也不触发 token，因此不会出现先答 `cancel_requested` 后结果却为 `completed` 的分裂收口。未知/重启后/已淘汰 → 回执仍为 `status="not_found"`，同时记录有界预取消 tombstone（键为 `(sessionId, branchId?, sideQuestionId)`；给出 `branchId` 只作用于该分支，省略则对该 session+id 任意分支通配）；tombstone 被下一次同身份 prepare 一次性消费、按 FIFO 上限淘汰，不会误伤不同 session/branch、不同 registration 或淘汰后的复用。归属不符（session 或给定 branch 不同）⇒ `-32602` + `data.reason="side_question_mismatch"`。连接关闭只按 registration generation 取消该连接自己启动且仍在运行的旁路问答（完成的绑定已移除），不误杀其他连接复用同一可见 `sideQuestionId` 的新请求。被取消的请求以 `status="cancelled"` 结果和 `side_question_cancelled` 事件如实收口。 | 规则 |
 | `blob.read` | 读取已被事件引用的内容 | `blob` |
 | `event.fetch` | 分页补历史（gap 修复、attach 超限） | `fetch` |
 | `approval.respond` | 审批应答（两跳的第二个跳） | `approval` |
@@ -92,7 +98,8 @@ D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)
 | ↳ child 的工具行为什么不走父的事件流 | 父回合的流里只有 `task.spawn` / `task.read` / `task.cancel` 三行事实与一句摘要（正文在 `outputRef` 的 blob 里）。child 的逐次工具调用是**它自己会话**的事实，塞进父的流等于替父回合伪造它没做过的调用，并让父的上下文为它付费。所以它有一条独立的只读出口：`task.read` 返回 `toolCalls[{tool, targetKind, target, outcome, errorClass, durationMs}]`——**没有参数正文**（参数是父已授权范围的一部分，不是 child 的传记），`target` 用的是内核自己的 `ToolTarget` 归一化目标。`toolCallsKnown=false` 表示这条答案来自 durable 记录（重启前的 child），此时空列表是"不知道"，不是"它一次都没调"。 | 规则 |
 | ↳ `task.read` / `task.cancel` 的身份 | `identity` **必须**给出 `sessionId` + `branchId` + `turnId`，`turnId` 就是**父回合**：child 的所有权是 spawn 时记下的 `(parentTurnId, parentSessionId)`。缺 `turnId` ⇒ `-32602`（`data.reason="identity_turn_missing"`，无法做所有权核对）；child 属于另一个回合 ⇒ `-32042 not_attached`（`data.reason="not_your_child"`）。`operationId`/`requestId` **不要求**：一次读取/停止没有在应答任何 pending operation 或 request，要求它们只会逼客户端编一个服务端无法核对的值（与 `approval.respond` 那种"应答一个具体请求"的五维身份不是同一件事）。 | 规则 |
 | `task.cancel` | **单独**停一个 child（不动回合） | `taskCancel` |
-| ↳ 拒答是结果，不是错误 | `accepted=false` + `reason` 是业务答案：`already_settled`（已经终态，附 `phaseBefore`/`phase` 与它自己的结果摘要）、`unknown_task`（没有这个 id）。只有"这个身份不拥有这个 child"是 **fault**（`-32042`），因为那是关于调用者的断言，不是关于 child 的事实。受理后 `settled`/`drained`/`quiescent` 是三件不同的事：有终态记录 / runner 在排空窗口内自己确认 / 它登记的进程一个都证不出还活着；`drained=false` 就是"取消超时"那条路，此时服务一侧按能证明的事实落记录（不留假忙行），并把 `note` 写成一句人话。 | 规则 |
+| ↳ 拒答是结果，不是错误 | `accepted=false` + `reason` 是业务答案：`already_settled`（已经终态，附 `phaseBefore`/`phase` 与它自己的结果摘要）、`unknown_task`（没有这个 id，此时 `phase="unknown"`，因为没有可报的状态；`settled`/`drained`/`quiescent`/`pending` 全为 false，`processesStillRunning` 为空）。只有"这个身份不拥有这个 child"是 **fault**（`-32042`），因为那是关于调用者的断言，不是关于 child 的事实。受理后 `settled`/`drained`/`quiescent`/`pending` 是四件不同的事：有终态记录 / settlement 已发布 / 它登记的进程此刻一个都证不出还活着 / 记录还没落地；`pending=true` 就是"取消已受理、记录没发布"那条路，此时保留 reservation，`note` 以 `quiescence_pending` 开头并说明是写入被拒还是发布没完成。`drained=false` 但 `pending=false` 是排空超时那条路。 | 规则 |
+| ↳ `pending` 为什么在 schema 里 | 一次取消可能**只能**证明到"已请求、未落地"：settlement 的 durable 写入或结果 lane 的发布被拒时，child 仍是非终态、reservation 仍在账上。把这说成 `settled=true` 是伪造终态，所以 `taskCancelResult` 显式声明并**要求** `pending`；`additionalProperties=false` 意味着任何未声明的字段（历史上就是 `pending` 本身）都会让严格消费者失败。`quiescent` 只在终态、已发布、且**收尾时**登记表读不到任何存活进程时为真——终态行里有 survivor 时它必须为 false，`processesStillRunning` 给出那几行。 | 规则 |
 | `task.resume` | 续跑**一个已终态**的 child，用它自己的身份 | `taskResume` |
 | ↳ `task.resume` 的身份与语义 | 参数是 `{identity, taskId, prompt}`：`identity` 与 `task.read` **同一个**所有权断言（父回合的 `sessionId`+`branchId`+`turnId`；缺 `turnId` ⇒ `-32602` `identity_turn_missing`；不拥有 ⇒ `-32042` `not_your_child`），`prompt` **必填**（没有新指令的续跑就是把同一个 job 再跑一遍）。续的是**那一胎**：同一个 `childSessionId`、同一个角色/模型/连接快照、同一本请求账（`spent_by` 按 task id 记账，续跑不清零）。时间额度按**每次 run** 重新起算（上一轮的取消令牌不复用）。`status` 只有 `running`（现在开跑）与 `queued`（受理、等空闲槽，与任何一次启动同一条 FIFO，**不绕** cap）两种，`queued` 与 `status=="queued"` 是同一件事的两种写法。 | 规则 |
 | ↳ 不可续是 fault，不是字段 | 仍在跑/排队（一个 job 不许跑两次）、`unknown`（无法证明副作用没落地）、以及重启后本进程不再持有那一格 —— 一律 `-32602` + `data.reason="not_resumable"` + `data.detail` 说明是哪一条，**不是** `-32603`（那是关于 child 的事实，不是 harness 的故障）。`task.resume` 不创建第二个 child，也不改行里的执行快照：重命名角色或换模型之后再续跑，跑的还是原来那一个。 | 规则 |
@@ -115,10 +122,11 @@ D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)
 规则：
 
 - `jsonrpc` 恒为字符串 `"2.0"`（R1）；`id` 是字符串或整数，请求与成功响应上的 `id` 永不为 `null`（`null` 只出现在"无法回显 id 的解析错误"里）（R2）。
-- 成功与错误互斥，`error.code` 必须是错误码表里的整数，`error.message` 非空（R3）。
+- 成功与错误互斥，`error.code` 必须是错误码表里的整数，`error.message` 非空，`error.errorName` 必填且与 `error.code` 按 §12 表一一配对（R3）。
 - **业务结果不放错误码**：`late`、`auditOnly`、`truncated`、`quiescent` 都是 `result` 字段。把"turn 已结束"写成 error code 会让客户端重试一次本该只入审计的迟到应答（R4）。
 - `params` 必须存在且是对象，不用位置参数数组；结果 `kind` 必须与被应答的方法匹配（R6——schema 管形状，这条规则管配对）。
 - 同一连接上，改动状态的方法按到达顺序应答；重试不得让同一改动生效两次（R7）。
+- 错误帧的 `error` 是封闭对象：只允许 `code`、`errorName`、`message` 和可选的 `data`（对象）；`errorName` 是 `RpcCode::name()` 的稳定机器名，服务端每个错误帧都会写出，兼容旧客户端时也不省略。
 - 响应、`server.notice`、`approval.*` 属于**控制面**，不进数据队列（R8，见 §10）。
 
 ### 3.1 历史发现（`session.list`）
@@ -161,14 +169,14 @@ D:P(A;;GA;;;SY)(A;;GA;;;S-1-5-21-1004336348-1177238915-682003330-1001)
 
 回合的 token/cache 不是"一个总数"：`contracts/context.md` §8 要求逐请求一行，且缺失报文必须显式。面板、气泡与 headless 都需要在**回合结束后**回答"这一轮花在哪"，而不是让客户端从事件流里再拼一遍（事件流会被保留窗口裁掉，也会被 2000 条重放上限截断）。
 
-请求参数：`identity` 必填；`turnId`（可选；缺省为分支上最新的**已发布**终态）；`limitRows`（1..64，默认 64）。
+请求参数：`identity` 必填；`turnId`（可选；缺省为分支上最新的**已发布**终态）；`limitRows`（1..4096，默认 64）。
 结果：`{kind:"usage", turnId, requests[], usageComplete, missingRequestIds[], truncated}`。
 
-- `requests[]` 每行是 events 契约的 `usageBlock`（`requestId`、`attempt`、`usageSource`、`inputTokens`、`cachedInputTokens`、`writeTokens`、`outputTokens`、`epochId`、`cache{prefixEpochUnchanged, cachedDelta, hitRate}`、`providerRaw`（blobRef 引用，不是内联对象）、`missing{reason}`、`estimated{estimatorVersion,…}`、`contextComposition{windowTokens, reservedOutputTokens, systemPromptTokens, toolSchemaTokens, toolSchemaBasis, protocolOverheadTokens, prefixTokens, dynamicTailTokens, extraTokens, estimatedInputTokens, measured}`），顺序即记账顺序。**不返回任何聚合值**：可分解的行才是事实，总数由读者加总（L1）。`contextComposition` 是**可选**的：它把装配器已经收过的那一个估算拆成窗口的几段（形状与语义在 events 契约里声明，不在此处重述），其中 `measured{inputTokens}` 是 provider 自己的报告、有则优先，缺报为 `null` 而不是 0——实测仍只住在 `inputTokens`/`totalTokens`，估算一个字节都不进那两个字段。
+- `requests[]` 每行是 events 契约的 `usageBlock`（`requestId`、`attempt`、`usageSource`、`inputTokens`、`cachedInputTokens`、`writeTokens`、`outputTokens`、`epochId`、`cache{prefixEpochUnchanged, previousCachedInputTokens, cachedDelta, hitRate, previousInputTokens, cacheMissTokens, missKind}`、`providerRaw`（blobRef 引用，不是内联对象）、`missing{reason}`、`estimated{estimatorVersion,…}`、`contextComposition{windowTokens, reservedOutputTokens, systemPromptTokens, toolSchemaTokens, toolSchemaBasis, protocolOverheadTokens, prefixTokens, dynamicTailTokens, extraTokens, estimatedInputTokens, measured}`、`requestShape{intent, reasoningEnabled, toolsOffered, shapeChanges}`），顺序即记账顺序。**不返回任何聚合值**：可分解的行才是事实，总数由读者加总（L1）。`contextComposition` 是**可选**的：它把装配器已经收过的那一个估算拆成窗口的几段（形状与语义在 events 契约里声明，不在此处重述），其中 `measured{inputTokens}` 是 provider 自己的报告、有则优先，缺报为 `null` 而不是 0——实测仍只住在 `inputTokens`/`totalTokens`，估算一个字节都不进那两个字段。
 - `usageComplete` / `missingRequestIds` 是产生方在写终点时给出的判定（L9），不由本层重新推导——两处各写一遍就是两套真相。
 - **P7 按身份授权**：只服务 `identity.sessionId/branchId` 自己的回合。`turnId` 指向别的分支/会话时不返回那一轮的行（`data.reason` 说明），绝不用"最近一轮"顶替。**威胁模型与 `event.fetch` 同一条**：一个端点只服务一个 profile（`hello` 先校验 profile/instance），进程边界由命名管道/DACL 与单写者 lease 保护；因此本方法不额外引入跨 profile 的读口，也不把 `sessionId` 当作 ACL（把它当 ACL 才是 §11 第 7 条那个"管道是 owner-only 所以连上的都是用户"的错误推理）。
 - **P8 诚实空与诚实短**：`turnId` 指定的回合没有终态（还在跑）→ `-32602`（`data.runningTurnId` 给出真正在跑的回合）；该回合的终态已被保留窗口裁掉 → `-32602`（`data.oldestAvailableSequence` + `resync`）——用"空列表"回答这两种情形，等于告诉客户端"这一轮没花钱"。
-- **P9 有界**：`limitRows` 上限 64（一个回合的请求数本身受 `maxModelRequests=32` 约束）；被截断时 `truncated=true`，不静默截短。
+- **P9 有界**：`limitRows` 默认 64、上限 4096（长回合可读完整账本，单次响应仍有界）；被截断时 `truncated=true`，不静默截短。
 - **P10 不泄漏凭据**：`providerRaw` 只以 `blobRef` 出现；本方法不内联任何 provider 原始对象，也不返回 argv/env。
 
 ## 4. 分帧（NDJSON 的边界在哪）NDJSON 的危险不在 JSON，而在"边界由对端决定"：
@@ -404,7 +412,7 @@ D4.5-A7 逐键审计（`evidence/45/D4.5-A7-RESOURCE-LIMITS-2026-11-14.md` §2�
 
 标准 JSON-RPC 码与 `-32000..-32099` 保留段。`ipc.schema.json` 的 `errorCode.enum` 与本表必须**同集合**（检查脚本比对）。
 
-| 码 | 名称 | 何时 | 连接 |
+| 码 | `errorName` | 何时 | 连接 |
 |---|---|---|---|
 | -32700 | `parse_error` | 行内不是合法 JSON | 发一帧后断开 |
 | -32600 | `invalid_request` | 合法 JSON 但不是帧 / 基本形状不合法 / 批处理数组 | 通常断开 |
@@ -432,7 +440,7 @@ D4.5-A7 逐键审计（`evidence/45/D4.5-A7-RESOURCE-LIMITS-2026-11-14.md` §2�
 | -32043 | `approval_already_resolved` | 重复应答已闭合的审批 | 保持 |
 | -32051 | `instance_mismatch` | 实例身份不符 | 断开 |
 
-本表只列**本 build 会产出**的码。撤销的七个码分两组：`-32021 queue_full`、
+本表只列**本 build 会产出**的码；第二列 `errorName` 就是错误帧里的必填 `errorName`，与 `errorCode` 同集合且一一配对。撤销的七个码分两组：`-32021 queue_full`、
 `-32024 memory_budget_exceeded`、`-32040 duplicate_inflight_id` 随 §9.3 的键一起撤销；
 `-32011 cursor_pruned`、`-32014 attach_overrun`、`-32044 approval_expired`、`-32050 endpoint_denied`
 是**从来没有产出路径**的码（前者并入 `cursor_expired`，后者改为有界重放 + 分页；审批过期与端点拒绝对
@@ -557,6 +565,12 @@ fixture 在 `fixtures/ipc/`。它们表达**期望行为**，不表示任何产�
 - 2026-12-10（H-batch：`task.resume` 上线，纯增量）：新增一个方法 `task.resume`（写）：续跑**一个已终态**的 child。方法与参数形状跟 `task.read` 同一套（父回合身份 + `taskId`），另加必填的 `prompt`；返回 `taskResume{taskId,parentTurnId,childSessionId,status:running|queued,queued}`，`childSessionId` 是**原来那个**。不可续（仍在跑/排队、`unknown`、重启后不再持有）一律 `-32602` + `data.reason="not_resumable"`，不是 `-32603`。既有字段、枚举值、limits 与错误码**一个都没改**；`methodName` 目录与 `resultUnion` 各加一项，故按流程 `cargo run -p xtask -- generate` 重生成并更新 `crates/pet-types/baseline/contracts-semantic-baseline.json` 的 `ipc` 条目（原因记在 `revisions`）。
 - 2026-12-06（C4 否决来源可见性，文档补记；schema 未变）：`history.memorySources` 的 `authority` 快照补写 `rejectedSources` —— 权威永久拒绝的来源，有界最多 64 项 `{eventId,sequence,branch,reason}`（`reason` 为 `original-mismatch`），不含正文/digest/proof；本页刚核对过的来源排在前面，其余按记录顺序补齐；修复字节不会撤销否决。`authority` 在 schema 中是开放对象，故 `ipc.schema.json` 与冻结语义摘要都无需重新生成；旧客户端忽略未知键，旧权威不返回该字段时客户端按"未知"保守保留候选。本次只动文档。
 - 2026-12-06（C4 契约尾部，schema 已变）：`history.memorySources` 增加可选 `eventId`，与 `beforeSequence`/`maxSources` 互斥，按 session/branch/eventId 精确读取一条来源；`serverNoticeNotification` 按 `kind`/`mode` 条件必填：`clear`/`delete`/`recall` 要 `version`、`identity`、`subscriptionId`、`throughSequence`、`historyVersion`，`forget`/`purge` 要 `version`、`identity`、`subscriptionId`、`throughSequence:0`、`factRevision`、`factScope`。既有字段、枚举、上限与错误码未变；冻结摘要晋级到 `5f30a392ffad70acaa86435bdef543eab43e4311f776fc6b9e1fb223a1fb0f14`，快照在 `evidence/45/schema-snapshots/ipc/5bae5977…/`。
+
+- 2026-12-17（Astra #15 用量读取上限，数值修订）：`usage.query` 的 `limitRows` 上限从 64 放宽到 4096（默认仍 64，旧客户端不受影响），`usageResult.requests` 的 `maxItems` 同步为 4096；长回合可读完整账本，单次回复仍有界，`truncated` 语义保持不变。`ipc.schema.json` 与冻结语义摘要按流程更新（`contracts-semantic-baseline.json` 的 `ipc` 条目，原因记录在 `revisions`）。
+
+- 2026-12-18（请求形态遥测，行内容纯增量）：`usage.query` 返回的行（events 契约的 `usageBlock`）多了**可选** `requestShape`：`intent`（原始意图词 `round`/`parent_wrap_up`/`finalization`/`checkpoint`/`summary`，不沿用 `requestKind` 的合并口径）、`reasoningEnabled`/`toolsOffered`（未知为 `null`，例如中断补记没有通信事实）、`shapeChanges`（仅 Round 请求与上一条 Round 行比较 `(reasoningEnabled, toolsOffered)` 的差异：`reasoning_disabled`/`reasoning_enabled`/`tools_withheld`/`tools_restored`；非 Round、无上一条 Round 或任一侧未知时为空数组）。它解释缓存 miss 对应的请求形态，不改变任何既有字段、计量口径或估算位；旧行省略该键或为 `null` 仍校验通过。`ipc.schema.json` 未变（行形状仍 `$ref` events 契约的 `usageBlock`），`events` 契约的冻结摘要按流程更新。
+- 2026-12-21（Command Center `/compact`，纯增量）：新增一个方法 `session.compact`，复用自动 compaction 的切点选择、摘要请求、预算、持久 `context_compaction` 事件与取消语义；只写一条已发布 `context_compaction`（`reason="manual"`），不创建普通 turn，不写用户/模型正文。参数 `{sessionId, branchId?}`；省略 `branchId` 时只在会话恰有一个分支时解析，多分支以 `-32602` `data.reason="branch_required"` 拒绝；主回合在跑/分支被占沿用 `-32002` 分支 claim 拒绝（带 `runningTurnId`），同一分支已在压缩返回结构化 `status="alreadyRunning"`，无历史/无可折叠边界返回 `status="empty"`，取消只停本次且不写记录。新增 `sessionCompactResult`（`status`、`summaryRef`、`eventId`、`sequence`、`contextRevision`、`eventRange`、`summarySource`、`detail` 等）；既有字段、枚举值、limits 与错误码未改，`methodName` 目录与 `resultUnion` 各加一项，`ipc.schema.json` 与冻结语义摘要按流程重生成。
+- 2026-12-21（rpcError 错误帧字段收口，兼容性修订）：服务器 `RpcFault::to_value()` 一直把 `errorName`（`RpcCode::name()`）写进每个错误帧，但 `rpcError` 的封闭 `error` 对象没有声明它，导致所有真实错误帧过不了 `ipc.schema.json`。现把 `errorName` 声明为必填枚举（与 §12 `errorName` 列、`RpcCode::name()` 同名），并加 `code`→`errorName` 一一配对约束；`error` 仍为封闭对象，只有 `code/errorName/message` 必填与可选 `data` 对象，未放宽任何字段。错误码集合、方法、结果形状与 limits 未改；`rpc-envelope.json`/`hello-handshake.json` 的合法错误帧示例补上 `errorName`，generated schema 与冻结摘要按流程更新。
 
 ### Assistant history memory (C4)
 

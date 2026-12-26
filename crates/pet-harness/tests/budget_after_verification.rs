@@ -535,7 +535,7 @@ async fn a_wall_clock_trigger_before_the_first_request_still_lets_the_verifier_d
     let runner = fixture.runner_with(|config| {
         config.budget.max_wall_clock_ms = 1;
         config.wall_clock_explicit = true;
-        config.budget.max_model_requests = 32;
+        config.budget.max_model_requests = Some(32);
     });
     let report = runner
         .run_turn(

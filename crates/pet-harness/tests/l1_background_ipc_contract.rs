@@ -325,8 +325,8 @@ async fn the_background_replies_a_real_harness_sends_are_schema_valid() {
     assert_eq!(processes[0]["state"], "running", "{listed}");
     assert_eq!(
         processes[0]["lifetimeEnforced"],
-        json!(true),
-        "a turn-owned service is still on its implicit lifetime: {listed}"
+        json!(false),
+        "a turn-owned service without an explicit lifetime has no wall-clock timer armed: {listed}"
     );
     assert_eq!(
         processes[0]["cancelArmed"],

@@ -65,12 +65,15 @@ async fn write(root: &Path, file: &Path, content: &str) -> pet_kernel::ports::To
 }
 
 fn staging_files(directory: &Path, name: &str) -> Vec<String> {
-    std::fs::read_dir(directory)
+    let prefix = format!(".{name}.");
+    let mut names: Vec<String> = std::fs::read_dir(directory)
         .expect("directory lists")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|entry| entry.starts_with(&format!(".{name}.tmp-")))
-        .collect()
+        .filter(|entry| entry.starts_with(&prefix) && entry.contains(".tmp-"))
+        .collect();
+    names.sort();
+    names
 }
 
 /// The reported defect: the write fails, and the bytes it staged stay in the user's
@@ -123,5 +126,40 @@ async fn a_write_that_lands_leaves_no_staging_file() {
     );
     let leftovers = staging_files(&root, "note.txt");
     assert!(leftovers.is_empty(), "found {leftovers:?}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A failed publish removes its own staging file and leaves another writer's staging file
+/// alone: the cleanup is by exact path, not by a glob over the directory.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_publish_removes_only_its_own_staging_file() {
+    let root = workspace("only-own");
+    let target = root.join("blocked");
+    std::fs::create_dir_all(&target).expect("a directory in the target's place");
+    let sentinel = pet_tools::unique_staging_path(&target);
+    std::fs::write(&sentinel, b"another writer's staging").expect("sentinel");
+    let sentinel_name = sentinel
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .into_owned();
+
+    let execution = write(
+        &root,
+        &target,
+        "half a document
+",
+    )
+    .await;
+    assert_eq!(execution.outcome, Outcome::Failed, "{execution:?}");
+    assert_eq!(
+        staging_files(&root, "blocked"),
+        vec![sentinel_name],
+        "only the failed write's own staging file is cleaned up"
+    );
+    assert_eq!(
+        std::fs::read(&sentinel).expect("sentinel survives"),
+        b"another writer's staging"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

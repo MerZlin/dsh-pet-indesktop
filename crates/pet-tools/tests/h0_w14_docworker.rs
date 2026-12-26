@@ -29,10 +29,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use pet_kernel::event::Outcome;
+use pet_kernel::event::{ErrorClass, Outcome};
 use pet_kernel::ports::ToolContext;
 use pet_kernel::CancelToken;
-use pet_tools::doc_worker::{DocumentWorker, DOC_WORKER_PROTOCOL};
+use pet_tools::doc_worker::{DocumentRequest, DocumentWorker, DOC_WORKER_PROTOCOL};
 use pet_tools::host::HostTools;
 use pet_tools::HostWiring;
 
@@ -461,6 +461,357 @@ fn a_text_layer_only_worker_does_not_produce_an_ocr_claim() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A worker that keeps emitting progress frames is not stopped by its idle window: the window
+/// resets on every frame, so the total run can exceed it many times over.
+#[cfg(windows)]
+#[test]
+fn a_worker_that_keeps_sending_progress_is_not_stopped_by_the_idle_window() {
+    let dir = temp_dir("worker-progress");
+    let path = pdf_fixture(&dir);
+    let reply = canned_scan_reply("any");
+    let json_line = reply.to_string();
+    let progress =
+        json!({"version": DOC_WORKER_PROTOCOL, "type": "progress", "stage": "page", "done": 1});
+    let body = format!(
+        "echo {progress}\r\nping -n 2 127.0.0.1 >nul\r\necho {progress}\r\nping -n 2 127.0.0.1 >nul\r\necho {json_line}"
+    );
+    let command = cmd_helper(&dir, "progress", &body);
+    let runtime = runtime();
+    let began = Instant::now();
+    let execution = run_pdf(
+        &runtime,
+        &dir,
+        &path,
+        HostWiring::declared(&declaration(&command, json!({"timeoutMs": 1_500}))),
+    );
+    let elapsed = began.elapsed();
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "progress frames must keep the worker alive across its idle window: {:?}",
+        execution
+    );
+    assert!(
+        elapsed > Duration::from_millis(1_500),
+        "the premise: the worker ran longer than its 1.5 s idle window ({elapsed:?})"
+    );
+    let report = output_json(&execution);
+    assert_eq!(report["worker"]["backend"], "worker", "{report}");
+    assert_eq!(
+        report["pages"].as_array().map(Vec::len),
+        Some(2),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Output growth also resets the idle window: a partial line arriving in fragments keeps the
+/// worker alive even before the line is complete.
+#[cfg(windows)]
+#[test]
+fn a_worker_whose_output_keeps_growing_is_not_stopped_as_idle() {
+    let dir = temp_dir("worker-growing-output");
+    let path = pdf_fixture(&dir);
+    let script = dir.join("growing_worker.py");
+    let reply_path = dir.join("reply.json");
+    std::fs::write(&reply_path, canned_scan_reply("any").to_string()).expect("write reply");
+    std::fs::write(
+        &script,
+        r#"
+import sys, time
+sys.stdin.readline()
+out = sys.stdout
+for chunk in ['{"version":1,', '"type":"progress",', '"stage":"x"}']:
+    out.write(chunk)
+    out.flush()
+    time.sleep(0.4)
+out.write("\n")
+out.flush()
+time.sleep(0.4)
+out.write(open(sys.argv[1], encoding="utf-8").read().strip() + "\n")
+out.flush()
+"#,
+    )
+    .expect("write growing worker");
+    let command = vec![
+        "python".to_string(),
+        script.to_string_lossy().to_string(),
+        reply_path.to_string_lossy().to_string(),
+    ];
+    let runtime = runtime();
+    let began = Instant::now();
+    let execution = run_pdf(
+        &runtime,
+        &dir,
+        &path,
+        HostWiring::declared(&declaration(&command, json!({"timeoutMs": 700}))),
+    );
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "output growth must reset the idle window before a complete frame arrives: {:?}",
+        execution
+    );
+    assert!(
+        began.elapsed() > Duration::from_millis(700),
+        "the premise: the run outlived the idle window ({:?})",
+        began.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A caller-declared `timeoutMs` on `doc.read` is an absolute deadline even while the worker
+/// keeps emitting progress frames.
+#[cfg(windows)]
+#[test]
+fn a_doc_read_explicit_deadline_stops_a_progressing_worker() {
+    let dir = temp_dir("worker-explicit-deadline");
+    let path = pdf_fixture(&dir);
+    let progress =
+        json!({"version": DOC_WORKER_PROTOCOL, "type": "progress", "stage": "tick"}).to_string();
+    let body = format!(":loop\r\necho {progress}\r\nping -n 2 127.0.0.1 >nul\r\ngoto loop");
+    let command = cmd_helper(&dir, "looping", &body);
+    let declaration = declaration(&command, json!({"timeoutMs": 8_000}));
+    let runtime = runtime();
+    let ctx = context(&dir, "operation:w14-explicit");
+    let tool = pet_tools::registry_with_host(&dir, HostWiring::declared(&declaration))
+        .get("doc.read")
+        .expect("doc.read");
+    let prepared = tool
+        .prepare(
+            &json!({"path": path.display().to_string(), "timeoutMs": 1_500}),
+            &ctx,
+        )
+        .expect("prepare");
+    let began = Instant::now();
+    let execution = runtime.block_on(tool.execute(&prepared, ctx, CancelToken::new()));
+    assert_ne!(execution.outcome, Outcome::Succeeded, "{:?}", execution);
+    assert!(
+        began.elapsed() < Duration::from_secs(6),
+        "the explicit deadline must end the read, took {:?}",
+        began.elapsed()
+    );
+    assert!(
+        execution.summary.contains("explicit deadline"),
+        "the failure must name the explicit deadline: {}",
+        execution.summary
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A silent worker is stopped after its idle window, and the reason says it stopped making
+/// progress rather than only naming a generic timeout.
+#[cfg(windows)]
+#[test]
+fn a_silent_worker_reports_the_idle_window_as_its_reason() {
+    let dir = temp_dir("worker-idle-reason");
+    let path = pdf_fixture(&dir);
+    let body = "ping -n 12 127.0.0.1 >nul";
+    let command = cmd_helper(&dir, "quiet", body);
+    let runtime = runtime();
+    let began = Instant::now();
+    let execution = run_pdf(
+        &runtime,
+        &dir,
+        &path,
+        HostWiring::declared(&declaration(&command, json!({"timeoutMs": 500}))),
+    );
+    assert_ne!(execution.outcome, Outcome::Succeeded, "{:?}", execution);
+    assert!(
+        began.elapsed() < Duration::from_secs(6),
+        "the idle window must bound the call, took {:?}",
+        began.elapsed()
+    );
+    assert!(
+        execution.summary.contains("no progress for 500 ms"),
+        "the failure must name the idle window that fired: {}",
+        execution.summary
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A fake paged worker: it answers the first batch (no requested pages) with page 1 and
+/// `nextPage: 2`, then answers the explicit batch starting at page 2. Each request's page list
+/// is appended to a log file so the test can see the batching.
+fn python_paged_worker(dir: &Path, mode: &str) -> (Vec<String>, PathBuf) {
+    let script = dir.join("paged_worker.py");
+    let log = dir.join("requests.log");
+    std::fs::write(
+        &script,
+        r#"
+import json, sys, time
+
+log_path, mode = sys.argv[1], sys.argv[2]
+
+def page(number, text):
+    return {
+        "page": number,
+        "basis": "text_layer",
+        "text": text,
+        "renderSha256": None,
+        "blocks": [],
+    }
+
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    request = json.loads(line)
+    pages = request.get("pages") or []
+    with open(log_path, "a", encoding="utf-8") as log:
+        log.write(json.dumps(pages) + "\n")
+
+    if mode == "stall_second" and pages:
+        time.sleep(30)
+
+    if not pages:
+        reply = {
+            "version": 1, "type": "reply", "status": "ok",
+            "workerVersion": "fake-paged",
+            "capabilities": {"textLayer": True, "render": False, "ocr": False},
+            "pages": [page(1, "PAGE-ONE\n")],
+            "nextPage": 2,
+        }
+    elif pages[0] == 2:
+        reply = {
+            "version": 1, "type": "reply", "status": "ok",
+            "workerVersion": "fake-paged",
+            "capabilities": {"textLayer": True, "render": False, "ocr": False},
+            "pages": [page(2, "PAGE-TWO\n")],
+            "nextPage": None,
+        }
+    else:
+        reply = {
+            "version": 1, "type": "reply", "status": "failed",
+            "workerVersion": "fake-paged",
+            "capabilities": {"textLayer": True, "render": False, "ocr": False},
+            "pages": [], "reason": "unexpected pages list",
+        }
+    print(json.dumps(reply), flush=True)
+"#,
+    )
+    .expect("write python worker");
+    (
+        vec![
+            "python".to_string(),
+            script.to_string_lossy().to_string(),
+            log.to_string_lossy().to_string(),
+            mode.to_string(),
+        ],
+        log,
+    )
+}
+
+/// `doc.read` drives the worker in page batches (`nextPage` cursor + `maxPages`) and following
+/// its own `nextStartChar` cursor across answers reconstructs the whole document.
+#[cfg(windows)]
+#[test]
+fn doc_read_batches_a_paged_worker_and_follows_the_cursor_to_the_whole_document() {
+    let dir = temp_dir("worker-batches");
+    let path = pdf_fixture(&dir);
+    let (command, log) = python_paged_worker(&dir, "batches");
+    let attachment = declaration(&command, json!({"timeoutMs": 3_000, "maxPages": 5}));
+    let runtime = runtime();
+    let mut seen = String::new();
+    let mut start = 0u64;
+    for _ in 0..16 {
+        let ctx = context(&dir, "operation:w14-batches");
+        let tool = pet_tools::registry_with_host(&dir, HostWiring::declared(&attachment))
+            .get("doc.read")
+            .expect("doc.read");
+        let prepared = tool
+            .prepare(
+                &json!({"path": path.display().to_string(), "startChar": start, "maxChars": 5}),
+                &ctx,
+            )
+            .expect("prepare");
+        let execution = runtime.block_on(tool.execute(&prepared, ctx, CancelToken::new()));
+        assert_eq!(
+            execution.outcome,
+            Outcome::Succeeded,
+            "{}",
+            execution.summary
+        );
+        let report = output_json(&execution);
+        assert_eq!(report["worker"]["backend"], "worker", "{report}");
+        assert_eq!(report["worker"]["partial"], false, "{report}");
+        let text = report["text"].as_str().unwrap_or_default().to_string();
+        seen.push_str(&text);
+        if report["hasMore"] == json!(true) {
+            start = report["nextStartChar"].as_u64().expect("nextStartChar");
+        } else {
+            break;
+        }
+    }
+    assert_eq!(
+        seen, "PAGE-ONE\n\nPAGE-TWO",
+        "following the cursor covers the document"
+    );
+    let requests = std::fs::read_to_string(&log).expect("request log");
+    let first: Vec<Value> = requests
+        .lines()
+        .take(2)
+        .map(|line| serde_json::from_str(line).expect("page list"))
+        .collect();
+    assert_eq!(first[0], json!([]), "the first batch is worker-chosen");
+    assert!(
+        first[1]
+            .as_array()
+            .map(|pages| pages.first() == Some(&json!(2)))
+            .unwrap_or(false),
+        "the second batch starts at nextPage 2: {:?}",
+        first[1]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// When the worker goes quiet after at least one page has been accumulated, the read returns
+/// the pages it got with `hasMore` and a cursor instead of failing the whole call.
+#[cfg(windows)]
+#[test]
+fn an_idle_worker_after_pages_returns_the_pages_with_a_continuation_cursor() {
+    let dir = temp_dir("worker-partial");
+    let path = pdf_fixture(&dir);
+    let (command, _log) = python_paged_worker(&dir, "stall_second");
+    let runtime = runtime();
+    let execution = run_pdf(
+        &runtime,
+        &dir,
+        &path,
+        HostWiring::declared(&declaration(&command, json!({"timeoutMs": 1_500}))),
+    );
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "pages already received must not be lost to a later idle stop: {:?}",
+        execution
+    );
+    let report = output_json(&execution);
+    assert_eq!(report["text"], "PAGE-ONE", "{report}");
+    assert_eq!(report["hasMore"], true, "{report}");
+    assert_eq!(report["truncated"], true, "{report}");
+    assert_eq!(
+        report["nextStartChar"],
+        json!("PAGE-ONE".chars().count()),
+        "the cursor points at the end of the pages received: {report}"
+    );
+    assert_eq!(
+        report["pages"].as_array().map(Vec::len),
+        Some(1),
+        "{report}"
+    );
+    assert_eq!(report["worker"]["partial"], true, "{report}");
+    assert_eq!(report["worker"]["nextPage"], json!(2), "{report}");
+    let reason = report["worker"]["partialReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("no progress for 1500 ms"),
+        "the partial reason names the idle window: {reason}"
+    );
+    assert!(execution.execution_quiescent, "{execution:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The declaration parser: what a host may say, and what it may not.
 #[test]
 fn the_declaration_is_read_strictly() {
@@ -534,4 +885,566 @@ fn the_search_bridge_and_the_document_worker_travel_together() {
     assert!(silent.document_workers.is_empty());
     assert!(silent.document_worker_problem.is_none());
     assert!(silent.is_empty());
+}
+
+// ---------------------------------------------------------------- continuation & session reuse
+
+fn session_python_worker(dir: &Path, mode: &str) -> (Vec<String>, PathBuf, PathBuf, PathBuf) {
+    let script = dir.join("session_worker.py");
+    let log = dir.join("session.log");
+    let flag = dir.join("release.flag");
+    let marker = dir.join("finished.marker");
+    for path in [&log, &flag, &marker] {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::write(
+        &script,
+        r#"
+import json, os, sys, time
+
+log_path, mode, flag_path, marker_path = sys.argv[1:5]
+
+def log(event, **fields):
+    record = {"event": event}
+    record.update(fields)
+    with open(log_path, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record) + "\n")
+
+pages = {1: "PAGE-ONE\n", 2: "PAGE-TWO\n", 3: "PAGE-THREE\n"}
+if mode == "empty_then_stall":
+    pages = {1: "", 2: "PAGE-TWO\n"}
+
+def reply_for(selected, next_page):
+    out = []
+    for number in selected:
+        text = pages.get(number, "")
+        out.append({
+            "page": number,
+            "basis": "empty_page" if text == "" else "text_layer",
+            "text": text,
+            "renderSha256": None,
+            "blocks": [],
+        })
+    return {
+        "version": 1,
+        "type": "reply",
+        "status": "ok",
+        "workerVersion": "fake-session",
+        "capabilities": {"textLayer": True, "render": False, "ocr": False},
+        "pages": out,
+        "nextPage": next_page,
+    }
+
+log("start", pid=os.getpid())
+log("parse")
+served_first = False
+for line in sys.stdin:
+    if not line.strip():
+        continue
+    request = json.loads(line)
+    asked = [page for page in (request.get("pages") or []) if page]
+    log("request", pages=asked)
+    if mode == "multi_pages":
+        batch = asked[:1] if asked else [1]
+        last = batch[-1]
+        reply = reply_for(batch, last + 1 if last < len(pages) else None)
+    elif mode == "stall_marker":
+        if not asked and not served_first:
+            reply = reply_for([1], 2)
+        else:
+            time.sleep(1.2)
+            with open(marker_path, "w", encoding="utf-8") as stream:
+                stream.write("finished")
+            reply = reply_for([2], None)
+    else:
+        if asked and asked[0] == 2 and os.path.exists(flag_path):
+            reply = reply_for([2], None)
+        elif not asked and not served_first:
+            reply = reply_for([1], 2)
+        else:
+            time.sleep(30)
+            continue
+    served_first = True
+    sys.stdout.write(json.dumps(reply) + "\n")
+    sys.stdout.flush()
+log("eof")
+"#,
+    )
+    .expect("write session worker");
+    (
+        vec![
+            "python".to_string(),
+            script.to_string_lossy().to_string(),
+            log.to_string_lossy().to_string(),
+            mode.to_string(),
+            flag.to_string_lossy().to_string(),
+            marker.to_string_lossy().to_string(),
+        ],
+        log,
+        flag,
+        marker,
+    )
+}
+
+fn session_events(log: &Path) -> Vec<Value> {
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+fn event_kind(events: &[Value], kind: &str) -> usize {
+    events
+        .iter()
+        .filter(|event| event["event"] == json!(kind))
+        .count()
+}
+
+#[cfg(windows)]
+#[test]
+fn doc_read_reuses_one_worker_process_across_batches() {
+    let dir = temp_dir("worker-session-reuse");
+    let path = pdf_fixture(&dir);
+    let (command, log, _flag, _marker) = session_python_worker(&dir, "multi_pages");
+    let attachment = declaration(&command, json!({"timeoutMs": 3_000, "maxPages": 1}));
+    let runtime = runtime();
+    let execution = run_pdf(&runtime, &dir, &path, HostWiring::declared(&attachment));
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "{}",
+        execution.summary
+    );
+    let report = output_json(&execution);
+    assert_eq!(
+        report["text"], "PAGE-ONE\n\nPAGE-TWO\n\nPAGE-THREE",
+        "{report}"
+    );
+    assert_eq!(report["worker"]["backend"], "worker", "{report}");
+    assert_eq!(report["worker"]["processExit"], 0, "{report}");
+    let events = session_events(&log);
+    assert_eq!(
+        event_kind(&events, "start"),
+        1,
+        "all batches must use one worker process: {events:?}"
+    );
+    assert_eq!(
+        event_kind(&events, "parse"),
+        1,
+        "the document must be parsed once for the whole read: {events:?}"
+    );
+    let requests: Vec<Value> = events
+        .iter()
+        .filter(|event| event["event"] == json!("request"))
+        .map(|event| event["pages"].clone())
+        .collect();
+    assert_eq!(
+        requests,
+        vec![json!([]), json!([2]), json!([3])],
+        "three batches over one connection: {events:?}"
+    );
+    assert_eq!(
+        event_kind(&events, "eof"),
+        1,
+        "the shared connection's stdin must be closed when the read ends: {events:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn doc_read_partial_worker_continues_from_its_cursor_without_an_empty_loop() {
+    let dir = temp_dir("worker-continuation-stall");
+    let path = pdf_fixture(&dir);
+    let (command, _log, flag, _marker) = session_python_worker(&dir, "stall_after_first");
+    let attachment = declaration(&command, json!({"timeoutMs": 1_000, "maxPages": 1}));
+    let runtime = runtime();
+
+    let first = run_pdf(&runtime, &dir, &path, HostWiring::declared(&attachment));
+    assert_eq!(first.outcome, Outcome::Succeeded, "{}", first.summary);
+    let first_report = output_json(&first);
+    assert_eq!(first_report["text"], "PAGE-ONE", "{first_report}");
+    assert_eq!(first_report["hasMore"], true, "{first_report}");
+    assert_eq!(first_report["worker"]["partial"], true, "{first_report}");
+    assert_eq!(
+        first_report["worker"]["nextPage"],
+        json!(2),
+        "{first_report}"
+    );
+    let cursor = first_report["nextStartChar"]
+        .as_u64()
+        .expect("partial read has a continuation offset");
+    assert_eq!(cursor as usize, "PAGE-ONE".chars().count());
+    let next_page = first_report["worker"]["nextPage"]
+        .as_u64()
+        .expect("partial read carries the worker cursor");
+
+    let second = run_with(
+        &runtime,
+        &dir,
+        json!({"path": path.display().to_string(), "startChar": cursor}),
+        HostWiring::declared(&attachment),
+        CancelToken::new(),
+    );
+    assert_ne!(
+        second.outcome,
+        Outcome::Succeeded,
+        "a continuation timeout with no new page must not be a clean success: {:?} {}",
+        second,
+        second.summary
+    );
+
+    let third = run_with(
+        &runtime,
+        &dir,
+        json!({
+            "path": path.display().to_string(),
+            "startChar": cursor,
+            "nextPage": next_page
+        }),
+        HostWiring::declared(&attachment),
+        CancelToken::new(),
+    );
+    assert_ne!(
+        third.outcome,
+        Outcome::Succeeded,
+        "resumed timeout must be reported, not hidden as chars=0: {:?} {}",
+        third,
+        third.summary
+    );
+
+    std::fs::write(&flag, b"release").expect("release the resumed page");
+    let fourth = run_with(
+        &runtime,
+        &dir,
+        json!({
+            "path": path.display().to_string(),
+            "startChar": cursor,
+            "nextPage": next_page
+        }),
+        HostWiring::declared(&attachment),
+        CancelToken::new(),
+    );
+    assert_eq!(fourth.outcome, Outcome::Succeeded, "{}", fourth.summary);
+    let fourth_report = output_json(&fourth);
+    assert_eq!(
+        fourth_report["worker"]["backend"], "worker",
+        "{fourth_report}"
+    );
+    assert_eq!(fourth_report["hasMore"], false, "{fourth_report}");
+    assert_eq!(
+        fourth_report["nextStartChar"],
+        Value::Null,
+        "{fourth_report}"
+    );
+    assert_eq!(fourth_report["startChar"], json!(cursor), "{fourth_report}");
+    let tail = fourth_report["text"].as_str().unwrap_or_default();
+    assert!(tail.contains("PAGE-TWO"), "{fourth_report}");
+    assert_eq!(
+        format!(
+            "{}{}",
+            first_report["text"].as_str().unwrap_or_default(),
+            tail
+        ),
+        "PAGE-ONE\n\nPAGE-TWO",
+        "continuation preserves ordinary character offsets"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn doc_read_resumes_a_partial_worker_after_the_explicit_deadline_expires() {
+    let dir = temp_dir("worker-continuation-deadline");
+    let path = pdf_fixture(&dir);
+    let (command, log, flag, _marker) = session_python_worker(&dir, "stall_after_first");
+    let attachment = declaration(&command, json!({"timeoutMs": 8_000, "maxPages": 1}));
+    let runtime = runtime();
+
+    let first = run_with(
+        &runtime,
+        &dir,
+        json!({
+            "path": path.display().to_string(),
+            "timeoutMs": 1_500
+        }),
+        HostWiring::declared(&attachment),
+        CancelToken::new(),
+    );
+    assert_eq!(first.outcome, Outcome::Succeeded, "{}", first.summary);
+    let first_report = output_json(&first);
+    assert_eq!(first_report["text"], "PAGE-ONE", "{first_report}");
+    assert_eq!(first_report["worker"]["partial"], true, "{first_report}");
+    assert_eq!(
+        first_report["worker"]["nextPage"],
+        json!(2),
+        "{first_report}"
+    );
+    let reason = first_report["worker"]["partialReason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        reason.contains("explicit deadline"),
+        "the partial reason names the expired deadline: {reason}"
+    );
+    let cursor = first_report["nextStartChar"].as_u64().expect("cursor");
+
+    std::fs::write(&flag, b"release").expect("release the resumed page");
+    let second = run_with(
+        &runtime,
+        &dir,
+        json!({"path": path.display().to_string(), "startChar": cursor}),
+        HostWiring::declared(&attachment),
+        CancelToken::new(),
+    );
+    assert_eq!(second.outcome, Outcome::Succeeded, "{}", second.summary);
+    let second_report = output_json(&second);
+    assert_eq!(second_report["hasMore"], false, "{second_report}");
+    assert_eq!(
+        second_report["nextStartChar"],
+        Value::Null,
+        "{second_report}"
+    );
+    assert_eq!(
+        format!(
+            "{}{}",
+            first_report["text"].as_str().unwrap_or_default(),
+            second_report["text"].as_str().unwrap_or_default()
+        ),
+        "PAGE-ONE\n\nPAGE-TWO"
+    );
+
+    let events = session_events(&log);
+    let starts: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event["event"] == json!("start"))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(
+        starts.len(),
+        2,
+        "one process for the timeout and one for the resume: {events:?}"
+    );
+    let resumed_requests: Vec<Value> = events[starts[1]..]
+        .iter()
+        .filter(|event| event["event"] == json!("request"))
+        .map(|event| event["pages"].clone())
+        .collect();
+    assert!(
+        resumed_requests
+            .first()
+            .map(|pages| pages.as_array().and_then(|items| items.first()) == Some(&json!(2)))
+            .unwrap_or(false),
+        "the resumed call must carry nextPage 2 to the worker, not restart at page one: {resumed_requests:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn doc_read_empty_first_page_does_not_loop_forever() {
+    let dir = temp_dir("worker-empty-page-loop");
+    let path = pdf_fixture(&dir);
+    let (command, _log, flag, _marker) = session_python_worker(&dir, "empty_then_stall");
+    let attachment = declaration(&command, json!({"timeoutMs": 1_000, "maxPages": 1}));
+    let runtime = runtime();
+
+    let first = run_pdf(&runtime, &dir, &path, HostWiring::declared(&attachment));
+    assert_eq!(first.outcome, Outcome::Succeeded, "{}", first.summary);
+    let first_report = output_json(&first);
+    assert_eq!(first_report["chars"], 0, "{first_report}");
+    assert_eq!(first_report["hasMore"], true, "{first_report}");
+    assert_eq!(first_report["nextStartChar"], 0, "{first_report}");
+    assert_eq!(
+        first_report["worker"]["nextPage"],
+        json!(2),
+        "{first_report}"
+    );
+    assert_eq!(
+        first_report["pages"][0]["basis"], "empty_page",
+        "{first_report}"
+    );
+
+    let second = run_with(
+        &runtime,
+        &dir,
+        json!({"path": path.display().to_string(), "startChar": 0, "nextPage": 2}),
+        HostWiring::declared(&attachment),
+        CancelToken::new(),
+    );
+    assert_ne!(
+        second.outcome,
+        Outcome::Succeeded,
+        "the empty continuation page must not repeat as a clean zero-character success: {:?} {}",
+        second,
+        second.summary
+    );
+
+    std::fs::write(&flag, b"release").expect("release the resumed page");
+    let third = run_with(
+        &runtime,
+        &dir,
+        json!({"path": path.display().to_string(), "startChar": 0, "nextPage": 2}),
+        HostWiring::declared(&attachment),
+        CancelToken::new(),
+    );
+    assert_eq!(third.outcome, Outcome::Succeeded, "{}", third.summary);
+    let third_report = output_json(&third);
+    assert_eq!(third_report["hasMore"], false, "{third_report}");
+    assert_eq!(third_report["nextStartChar"], Value::Null, "{third_report}");
+    let tail = third_report["text"].as_str().unwrap_or_default();
+    assert!(tail.contains("PAGE-TWO"), "{third_report}");
+    assert_eq!(
+        format!(
+            "{}{}",
+            first_report["text"].as_str().unwrap_or_default(),
+            tail
+        ),
+        "\n\nPAGE-TWO"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn doc_read_timeout_ms_boundaries_refuse_overflow_and_honour_small_deadlines() {
+    let dir = temp_dir("worker-timeout-boundaries");
+    let path = pdf_fixture(&dir);
+    let (stall_command, _log, _flag, _marker) = session_python_worker(&dir, "stall_after_first");
+    let stall_declaration = declaration(&stall_command, json!({"timeoutMs": 8_000}));
+    let runtime = runtime();
+    let ctx = context(&dir, "operation:w14-timeout-boundaries");
+    let tool = pet_tools::registry_with_host(&dir, HostWiring::declared(&stall_declaration))
+        .get("doc.read")
+        .expect("doc.read");
+
+    let error = tool
+        .prepare(
+            &json!({"path": path.display().to_string(), "timeoutMs": u64::MAX}),
+            &ctx,
+        )
+        .expect_err("timeoutMs=u64::MAX cannot be a deadline and must be refused");
+    assert_eq!(error.class, ErrorClass::InvalidInput);
+    assert!(
+        error.message.contains("timeoutMs"),
+        "the refusal names the parameter: {}",
+        error.message
+    );
+
+    let prepared = tool
+        .prepare(
+            &json!({"path": path.display().to_string(), "timeoutMs": 1}),
+            &ctx,
+        )
+        .expect("1 ms is a valid explicit deadline");
+    let execution = runtime.block_on(tool.execute(&prepared, ctx.clone(), CancelToken::new()));
+    assert_ne!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "a 1 ms deadline against a silent worker must fail: {:?}",
+        execution
+    );
+    assert!(
+        execution.summary.contains("explicit deadline"),
+        "the 1 ms deadline must not be silently ignored: {}",
+        execution.summary
+    );
+
+    let normal_dir = temp_dir("worker-timeout-normal");
+    let normal_path = pdf_fixture(&normal_dir);
+    let (normal_command, _log, _flag, _marker) = session_python_worker(&normal_dir, "multi_pages");
+    let normal_declaration =
+        declaration(&normal_command, json!({"timeoutMs": 8_000, "maxPages": 1}));
+    let normal_ctx = context(&normal_dir, "operation:w14-timeout-normal");
+    let normal_tool =
+        pet_tools::registry_with_host(&normal_dir, HostWiring::declared(&normal_declaration))
+            .get("doc.read")
+            .expect("doc.read");
+    let prepared = normal_tool
+        .prepare(
+            &json!({"path": normal_path.display().to_string(), "timeoutMs": 60_000}),
+            &normal_ctx,
+        )
+        .expect("a normal explicit deadline is accepted");
+    let execution =
+        runtime.block_on(normal_tool.execute(&prepared, normal_ctx.clone(), CancelToken::new()));
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "{}",
+        execution.summary
+    );
+    let report = output_json(&execution);
+    assert_eq!(report["worker"]["backend"], "worker", "{report}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&normal_dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn doc_worker_call_rejects_an_unrepresentable_deadline_before_spawning() {
+    let dir = temp_dir("worker-deadline-overflow");
+    let path = pdf_fixture(&dir);
+    let (command, log, _flag, _marker) = session_python_worker(&dir, "multi_pages");
+    let worker = DocumentWorker::parse(&json!({
+        "command": command,
+        "formats": ["pdf"],
+        "timeoutMs": 8_000,
+    }))
+    .expect("worker declaration");
+    let request = DocumentRequest {
+        operation: "read_pages".to_string(),
+        path: pet_kernel::paths::display_path(&path),
+        sha256: pet_kernel::canonical::sha256_digest(&std::fs::read(&path).expect("fixture")),
+        pages: Vec::new(),
+        ocr: "auto".to_string(),
+        dpi: 150,
+        max_pixels_per_page: 8_000_000,
+    };
+    let result = pet_tools::doc_worker::call_with_deadline(
+        &worker,
+        &request,
+        &CancelToken::new(),
+        Some(Duration::from_millis(u64::MAX)),
+    );
+    let failure = result.expect_err("an unrepresentable deadline must be an explicit error");
+    assert!(
+        failure.reason.contains("timeoutMs") || failure.reason.contains("deadline"),
+        "the refusal names the deadline: {}",
+        failure.reason
+    );
+    assert!(
+        !log.exists(),
+        "nothing may be spawned when the deadline cannot be represented: {:?}",
+        session_events(&log)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_timed_out_batch_session_stops_the_reused_worker() {
+    let dir = temp_dir("worker-session-timeout-cleanup");
+    let path = pdf_fixture(&dir);
+    let (command, _log, _flag, marker) = session_python_worker(&dir, "stall_marker");
+    let attachment = declaration(&command, json!({"timeoutMs": 500, "maxPages": 1}));
+    let runtime = runtime();
+    let execution = run_pdf(&runtime, &dir, &path, HostWiring::declared(&attachment));
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "{}",
+        execution.summary
+    );
+    let report = output_json(&execution);
+    assert_eq!(report["worker"]["partial"], true, "{report}");
+    assert_eq!(report["text"], "PAGE-ONE", "{report}");
+    std::thread::sleep(Duration::from_millis(1_600));
+    assert!(
+        !marker.exists(),
+        "the worker was not stopped when the batch after the first one timed out"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

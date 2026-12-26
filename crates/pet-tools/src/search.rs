@@ -736,10 +736,9 @@ impl Tool for FsSearch {
             max_output_bytes: pet_kernel::tool_delivery::TOOL_PAGE_PAYLOAD_CONSERVATIVE_BYTES
                 as u64,
             approval_requirement: ApprovalRequirement::None,
-            description: "Search the workspace for a literal text pattern and return \
-                          path:line:text. Dependency and build directories are skipped; \
-                          the result cap, the answer's byte budget and the deadline are \
-                          reported, never applied silently."
+            description: "Search workspace for literal text, returning path:line:text. \
+                          Dependency/build dirs skipped; result cap, byte budget and deadline \
+                          reported, never silent."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -747,25 +746,23 @@ impl Tool for FsSearch {
                 "properties": {
                     "pattern": {
                         "type": "string",
-                        "description": "Literal text to find (not a regular expression)."
+                        "description": "Literal text (not regex)."
                     },
                     "root": {
                         "type": "string",
-                        "description": "Absolute directory to search. Defaults to the \
-                                        workspace; must be inside it."
+                        "description": "Absolute directory inside workspace; default workspace."
                     },
                     "glob": {
                         "type": "string",
-                        "description": "Optional path filter, for example **/*.rs."
+                        "description": "Optional path filter, e.g. **/*.rs."
                     },
                     "maxResults": {
                         "type": "integer",
-                        "description": "Stop after this many matches (default 200)."
+                        "description": "Max matches (default 200)."
                     },
                     "timeoutMs": {
                         "type": "integer",
-                        "description": "Deadline for the whole search: default 3000 ms, at \
-                                        most 30000 ms. A longer value is capped, not honoured."
+                        "description": "Deadline: default 3000 ms, max 30000 ms; longer capped."
                     }
                 }
             }),
@@ -894,10 +891,8 @@ impl Tool for FsGlob {
             max_output_bytes: pet_kernel::tool_delivery::TOOL_PAGE_PAYLOAD_CONSERVATIVE_BYTES
                 as u64,
             approval_requirement: ApprovalRequirement::None,
-            description: "List file paths inside the workspace that match a glob pattern \
-                          (*, ?, **, character classes). Dependency and build directories \
-                          are skipped; an answer that hits its result cap or its byte budget \
-                          says so."
+            description: "List workspace paths matching a glob pattern (*, ?, **, char classes). \
+                          Dependency/build dirs skipped; cap or byte-budget hits reported."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -905,17 +900,16 @@ impl Tool for FsGlob {
                 "properties": {
                     "pattern": {
                         "type": "string",
-                        "description": "Glob pattern. A pattern without '/' matches the file \
-                                        name; one with '/' matches the path relative to root."
+                        "description": "Glob pattern; no '/' matches file name, with '/' matches \
+                                        path from root."
                     },
                     "root": {
                         "type": "string",
-                        "description": "Absolute directory to search. Defaults to the \
-                                        workspace; must be inside it."
+                        "description": "Absolute directory inside workspace; default workspace."
                     },
                     "maxResults": {
                         "type": "integer",
-                        "description": "Stop after this many paths (default 200)."
+                        "description": "Max paths (default 200)."
                     }
                 }
             }),

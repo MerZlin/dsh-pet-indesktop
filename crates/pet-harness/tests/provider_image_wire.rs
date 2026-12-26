@@ -379,16 +379,63 @@ async fn a_declared_multi_modal_model_receives_the_image_bytes_on_the_wire() {
         &body[..body.len().min(400)]
     );
     let parsed: Value = serde_json::from_str(&body).expect("the body is JSON");
-    let message = parsed["messages"]
-        .as_array()
-        .expect("messages")
+    let messages = parsed["messages"].as_array().expect("messages");
+    let message = messages
         .iter()
         .find(|message| message["role"] == "user")
         .expect("the user message")
         .clone();
     let parts = message["content"].as_array().expect("array content");
     assert_eq!(parts[0]["type"], json!("text"), "{parts:?}");
+    assert_eq!(
+        parts[0]["text"],
+        json!("what is on this picture?"),
+        "the first user message is the person's own ask, not the live context block"
+    );
     assert_eq!(parts[1]["type"], json!("image_url"), "{parts:?}");
+    // The live block this turn carries is delivered as non-privileged user background state:
+    // it must not enter the system slot and must not merge into the person's ask.
+    assert!(
+        messages
+            .iter()
+            .filter(|message| message["role"] == "system")
+            .all(|message| {
+                !message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("[live context]"))
+            }),
+        "a live block is never system content: {messages:?}"
+    );
+    let live_background: Vec<_> = messages
+        .iter()
+        .filter(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("[live context]"))
+        })
+        .collect();
+    assert_eq!(
+        live_background.len(),
+        1,
+        "the block still reaches the model exactly once, as user background state: {messages:?}"
+    );
+    assert!(
+        live_background[0]["content"]
+            .as_str()
+            .is_some_and(|text| text.starts_with(pet_context::LIVE_BACKGROUND_NOTE)),
+        "the live block carries the background-state framing: {messages:?}"
+    );
+    let criterion = if cfg!(windows) {
+        "command: cmd /c exit 0"
+    } else {
+        "command: sh -c exit 0"
+    };
+    assert!(
+        body.contains(criterion),
+        "the acceptance criterion is delivered verbatim: {}",
+        &body[..body.len().min(400)]
+    );
     assert_eq!(fixture.endpoint.requests(), 1, "one request");
     assert_eq!(report.images.len(), 1, "{report:?}");
     assert!(report.images[0].sent, "{:?}", report.images);

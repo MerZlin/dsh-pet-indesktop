@@ -203,6 +203,46 @@ async fn a_real_turns_rows_come_back_per_turn_with_cache_and_estimate_sources() 
         );
     }
 
+    // The three cache observation fields are additive: a row written before they
+    // existed has no such keys and must still validate against the current schema.
+    let mut legacy_row = newest.requests[0].clone();
+    if let Some(cache) = legacy_row.get_mut("cache").and_then(Value::as_object_mut) {
+        cache.remove("previousInputTokens");
+        cache.remove("cacheMissTokens");
+        cache.remove("missKind");
+    }
+    let legacy_errors: Vec<String> = validator
+        .iter_errors(&legacy_row)
+        .map(|error| format!("{error} at {}", error.instance_path))
+        .collect();
+    assert!(
+        legacy_errors.is_empty(),
+        "a pre-existing usage row without the additive cache fields must stay valid:
+{}
+row: {}",
+        legacy_errors.join(
+            "
+"
+        ),
+        serde_json::to_string_pretty(&legacy_row).unwrap_or_default()
+    );
+
+    // `requestShape` is additive the same way: a row written before it existed has no
+    // such key and must still validate against the shipped schema.
+    let mut pre_shape_row = legacy_row.clone();
+    if let Some(object) = pre_shape_row.as_object_mut() {
+        object.remove("requestShape");
+    }
+    let pre_shape_errors: Vec<String> = validator
+        .iter_errors(&pre_shape_row)
+        .map(|error| format!("{error} at {}", error.instance_path))
+        .collect();
+    assert!(
+        pre_shape_errors.is_empty(),
+        "a pre-existing usage row without requestShape must stay valid: {}",
+        pre_shape_errors.join("; ")
+    );
+
     // The first row of the second turn is the estimated one (the provider reported
     // nothing on its second call): explicit source, zero numbers, a labelled estimate.
     let estimated = newest
@@ -221,12 +261,31 @@ async fn a_real_turns_rows_come_back_per_turn_with_cache_and_estimate_sources() 
         estimated["cachedInputTokens"].is_null(),
         "an unreported cache is unknown, never a fabricated zero: {estimated}"
     );
+    assert_eq!(
+        estimated["cache"]["missKind"], "cache_unreported",
+        "a row without a provider report has no cache miss measurement: {estimated}"
+    );
+    assert!(
+        estimated["cache"]["cacheMissTokens"].is_null(),
+        "{estimated}"
+    );
 
     // The first turn's measured row kept its cache detail; asking for it by id must
     // return *that* turn, not the newest one.
     let first_turn_id = {
         let store = harness.store().clone();
         let events = store.read_all_events(SESSION, BRANCH).expect("read");
+        let message_caches: Vec<&Value> = events
+            .iter()
+            .filter(|event| event.category == pet_kernel::event::Category::ModelMessage)
+            .filter_map(|event| event.payload.get("usage")?.get("cache"))
+            .collect();
+        assert!(
+            message_caches
+                .iter()
+                .any(|cache| cache["missKind"] == "cold_start" && cache["cacheMissTokens"] == 300),
+            "the durable model_message usage block carries the miss classification: {message_caches:?}"
+        );
         let terminals: Vec<String> = events
             .iter()
             .filter(|event| event.category == pet_kernel::event::Category::TurnTerminal)
@@ -263,6 +322,15 @@ async fn a_real_turns_rows_come_back_per_turn_with_cache_and_estimate_sources() 
         "the cache hit the provider reported survives to the surface: {measured}"
     );
     assert_eq!(measured["cache"]["hitRate"], json!(0.75));
+    assert_eq!(
+        measured["cache"]["missKind"], "cold_start",
+        "the turn's first comparable Round request is a cold start: {measured}"
+    );
+    assert_eq!(measured["cache"]["cacheMissTokens"], 300);
+    assert!(
+        measured["cache"]["previousInputTokens"].is_null(),
+        "{measured}"
+    );
     assert!(
         measured["estimated"].is_null(),
         "a measured row carries no estimate"

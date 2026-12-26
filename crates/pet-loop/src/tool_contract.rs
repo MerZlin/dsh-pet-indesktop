@@ -23,20 +23,21 @@ use pet_kernel::ports::{RetrySemantics, ToolRegistry, WithoutUi};
 pub struct Contracts {
     /// What repeating a failed call to each tool means, one line, grouped by tier.
     ///
-    /// **Rendered and tested, not yet emitted.** It costs 546 characters for the production
-    /// table (26 tools), and the composed system message of
+    /// **Rendered and tested, not yet emitted.** With the current 32-tool table it costs 621
+    /// characters. The composed system message of
     /// `pet-harness/tests/h0_cont.rs::a01_the_model_receives_the_versioned_working_protocol`
-    /// had 11 characters of room under its 5 000-character ceiling before this batch — so
-    /// emitting it breaks a budget that assertion exists to hold, and the alternative (weaken
-    /// the assertion) is not one this batch may take. Putting the tier *inside* the existing
-    /// "Tools offered in this turn" line would avoid the second copy of the names, but that
-    /// line is parsed as a plain name list by `h0_cont::snapshot_tools` and compared with
-    /// `ToolRegistry::names()`, so a `safe_to_retry: fs.read` there is a parse error, not a
-    /// saving.
+    /// measures 4 841 characters after normalizing the workspace path, against the test's
+    /// 5 000-character ceiling — 159 characters of room, so emitting this line here would
+    /// exceed that guard by about 462 characters. The ceiling is a test budget for the
+    /// composed system text, not a runtime configuration value, and weakening the assertion
+    /// is not a saving. Putting the tier *inside* the existing "Tools offered in this turn"
+    /// line would avoid the second copy of the names, but that line is parsed as a plain name
+    /// list by `h0_cont::snapshot_tools` and compared with `ToolRegistry::names()`, so a
+    /// `safe_to_retry: fs.read` there is a parse error, not a saving.
     ///
-    /// What unblocks it: about 550 characters of prompt budget — a shorter base prompt, a
-    /// shortened snapshot preamble, or a raised ceiling in that assertion, each of which is a
-    /// prompt-design decision made by whoever owns the prompt rather than by this batch.
+    /// What unblocks it: about 460 characters of headroom in the composed system message — a
+    /// shorter base prompt, a shortened snapshot preamble, or an explicit prompt-budget
+    /// decision by whoever owns the prompt.
     pub retry_line: Option<String>,
     /// The tools that declared something beyond the defaults, one line, or nothing at all.
     ///

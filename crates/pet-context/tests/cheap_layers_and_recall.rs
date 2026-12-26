@@ -319,6 +319,8 @@ fn budget(window: u64, reserve: u64, keep_recent_turns: u32) -> ContextBudget {
         max_tokens: window,
         reserved_output_tokens: reserve,
         keep_recent_turns,
+        threshold_permille: 1000,
+        retain_permille: 999,
         force_fold: false,
         cheap_layers: true,
     }
@@ -822,9 +824,8 @@ fn a_result_over_the_delivery_ceiling_keeps_both_ends_inside_it() {
         "and so does the tail — a head-only cut loses where a command or a compiler ends"
     );
     assert!(cut.contains(&format!("of {total} characters")));
-    // `DELIVERY_MARKER_CHARS` is 128, which is not enough for the range *and* the cursor. The
-    // cursor is the half that makes the answer a page instead of a truncation, so it is the half
-    // that survives.
+    // `DELIVERY_MARKER_CHARS` fits the cursor and the recall handle; the cursor stays readable
+    // on its own when both are present.
     let resume = number_after(cut, "read on from startLine=");
     let head_chars = DELIVERY_CEILING * 3 / 5;
     assert_eq!(
@@ -1739,5 +1740,1900 @@ fn a_repeated_process_call_is_replaced_by_its_own_later_run() {
     assert!(
         bodies[1].contains("notes/large.log:1500"),
         "the later run still carries the output: {bodies:#?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Supersession never rewrites a request the endpoint has already seen
+// ---------------------------------------------------------------------------
+
+fn context_identity() -> pet_context::ContextIdentity {
+    pet_context::ContextIdentity::anonymous()
+}
+
+/// Run the same `exec.run` in the same turn across several answered requests. Every message
+/// sent in the previous request must stay byte-for-byte identical in the next wire.
+#[test]
+fn answered_exec_run_history_stays_byte_identical_when_the_same_command_runs_again() {
+    let mut blobs = Blobs::default();
+    let body = format!(
+        "notes/large.log:1500: 1500 异常：RARE-FERN-613\n{}",
+        (0..40)
+            .map(|index| format!("search output row {index:02}\n"))
+            .collect::<String>()
+    );
+    blobs.put(&seed('8'), &body);
+    let command = "findstr /N /C:RARE- notes/large.log";
+    let mut events = vec![
+        user(1, "turn:1", "2026-03-07T09:00:00.000Z", "同一条命令跑四次"),
+        assistant(2, "turn:1", "2026-03-07T09:00:05.000Z", "先跑一次"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-07T09:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-07T09:00:07.000Z",
+            "operation:a",
+            &seed('8'),
+            body.len() as u64,
+        ),
+    ];
+    let identity = context_identity();
+    let budget = budget(200_000, 4_096, 1);
+    let mut prior = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(None, false),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let mut sent = messages(&prior);
+    for round in 0..3u64 {
+        let sequence = 5 + round * 3;
+        events.push(assistant(
+            sequence,
+            "turn:1",
+            &format!("2026-03-07T09:01:{:02}.000Z", round * 3),
+            "再跑一次核对",
+        ));
+        let operation = format!("operation:r{round}");
+        events.push(exec_call(
+            sequence + 1,
+            "turn:1",
+            &format!("2026-03-07T09:01:{:02}.000Z", round * 3 + 1),
+            &operation,
+            command,
+            "C:/ws",
+        ));
+        events.push(tool_result(
+            sequence + 2,
+            "turn:1",
+            &format!("2026-03-07T09:01:{:02}.000Z", round * 3 + 2),
+            &operation,
+            &seed('8'),
+            body.len() as u64,
+        ));
+        let next = pet_context::assemble_with_identity(
+            "system prompt",
+            History::of(&events),
+            pet_context::Predecessor::continuing(Some(&prior), true),
+            &budget,
+            &blobs,
+            0,
+            &identity,
+        );
+        let now = messages(&next);
+        assert!(now.len() >= sent.len());
+        assert_eq!(
+            &now[..sent.len()],
+            &sent[..],
+            "round {round}: an answered message was rewritten in the next wire"
+        );
+        prior = next;
+        sent = now;
+    }
+    let bodies = tool_messages(&prior);
+    assert_eq!(bodies.len(), 4);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body.contains("RARE-FERN-613")
+                && !body.contains("replaced by the later read")),
+        "every already-sent run keeps its bytes: {bodies:#?}"
+    );
+}
+
+/// The same command line may print a different answer: a process observation is the command
+/// plus what it actually returned, never the command alone.
+#[test]
+fn the_same_command_with_a_different_output_is_not_the_same_observation() {
+    let mut blobs = Blobs::default();
+    let first_body = (0..30)
+        .map(|index| format!("first run line {index:02}: build finished cleanly\n"))
+        .collect::<String>();
+    let second_body = (0..30)
+        .map(|index| format!("second run line {index:02}: build failed with error\n"))
+        .collect::<String>();
+    blobs.put(&seed('a'), &first_body);
+    blobs.put(&seed('b'), &second_body);
+    let command = "findstr /N /C:result notes/large.log";
+    let events = vec![
+        user(
+            1,
+            "turn:1",
+            "2026-03-07T10:00:00.000Z",
+            "同一命令的两次输出不同",
+        ),
+        assistant(2, "turn:1", "2026-03-07T10:00:05.000Z", "跑两次"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-07T10:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-07T10:00:07.000Z",
+            "operation:a",
+            &seed('a'),
+            first_body.len() as u64,
+        ),
+        exec_call(
+            5,
+            "turn:1",
+            "2026-03-07T10:00:10.000Z",
+            "operation:b",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-07T10:00:11.000Z",
+            "operation:b",
+            &seed('b'),
+            second_body.len() as u64,
+        ),
+    ];
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 1),
+        &blobs,
+        0,
+    );
+    let bodies = tool_messages(&state);
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        bodies[0].contains("build finished cleanly")
+            && bodies[1].contains("build failed with error"),
+        "both distinct outputs stay: {bodies:#?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .all(|body| !body.contains("replaced by the later read")),
+        "different outputs are different observations: {bodies:#?}"
+    );
+}
+
+/// A duplicate pair that has not been sent yet is still folded; the already-sent history in
+/// front of it stays untouched.
+#[test]
+fn unsent_duplicate_reads_in_the_tail_are_still_folded() {
+    let mut blobs = Blobs::default();
+    let body = (0..30)
+        .map(|index| format!("tail repeat row {index:02}: same observation\n"))
+        .collect::<String>();
+    blobs.put(&seed('c'), &body);
+    blobs.put(&seed('d'), &body);
+    let command = "findstr /N /C:repeat notes/large.log";
+    let mut events = vec![
+        user(1, "turn:1", "2026-03-07T11:00:00.000Z", "先发一次再重复读"),
+        assistant(2, "turn:1", "2026-03-07T11:00:05.000Z", "先跑一次"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-07T11:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-07T11:00:07.000Z",
+            "operation:a",
+            &seed('c'),
+            body.len() as u64,
+        ),
+    ];
+    let identity = context_identity();
+    let budget = budget(200_000, 4_096, 1);
+    let first = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(None, false),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let sent = messages(&first);
+    events.push(assistant(
+        5,
+        "turn:1",
+        "2026-03-07T11:01:00.000Z",
+        "同一轮里重复跑两次",
+    ));
+    events.push(exec_call(
+        6,
+        "turn:1",
+        "2026-03-07T11:01:01.000Z",
+        "operation:b",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        7,
+        "turn:1",
+        "2026-03-07T11:01:02.000Z",
+        "operation:b",
+        &seed('c'),
+        body.len() as u64,
+    ));
+    events.push(exec_call(
+        8,
+        "turn:1",
+        "2026-03-07T11:01:03.000Z",
+        "operation:c",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        9,
+        "turn:1",
+        "2026-03-07T11:01:04.000Z",
+        "operation:c",
+        &seed('d'),
+        body.len() as u64,
+    ));
+    let second = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(Some(&first), true),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let now = messages(&second);
+    assert_eq!(
+        &now[..sent.len()],
+        &sent[..],
+        "the answered prefix is byte-for-byte unchanged"
+    );
+    let bodies = tool_messages(&second);
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies[0].contains("tail repeat row 00")
+            && !bodies[0].contains("replaced by the later read"),
+        "the already-sent result keeps its body: {bodies:#?}"
+    );
+    assert!(
+        bodies[1].contains("replaced by the later read of the same target at sequence 9"),
+        "the first unsent duplicate is folded: {bodies:#?}"
+    );
+    assert!(
+        bodies[2].contains("tail repeat row 00"),
+        "the last unsent duplicate carries the body: {bodies:#?}"
+    );
+
+    // Once that stubbed request has been answered, the next request keeps the stub exactly as
+    // sent instead of flipping it back to the full body.
+    events.push(assistant(
+        10,
+        "turn:1",
+        "2026-03-07T11:02:00.000Z",
+        "再跑一次",
+    ));
+    events.push(exec_call(
+        11,
+        "turn:1",
+        "2026-03-07T11:02:01.000Z",
+        "operation:d",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        12,
+        "turn:1",
+        "2026-03-07T11:02:02.000Z",
+        "operation:d",
+        &seed('c'),
+        body.len() as u64,
+    ));
+    let third = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(Some(&second), true),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let third_messages = messages(&third);
+    assert_eq!(
+        &third_messages[..now.len()],
+        &now[..],
+        "a stubbed result already sent stays byte-for-byte identical"
+    );
+    let third_bodies = tool_messages(&third);
+    assert_eq!(third_bodies.len(), 4);
+    assert!(third_bodies[1].contains("replaced by the later read of the same target at sequence 9"));
+    assert!(third_bodies[3].contains("tail repeat row 00"));
+}
+
+/// A durable record list can be identical while the cheap layers rendered a different wire.
+/// The guard must not report a clean prefix over bytes the endpoint did not see before.
+#[test]
+fn the_prefix_guard_detects_a_rewritten_wire_under_the_same_durable_digest() {
+    let mut blobs = Blobs::default();
+    let body = (0..250)
+        .map(|index| format!("row {index:03}: distinct generated line for the wire digest\n"))
+        .collect::<String>();
+    blobs.put(&seed('9'), &body);
+    let events = vec![
+        user(1, "turn:1", "2026-03-07T12:00:00.000Z", "产生一个长输出"),
+        assistant(2, "turn:1", "2026-03-07T12:00:05.000Z", "执行"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-07T12:00:06.000Z",
+            "operation:a",
+            "findstr /N /C:row notes/large.log",
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-07T12:00:07.000Z",
+            "operation:a",
+            &seed('9'),
+            body.len() as u64,
+        ),
+    ];
+    let identity = context_identity();
+    let first = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(None, false),
+        &budget(200_000, 4_096, 1).with_cheap_layers(false),
+        &blobs,
+        0,
+        &identity,
+    );
+    let second = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(Some(&first), true),
+        &budget(200_000, 4_096, 1),
+        &blobs,
+        0,
+        &identity,
+    );
+    assert_ne!(
+        messages(&first),
+        messages(&second),
+        "cheap rendering really rewrote the wire"
+    );
+    let before = first
+        .request_projection
+        .as_ref()
+        .expect("projection")
+        .prefix_records
+        .clone();
+    let after = second
+        .request_projection
+        .as_ref()
+        .expect("projection")
+        .prefix_records
+        .clone();
+    assert_eq!(before.len(), after.len());
+    for (earlier, later) in before.iter().zip(after.iter()) {
+        assert_eq!(earlier.content_ref, later.content_ref);
+        assert_eq!(
+            earlier.message_digest, later.message_digest,
+            "the durable payload digest is the same; only the rendered wire differs"
+        );
+    }
+    let rendered = before
+        .iter()
+        .zip(after.iter())
+        .find(|(earlier, _)| earlier.kind == "tool_result")
+        .expect("the tool result record");
+    assert!(
+        rendered.0.wire_digest.is_some()
+            && rendered.1.wire_digest.is_some()
+            && rendered.0.wire_digest != rendered.1.wire_digest,
+        "the record carries the rendered wire digest and it moved: {rendered:#?}"
+    );
+    let assertion = second
+        .prefix_assertion
+        .as_ref()
+        .expect("the pair is compared");
+    assert_eq!(
+        assertion.verdict,
+        pet_context::PrefixVerdict::Violation,
+        "a rewritten wire under the same durable digest is prefix drift, not ok: {assertion:#?}"
+    );
+    assert_ne!(second.cache_epoch, first.cache_epoch);
+    assert_eq!(
+        second.prefix_drift_generation,
+        first.prefix_drift_generation + 1
+    );
+}
+
+/// A real `exec.run` envelope shape as `pet-tools::exec_envelope` writes it: full recorded
+/// streams with metadata and preview, plus the wall-clock `durationMs` that varies per run.
+fn real_exec_envelope(
+    duration_ms: u64,
+    exit_code: i64,
+    stdout: &str,
+    stderr: &str,
+    stdout_truncated: bool,
+) -> String {
+    let stdout_digest = pet_kernel::canonical::sha256_digest(stdout.as_bytes());
+    let stderr_digest = pet_kernel::canonical::sha256_digest(stderr.as_bytes());
+    let outcome = if exit_code == 0 {
+        "succeeded"
+    } else {
+        "failed"
+    };
+    let body = if stderr.is_empty() {
+        stdout.to_string()
+    } else {
+        format!("{stdout}\n[stderr]\n{stderr}")
+    };
+    let chars = body.chars().count() as u64;
+    let note = format!(
+        "the whole output is recorded: all {chars} character(s) are shown, so nothing is omitted"
+    );
+    json!({
+        "captureLimitBytes": 1_048_576,
+        "captureOmittedBytes": 0,
+        "durationMs": duration_ms,
+        "exitCode": exit_code,
+        "interrupted": Value::Null,
+        "outcome": outcome,
+        "preview": {
+            "complete": true,
+            "headChars": chars,
+            "head": body,
+            "nextStartChar": chars,
+            "omittedBytes": 0,
+            "omittedChars": 0,
+            "omittedFromChar": chars,
+            "omittedToChar": chars,
+            "tailChars": 0,
+            "tail": "",
+            "tailStartChar": chars,
+            "totalChars": chars,
+            "note": note,
+        },
+        "program": "C:/Windows/System32/findstr.exe",
+        "stderr": {
+            "bytes": stderr.len(),
+            "capturedBytes": stderr.len(),
+            "encoding": "utf-8",
+            "reachedEof": true,
+            "sha256": stderr_digest,
+            "truncated": false,
+        },
+        "stderrText": stderr,
+        "stdout": {
+            "bytes": stdout.len(),
+            "capturedBytes": stdout.len(),
+            "encoding": "utf-8",
+            "reachedEof": true,
+            "sha256": stdout_digest,
+            "truncated": stdout_truncated,
+        },
+        "stdoutText": stdout,
+        "totalBytes": stdout.len() + stderr.len(),
+    })
+    .to_string()
+}
+
+/// A real `doc.read` page envelope as `pet-tools`' doc reader records it.
+fn real_doc_read_envelope(start: u64, total: u64, page: &str) -> String {
+    let returned = page.chars().count() as u64;
+    let has_more = start + returned < total;
+    let next = if has_more {
+        Value::from(start + returned)
+    } else {
+        Value::Null
+    };
+    json!({
+        "path": "D:/w/report.docx",
+        "format": "docx",
+        "structured": true,
+        "paragraphs": [{"index": 1, "text": page}],
+        "tables": [],
+        "bytes": 4_096,
+        "chars": returned,
+        "totalChars": total,
+        "startChar": start,
+        "nextStartChar": next,
+        "hasMore": has_more,
+        "truncated": has_more,
+        "text": page,
+        "textEmpty": false,
+        "sourceSha256": seed('f'),
+        "worker": {"backend": "in-process", "processExit": Value::Null, "problems": []},
+        "pages": Value::Null,
+        "pageStarts": [],
+        "ocr": Value::Null,
+        "note": Value::Null,
+    })
+    .to_string()
+}
+
+fn paged_read_call(
+    sequence: u64,
+    turn: &str,
+    at: &str,
+    operation: &str,
+    tool: &str,
+    target: &str,
+    arguments: &str,
+) -> EventEnvelope {
+    let digest = pet_kernel::canonical::sha256_digest(arguments.as_bytes());
+    event(
+        sequence,
+        Category::ToolCall,
+        turn,
+        at,
+        json!({
+            "operationId": operation,
+            "toolName": tool,
+            "toolImplementationVersion": "paged-read-v1",
+            "argumentsDigest": digest,
+            "argumentsRef": blob_ref(&digest, arguments.len() as u64),
+            "effectClass": "read",
+            "target": {"normalizedTarget": target, "targetKind": "file"},
+        }),
+    )
+}
+
+/// Real `exec.run` envelopes that differ only in wall-clock `durationMs` state the same answer
+/// and may still be folded when both are unsent.
+#[test]
+fn exec_envelopes_that_differ_only_in_duration_are_still_deduplicated() {
+    let mut blobs = Blobs::default();
+    let output = "notes/large.log:1500: RARE-FERN-613\n";
+    let first = real_exec_envelope(7, 0, output, "", false);
+    let second = real_exec_envelope(418, 0, output, "", false);
+    blobs.put(&seed('a'), &first);
+    blobs.put(&seed('b'), &second);
+    let command = "findstr /N /C:RARE- notes/large.log";
+    let events = vec![
+        user(1, "turn:1", "2026-03-07T13:00:00.000Z", "同一输出只差耗时"),
+        assistant(2, "turn:1", "2026-03-07T13:00:05.000Z", "跑两次"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-07T13:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-07T13:00:07.000Z",
+            "operation:a",
+            &seed('a'),
+            first.len() as u64,
+        ),
+        exec_call(
+            5,
+            "turn:1",
+            "2026-03-07T13:00:10.000Z",
+            "operation:b",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-07T13:00:11.000Z",
+            "operation:b",
+            &seed('b'),
+            second.len() as u64,
+        ),
+    ];
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 1),
+        &blobs,
+        0,
+    );
+    let bodies = tool_messages(&state);
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        bodies[0].contains("replaced by the later read of the same target at sequence 6"),
+        "identical semantic output with a different duration is the same observation: {bodies:#?}"
+    );
+    assert!(
+        bodies[1].contains("RARE-FERN-613"),
+        "the later run still carries the output: {bodies:#?}"
+    );
+}
+
+/// Every semantic field of the real envelope still distinguishes observations: exit status,
+/// truncation, stderr, and which stream carried the bytes.
+#[test]
+fn exec_envelopes_with_different_semantics_are_not_deduplicated() {
+    let cases: Vec<(&str, String, String, &str)> = vec![
+        (
+            "exit status",
+            real_exec_envelope(7, 0, "same output\n", "", false),
+            real_exec_envelope(9, 1, "same output\n", "", false),
+            "same output",
+        ),
+        (
+            "truncation",
+            real_exec_envelope(7, 0, "same output\n", "", false),
+            real_exec_envelope(9, 0, "same output\n", "", true),
+            "same output",
+        ),
+        (
+            "stderr",
+            real_exec_envelope(7, 0, "same output\n", "", false),
+            real_exec_envelope(9, 0, "same output\n", "fatal: missing\n", false),
+            "same output",
+        ),
+        (
+            "stream",
+            real_exec_envelope(7, 0, "alpha\n", "", false),
+            real_exec_envelope(9, 0, "", "alpha\n", false),
+            "alpha",
+        ),
+    ];
+    let command = "findstr /N /C:alpha notes/large.log";
+    for (label, first, second, marker) in cases {
+        let mut blobs = Blobs::default();
+        blobs.put(&seed('a'), &first);
+        blobs.put(&seed('b'), &second);
+        let events = vec![
+            user(1, "turn:1", "2026-03-07T14:00:00.000Z", label),
+            assistant(2, "turn:1", "2026-03-07T14:00:05.000Z", "跑两次"),
+            exec_call(
+                3,
+                "turn:1",
+                "2026-03-07T14:00:06.000Z",
+                "operation:a",
+                command,
+                "C:/ws",
+            ),
+            tool_result(
+                4,
+                "turn:1",
+                "2026-03-07T14:00:07.000Z",
+                "operation:a",
+                &seed('a'),
+                first.len() as u64,
+            ),
+            exec_call(
+                5,
+                "turn:1",
+                "2026-03-07T14:00:10.000Z",
+                "operation:b",
+                command,
+                "C:/ws",
+            ),
+            tool_result(
+                6,
+                "turn:1",
+                "2026-03-07T14:00:11.000Z",
+                "operation:b",
+                &seed('b'),
+                second.len() as u64,
+            ),
+        ];
+        let state = assemble(
+            "system prompt",
+            History::of(&events),
+            None,
+            &budget(200_000, 4_096, 1),
+            &blobs,
+            0,
+        );
+        let bodies = tool_messages(&state);
+        assert_eq!(bodies.len(), 2, "{label}");
+        assert_ne!(bodies[0], bodies[1], "{label}: the outputs really differ");
+        assert!(
+            bodies
+                .iter()
+                .all(|body| !body.contains("replaced by the later read")),
+            "{label}: different semantic envelopes must not be folded: {bodies:#?}"
+        );
+        assert!(
+            bodies.iter().all(|body| body.contains(marker)),
+            "{label}: both outputs stay: {bodies:#?}"
+        );
+    }
+}
+
+/// `doc.read` pages share one target file and have no `fs.read` line-window coverage. Two
+/// different `startChar` pages are different observations and must not be folded together.
+#[test]
+fn different_doc_read_pages_of_the_same_file_are_not_deduplicated() {
+    let mut blobs = Blobs::default();
+    let first = real_doc_read_envelope(0, 120, "first page text of the report\n");
+    let second = real_doc_read_envelope(42, 120, "second page text of the report\n");
+    blobs.put(&seed('1'), &first);
+    blobs.put(&seed('2'), &second);
+    let events = vec![
+        user(1, "turn:1", "2026-03-07T15:00:00.000Z", "读同一文档的两页"),
+        assistant(2, "turn:1", "2026-03-07T15:00:05.000Z", "分页读"),
+        paged_read_call(
+            3,
+            "turn:1",
+            "2026-03-07T15:00:06.000Z",
+            "operation:a",
+            "doc.read",
+            "D:/w/report.docx",
+            r#"{"path":"D:/w/report.docx","startChar":0,"maxChars":42}"#,
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-07T15:00:07.000Z",
+            "operation:a",
+            &seed('1'),
+            first.len() as u64,
+        ),
+        paged_read_call(
+            5,
+            "turn:1",
+            "2026-03-07T15:00:10.000Z",
+            "operation:b",
+            "doc.read",
+            "D:/w/report.docx",
+            r#"{"path":"D:/w/report.docx","startChar":42,"maxChars":42}"#,
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-07T15:00:11.000Z",
+            "operation:b",
+            &seed('2'),
+            second.len() as u64,
+        ),
+    ];
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 1),
+        &blobs,
+        0,
+    );
+    let bodies = tool_messages(&state);
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        bodies[0].contains("first page text") && !bodies[0].contains("replaced by the later read"),
+        "the first page stays as a body: {bodies:#?}"
+    );
+    assert!(
+        bodies[1].contains("second page text"),
+        "the second page stays as its own body: {bodies:#?}"
+    );
+}
+
+/// A genuinely identical `doc.read` page (same arguments and same rendered output) is still
+/// folded when both results are unsent.
+#[test]
+fn the_same_doc_read_page_is_still_deduplicated() {
+    let mut blobs = Blobs::default();
+    let page = real_doc_read_envelope(0, 42, "the only page of the report\n");
+    blobs.put(&seed('3'), &page);
+    let arguments = r#"{"path":"D:/w/report.docx","startChar":0,"maxChars":42}"#;
+    let events = vec![
+        user(1, "turn:1", "2026-03-07T16:00:00.000Z", "同一页读两次"),
+        assistant(2, "turn:1", "2026-03-07T16:00:05.000Z", "再读同一页"),
+        paged_read_call(
+            3,
+            "turn:1",
+            "2026-03-07T16:00:06.000Z",
+            "operation:a",
+            "doc.read",
+            "D:/w/report.docx",
+            arguments,
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-07T16:00:07.000Z",
+            "operation:a",
+            &seed('3'),
+            page.len() as u64,
+        ),
+        paged_read_call(
+            5,
+            "turn:1",
+            "2026-03-07T16:00:10.000Z",
+            "operation:b",
+            "doc.read",
+            "D:/w/report.docx",
+            arguments,
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-07T16:00:11.000Z",
+            "operation:b",
+            &seed('3'),
+            page.len() as u64,
+        ),
+    ];
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 1),
+        &blobs,
+        0,
+    );
+    let bodies = tool_messages(&state);
+    assert_eq!(bodies.len(), 2);
+    assert!(
+        bodies[0].contains("replaced by the later read of the same target at sequence 6"),
+        "an identical unsent page is still folded: {bodies:#?}"
+    );
+    assert!(
+        bodies[1].contains("the only page of the report"),
+        "the later read carries the page: {bodies:#?}"
+    );
+}
+
+/// A real `doc.replace` write call: its effect class is write and its target is the document
+/// the earlier and later `doc.read` calls name.
+fn doc_replace_call(
+    sequence: u64,
+    turn: &str,
+    at: &str,
+    operation: &str,
+    target: &str,
+) -> EventEnvelope {
+    let arguments = r#"{"path":"D:/w/report.docx","operation":"replaceText"}"#;
+    let digest = pet_kernel::canonical::sha256_digest(arguments.as_bytes());
+    event(
+        sequence,
+        Category::ToolCall,
+        turn,
+        at,
+        json!({
+            "operationId": operation,
+            "toolName": "doc.replace",
+            "toolImplementationVersion": "doc-replace-v1",
+            "argumentsDigest": digest,
+            "argumentsRef": blob_ref(&digest, arguments.len() as u64),
+            "effectClass": "write",
+            "target": {"normalizedTarget": target, "targetKind": "file"},
+        }),
+    )
+}
+
+/// A legacy projection written before `wire_digest`/`superseded_by` existed must recover the
+/// old stub decision instead of defaulting to full text, and the guard must open a new epoch
+/// with a recorded cache loss rather than claiming the prefix is ok.
+#[test]
+fn a_legacy_projection_recovers_its_stub_and_declares_a_new_epoch() {
+    let mut blobs = Blobs::default();
+    // Long enough to exceed the pointer stub: a shorter body is kept whole by the cheap layer,
+    // even when supersession decides the later read replaces it.
+    let body = format!(
+        "legacy body line: RARE-FERN-613\n{}",
+        (0..60)
+            .map(|index| format!("legacy output row {index:02}: search match in notes/large.log\n"))
+            .collect::<String>()
+    );
+    blobs.put(&seed('a'), &body);
+    blobs.put(&seed('b'), &body);
+    let command = "findstr /N /C:RARE- notes/large.log";
+    let mut events = vec![
+        user(1, "turn:1", "2026-03-08T09:00:00.000Z", "旧投影恢复"),
+        assistant(2, "turn:1", "2026-03-08T09:00:05.000Z", "先跑两次"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-08T09:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-08T09:00:07.000Z",
+            "operation:a",
+            &seed('a'),
+            body.len() as u64,
+        ),
+        exec_call(
+            5,
+            "turn:1",
+            "2026-03-08T09:00:10.000Z",
+            "operation:b",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-08T09:00:11.000Z",
+            "operation:b",
+            &seed('b'),
+            body.len() as u64,
+        ),
+    ];
+    let identity = context_identity();
+    let budget = budget(200_000, 4_096, 1);
+    let first = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(None, false),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let sent = messages(&first);
+    assert!(tool_messages(&first)[0]
+        .contains("replaced by the later read of the same target at sequence 6"));
+
+    // The exact JSON an older build wrote: per-record wire metadata absent.
+    let mut legacy_json = serde_json::to_value(&first).expect("state serializes");
+    let records = legacy_json["requestProjection"]["prefixRecords"]
+        .as_array_mut()
+        .expect("records");
+    for record in records {
+        let object = record.as_object_mut().expect("record object");
+        object.remove("wireDigest");
+        object.remove("supersededBy");
+    }
+    let legacy: ContextState = serde_json::from_value(legacy_json).expect("legacy JSON reads");
+    assert!(legacy
+        .request_projection
+        .as_ref()
+        .expect("projection")
+        .prefix_records
+        .iter()
+        .filter(|record| record.kind == "tool_result")
+        .all(|record| record.wire_digest.is_none() && record.superseded_by.is_none()));
+    let baseline = legacy.prefix_baseline().expect("a carried baseline");
+
+    events.push(assistant(
+        7,
+        "turn:1",
+        "2026-03-08T09:01:00.000Z",
+        "再跑一次",
+    ));
+    events.push(exec_call(
+        8,
+        "turn:1",
+        "2026-03-08T09:01:01.000Z",
+        "operation:c",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        9,
+        "turn:1",
+        "2026-03-08T09:01:02.000Z",
+        "operation:c",
+        &seed('b'),
+        body.len() as u64,
+    ));
+    let next = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::first().with_carried(Some((
+            &baseline,
+            pet_kernel::event::BaselineSource::Durable,
+        ))),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let now = messages(&next);
+    assert_eq!(
+        &now[..sent.len()],
+        &sent[..],
+        "the recovered legacy stub stays byte-for-byte identical"
+    );
+    let bodies = tool_messages(&next);
+    assert_eq!(bodies.len(), 3);
+    assert!(bodies[0].contains("replaced by the later read of the same target at sequence 6"));
+    assert!(bodies[1].contains("RARE-FERN-613"));
+    assert!(bodies[2].contains("RARE-FERN-613"));
+
+    let assertion = next.prefix_assertion.as_ref().expect("compared");
+    assert_eq!(
+        assertion.verdict,
+        pet_context::PrefixVerdict::Violation,
+        "a legacy boundary without wire metadata cannot claim a clean prefix: {assertion:#?}"
+    );
+    let loss = assertion
+        .cache_loss
+        .as_ref()
+        .expect("a recorded cache loss");
+    assert_eq!(loss.reason, pet_context::PrefixInvalidation::ContentDrift);
+    assert!(loss.recorded);
+    assert_ne!(next.cache_epoch, legacy.cache_epoch);
+    assert_eq!(
+        next.prefix_drift_generation,
+        legacy.prefix_drift_generation + 1
+    );
+}
+
+/// A projection marked incomplete is not used as a complete sent boundary: no history is
+/// frozen or folded from a partial list, and the guard makes no prefix claim.
+#[test]
+fn an_incomplete_projection_is_not_a_complete_sent_boundary() {
+    let mut blobs = Blobs::default();
+    // Longer than the pointer stub so removing the incomplete-boundary guard would visibly
+    // fold the unsent duplicates instead of silently passing on a short body.
+    let body = format!(
+        "incomplete boundary output\n{}",
+        (0..40)
+            .map(|index| format!("incomplete boundary row {index:02}: same observation\n"))
+            .collect::<String>()
+    );
+    blobs.put(&seed('c'), &body);
+    let command = "findstr /N /C:boundary notes/large.log";
+    let mut events = vec![
+        user(1, "turn:1", "2026-03-08T10:00:00.000Z", "不完整旧投影"),
+        assistant(2, "turn:1", "2026-03-08T10:00:05.000Z", "先读"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-08T10:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-08T10:00:07.000Z",
+            "operation:a",
+            &seed('c'),
+            body.len() as u64,
+        ),
+    ];
+    let identity = context_identity();
+    let budget = budget(200_000, 4_096, 1);
+    let first = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(None, false),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let mut partial = first.clone();
+    partial
+        .request_projection
+        .as_mut()
+        .expect("projection")
+        .records_complete = false;
+
+    events.push(assistant(5, "turn:1", "2026-03-08T10:01:00.000Z", "重复读"));
+    events.push(exec_call(
+        6,
+        "turn:1",
+        "2026-03-08T10:01:01.000Z",
+        "operation:b",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        7,
+        "turn:1",
+        "2026-03-08T10:01:02.000Z",
+        "operation:b",
+        &seed('c'),
+        body.len() as u64,
+    ));
+    events.push(exec_call(
+        8,
+        "turn:1",
+        "2026-03-08T10:01:03.000Z",
+        "operation:c",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        9,
+        "turn:1",
+        "2026-03-08T10:01:04.000Z",
+        "operation:c",
+        &seed('c'),
+        body.len() as u64,
+    ));
+    let next = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(Some(&partial), true),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let bodies = tool_messages(&next);
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body.contains("incomplete boundary output")
+                && !body.contains("replaced by the later read")),
+        "an incomplete list cannot mark anything as a complete sent boundary: {bodies:#?}"
+    );
+    let assertion = next.prefix_assertion.as_ref().expect("compared");
+    assert_eq!(assertion.verdict, pet_context::PrefixVerdict::NotVerified);
+    assert_eq!(assertion.comparison.message_prefix, None);
+    assert!(assertion.cache_loss.is_none());
+    assert_eq!(next.cache_epoch, partial.cache_epoch);
+}
+
+/// A real `doc.replace` between two identical `doc.read` pages is a write to the same target:
+/// the earlier page is the only record of what the document held before it and stays whole.
+#[test]
+fn doc_replace_between_reads_keeps_the_earlier_evidence() {
+    let mut blobs = Blobs::default();
+    let page = real_doc_read_envelope(0, 42, "the page before and after replace\n");
+    let replace_result = "replaced in D:/w/report.docx\n";
+    blobs.put(&seed('1'), &page);
+    blobs.put(&seed('w'), replace_result);
+    let arguments = r#"{"path":"D:/w/report.docx","startChar":0,"maxChars":42}"#;
+    let events = vec![
+        user(1, "turn:1", "2026-03-08T11:00:00.000Z", "替换前后读同一页"),
+        assistant(2, "turn:1", "2026-03-08T11:00:05.000Z", "读、替换、再读"),
+        paged_read_call(
+            3,
+            "turn:1",
+            "2026-03-08T11:00:06.000Z",
+            "operation:a",
+            "doc.read",
+            "D:/w/report.docx",
+            arguments,
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-08T11:00:07.000Z",
+            "operation:a",
+            &seed('1'),
+            page.len() as u64,
+        ),
+        doc_replace_call(
+            5,
+            "turn:1",
+            "2026-03-08T11:00:10.000Z",
+            "operation:r",
+            "D:/w/report.docx",
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-08T11:00:11.000Z",
+            "operation:r",
+            &seed('w'),
+            replace_result.len() as u64,
+        ),
+        paged_read_call(
+            7,
+            "turn:1",
+            "2026-03-08T11:00:12.000Z",
+            "operation:b",
+            "doc.read",
+            "D:/w/report.docx",
+            arguments,
+        ),
+        tool_result(
+            8,
+            "turn:1",
+            "2026-03-08T11:00:13.000Z",
+            "operation:b",
+            &seed('1'),
+            page.len() as u64,
+        ),
+    ];
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 1),
+        &blobs,
+        0,
+    );
+    let bodies = tool_messages(&state);
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies[0].contains("the page before and after replace")
+            && !bodies[0].contains("replaced by the later read"),
+        "the read before doc.replace keeps its evidence: {bodies:#?}"
+    );
+    assert!(
+        bodies[2].contains("the page before and after replace"),
+        "the read after doc.replace carries its own body: {bodies:#?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .all(|body| !body.contains("replaced by the later read")),
+        "doc.replace is a write and cancels supersession: {bodies:#?}"
+    );
+}
+
+/// An executed `exec.run` can change files its command line never names. A same-window
+/// `fs.read` after it must keep the earlier evidence instead of being superseded.
+#[test]
+fn an_exec_run_between_same_window_reads_keeps_the_earlier_evidence() {
+    let mut blobs = Blobs::default();
+    // Longer than the pointer stub and a well-formed numbered window: removing the execute
+    // barrier would replace the earlier read with that stub, so this test can go red.
+    let page = (1..=40)
+        .map(|line| format!("{line}→line {line} of the file: alpha evidence before and after exec"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let exec_output = real_exec_envelope(5, 0, "file rewritten by exec\n", "", false);
+    blobs.put(&seed('r'), &page);
+    blobs.put(&seed('e'), &exec_output);
+    let events = vec![
+        user(
+            1,
+            "turn:1",
+            "2026-03-08T12:00:00.000Z",
+            "exec 改动后再读同一窗口",
+        ),
+        assistant(2, "turn:1", "2026-03-08T12:00:05.000Z", "读、执行、再读"),
+        tool_call(
+            3,
+            "turn:1",
+            "2026-03-08T12:00:06.000Z",
+            "operation:a",
+            "fs.read",
+            "D:/w/a.txt",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-08T12:00:07.000Z",
+            "operation:a",
+            &seed('r'),
+            page.len() as u64,
+        ),
+        exec_call(
+            5,
+            "turn:1",
+            "2026-03-08T12:00:10.000Z",
+            "operation:e",
+            "cmd /c echo changed > D:/w/a.txt",
+            "C:/ws",
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-08T12:00:11.000Z",
+            "operation:e",
+            &seed('e'),
+            exec_output.len() as u64,
+        ),
+        tool_call(
+            7,
+            "turn:1",
+            "2026-03-08T12:00:12.000Z",
+            "operation:b",
+            "fs.read",
+            "D:/w/a.txt",
+        ),
+        tool_result(
+            8,
+            "turn:1",
+            "2026-03-08T12:00:13.000Z",
+            "operation:b",
+            &seed('r'),
+            page.len() as u64,
+        ),
+    ];
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 1),
+        &blobs,
+        0,
+    );
+    let bodies = tool_messages(&state);
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies[0].contains("alpha evidence before and after exec")
+            && !bodies[0].contains("replaced by the later read"),
+        "the read before the execution keeps its evidence: {bodies:#?}"
+    );
+    assert!(
+        bodies[2].contains("alpha evidence before and after exec"),
+        "the read after the execution carries its own body: {bodies:#?}"
+    );
+    assert!(
+        bodies
+            .iter()
+            .all(|body| !body.contains("replaced by the later read")),
+        "an execution result is a wildcard write barrier: {bodies:#?}"
+    );
+}
+
+/// Three identical consecutive `exec.run` results in one turn: the current rule lets the
+/// execute barrier keep the first body whole, while a legacy projection recovers the old
+/// rule's decision (the first and second are both replaced by the third). The long body makes
+/// removing either mechanism visibly turn these assertions red.
+#[test]
+fn legacy_recovery_restores_the_three_run_stub_while_the_current_rule_keeps_its_barrier() {
+    let mut blobs = Blobs::default();
+    let body = format!(
+        "three run line: RARE-FERN-613\n{}",
+        (0..60)
+            .map(|index| format!("three run row {index:02}: search match in notes/large.log\n"))
+            .collect::<String>()
+    );
+    blobs.put(&seed('a'), &body);
+    blobs.put(&seed('b'), &body);
+    blobs.put(&seed('c'), &body);
+    let command = "findstr /N /C:RARE- notes/large.log";
+    let events = vec![
+        user(1, "turn:1", "2026-03-08T13:00:00.000Z", "连续三次同命令"),
+        assistant(2, "turn:1", "2026-03-08T13:00:05.000Z", "跑三次"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-08T13:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-08T13:00:07.000Z",
+            "operation:a",
+            &seed('a'),
+            body.len() as u64,
+        ),
+        exec_call(
+            5,
+            "turn:1",
+            "2026-03-08T13:00:10.000Z",
+            "operation:b",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            6,
+            "turn:1",
+            "2026-03-08T13:00:11.000Z",
+            "operation:b",
+            &seed('b'),
+            body.len() as u64,
+        ),
+        exec_call(
+            7,
+            "turn:1",
+            "2026-03-08T13:00:12.000Z",
+            "operation:c",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            8,
+            "turn:1",
+            "2026-03-08T13:00:13.000Z",
+            "operation:c",
+            &seed('c'),
+            body.len() as u64,
+        ),
+    ];
+    let identity = context_identity();
+    let budget = budget(200_000, 4_096, 1);
+    let current = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(None, false),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let current_bodies = tool_messages(&current);
+    assert_eq!(current_bodies.len(), 3);
+    assert!(
+        current_bodies[0].contains("RARE-FERN-613")
+            && !current_bodies[0].contains("replaced by the later read"),
+        "the current execute barrier keeps the first body whole: {current_bodies:#?}"
+    );
+    assert!(
+        current_bodies[1].contains("replaced by the later read of the same target at sequence 8"),
+        "the current rule still folds the second against the third: {current_bodies:#?}"
+    );
+    assert!(current_bodies[2].contains("RARE-FERN-613"));
+
+    let mut legacy_json = serde_json::to_value(&current).expect("state serializes");
+    let records = legacy_json["requestProjection"]["prefixRecords"]
+        .as_array_mut()
+        .expect("records");
+    for record in records {
+        let object = record.as_object_mut().expect("record object");
+        object.remove("wireDigest");
+        object.remove("supersededBy");
+    }
+    let legacy: ContextState = serde_json::from_value(legacy_json).expect("legacy JSON reads");
+    let baseline = legacy.prefix_baseline().expect("a carried baseline");
+    let recovered = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::first().with_carried(Some((
+            &baseline,
+            pet_kernel::event::BaselineSource::Durable,
+        ))),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let recovered_bodies = tool_messages(&recovered);
+    assert_eq!(recovered_bodies.len(), 3);
+    assert!(
+        recovered_bodies[0].contains("replaced by the later read of the same target at sequence 8"),
+        "legacy recovery keeps the old rule and does not add the execute barrier: {recovered_bodies:#?}"
+    );
+    assert!(
+        recovered_bodies[1].contains("replaced by the later read of the same target at sequence 8"),
+        "the second old read is also replaced by the third: {recovered_bodies:#?}"
+    );
+    assert!(
+        recovered_bodies[2].contains("RARE-FERN-613"),
+        "the third read keeps the body: {recovered_bodies:#?}"
+    );
+    let assertion = recovered.prefix_assertion.as_ref().expect("compared");
+    assert_eq!(assertion.verdict, pet_context::PrefixVerdict::Violation);
+    let loss = assertion
+        .cache_loss
+        .as_ref()
+        .expect("a recorded cache loss");
+    assert_eq!(loss.reason, pet_context::PrefixInvalidation::ContentDrift);
+    assert!(loss.recorded);
+    assert_ne!(recovered.cache_epoch, legacy.cache_epoch);
+    assert_eq!(
+        recovered.prefix_drift_generation,
+        legacy.prefix_drift_generation + 1
+    );
+}
+
+/// An old projection that is both legacy (no per-record wire metadata) and incomplete
+/// (`recordsComplete` absent/false) is not a comparable prefix basis: it must be NotVerified
+/// without forcing a content-drift violation, a new epoch, or a cache loss, while rendering
+/// still refuses to fold from the partial boundary. A complete legacy projection keeps its
+/// explicit degradation (covered above).
+#[test]
+fn an_old_incomplete_projection_is_not_verified_without_forced_drift() {
+    let mut blobs = Blobs::default();
+    let body = format!(
+        "old incomplete body: RARE-FERN-613\n{}",
+        (0..40)
+            .map(|index| format!("old incomplete row {index:02}: same observation\n"))
+            .collect::<String>()
+    );
+    blobs.put(&seed('c'), &body);
+    let command = "findstr /N /C:old-incomplete notes/large.log";
+    let mut events = vec![
+        user(1, "turn:1", "2026-03-09T09:00:00.000Z", "旧格式且不完整"),
+        assistant(2, "turn:1", "2026-03-09T09:00:05.000Z", "先读"),
+        exec_call(
+            3,
+            "turn:1",
+            "2026-03-09T09:00:06.000Z",
+            "operation:a",
+            command,
+            "C:/ws",
+        ),
+        tool_result(
+            4,
+            "turn:1",
+            "2026-03-09T09:00:07.000Z",
+            "operation:a",
+            &seed('c'),
+            body.len() as u64,
+        ),
+    ];
+    let identity = context_identity();
+    let budget = budget(200_000, 4_096, 1);
+    let first = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(None, false),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+
+    // Both old-format traits at once: wire metadata missing on tool results and no complete
+    // record list (`recordsComplete` absent, which deserializes to false).
+    let mut old_json = serde_json::to_value(&first).expect("state serializes");
+    old_json["requestProjection"]
+        .as_object_mut()
+        .expect("projection object")
+        .remove("recordsComplete");
+    for record in old_json["requestProjection"]["prefixRecords"]
+        .as_array_mut()
+        .expect("records")
+    {
+        let object = record.as_object_mut().expect("record object");
+        object.remove("wireDigest");
+        object.remove("supersededBy");
+    }
+    let old: ContextState = serde_json::from_value(old_json).expect("old JSON reads");
+    let old_projection = old.request_projection.as_ref().expect("projection");
+    assert!(!old_projection.records_complete);
+    assert!(old_projection
+        .prefix_records
+        .iter()
+        .filter(|record| record.kind == "tool_result")
+        .all(|record| record.wire_digest.is_none() && record.superseded_by.is_none()));
+
+    events.push(assistant(5, "turn:1", "2026-03-09T09:01:00.000Z", "继续读"));
+    events.push(exec_call(
+        6,
+        "turn:1",
+        "2026-03-09T09:01:01.000Z",
+        "operation:b",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        7,
+        "turn:1",
+        "2026-03-09T09:01:02.000Z",
+        "operation:b",
+        &seed('c'),
+        body.len() as u64,
+    ));
+    events.push(exec_call(
+        8,
+        "turn:1",
+        "2026-03-09T09:01:03.000Z",
+        "operation:c",
+        command,
+        "C:/ws",
+    ));
+    events.push(tool_result(
+        9,
+        "turn:1",
+        "2026-03-09T09:01:04.000Z",
+        "operation:c",
+        &seed('c'),
+        body.len() as u64,
+    ));
+    let next = pet_context::assemble_with_identity(
+        "system prompt",
+        History::of(&events),
+        pet_context::Predecessor::continuing(Some(&old), true),
+        &budget,
+        &blobs,
+        0,
+        &identity,
+    );
+    let bodies = tool_messages(&next);
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies
+            .iter()
+            .all(|body| body.contains("RARE-FERN-613")
+                && !body.contains("replaced by the later read")),
+        "a partial old boundary cannot fold unsent reads: {bodies:#?}"
+    );
+    let assertion = next.prefix_assertion.as_ref().expect("compared");
+    assert_eq!(
+        assertion.verdict,
+        pet_context::PrefixVerdict::NotVerified,
+        "an uncomparable old incomplete reference is not verified, not content drift: {assertion:#?}"
+    );
+    assert_eq!(assertion.comparison.message_prefix, None);
+    assert!(!assertion.comparison.reference_complete);
+    assert!(assertion.violations.is_empty(), "{assertion:#?}");
+    assert!(assertion.cache_loss.is_none(), "{assertion:#?}");
+    assert_eq!(next.cache_epoch, old.cache_epoch);
+    assert_eq!(next.prefix_drift_generation, old.prefix_drift_generation);
+}
+
+// ---------------------------------------------------------------------------
+// 4. One historical digest is read once inside one projection
+// ---------------------------------------------------------------------------
+
+/// The same store, counting every `read_blob` the assembler makes, digest by digest.
+///
+/// A read is what the durable store pays for: the fs blob store turns each one into a
+/// lookup, a file read and a copy. The count here is the assertion, not a statistic.
+struct CountingBlobs {
+    inner: Blobs,
+    reads: std::cell::RefCell<std::collections::BTreeMap<String, usize>>,
+}
+
+impl CountingBlobs {
+    fn new(inner: Blobs) -> Self {
+        Self {
+            inner,
+            reads: std::cell::RefCell::new(std::collections::BTreeMap::new()),
+        }
+    }
+
+    fn reads_of(&self, digest: &str) -> usize {
+        self.reads.borrow().get(digest).copied().unwrap_or(0)
+    }
+
+    fn repeated(&self) -> Vec<(String, usize)> {
+        self.reads
+            .borrow()
+            .iter()
+            .filter(|(_, count)| **count > 1)
+            .map(|(digest, count)| (digest.clone(), *count))
+            .collect()
+    }
+}
+
+impl pet_context::BlobReader for CountingBlobs {
+    fn read_blob(&self, digest: &str) -> Option<Vec<u8>> {
+        *self
+            .reads
+            .borrow_mut()
+            .entry(digest.to_string())
+            .or_default() += 1;
+        self.inner.0.get(digest).cloned()
+    }
+}
+
+fn digest_of(text: &str) -> String {
+    pet_kernel::canonical::sha256_digest(text.as_bytes())
+}
+
+fn blob_reference(digest: &str, total: u64, preview: Option<&str>) -> Value {
+    let mut reference = json!({
+        "blobId": format!("blob:{digest}"),
+        "digest": digest,
+        "totalBytes": total,
+        "durability": "fsynced",
+        "reachable": true,
+    });
+    if let Some(preview) = preview {
+        reference["preview"] = json!(preview);
+    }
+    reference
+}
+
+/// A turn the way admission writes a UI submission: `contentRef` and `userTextRef` name the
+/// request's own bytes (one digest when the wire text is the original), and
+/// `committedTextRef` names the host's flattened surface — three references, two digests.
+fn ui_user(
+    sequence: u64,
+    turn: &str,
+    at: &str,
+    text: &str,
+    committed: &str,
+) -> (EventEnvelope, String, String) {
+    let user_digest = digest_of(text);
+    let committed_digest = digest_of(committed);
+    let envelope = event(
+        sequence,
+        Category::UserIntent,
+        turn,
+        at,
+        json!({
+            "submissionId": format!("submission:s{sequence}"),
+            "acceptanceReceiptRef": "receipt:r",
+            "intentKind": "user_message",
+            "sourceKind": "ui",
+            "payloadDigest": user_digest,
+            "canonicalizationVersion": "g1-cjson-v1",
+            "contentRef": blob_reference(&user_digest, text.len() as u64, Some(text)),
+            "committedTextRef": blob_reference(&committed_digest, committed.len() as u64, None),
+            "userTextVersion": 1,
+            "userTextRef": blob_reference(&user_digest, text.len() as u64, None),
+            "applicationSource": {},
+        }),
+    );
+    (envelope, user_digest, committed_digest)
+}
+
+/// The bytes one assembly really produces: both halves of the prompt, the epoch and the cut.
+fn fingerprint(state: &ContextState) -> String {
+    let body = serde_json::to_vec(&(
+        &state.cache_epoch,
+        &state.stable_prefix,
+        &state.dynamic_tail,
+        &state.compaction,
+    ))
+    .expect("an assembly serializes");
+    pet_kernel::canonical::sha256_digest(&body)
+}
+
+#[test]
+fn one_historical_digest_is_read_once_per_projection() {
+    let mut store = Blobs::default();
+    let mut events = Vec::new();
+    let mut digests = Vec::new();
+    let repeated = "correction: keep the change small, and say why it is safe";
+    for turn in 0..5u64 {
+        // Two turns say exactly the same thing: identical text is one blob, so a
+        // projection that reads it once per turn has already read it twice.
+        let text = if turn == 1 || turn == 3 {
+            repeated.to_string()
+        } else {
+            format!(
+                "correction {turn}: {}",
+                "the body follows the instruction. ".repeat(80)
+            )
+        };
+        let committed =
+            format!("【助手上下文】\n\nthe surface of turn {turn}\n\n【对话历史】\n\n{text}");
+        let at = format!("2026-04-01T09:{turn:02}:00.000Z");
+        let (envelope, user_digest, committed_digest) =
+            ui_user(1 + turn * 2, "turn:1", &at, &text, &committed);
+        store.put(&user_digest, &text);
+        store.put(&committed_digest, &committed);
+        digests.push((user_digest, committed_digest));
+        events.push(envelope);
+        events.push(assistant(2 + turn * 2, "turn:1", &at, "noted"));
+    }
+    let blobs = CountingBlobs::new(store);
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(1_200, 100, 1),
+        &blobs,
+        0,
+    );
+    assert!(
+        state.compaction.is_some(),
+        "the fixture must take a cut, or the fold path is not covered"
+    );
+    assert_eq!(
+        blobs.repeated(),
+        Vec::<(String, usize)>::new(),
+        "the same digest was read more than once inside one projection"
+    );
+    for (user, _) in &digests {
+        assert_eq!(
+            blobs.reads_of(user),
+            1,
+            "the user's own bytes are read once per projection: {user}"
+        );
+    }
+    // Captured from the same fixture before the read scope existed: fewer reads must not
+    // change one byte of what the model receives.
+    assert_eq!(
+        fingerprint(&state),
+        "sha256:8415095b882db1c7ce2915825cc72d890b08da11e37531f3a2f13b555f35caf3"
+    );
+}
+
+#[test]
+fn a_repeated_plain_history_digest_is_read_once() {
+    let text = "run the tests again, and show me the failing one";
+    let digest = digest_of(text);
+    let mut store = Blobs::default();
+    store.put(&digest, text);
+    let plain = |sequence: u64, at: &str| {
+        event(
+            sequence,
+            Category::UserIntent,
+            "turn:1",
+            at,
+            json!({
+                "submissionId": format!("submission:s{sequence}"),
+                "acceptanceReceiptRef": "receipt:r",
+                "intentKind": "user_message",
+                "sourceKind": "cli",
+                "payloadDigest": digest.clone(),
+                "canonicalizationVersion": "g1-cjson-v1",
+                "contentRef": blob_reference(&digest, text.len() as u64, Some(text)),
+            }),
+        )
+    };
+    let events = vec![
+        plain(1, "2026-04-02T09:00:00.000Z"),
+        assistant(2, "turn:1", "2026-04-02T09:00:01.000Z", "running"),
+        plain(3, "2026-04-02T09:00:02.000Z"),
+    ];
+    let blobs = CountingBlobs::new(store);
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 4),
+        &blobs,
+        0,
+    );
+    assert_eq!(
+        blobs.reads_of(&digest),
+        1,
+        "two records carrying one body are one read"
+    );
+    // Captured from this fixture before the read scope existed.
+    assert_eq!(
+        fingerprint(&state),
+        "sha256:e39e50cd7d1e95523465a44eba2f51ef29d266e52ca736b0abb3981b21ceb840"
+    );
+    let users: Vec<String> = messages(&state)
+        .into_iter()
+        .filter(|message| message.role == Role::User)
+        .map(|message| message.text)
+        .collect();
+    assert_eq!(users.len(), 2, "both asks stay in the prompt");
+    assert!(users.iter().all(|body| body == text));
+}
+
+#[test]
+fn an_unreachable_blob_still_falls_back_to_its_preview() {
+    let events = vec![
+        user(1, "turn:1", "2026-04-03T09:00:00.000Z", "first ask"),
+        assistant(2, "turn:1", "2026-04-03T09:00:01.000Z", "noted"),
+        user(
+            3,
+            "turn:1",
+            "2026-04-03T09:00:02.000Z",
+            "the preview survives a dead store",
+        ),
+    ];
+    let state = assemble(
+        "system prompt",
+        History::of(&events),
+        None,
+        &budget(200_000, 4_096, 4),
+        &pet_context::NoBlobs,
+        0,
+    );
+    let users: Vec<String> = messages(&state)
+        .into_iter()
+        .filter(|message| message.role == Role::User)
+        .map(|message| message.text)
+        .collect();
+    assert_eq!(
+        users,
+        vec![
+            "first ask".to_string(),
+            "the preview survives a dead store".to_string()
+        ],
+        "an unreachable store degrades to the preview, never to an empty ask"
     );
 }

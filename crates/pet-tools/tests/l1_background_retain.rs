@@ -872,11 +872,16 @@ fn turn_quiescence_never_writes_a_running_service_off_as_stopped() {
 fn a_retain_lifts_the_implicit_deadline_and_keeps_an_explicit_one() {
     let fixture = Fixture::new("deadline");
 
-    // Implicit: after the retain neither the turn's cancel nor the lifetime is armed.
+    // No explicit lifetime: no wall-clock timer is armed before or after the retain, and the
+    // retain lifts the turn's cancel.
     let implicit = fixture.ctx("turn:l1-j");
     let details = start_slow(&fixture, "turn:l1-j");
     let implicit_id = details["taskId"].as_str().expect("taskId").to_string();
-    assert_eq!(details["lifetimeEnforced"], json!(true), "{details}");
+    assert_eq!(
+        details["lifetimeEnforced"],
+        json!(false),
+        "no explicit lifetime arms no timer: {details}"
+    );
     assert_eq!(details["deadlineScope"], "session_end", "{details}");
     let implicit_pid = details["pid"].as_u64().expect("pid");
     fixture
@@ -1170,4 +1175,127 @@ fn a_chunk_that_could_not_be_written_is_a_visible_hole() {
         1,
         "only the refused chunk is missing: {chunks:?}"
     );
+}
+
+#[test]
+fn stop_tool_and_control_api_share_the_record_refusal() {
+    let fixture = Fixture::new("stop-record-refusal");
+    let ctx = fixture.ctx("turn:l1-stop-refusal");
+    let details = start_slow(&fixture, "turn:l1-stop-refusal");
+    let task_id = details["taskId"].as_str().expect("taskId").to_string();
+    let pid = details["pid"].as_u64().expect("pid");
+    fixture.log.fail.store(true, Ordering::SeqCst);
+
+    let refusal = fixture
+        .processes
+        .stop_task(&task_id, &ctx.identity, Some(1), "the page stopped it")
+        .expect_err("a stop nobody recorded is not a stop");
+    assert!(
+        matches!(refusal, ControlRefusal::NotRecorded { .. }),
+        "{refusal:?}"
+    );
+    assert!(
+        process_exists(pid),
+        "the refused control stop must not signal the process"
+    );
+    assert!(fixture.log.rows().is_empty());
+
+    let prepared = fixture
+        .stop()
+        .prepare(&json!({"taskId": task_id}), &ctx)
+        .expect("prepare stop");
+    let execution = runtime().block_on(fixture.stop().execute(
+        &prepared,
+        ctx.clone(),
+        CancelToken::new(),
+    ));
+    assert_ne!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "a stop whose record failed must not pretend success: {}",
+        execution.summary
+    );
+    assert_eq!(
+        execution.error_class,
+        Some(ErrorClass::InternalError),
+        "{}",
+        execution.summary
+    );
+    let details = execution.details.expect("details");
+    assert_eq!(details["reason"], json!("not_recorded"), "{details}");
+    assert_eq!(details["partial"], json!(false), "{details}");
+    assert!(
+        process_exists(pid),
+        "the refused model stop must not signal the process"
+    );
+    let view = fixture
+        .processes
+        .service(&task_id, &ctx.identity)
+        .expect("the service is still registered");
+    assert_eq!(view["state"], json!("running"), "{view}");
+    assert_eq!(view["revision"], json!(1), "{view}");
+    assert!(fixture.log.rows().is_empty(), "no record was written");
+
+    fixture.log.fail.store(false, Ordering::SeqCst);
+    let prepared = fixture
+        .stop()
+        .prepare(&json!({"taskId": task_id}), &ctx)
+        .expect("prepare stop");
+    let execution = runtime().block_on(fixture.stop().execute(
+        &prepared,
+        ctx.clone(),
+        CancelToken::new(),
+    ));
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "{}",
+        execution.summary
+    );
+    let kinds: Vec<&'static str> = fixture
+        .log
+        .rows()
+        .iter()
+        .map(|row| row.record.kind)
+        .collect();
+    assert_eq!(kinds, vec!["stop"], "one decision, one record");
+    assert!(
+        wait_gone(pid, Duration::from_secs(10)),
+        "pid {pid} survived the recorded stop"
+    );
+}
+
+#[test]
+fn a_stop_record_failure_over_a_stopped_process_is_an_explicit_partial_failure() {
+    let fixture = Fixture::new("stop-record-partial");
+    let ctx = fixture.ctx("turn:l1-stop-partial");
+    let details = start_slow(&fixture, "turn:l1-stop-partial");
+    let task_id = details["taskId"].as_str().expect("taskId").to_string();
+    let pid = details["pid"].as_u64().expect("pid");
+    let pending = runtime().block_on(fixture.start().on_turn_end(&ctx.identity));
+    assert!(pending.is_empty(), "{pending:?}");
+    assert!(wait_gone(pid, Duration::from_secs(10)));
+
+    fixture.log.fail.store(true, Ordering::SeqCst);
+    let prepared = fixture
+        .stop()
+        .prepare(&json!({"taskId": task_id}), &ctx)
+        .expect("prepare stop");
+    let execution = runtime().block_on(fixture.stop().execute(
+        &prepared,
+        ctx.clone(),
+        CancelToken::new(),
+    ));
+    assert_eq!(execution.outcome, Outcome::Failed, "{}", execution.summary);
+    assert_eq!(execution.error_class, Some(ErrorClass::InternalError));
+    assert!(
+        execution.side_effect_started,
+        "the process is already stopped even though the record failed: {}",
+        execution.summary
+    );
+    let details = execution.details.expect("details");
+    assert_eq!(details["reason"], json!("not_recorded"), "{details}");
+    assert_eq!(details["partial"], json!(true), "{details}");
+    assert_eq!(details["applied"], json!(false), "{details}");
+    assert!(fixture.log.rows().is_empty());
 }

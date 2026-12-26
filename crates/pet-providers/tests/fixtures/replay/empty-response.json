@@ -1,0 +1,34 @@
+{
+  "formatVersion": 2,
+  "fixtureId": "empty-response",
+  "providerProtocol": "scripted",
+  "requestMatch": {
+    "canonicalDigest": "sha256:0ea5eeb829ed0873b63a668906b69f3f3e01920a6664623d06ae708dd3cca420"
+  },
+  "responses": [
+    {
+      "kind": "empty",
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": [],
+  "faults": [],
+  "clock": {
+    "nowMs": 0,
+    "advancesMs": []
+  },
+  "retryResponses": [],
+  "providerId": "fixture:scripted",
+  "modelId": "fixture-model",
+  "limits": {
+    "contextWindow": 131072,
+    "maxOutputTokens": 8192
+  },
+  "capabilities": {
+    "imageInput": "unknown",
+    "thinking": "unknown",
+    "toolCalling": "unknown"
+  },
+  "normalizations": [],
+  "exchanges": []
+}

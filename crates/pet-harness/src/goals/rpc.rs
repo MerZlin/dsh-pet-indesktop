@@ -46,6 +46,11 @@ impl HarnessGoalPort {
     }
 
     pub fn with_harness(mut self, harness: crate::Harness) -> Self {
+        // The port is the production entry that attests: the service has to know which tree
+        // the reviewed files live in before it can confirm a verdict against them.
+        self.service = self
+            .service
+            .with_workspace_root(harness.config().workspace.clone());
         self.harness = Some(harness);
         self
     }
@@ -82,6 +87,53 @@ impl HarnessGoalPort {
             .validate()
             .map_err(|error| RpcFault::new(RpcCode::InvalidParams, error))?;
         Ok(Some(identity))
+    }
+
+    /// The session whose branch this scheduler window runs on.
+    ///
+    /// The assembler reads the goal block from the turn's own session/branch, so a delivery
+    /// run under the old `session:goal-window-*` identity wrote a block nobody read. A
+    /// caller that names the session it serves answers first; otherwise the goal's own
+    /// provenance does — the admitted user turn that authorised a model-created goal, or the
+    /// turn of an earlier continuation. The namespaced identity stays as the last resort for
+    /// a goal that has neither, which is a page-created goal before its first turn.
+    fn window_identity(
+        params: &Value,
+        harness: &crate::Harness,
+        goal: &GoalRecord,
+    ) -> Result<pet_kernel::Identity, RpcFault> {
+        let host = |session_id: &str, branch_id: &str| {
+            pet_kernel::Identity::new(
+                &harness.config().profile_id,
+                &harness.config().instance_id,
+                harness.config().instance_epoch,
+                &harness.config().backend_id,
+                session_id,
+                branch_id,
+            )
+        };
+        if let Some(identity) = Self::identity(params)? {
+            return Ok(host(&identity.session_id, &identity.branch_id));
+        }
+        if let Some(event) = goal
+            .basis_event_id
+            .as_deref()
+            .and_then(|id| harness.store().event_by_id(id).ok().flatten())
+        {
+            return Ok(host(&event.identity.session_id, &event.identity.branch_id));
+        }
+        if let Some(turn) = goal
+            .last_turn_id
+            .as_deref()
+            .and_then(|id| harness.store().turn(id).ok().flatten())
+        {
+            return Ok(host(&turn.session_id, &turn.branch_id));
+        }
+        let suffix = crate::suffix(&goal.goal_id);
+        Ok(host(
+            &format!("session:goal-window-{suffix}"),
+            &format!("branch:goal-window-{suffix}"),
+        ))
     }
 
     /// The backend this process was assembled for, when it was assembled with a harness.
@@ -190,6 +242,18 @@ impl HarnessGoalPort {
         })
     }
 
+    /// The record's next action plus the one fact the record cannot state about its own judge.
+    ///
+    /// An acceptance that names the evaluator but has no artifact or rubric has nothing to send
+    /// it; the card says that where a reader already looks for "what happens next", instead of
+    /// showing a selector that never runs.
+    fn next_action_text(goal: &GoalRecord) -> String {
+        match goal.acceptance.evaluator_note() {
+            Some(note) => format!("{}; {note}", goal.next_action),
+            None => goal.next_action.clone(),
+        }
+    }
+
     fn card(&self, revision: u64, goal: &GoalRecord) -> Value {
         let basis = self.initial_attestation_basis(goal).ok().flatten();
         let facts = Self::uncovered_facts(goal, basis.as_ref());
@@ -200,13 +264,13 @@ impl HarnessGoalPort {
             "storedRevision": revision,
             "workspaceDigest": Self::judged_digest(goal),
             "objective": goal.objective,
-            // The model's own sentence, when it differs from the person's words above: the
+            // The other sentence the model supplied, when it differs from the goal above: the
             // card shows it as a subtitle, never as the thing the goal runs on. Not declared
             // in `goalCardBody` yet — that is a frozen-contract revision (docs/BACKLOG.md).
             "objectiveLabel": goal.objective_label,
             "status": goal.status,
             "decision": goal.last_decision,
-            "nextAction": goal.next_action,
+            "nextAction": Self::next_action_text(goal),
             "budget": Self::card_budget(&goal.budget),
             "budgetSpent": goal.budget_spent,
             "uncovered": goal.uncovered,
@@ -357,6 +421,11 @@ impl GoalPort for HarnessGoalPort {
                 ),
             )
             .map_err(|error| invalid(&error))?;
+        // The attestation is the one path a person closes a goal with, and it can complete it:
+        // the record is saved by now, so the blocks that said the work was still running are
+        // withdrawn on the branch this attestation names.
+        super::runner::retire_goal_blocks(&self.service.store, &identity, &updated)
+            .map_err(Self::fault)?;
         let mut card = self.card(version + 1, &updated);
         card["kind"] = json!("goal.attestManual");
         card["accepted"] = json!(true);
@@ -411,15 +480,7 @@ impl GoalPort for HarnessGoalPort {
             if goal.status != GoalStatus::Active {
                 return Ok(Self::refused("goal.submitWindow", "goal_not_active"));
             }
-            let suffix = crate::suffix(&goal_id);
-            let identity = pet_kernel::Identity::new(
-                &harness.config().profile_id,
-                &harness.config().instance_id,
-                harness.config().instance_epoch,
-                &harness.config().backend_id,
-                &format!("session:goal-window-{suffix}"),
-                &format!("branch:goal-window-{suffix}"),
-            );
+            let identity = Self::window_identity(params, &harness, &goal)?;
             match harness.admit_goal_window(goal_id, window, identity).await {
                 Ok(status) => Ok(json!({
                     "kind":"goal.submitWindow",
@@ -519,13 +580,14 @@ impl GoalPort for HarnessGoalPort {
         // working unchanged.
         let identity = Self::identity(params)?;
         let host_backend = self.host_backend();
-        if let Err(refusal) = self.service.materialize_rubric_texts(
+        let rubric_puts = match self.service.materialize_rubric_texts(
             &mut acceptance,
             identity.as_ref(),
             host_backend.as_deref(),
         ) {
-            return Ok(Self::refused_detail("goal.create", &refusal));
-        }
+            Ok(puts) => puts,
+            Err(refusal) => return Ok(Self::refused_detail("goal.create", &refusal)),
+        };
         acceptance.validate().map_err(|error| {
             RpcFault::new(RpcCode::InvalidParams, format!("acceptance: {error}"))
         })?;
@@ -550,6 +612,8 @@ impl GoalPort for HarnessGoalPort {
             budget.max_continuations = read("maxContinuations")?;
             budget.max_work_requests = read("maxWorkRequests")?;
             budget.max_active_ms = read("maxActiveMs")?;
+            budget.max_turns = read("maxTurns")?;
+            budget.stagnation_repeats = read("stagnationRepeats")?;
             budget
                 .validate()
                 .map_err(|error| RpcFault::new(RpcCode::InvalidParams, error))?;
@@ -583,6 +647,10 @@ impl GoalPort for HarnessGoalPort {
         self.service
             .save(record.clone(), None, &Self::mutation(params)?)
             .map_err(Self::fault)?;
+        // The saved goal record pins these rubrics by digest, so their claims end here.
+        for put in rubric_puts {
+            put.adopt();
+        }
         let mut card = self.card(1, &record);
         card["kind"] = json!("goal.create");
         card["accepted"] = json!(true);
@@ -609,18 +677,32 @@ impl GoalPort for HarnessGoalPort {
                 "storedRevision": revision,
             }));
         }
-        let mut acceptance: AcceptanceSpec = serde_json::from_value(
-            params
-                .get("acceptance")
-                .cloned()
-                .ok_or_else(|| RpcFault::new(RpcCode::InvalidParams, "acceptance is required"))?,
-        )
-        .map_err(|error| {
-            RpcFault::new(
-                RpcCode::InvalidParams,
-                format!("acceptance does not parse: {error}"),
-            )
-        })?;
+        let acceptance_value = params
+            .get("acceptance")
+            .cloned()
+            .ok_or_else(|| RpcFault::new(RpcCode::InvalidParams, "acceptance is required"))?;
+        // A client from before the judge selector sends `mode` and `criteria` only. Its
+        // silence is not a request to switch back to the in-harness judge: the stored judge is
+        // inherited, and only an explicit non-null `judge` changes it.
+        let mut acceptance_value = acceptance_value;
+        let judge_stated = acceptance_value
+            .get("judge")
+            .is_some_and(|value| !value.is_null());
+        if !judge_stated {
+            if let Some(object) = acceptance_value.as_object_mut() {
+                object.remove("judge");
+            }
+        }
+        let mut acceptance: AcceptanceSpec =
+            serde_json::from_value(acceptance_value).map_err(|error| {
+                RpcFault::new(
+                    RpcCode::InvalidParams,
+                    format!("acceptance does not parse: {error}"),
+                )
+            })?;
+        if !judge_stated {
+            acceptance.judge = goal.acceptance.judge;
+        }
         if !acceptance.has_required() {
             return Ok(Self::refused(
                 "goal.update",
@@ -632,17 +714,22 @@ impl GoalPort for HarnessGoalPort {
         // would make the rubric tier editable only by deleting the goal.
         let identity = Self::identity(params)?;
         let host_backend = self.host_backend();
-        if let Err(refusal) = self.service.materialize_rubric_texts(
+        let rubric_puts = match self.service.materialize_rubric_texts(
             &mut acceptance,
             identity.as_ref(),
             host_backend.as_deref(),
         ) {
-            return Ok(Self::refused_detail("goal.update", &refusal));
-        }
+            Ok(puts) => puts,
+            Err(refusal) => return Ok(Self::refused_detail("goal.update", &refusal)),
+        };
         let updated = self
             .service
             .update_acceptance(&goal_id, revision, acceptance, &Self::mutation(params)?)
             .map_err(|error| RpcFault::new(RpcCode::InvalidParams, error))?;
+        // The updated goal record pins these rubrics by digest, so their claims end here.
+        for put in rubric_puts {
+            put.adopt();
+        }
         let mut card = self.card(updated.revision, &updated);
         card["kind"] = json!("goal.update");
         card["accepted"] = json!(true);
@@ -694,7 +781,7 @@ impl GoalPort for HarnessGoalPort {
                 return Err(RpcFault::new(
                     RpcCode::InvalidParams,
                     "budget must be an object or null",
-                ))
+                ));
             }
         };
         let additions = match params.get("budgetAdd") {
@@ -704,17 +791,28 @@ impl GoalPort for HarnessGoalPort {
                 return Err(RpcFault::new(
                     RpcCode::InvalidParams,
                     "budgetAdd must be an object or null",
-                ))
+                ));
             }
         };
         for (map, allowed) in [
             (
                 absolute,
-                &["maxContinuations", "maxWorkRequests", "maxActiveMs"][..],
+                &[
+                    "maxContinuations",
+                    "maxWorkRequests",
+                    "maxActiveMs",
+                    "maxTurns",
+                    "stagnationRepeats",
+                ][..],
             ),
             (
                 additions,
-                &["addContinuations", "addWorkRequests", "addActiveMs"][..],
+                &[
+                    "addContinuations",
+                    "addWorkRequests",
+                    "addActiveMs",
+                    "addTurns",
+                ][..],
             ),
         ] {
             if let Some(unknown) = map.keys().find(|key| !allowed.contains(&key.as_str())) {

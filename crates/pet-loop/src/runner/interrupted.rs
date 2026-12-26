@@ -1,5 +1,5 @@
 use super::model::{attempt_usage_row, RequestIntent};
-use crate::usage::{missing_usage_requests, RequestUsageRecord};
+use crate::usage::{missing_usage_requests, previous_round_usage, RequestUsageRecord};
 use pet_kernel::event::TurnUsage;
 use pet_kernel::ports::{AttemptLedger, Usage, USAGE_MISSING_PROVIDER_DID_NOT_REPORT};
 use pet_kernel::Identity;
@@ -109,7 +109,9 @@ impl Drop for InFlightRequest {
                     .unwrap_or_else(|| Usage::missing(USAGE_MISSING_PROVIDER_DID_NOT_REPORT)),
                 1,
                 None,
-                snapshot.rows.last(),
+                None,
+                None,
+                previous_round_usage(&snapshot.rows),
             );
             snapshot.rows.push(row);
         }
@@ -141,7 +143,9 @@ impl Drop for InFlightRequest {
                 usage,
                 index as u32 + 1,
                 None,
-                snapshot.rows.last(),
+                None,
+                None,
+                previous_round_usage(&snapshot.rows),
             );
             snapshot.rows.push(row);
         }

@@ -23,6 +23,19 @@ use std::time::{Duration, Instant};
 /// How long a terminated tree gets to report itself empty.
 pub(crate) const TREE_CONFIRM: Duration = Duration::from_secs(2);
 
+/// What the container reports about the tree at one instant.
+///
+/// Both halves come from the same accounting query so "the tree is still active" cannot see a
+/// process count from one moment and a CPU total from another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) struct TreeActivity {
+    /// Processes still in the job; `None` when the platform cannot enumerate.
+    pub(crate) active: Option<u32>,
+    /// User+kernel CPU time consumed by the job's members; `None` when unavailable. This is
+    /// the signal a silent busy process gives and a sleeping one does not.
+    pub(crate) cpu_time: Option<Duration>,
+}
+
 /// What the answer states about the tree.
 pub(crate) struct TreeFacts {
     /// Whether the child was placed in a job object at spawn.
@@ -147,11 +160,11 @@ impl ProcessTree {
     /// member could start a process that is not one, and that process is exactly what a
     /// kill has to reach.
     ///
-    /// `Err` means the child cannot be run at all (it could not be resumed, so it would
-    /// hang suspended for ever); the caller kills and refuses. A *container* that cannot be
-    /// established is not that: the run goes ahead with the weaker proof, because a machine
-    /// whose job assignment is refused still has to run commands, and the answer says which
-    /// proof it has.
+    /// `Err` means the process was **created** (suspended) but the program could not be
+    /// resumed, so the user program never started; the caller kills it and must not record
+    /// the execution as having run. A *container* that cannot be established is not that:
+    /// the run goes ahead with the weaker proof, because a machine whose job assignment is
+    /// refused still has to run commands, and the answer says which proof it has.
     pub(crate) fn attach(&mut self, child: &std::process::Child) -> Result<Attached, String> {
         #[cfg(windows)]
         {
@@ -198,18 +211,31 @@ impl ProcessTree {
         }
     }
 
-    /// How many processes are still in the tree, or `None` when it cannot be asked.
-    pub(crate) fn active(&self) -> Option<u32> {
+    /// What the tree is doing right now: how many members it has and how much CPU time all of
+    /// them have consumed together.
+    pub(crate) fn activity(&self) -> TreeActivity {
         #[cfg(windows)]
         {
-            self.job
-                .as_ref()
-                .and_then(|job| job.active_processes().ok())
+            match self.job.as_ref().and_then(|job| job.accounting().ok()) {
+                Some(accounting) => TreeActivity {
+                    active: Some(accounting.active_processes),
+                    cpu_time: Some(accounting.cpu_time),
+                },
+                None => TreeActivity::default(),
+            }
         }
         #[cfg(not(windows))]
         {
-            None
+            // No portable way to sample a child tree's CPU time without a platform-specific
+            // process table (or a pid this container does not hold). Output growth and tree
+            // membership stay the only signals here, which is the behaviour this platform had.
+            TreeActivity::default()
         }
+    }
+
+    /// How many processes are still in the tree, or `None` when it cannot be asked.
+    pub(crate) fn active(&self) -> Option<u32> {
+        self.activity().active
     }
 
     /// Waits for the tree to report itself empty, up to [`TREE_CONFIRM`].
@@ -263,6 +289,13 @@ mod windows {
             Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
         },
     };
+
+    /// One accounting read of a job: member count plus accumulated CPU time.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct JobAccounting {
+        pub(crate) active_processes: u32,
+        pub(crate) cpu_time: std::time::Duration,
+    }
 
     /// A job whose closing kills whatever is left in it.
     pub(crate) struct Job(HANDLE);
@@ -381,7 +414,7 @@ mod windows {
             }
         }
 
-        pub(crate) fn active_processes(&self) -> io::Result<u32> {
+        pub(crate) fn accounting(&self) -> io::Result<JobAccounting> {
             let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
             // SAFETY: `accounting` is passed with the size of its own information class.
             let ok = unsafe {
@@ -394,10 +427,19 @@ mod windows {
                 )
             };
             if ok == 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(accounting.ActiveProcesses)
+                return Err(io::Error::last_os_error());
             }
+            // Both totals cover every process ever assigned to the job, including ones that
+            // already exited, so the sum only moves forward — which is what makes it usable as
+            // a progress signal. Values are 100 ns ticks.
+            let ticks = accounting
+                .TotalUserTime
+                .max(0)
+                .saturating_add(accounting.TotalKernelTime.max(0));
+            Ok(JobAccounting {
+                active_processes: accounting.ActiveProcesses,
+                cpu_time: std::time::Duration::from_nanos((ticks as u64).saturating_mul(100)),
+            })
         }
     }
 

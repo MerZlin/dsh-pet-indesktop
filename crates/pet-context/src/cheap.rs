@@ -21,8 +21,9 @@
 //!
 //! * **rewrite a byte the request already froze.** The system prompt and the summary are
 //!   never touched, and a past turn renders to the same bytes whether it is sent as the tail
-//!   or has aged into the prefix — so the supersession rule is decided *within one turn*
-//!   (a turn never straddles that boundary) and nothing else looks across events at all.
+//!   or has aged into the prefix — supersession is decided *within one turn* over results
+//!   that have not been sent, and the assembler carries an already-sent record's decision
+//!   forward verbatim instead of recomputing it from later events.
 //! * **act silently.** Every removed byte is recorded ([`CheapAccount`]): what kind, how many
 //!   lines, how many bytes, why it could go. A sweep that would save less than the note that
 //!   names it is not applied at all.
@@ -30,10 +31,11 @@
 //! Both rungs are switched off together by `ContextBudget::cheap_layers = false`, which
 //! reproduces the fold-only bytes exactly.
 
+use pet_kernel::canonical::{canonicalize, sha256_hex};
 use pet_kernel::event::{Category, EventEnvelope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A run of at least this many blank lines is replaced by one blank line.
 ///
@@ -91,8 +93,10 @@ pub const MICRO_MARKER_CHARS: usize = 400;
 
 /// The elision marker may extend the **delivery ceiling** by at most this much. The ceiling is
 /// a contract number (its note is bounded too), so the marker that names the cut has to stay
-/// inside a fixed allowance rather than grow with the numbers it quotes.
-pub const DELIVERY_MARKER_CHARS: usize = 128;
+/// inside a fixed allowance rather than grow with the numbers it quotes. 288 characters fits
+/// the omitted range, the producing tool's own cursor and the `recall` call that reads the
+/// omitted bytes from the recorded blob together.
+pub const DELIVERY_MARKER_CHARS: usize = 288;
 
 /// Every rule the account can name, in the order the account lists them.
 ///
@@ -649,18 +653,60 @@ impl Continuation {
     }
 }
 
+/// How to read omitted characters back from the recorded blob this result came from.
+#[derive(Clone, Copy)]
+pub(crate) struct RecordedSource<'a> {
+    pub digest: &'a str,
+    /// The recorded body when its bytes are valid UTF-8. A byte offset computed on
+    /// lossily decoded text does not address the original bytes, so it is `None` there.
+    pub original_text: Option<&'a str>,
+    /// Bytes the noise pass prepended in front of the kept lines (`note.len() + 1`), or 0.
+    pub noise_prefix_bytes: usize,
+}
+
+impl RecordedSource<'_> {
+    /// `(byte offset, page maxBytes)` into the recorded blob: `offset` never skips past the
+    /// first omitted character, and `maxBytes` bounds the first page by the omitted span so
+    /// a short hole does not fetch a full page of tail overlap.
+    ///
+    /// Without noise bytes prepended, `head_text.len()` is the exact byte index of the first
+    /// omitted character and `original.len() - offset - tail_text.len()` is the exact omitted
+    /// byte span. With a noise note prepended (and lines removed before the cut), subtracting
+    /// the note length gives a lower bound on the corresponding position in the original
+    /// body — removed noise lines only push the original position further forward, so
+    /// forward paging from `offset` still never skips unseen bytes. Flooring to a UTF-8
+    /// character boundary of the original body makes it an offset `recall` accepts.
+    fn recall_window(self, head_text: &str, tail_text: &str) -> Option<(u64, u64)> {
+        let original = self.original_text?;
+        let mut offset = head_text
+            .len()
+            .saturating_sub(self.noise_prefix_bytes)
+            .min(original.len());
+        while !original.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let page_cap = pet_kernel::tool_delivery::TOOL_PAGE_PAYLOAD_CONSERVATIVE_BYTES;
+        let span = original
+            .len()
+            .saturating_sub(offset)
+            .saturating_sub(tail_text.len())
+            .clamp(1, page_cap) as u64;
+        Some((offset as u64, span))
+    }
+}
+
 /// The head and the tail of an over-long text, with the middle named instead of shown.
 ///
 /// `limit` is the number of characters of the text itself that are delivered; the marker that
-/// names the cut is added on top of it and bounded by `marker_limit`. `pointer` is what the
-/// reader needs to get the whole thing back (an output digest); `continuation` is the argument
-/// the tool that produced `text` takes to read on from the cut; `min_saving` refuses an
-/// elision that would not pay for its own marker.
+/// names the cut is added on top of it and bounded by `marker_limit`. `source` names the
+/// recorded blob and how to offset into it; `continuation` is the argument the tool that
+/// produced `text` takes to read on from the cut; `min_saving` refuses an elision that would
+/// not pay for its own marker.
 pub(crate) fn elide_ends(
     text: &str,
     limit: usize,
     continuation: Continuation,
-    pointer: Option<&str>,
+    source: Option<RecordedSource<'_>>,
     marker_limit: usize,
     min_saving: usize,
 ) -> Option<String> {
@@ -677,12 +723,27 @@ pub(crate) fn elide_ends(
     let head_text: String = text.chars().take(head).collect();
     let tail_text: String = text.chars().skip(total - tail).collect();
     let way_back = continuation.way_back(&head_text);
+    let recall_call = source.map(|source| {
+        let mut arguments = serde_json::Map::new();
+        arguments.insert(
+            "digest".to_string(),
+            Value::String(source.digest.to_string()),
+        );
+        if let Some((offset, max_bytes)) = source.recall_window(&head_text, &tail_text) {
+            arguments.insert("maxBytes".to_string(), Value::from(max_bytes));
+            arguments.insert("offset".to_string(), Value::from(offset));
+        }
+        let json = serde_json::to_string(&Value::Object(arguments))
+            .unwrap_or_else(|_| "{\"digest\":\"\"}".to_string());
+        format!("recall {json}")
+    });
     let marker = elision_marker(
         head,
         tail,
         total,
         way_back.as_deref(),
-        pointer,
+        source.map(|source| source.digest),
+        recall_call.as_deref(),
         marker_limit,
     );
     Some(format!("{head_text}\n[{marker}]\n{tail_text}"))
@@ -692,42 +753,33 @@ pub(crate) fn elide_ends(
 ///
 /// The shortest form still says the two things a reader must not have to guess: how much was
 /// shown, and how to ask for the rest. `way_back` is the argument of *this* tool, already
-/// spelled with its own number (`offset=12003`, `startLine=5001`); a tool that has none gets the
-/// sentence without it, because a pointer the tool refuses is worse than no pointer — it costs a
-/// call to find out it was never an option. When the allowance is too tight for everything, the
-/// cursor outlives the character range: `DELIVERY_MARKER_CHARS` fits
-/// `showed N of M characters; read on from startLine=14901` and nothing more.
+/// spelled with its own number (`offset=12003`, `startLine=5001`). `recall_call` is a complete
+/// `recall` invocation with the blob's digest and a UTF-8 byte offset into it: unlike a bare
+/// digest it names both the model tool that can read a recorded output and the exact byte to
+/// resume at, and its `"offset":N` JSON spelling never collides with a producer's `offset=`.
 fn elision_marker(
     head: usize,
     tail: usize,
     total: usize,
     way_back: Option<&str>,
     pointer: Option<&str>,
+    recall_call: Option<&str>,
     limit: usize,
 ) -> String {
     let delivered = head + tail;
     let first = head + 1;
     let last = total.saturating_sub(tail);
-    // `way_back` is already in the unit its argument counts, so the sentence needs no unit word:
-    // `offset=12003` on a page of Chinese text is 4000 characters in, and `startLine=5001` is a
-    // line of the file the tool read, not the 5001st character of this answer. A reader who
-    // converts either of them would be the one introducing the error.
-    let rest = match (way_back, pointer) {
-        (Some(way_back), Some(pointer)) => Some(format!(
-            "read on from {way_back} or from the recorded output {pointer}"
-        )),
+    let recall_read = recall_call.map(|call| format!("read omitted with {call}"));
+    let rest = match (way_back, recall_read.as_deref()) {
+        (Some(way_back), Some(recall_read)) => {
+            Some(format!("read on from {way_back}; {recall_read}"))
+        }
         (Some(way_back), None) => Some(format!("read on from {way_back}")),
-        (None, Some(pointer)) => Some(format!(
-            "this tool has no cursor argument for them; the recorded output {pointer} holds them"
-        )),
-        (None, None) => None,
+        (None, Some(recall_read)) => Some(format!("no cursor argument; {recall_read}")),
+        (None, None) => pointer.map(|pointer| format!("recorded output {pointer}")),
     };
     let mut candidates: Vec<String> = Vec::new();
     if let Some(rest) = &rest {
-        candidates.push(format!(
-            "tool output truncated: showed {delivered} of {total} characters ({head} at the start, \
-             {tail} at the end); characters {first}..={last} are not delivered; {rest}"
-        ));
         candidates.push(format!(
             "tool output truncated: showed {delivered} of {total} characters; characters \
              {first}..={last} are not delivered; {rest}"
@@ -737,9 +789,6 @@ fn elision_marker(
         ));
     }
     if let Some(way_back) = way_back {
-        // The cursor outranks the character range when the allowance is tight — the
-        // over-ceiling path has `DELIVERY_MARKER_CHARS` for its whole marker, and a page whose
-        // reader can continue is worth more than one that only knows where the cut was.
         candidates.push(format!(
             "tool output truncated: showed {delivered} of {total} characters; read on from \
              {way_back}"
@@ -791,10 +840,15 @@ pub(crate) fn superseded_stub(superseding: u64, digest: Option<&str>) -> String 
 /// Turn-local on purpose. Across a turn boundary a file may have changed, so "read twice" is
 /// not "read the same thing twice"; and inside a turn, a write between the two reads makes
 /// the earlier body the only record of what the file held before it — so a write to the same
-/// target cancels the supersession. The actually returned file window must also agree.
+/// target cancels the supersession. The actually returned file window must also agree, and a
+/// process observation includes its output: the same command line can print a different result.
+///
+/// Results the endpoint has already seen (`sent`, by durable event id) are neither replaced
+/// nor used to replace another: the request that carried them is frozen history.
 pub(crate) fn superseded_reads(
     events: &[EventEnvelope],
     blobs: &dyn super::BlobReader,
+    sent: &BTreeSet<&str>,
 ) -> BTreeMap<u64, u64> {
     let mut out: BTreeMap<u64, u64> = BTreeMap::new();
     let mut index = 0usize;
@@ -803,7 +857,32 @@ pub(crate) fn superseded_reads(
         while end < events.len() && events[end].category != Category::UserIntent {
             end += 1;
         }
-        scan_turn(&events[index..end], blobs, &mut out);
+        scan_turn(&events[index..end], blobs, sent, false, &mut out);
+        index = end;
+    }
+    out
+}
+
+/// The supersession decision an **older build** made for these sent events, recovered from
+/// its recorded events when a legacy projection carries no per-record wire decision.
+///
+/// This mirrors the rule before the sent boundary and semantic output fingerprint existed:
+/// a verified file window was compared as before, a process compared only its command line and
+/// directory, and the whole turn was scanned. It is best-effort recovery for rendering; the
+/// guard still declares the legacy boundary degraded rather than claiming prefix ok.
+pub(crate) fn legacy_superseded_reads(
+    events: &[EventEnvelope],
+    blobs: &dyn super::BlobReader,
+) -> BTreeMap<u64, u64> {
+    let empty: BTreeSet<&str> = BTreeSet::new();
+    let mut out: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut index = 0usize;
+    while index < events.len() {
+        let mut end = index + 1;
+        while end < events.len() && events[end].category != Category::UserIntent {
+            end += 1;
+        }
+        scan_turn(&events[index..end], blobs, &empty, true, &mut out);
         index = end;
     }
     out
@@ -870,13 +949,17 @@ struct Read {
     target: String,
     /// What kind of thing the call named: `file`, `directory`, `process`, …
     target_kind: String,
-    /// The digest of the call's arguments. For a process this is the command line, which is
-    /// the observation itself; the executable is only where it ran.
+    /// The digest of the call's arguments. For a process this is the command line, one half
+    /// of the observation; its output is the other. The executable is only where it ran.
     arguments: String,
     /// The directory the command ran in, resolved by the tool before authorization. The
     /// same command line observes different files in different directories.
     effective_cwd: Option<String>,
     coverage: Option<FileCoverage>,
+    /// What a non-file-window result carried, semantically: the command line alone is not a
+    /// process observation, and a paged read is not the same page just because the target
+    /// is the same file.
+    output: Option<String>,
 }
 
 /// One call of a turn, as recorded before its result arrived.
@@ -887,17 +970,20 @@ struct Call {
     arguments: String,
     effective_cwd: Option<String>,
     write: bool,
+    /// An execution that may change the workspace, wherever its command line points.
+    state_changing_execution: bool,
 }
 
 /// Whether two results in the same turn state the same observation, so the earlier may give
 /// way to the later.
 ///
-/// A file read is named by the window it returned ([`FileCoverage`]). A process is named by
-/// its arguments as well as its target, because the target alone is not the observation:
-/// every `findstr` shares `findstr.exe`, and two runs over different files — or with
-/// different patterns — are two different facts. Folding on the executable replaced the
-/// output of one search with the output of another, and the model re-ran commands whose
-/// answers had been deleted from its history.
+/// Only an `fs.read` whose returned line/image window was verified ([`FileCoverage`]) uses
+/// the file shortcut: a verified window is a stronger identity than its arguments. A paged
+/// tool such as `doc.read` has no file coverage here — its different `startChar` pages share
+/// one target file — so it must agree on both arguments and actual output. A process is
+/// named by its arguments, directory and output, because the target alone is not the
+/// observation: every `findstr` shares `findstr.exe`, two runs in different directories read
+/// different trees, and the same command can print a different answer.
 fn same_observation(earlier: &Read, later: &Read) -> bool {
     if later.tool != earlier.tool
         || later.target != earlier.target
@@ -905,26 +991,91 @@ fn same_observation(earlier: &Read, later: &Read) -> bool {
     {
         return false;
     }
-    // A file's window is a stronger identity than its arguments: a call that returned the
-    // same window is the same observation however the request spelled it.
+    if earlier.tool == "fs.read" && earlier.coverage.is_some() {
+        return true;
+    }
+    if earlier.arguments.is_empty() || later.arguments != earlier.arguments {
+        return false;
+    }
+    if earlier.target_kind == "process"
+        && (earlier.effective_cwd.is_none() || later.effective_cwd != earlier.effective_cwd)
+    {
+        return false;
+    }
+    earlier.output.is_some() && later.output == earlier.output
+}
+
+/// The observation rule the build that wrote a legacy projection used. Kept separate so the
+/// current rule can reject `doc.read` pages and process output differences without changing
+/// what an old projection's sent events are recovered as.
+fn same_observation_legacy(earlier: &Read, later: &Read) -> bool {
+    if later.tool != earlier.tool
+        || later.target != earlier.target
+        || later.coverage != earlier.coverage
+    {
+        return false;
+    }
     if earlier.target_kind == "file" {
         return true;
     }
     if earlier.arguments.is_empty() || later.arguments != earlier.arguments {
         return false;
     }
-    // The same command line in two directories reads two different trees. A record that
-    // does not state its directory cannot prove the two runs agree, so it is left alone.
     if earlier.target_kind == "process" {
         return earlier.effective_cwd.is_some() && later.effective_cwd == earlier.effective_cwd;
     }
     true
 }
 
+/// The semantic fingerprint of one tool result's recorded output.
+///
+/// `exec.run` records a real JSON envelope whose `durationMs` changes between identical
+/// runs. Every other field is preserved in the comparison, so exit status, truncation,
+/// stdout/stderr and the rest still distinguish genuinely different answers. A result whose
+/// blob is unavailable falls back to its durable digest, which can only prove inequality
+/// less often, never erase a real difference.
+fn observation_fingerprint(
+    tool: &str,
+    payload: &Value,
+    blobs: &dyn super::BlobReader,
+) -> Option<String> {
+    let digest = super::reference_digest(payload, "outputRef")?;
+    let Some(bytes) = blobs.read_blob(&digest) else {
+        return Some(digest);
+    };
+    if tool == "exec.run" {
+        if let Some(stable) = stable_exec_envelope(&bytes) {
+            return Some(stable);
+        }
+    }
+    Some(format!("sha256:{}", sha256_hex(&bytes)))
+}
+
+/// `exec.run`'s recorded envelope without its wall-clock duration. Returned only when the
+/// bytes really are that envelope, so arbitrary text or another JSON shape keeps its raw
+/// digest.
+fn stable_exec_envelope(bytes: &[u8]) -> Option<String> {
+    let mut value: Value = serde_json::from_slice(bytes).ok()?;
+    let fields = value.as_object_mut()?;
+    let is_exec_envelope = fields.contains_key("exitCode")
+        && fields.contains_key("outcome")
+        && fields.contains_key("stdout")
+        && fields.contains_key("stderr");
+    if !is_exec_envelope {
+        return None;
+    }
+    fields.remove("durationMs");
+    canonicalize(&value)
+        .ok()
+        .map(|text| format!("sha256:{}", sha256_hex(text.as_bytes())))
+}
+
 /// One turn's reads, and which of them a later read replaced.
 fn scan_turn(
     events: &[EventEnvelope],
     blobs: &dyn super::BlobReader,
+    sent: &BTreeSet<&str>,
+    legacy: bool,
     out: &mut BTreeMap<u64, u64>,
 ) {
     let mut reads: Vec<Read> = Vec::new();
@@ -932,6 +1083,8 @@ fn scan_turn(
     let mut calls: BTreeMap<String, Call> = BTreeMap::new();
     // Every write call of this turn, with the target it wrote.
     let mut writes: Vec<(u64, String)> = Vec::new();
+    // Execution results that can change files anywhere, so old evidence across them stays.
+    let mut execution_barriers: Vec<u64> = Vec::new();
     for event in events {
         match event.category {
             Category::ToolCall => {
@@ -948,7 +1101,18 @@ fn scan_turn(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_string();
-                let write = super::is_write(&tool);
+                let effect = event
+                    .payload
+                    .get("effectClass")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let write = if legacy {
+                    super::is_write_legacy(&tool)
+                } else {
+                    super::is_write(&tool) || effect == "write"
+                };
+                let state_changing_execution =
+                    tool == "exec.run" || tool == "exec.start" || effect == "execute";
                 if write && !target.is_empty() {
                     writes.push((event.sequence, target.clone()));
                 }
@@ -974,12 +1138,30 @@ fn scan_turn(
                             .and_then(Value::as_str)
                             .map(str::to_string),
                         write,
+                        state_changing_execution,
                     };
                     calls.insert(operation, call);
                 }
             }
             Category::ToolResult => {
                 let operation = super::operation_of(&event.payload);
+                let outcome = event
+                    .payload
+                    .get("outcome")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                // The old build had no execution barrier; legacy recovery must reproduce
+                // its decisions rather than applying this newer write-cancellation rule.
+                if !legacy {
+                    if let Some(called) = calls.get(&operation) {
+                        if called.state_changing_execution && outcome != "not_started" {
+                            execution_barriers.push(event.sequence);
+                        }
+                    }
+                }
+                if sent.contains(event.event_id.as_str()) {
+                    continue;
+                }
                 let Some(call) = calls.get(&operation) else {
                     continue;
                 };
@@ -1003,6 +1185,11 @@ fn scan_turn(
                 } else {
                     None
                 };
+                let output = if call.tool == "fs.read" && coverage.is_some() {
+                    None
+                } else {
+                    observation_fingerprint(&call.tool, &event.payload, blobs)
+                };
                 reads.push(Read {
                     sequence: event.sequence,
                     tool: call.tool.clone(),
@@ -1011,23 +1198,30 @@ fn scan_turn(
                     arguments: call.arguments.clone(),
                     effective_cwd: call.effective_cwd.clone(),
                     coverage,
+                    output,
                 });
             }
             _ => {}
         }
     }
     for (position, read) in reads.iter().enumerate() {
-        let later = reads[position + 1..]
-            .iter()
-            .rev()
-            .find(|later| same_observation(read, later));
+        let later = reads[position + 1..].iter().rev().find(|later| {
+            if legacy {
+                same_observation_legacy(read, later)
+            } else {
+                same_observation(read, later)
+            }
+        });
         let Some(later) = later else {
             continue;
         };
         let wrote_between = writes.iter().any(|(sequence, target)| {
             *sequence > read.sequence && *sequence < later.sequence && *target == read.target
         });
-        if !wrote_between {
+        let executed_between = execution_barriers
+            .iter()
+            .any(|sequence| *sequence > read.sequence && *sequence < later.sequence);
+        if !wrote_between && !executed_between {
             out.insert(read.sequence, later.sequence);
         }
     }

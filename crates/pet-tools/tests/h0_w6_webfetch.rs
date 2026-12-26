@@ -35,7 +35,7 @@ use pet_kernel::ports::{Tool, ToolContext, ToolExecution};
 use pet_kernel::{CancelToken, Identity};
 
 use pet_tools::web::{
-    SearchBackend, SearchBackendKind, WebFetch, WebSearch, WEB_FETCH_ANSWER_BYTES,
+    html_to_text, SearchBackend, SearchBackendKind, WebFetch, WebSearch, WEB_FETCH_ANSWER_BYTES,
 };
 
 // ---------------------------------------------------------------------------
@@ -544,6 +544,161 @@ fn html_flow_text_and_inline_code_collapse_horizontal_whitespace() {
     assert_eq!(
         section_body(&delivered_text(&execution)),
         "alpha beta gamma\nUse x y z"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A `<pre>` block is layout, and these are the edges of keeping it
+// ---------------------------------------------------------------------------
+
+/// CRLF and LF are the same line ending to a reader: a block written on Windows must not carry a
+/// stray `\r` at the end of every line into the answer.
+#[test]
+fn a_pre_block_normalises_crlf_line_endings() {
+    assert_eq!(
+        html_to_text("<pre>alpha\r\nbeta\r\ngamma</pre>"),
+        "alpha\nbeta\ngamma"
+    );
+}
+
+/// Entities are decoded **after** the tags are dropped, so an escaped `<` stays text and never
+/// becomes markup again.
+#[test]
+fn a_pre_block_decodes_entities() {
+    assert_eq!(
+        html_to_text("<pre>a &lt;b&gt; &amp; c&nbsp;d &#65;&#x42;</pre>"),
+        "a <b> & c d AB"
+    );
+}
+
+/// `<br>` renders as a line break inside a block, in each spelling a page uses; a tag that merely
+/// begins with those two letters is ordinary markup and leaves no break.
+#[test]
+fn a_pre_block_turns_br_into_a_line_break() {
+    assert_eq!(
+        html_to_text("<pre>a<br>b<br/>c<br >d<bricks>e</pre>"),
+        "a\nb\nc\nde"
+    );
+}
+
+/// Markup nested inside a block is dropped and its text kept: a highlighted code block arrives as
+/// its characters, not as `<span>` soup.
+#[test]
+fn a_pre_block_drops_nested_tags_and_keeps_their_text() {
+    assert_eq!(
+        html_to_text("<pre><code><span class='k'>let</span> x = <b>1</b>;</code></pre>"),
+        "let x = 1;"
+    );
+}
+
+/// A block that never closes runs to the end of the document: the page still said what it said,
+/// and dropping the tail would delete text the reader paid for.
+#[test]
+fn an_unclosed_pre_block_runs_to_the_end_of_the_document() {
+    assert_eq!(
+        html_to_text("<p>intro</p><pre>a\n  b\n\n  c"),
+        "intro\na\n  b\n\n  c"
+    );
+}
+
+/// Exactly one newline directly after `<pre>` is the parser's own (the HTML spec says so); every
+/// later one is content, and a CRLF counts as that one newline too.
+#[test]
+fn one_leading_newline_after_pre_is_the_parsers_own() {
+    assert_eq!(
+        html_to_text("<pre>\nkeep\n\n  this</pre>"),
+        "keep\n\n  this"
+    );
+    assert_eq!(html_to_text("<pre>\r\nkeep</pre>"), "keep");
+    assert_eq!(html_to_text("<pre>\n\nkeep</pre>"), "\nkeep");
+}
+
+/// Whitespace around `</pre>` belongs to the flow and collapses; a space the block itself holds is
+/// content and survives, even next to the closing tag.
+#[test]
+fn whitespace_around_the_closing_tag_stays_out_of_the_block() {
+    assert_eq!(html_to_text("<pre>  x  </pre>   y"), "  x  \ny");
+    assert_eq!(html_to_text("<pre>\n  x  </pre >\ty"), "  x  \ny");
+}
+
+/// The block is recognised by its tag, not by its first three letters: the name is
+/// case-insensitive and attributes are not content, while `<pref>` and `<pre-formatted>` are
+/// different tags whose text is ordinary flow.
+#[test]
+fn the_block_is_recognised_by_its_tag_not_by_a_prefix() {
+    assert_eq!(
+        html_to_text("<PRE class=\"x\">a\n  b</PRE>"),
+        "a\n  b",
+        "tag names are case-insensitive and attributes are not part of the block's text"
+    );
+    assert_eq!(
+        html_to_text("<pref>a  b</pref>"),
+        "a b",
+        "`<pref>` is an ordinary tag, so its text collapses like any other flow"
+    );
+    assert_eq!(
+        html_to_text("<p>x</p><pre-formatted>a  b</pre-formatted>"),
+        "x a b",
+        "a hyphen is part of the tag name, not a separator: this is not a `<pre>` block"
+    );
+}
+
+/// Two blocks in one page are two pieces of layout in the order they appeared, each keeping its
+/// own columns while the flow between them still collapses.
+#[test]
+fn two_blocks_keep_their_own_columns_in_order() {
+    assert_eq!(
+        html_to_text("<pre>a  b</pre><p>  mid  </p><pre>c\n d</pre>"),
+        "a  b\nmid\nc\n d"
+    );
+}
+
+/// `</pre>` at the very end adds no empty line to the answer, and a block that ends the document
+/// without closing keeps its own spaces: the tail of the page is still the page.
+#[test]
+fn a_block_at_the_end_of_the_document_adds_no_empty_tail() {
+    assert_eq!(html_to_text("<pre>  x  </pre>   "), "  x  ");
+    assert_eq!(html_to_text("<pre class=\"x\">a\n  b"), "a\n  b");
+}
+
+/// `<br>` is a line break in every spelling a page writes, including an attributed one.
+#[test]
+fn a_pre_block_reads_every_br_spelling_as_one_line_break() {
+    assert_eq!(
+        html_to_text("<pre>a<BR>b<br class=\"x\">c<br\t/>d</pre>"),
+        "a\nb\nc\nd"
+    );
+}
+
+/// The same fidelity through the tool: a page whose block is CRLF, holds entities and nested tags
+/// arrives with the block's own columns and none of its markup.
+#[test]
+fn a_pre_block_with_crlf_entities_and_nested_tags_arrives_intact() {
+    let body = "<html><body><p>代码</p>\
+                <pre>\r\n<span class='k'>let</span> x = a &lt; b &amp;&amp; b &gt; c;\r\n  y = 1;\r\n</pre>\
+                <p>尾</p></body></html>";
+    let server = Server::start(reply_once(
+        Some("text/html; charset=utf-8"),
+        body.as_bytes().to_vec(),
+    ));
+    let root = temp_dir("html-pre-edges");
+    let execution = run(
+        &runtime(),
+        &WebFetch::default(),
+        json!({"url": server.url("/pre-edges.html")}),
+        &root,
+    );
+    std::fs::remove_dir_all(&root).expect("remove temp dir");
+
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "{}",
+        execution.summary
+    );
+    assert_eq!(
+        section_body(&delivered_text(&execution)),
+        "代码\nlet x = a < b && b > c;\n  y = 1;\n尾"
     );
 }
 

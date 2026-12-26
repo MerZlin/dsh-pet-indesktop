@@ -51,6 +51,9 @@ impl Drop for RunningTurnGuard {
 #[derive(Default, Clone)]
 pub(crate) struct Settlement {
     running: Arc<Mutex<HashMap<String, RunningTurn>>>,
+    /// All branch entry points share this harness's journal. Retain a handle only
+    /// if a read failed and the next claimant needs to retry it.
+    journal: Arc<std::sync::OnceLock<Store>>,
     /// The settlements this process still owes, and the worker that owns each one.
     ///
     /// One entry per claim is what keeps **one writer** on an attempt: a successor is armed
@@ -60,6 +63,175 @@ pub(crate) struct Settlement {
     /// The process-wide watchdog that re-arms a worker that ended without settling, and the
     /// flag that makes it one task rather than one per owed claim.
     watchdog: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// The reviews in flight per branch, keyed by the turn each belongs to.
+    ///
+    /// A goal review runs **after** its turn's terminal: the claim is sealed (often gone) and
+    /// a new turn may already own the branch, so the claim is not a handle a stop can use. This
+    /// registry is. The outer key is `session:branch`; the inner key is the turn, so two
+    /// reviews that overlap on one branch (a review from a turn whose claim has been released,
+    /// and the next turn's) are two entries, not one slot that the later one silently takes.
+    ///
+    /// Each entry also carries the registration **instance**: a guard removes only the entry it
+    /// installed, so a stale guard that outlives its own registration cannot delete the newer
+    /// one for the same turn.
+    reviews: Arc<ReviewRegistrations>,
+    /// The next registration instance. Never reused, so identity comparison is exact.
+    review_instance: Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// The registry's shape, spelled once: a branch holds its reviews, keyed by turn.
+type ReviewRegistrations =
+    Mutex<std::collections::BTreeMap<String, std::collections::BTreeMap<String, RegisteredReview>>>;
+
+/// One review in flight, as the stop path sees it.
+///
+/// `instance` names this registration; the guard compares it so a stale guard cannot remove a
+/// newer registration for the same turn.
+struct RegisteredReview {
+    token: pet_kernel::CancelToken,
+    instance: u64,
+}
+
+/// Keeps one review registered for exactly as long as it runs.
+///
+/// Dropping it (normal return, `?`, panic, or a dropped future) removes the entry, so a later
+/// stop cannot cancel a review that is no longer there. It removes only its **own** entry: a
+/// review from a newer turn on the same branch is left alone, and a newer registration for the
+/// same turn is left alone too (the instance is compared).
+pub(crate) struct ReviewRegistration {
+    reviews: Arc<ReviewRegistrations>,
+    key: String,
+    turn_id: String,
+    instance: u64,
+    token: pet_kernel::CancelToken,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl ReviewRegistration {
+    /// Closes the stop entry and answers whether a stop had landed by the moment it closed.
+    ///
+    /// This is the review's **serialization point** with `request_stop`: both take the registry
+    /// lock, so a stop either cancelled the token before this call (and this call sees it) or
+    /// arrives afterwards and finds no entry — it cannot slip between "the last cancellation
+    /// check" and "the entry is gone". Removing only our own instance is what keeps a
+    /// re-registered review (same turn, new instance) cancellable.
+    pub(crate) fn close(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            if let Ok(mut reviews) = self.reviews.lock() {
+                let ours = reviews.get_mut(&self.key).is_some_and(|turns| {
+                    if turns
+                        .get(&self.turn_id)
+                        .is_some_and(|review| review.instance == self.instance)
+                    {
+                        turns.remove(&self.turn_id);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if ours && reviews.get(&self.key).is_some_and(|turns| turns.is_empty()) {
+                    reviews.remove(&self.key);
+                }
+                // Read under the lock, like `request_stop` writes under it.
+                return self.token.is_cancelled();
+            }
+        }
+        self.token.is_cancelled()
+    }
+}
+
+impl Drop for ReviewRegistration {
+    fn drop(&mut self) {
+        let _ = self.close();
+    }
+}
+
+/// What scheduling a turn's finishing sweep did.
+///
+/// `NoRuntime` is not a success: the sweep could not be handed to a runtime, so nothing may
+/// record it as done. A guard cannot retry from `Drop`, which is why the answer is reported
+/// instead of being folded into a boolean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SweepSchedule {
+    /// The sweep was handed to the runtime.
+    Scheduled,
+    /// The turn never created a pool, so there was nothing to sweep.
+    NothingToSweep,
+    /// No runtime: the sweep could not be scheduled at all.
+    NoRuntime,
+}
+
+/// The runtime a sweep needs, or the reason there is none.
+///
+/// Split out so "no runtime" stays a reportable fact: a dropped guard cannot retry the sweep, and
+/// it must not look like one that ran.
+fn sweep_target() -> Result<tokio::runtime::Handle, SweepSchedule> {
+    tokio::runtime::Handle::try_current().map_err(|_| SweepSchedule::NoRuntime)
+}
+
+/// The one end an ordinary turn gets: its finishing sweep, then its budget pool.
+///
+/// The two halves used to be owned by two places — [`Settlement::settle_child_tasks`] here and
+/// `end_turn` at the entry point — so any exit that skipped the second one (a panic in the review
+/// that runs *after* the terminal, a dropped future) left the parent pool behind while the sweep
+/// was still scheduled. One guard, one owner: the normal path consumes it with
+/// [`OrdinaryTurnLifetime::finish`], and every other exit — an error, a panic, a dropped future —
+/// reaches the same two calls from `Drop`, in the same order. The sweep itself is unchanged.
+pub(crate) struct OrdinaryTurnLifetime {
+    tasks: Arc<crate::tasks::TaskService>,
+    turn_id: String,
+    /// Set once the sweep ran or there was nothing to sweep; left `None` after `NoRuntime`.
+    swept: Option<SweepSchedule>,
+    ended: bool,
+}
+
+impl OrdinaryTurnLifetime {
+    pub(crate) fn new(
+        tasks: Arc<crate::tasks::TaskService>,
+        turn_id: String,
+    ) -> OrdinaryTurnLifetime {
+        OrdinaryTurnLifetime {
+            tasks,
+            turn_id,
+            swept: None,
+            ended: false,
+        }
+    }
+
+    /// Sweeps and ends now, and answers what the sweep could do.
+    pub(crate) fn finish(mut self) -> SweepSchedule {
+        let schedule = self.sweep();
+        self.end();
+        schedule
+    }
+
+    fn sweep(&mut self) -> SweepSchedule {
+        if let Some(schedule) = self.swept {
+            return schedule;
+        }
+        let schedule = Settlement::settle_child_tasks(&self.tasks, &self.turn_id);
+        // A sweep that never reached the runtime is not recorded as done: nothing here may claim
+        // it happened, even though `Drop` has no second chance to schedule it.
+        if schedule != SweepSchedule::NoRuntime {
+            self.swept = Some(schedule);
+        }
+        schedule
+    }
+
+    fn end(&mut self) {
+        if !self.ended {
+            self.ended = true;
+            self.tasks.end_turn(&self.turn_id);
+        }
+    }
+}
+
+impl Drop for OrdinaryTurnLifetime {
+    fn drop(&mut self) {
+        let _ = self.sweep();
+        self.end();
+    }
 }
 
 /// What one settlement worker owes: the facts the accepted stop produced.
@@ -163,6 +335,7 @@ impl Branch<'_> {
     pub(crate) fn current(&self) -> Option<&RunningTurn> {
         self.claims.get(&self.key)
     }
+
     pub(crate) fn session_active(&self, session: &str) -> bool {
         let prefix = format!("{session}:branch:");
         self.claims
@@ -224,6 +397,83 @@ impl Settlement {
         }
     }
 
+    /// Registers the review one turn is about to run, so a stop can reach it after the turn's
+    /// terminal has been sealed. The returned guard must live for exactly the review.
+    pub(crate) fn register_review(
+        &self,
+        key: &str,
+        turn_id: &str,
+        token: pet_kernel::CancelToken,
+    ) -> ReviewRegistration {
+        let instance = self
+            .review_instance
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.reviews
+            .lock()
+            .expect("review registry")
+            .entry(key.to_owned())
+            .or_default()
+            .insert(
+                turn_id.to_owned(),
+                RegisteredReview {
+                    token: token.clone(),
+                    instance,
+                },
+            );
+        ReviewRegistration {
+            reviews: Arc::clone(&self.reviews),
+            key: key.to_owned(),
+            turn_id: turn_id.to_owned(),
+            instance,
+            token,
+            closed: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// Cancels the review registered for exactly this turn, **inside** the registry lock.
+    ///
+    /// The lookup and the cancel are one critical section on purpose: a token handed out and
+    /// cancelled later could belong to a different registration by the time it is used. `None`
+    /// means no review is registered for that turn, and the caller falls through to the claim.
+    fn cancel_registered_review(
+        &self,
+        key: &str,
+        turn_id: &str,
+        reason: &str,
+        requested_at: &str,
+    ) -> Option<bool> {
+        let reviews = self.reviews.lock().ok()?;
+        let review = reviews.get(key)?.get(turn_id)?;
+        Some(review.token.cancel(reason, requested_at))
+    }
+
+    /// Cancels every review registered on one branch, in **one** critical section.
+    ///
+    /// A stop that names no turn is a stop of the branch: every review in flight is cancelled,
+    /// not only whichever turn sorts first. The whole traversal happens under the registry lock,
+    /// so a review registered afterwards (a new turn's) is not in the set this stop reaches.
+    /// The answer names the first turn — deterministic, and the turn the single-slot lookup used
+    /// to name — with whether **any** of these cancellations was the first request.
+    fn cancel_registered_reviews(
+        &self,
+        key: &str,
+        reason: &str,
+        requested_at: &str,
+    ) -> Option<(String, bool)> {
+        let reviews = self.reviews.lock().ok()?;
+        let registered = reviews.get(key)?;
+        let mut first = false;
+        for review in registered.values() {
+            first |= review.token.cancel(reason, requested_at);
+        }
+        registered
+            .keys()
+            .next()
+            .cloned()
+            .map(|turn_id| (turn_id, first))
+    }
+
     pub(crate) fn request_stop(
         &self,
         identity: &Identity,
@@ -233,19 +483,34 @@ impl Settlement {
         use pet_rpc::{RpcCode, RpcFault};
         let key = format!("{}:{}", identity.session_id, identity.branch_id);
         let requested_at = pet_kernel::time::now_rfc3339_millis();
+        // A review in flight outlives the claim: the terminal is sealed (and often the claim is
+        // gone or replaced) while the reviewer runs. The registered token is the handle.
+        let from_review = match expected {
+            // A stop that names a turn reaches exactly that turn's review, and is answered by it:
+            // the claim may already belong to a newer turn, which this request did not name.
+            Some(turn_id) => {
+                match self.cancel_registered_review(&key, turn_id, reason, &requested_at) {
+                    Some(first) => return Ok((turn_id.to_owned(), first)),
+                    None => None,
+                }
+            }
+            // A stop that names no turn is a stop of the branch, so **every** review in flight is
+            // cancelled in one critical section (see `cancel_registered_reviews`). A review
+            // registered afterwards belongs to a new turn and is left alone.
+            None => self.cancel_registered_reviews(&key, reason, &requested_at),
+        };
         let mut running = self.branch(&key);
-        let turn = running
-            .claims
-            .get_mut(&key)
-            .filter(|turn| turn.active())
-            .ok_or_else(|| {
+        let Some(turn) = running.claims.get_mut(&key).filter(|turn| turn.active()) else {
+            // Nothing holds the branch; the reviews this stop cancelled are the whole answer.
+            return from_review.ok_or_else(|| {
                 RpcFault::new(
                     RpcCode::NotAttached,
                     "no turn is running for this session/branch",
                 )
-            })?;
-        let id = &turn.active.turn_id;
-        if let Some(expected) = expected.filter(|expected| *expected != id) {
+            });
+        };
+        let id = turn.active.turn_id.clone();
+        if let Some(expected) = expected.filter(|expected| *expected != id.as_str()) {
             return Err(RpcFault::new(
                 RpcCode::NotAttached,
                 "the turn this request names is not running for this session/branch",
@@ -253,16 +518,15 @@ impl Settlement {
             .with_data(json!({"requestedTurnId": expected, "runningTurnId": id})));
         }
         if !turn.open() {
-            return Err(RpcFault::new(
-                RpcCode::NotAttached,
-                "the turn is committing its terminal result",
-            ));
+            return from_review.ok_or_else(|| {
+                RpcFault::new(
+                    RpcCode::NotAttached,
+                    "the turn is committing its terminal result",
+                )
+            });
         }
         turn.active.cancel.cancel(reason, &requested_at);
-        Ok((
-            id.clone(),
-            !std::mem::replace(&mut turn.stop_cascaded, true),
-        ))
+        Ok((id, !std::mem::replace(&mut turn.stop_cascaded, true)))
     }
     pub(crate) fn request_prompt_stop(
         &self,
@@ -303,9 +567,18 @@ impl Settlement {
     }
 
     pub(crate) fn branch<'a>(&'a self, key: &str) -> Branch<'a> {
+        let mut claims = self.running.lock().expect("running lock");
+        if let Some(turn) = claims
+            .get_mut(key)
+            .filter(|turn| !turn.active() && turn.journal_unreadable)
+        {
+            if let Some(store) = self.journal.get() {
+                self.refresh_journal(store, turn);
+            }
+        }
         Branch {
             key: key.to_owned(),
-            claims: self.running.lock().expect("running lock"),
+            claims,
         }
     }
 
@@ -391,7 +664,7 @@ impl Settlement {
         if turn.active.ended.swap(true, Ordering::SeqCst) {
             return;
         }
-        Self::refresh_journal(store, turn);
+        self.refresh_journal(store, turn);
         let owner_could_not_attest = match turn.active.cancel.reason() {
             Some(reason) => !pet_loop::owner_can_attest(&reason),
             // No accepted stop at all: nothing in this process witnessed the stop, so the
@@ -446,7 +719,7 @@ impl Settlement {
             turn.unattributed = false;
         }
         if held && !turn.active() {
-            Self::refresh_journal(store, turn);
+            self.refresh_journal(store, turn);
         }
         held && turn.takeable()
     }
@@ -689,7 +962,7 @@ impl Settlement {
                         if result.is_none() {
                             turn.active.ended.store(true, Ordering::SeqCst);
                         } else {
-                            Self::refresh_journal(harness.store(), turn);
+                            settlement.refresh_journal(harness.store(), turn);
                             // A recovery worker is the one writer that runs **after** the
                             // runner has ended, which is what lets it retire a hold the
                             // runner could not (B1). A live turn keeps its hold: at its own
@@ -912,11 +1185,11 @@ impl Settlement {
         if turn.unproven.remove(operation) {
             turn.stopped.insert(operation.into());
         }
-        Self::refresh_journal(store, turn);
+        self.refresh_journal(store, turn);
         held && turn.takeable()
     }
 
-    fn refresh_journal(store: &Store, turn: &mut RunningTurn) {
+    fn refresh_journal(&self, store: &Store, turn: &mut RunningTurn) {
         use pet_kernel::event::OperationState;
         match store.operations_for_turn(&turn.active.turn_id) {
             Ok(rows) => {
@@ -929,7 +1202,10 @@ impl Settlement {
                     .collect();
                 turn.journal_unreadable = false;
             }
-            Err(_) => turn.journal_unreadable = true,
+            Err(_) => {
+                self.journal.get_or_init(|| store.clone());
+                turn.journal_unreadable = true;
+            }
         }
     }
 
@@ -940,24 +1216,381 @@ impl Settlement {
     /// and is admitted when a slot frees — while every other turn keeps `CancelRemaining`. This is
     /// deliberately not the same function as [`Harness::close_child_tasks`]: a stop must stop
     /// everything, including detached work and its queue, while a delivery must not.
-    pub(crate) fn settle_child_tasks(tasks: &Arc<crate::tasks::TaskService>, turn_id: &str) {
+    ///
+    /// One owner now calls it: [`OrdinaryTurnLifetime`], which consumes it on the normal path and
+    /// reaches it from `Drop` on every other exit. It used to be called from the terminal sink as
+    /// well, except for the turn that durably asked for a goal review — its review is a child of
+    /// that turn and needs the dispatch this call closes — and that second call site was the
+    /// split this guard removes. One implementation, one call moment.
+    pub(crate) fn settle_child_tasks(
+        tasks: &Arc<crate::tasks::TaskService>,
+        turn_id: &str,
+    ) -> SweepSchedule {
         if !tasks.has_parent(turn_id) {
-            return;
+            return SweepSchedule::NothingToSweep;
         }
         let tasks = Arc::clone(tasks);
         let turn_id = turn_id.to_string();
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return;
+        let Ok(handle) = sweep_target() else {
+            return SweepSchedule::NoRuntime;
         };
         handle.spawn(async move {
             let _ = tasks.finish_after_terminal(&turn_id).await;
         });
+        SweepSchedule::Scheduled
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pet_kernel::Identity;
+
+    fn fixture(label: &str) -> (Harness, Identity, String) {
+        let root = std::env::temp_dir().join(format!(
+            "pet-review-registry-{label}-{}-{}",
+            std::process::id(),
+            pet_kernel::time::now_epoch_millis()
+        ));
+        let harness = Harness::open(crate::HarnessConfig::new(root.join("store"), &root)).unwrap();
+        let identity = harness.instance_identity();
+        let key = format!("{}:{}", identity.session_id, identity.branch_id);
+        (harness, identity, key)
+    }
+
+    fn unreadable_journal(label: &str) -> (Harness, Identity, rusqlite::Connection) {
+        let (harness, identity, key) = fixture(label);
+        let previous = identity.clone().with_turn("turn:previous");
+        harness
+            .inner
+            .settlement
+            .branch(&key)
+            .install(RunningTurn::new(
+                previous.turn_id.clone().unwrap(),
+                pet_kernel::CancelToken::new(),
+                None,
+                None,
+            ));
+        let db = rusqlite::Connection::open(pet_store::schema::db_path(
+            &harness.config().workspace.join("store"),
+        ))
+        .unwrap();
+        db.execute_batch("ALTER TABLE operations RENAME TO hidden_operations")
+            .unwrap();
+        harness
+            .inner
+            .settlement
+            .settle(harness.store(), &previous, Some(true), Some(false));
+        assert!(
+            harness
+                .inner
+                .settlement
+                .branch(&key)
+                .current()
+                .unwrap()
+                .journal_unreadable
+        );
+
+        (harness, identity, db)
+    }
+
+    #[tokio::test]
+    async fn one_shot_admission_rechecks_an_unreadable_terminal_journal() {
+        use pet_providers::{Script, ScriptedProvider, ScriptedTurn};
+        let (harness, identity, db) = unreadable_journal("one-shot-journal");
+        db.execute_batch("ALTER TABLE hidden_operations RENAME TO operations")
+            .unwrap();
+        let harness = harness.with_provider(Arc::new(ScriptedProvider::new(Script::new(vec![
+            ScriptedTurn::text("next answer"),
+        ]))));
+        harness
+            .run_once(
+                identity.with_turn("turn:next"),
+                "submission:next",
+                &json!({"text":"next"}),
+                pet_loop::TurnControl::headless(pet_kernel::CancelToken::new()),
+            )
+            .await
+            .expect("the one-shot entry also releases a proven clean branch");
+    }
+
+    #[tokio::test]
+    async fn admission_rechecks_an_unreadable_terminal_journal() {
+        use pet_rpc::Backend;
+        let (harness, identity, db) = unreadable_journal("journal-recheck");
+        let submission = "submission:after-read-error";
+        let payload = json!({"text": "next"});
+        let accepted = harness
+            .accept(&identity, submission, &payload, None)
+            .unwrap();
+        let start = || harness.start_turn(&identity, accepted.receipt(), submission, &payload);
+        assert_eq!(
+            start().unwrap_err().code,
+            pet_rpc::RpcCode::ProtocolViolation
+        );
+        db.execute_batch("ALTER TABLE hidden_operations RENAME TO operations")
+            .unwrap();
+        assert!(start()
+            .expect("a readable empty journal releases the branch")
+            .is_some());
+    }
+
+    /// A sweep that cannot reach a runtime says so; it is never reported as scheduled.
+    ///
+    /// This is the fact the guard must not fake: `Drop` has no second chance to schedule the
+    /// sweep, so "no runtime" has to survive as an answer rather than become a success.
+    #[test]
+    fn a_sweep_without_a_runtime_is_not_a_scheduled_sweep() {
+        assert_eq!(sweep_target().err(), Some(SweepSchedule::NoRuntime));
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_never_created_a_pool_has_nothing_to_sweep() {
+        let (harness, _identity, _key) = fixture("nothing-to-sweep");
+        assert_eq!(
+            Settlement::settle_child_tasks(&harness.tasks(), "turn:never-created"),
+            SweepSchedule::NothingToSweep
+        );
+    }
+
+    #[tokio::test]
+    async fn a_live_pool_hands_the_sweep_to_the_runtime() {
+        let (harness, identity, _key) = fixture("sweep-scheduled");
+        let turn = format!("turn:sweep-{}", identity.session_id);
+        harness
+            .tasks()
+            .begin_turn(&turn, harness.config().workspace.clone(), Some(4))
+            .expect("the turn's pool");
+        assert_eq!(
+            Settlement::settle_child_tasks(&harness.tasks(), &turn),
+            SweepSchedule::Scheduled
+        );
+        let _ = harness.tasks().end_turn(&turn);
+    }
+
+    /// A guard closes only the registration **it** installed.
+    ///
+    /// Two reviews for the same turn can overlap when the first one's future is still unwinding
+    /// while a retry registers: the first guard's `Drop` must not delete the second entry. The
+    /// instance is what tells them apart, and a stop after the stale guard is dropped still
+    /// reaches the live registration.
+    #[tokio::test]
+    async fn a_stale_guard_does_not_delete_a_newer_registration_for_the_same_turn() {
+        let (harness, identity, key) = fixture("stale-guard");
+        let turn = "turn:registry";
+        let first = pet_kernel::CancelToken::new();
+        let guard = harness
+            .inner
+            .settlement
+            .register_review(&key, turn, first.clone());
+        let second = pet_kernel::CancelToken::new();
+        let live = harness
+            .inner
+            .settlement
+            .register_review(&key, turn, second.clone());
+
+        drop(guard);
+        assert!(
+            !first.is_cancelled(),
+            "dropping a guard is not a stop, and it must not signal that token either"
+        );
+        let stop = harness
+            .inner
+            .settlement
+            .request_stop(&identity, Some(turn), "user_stop")
+            .expect("the newer registration is still the stop entry");
+        assert_eq!(stop.0, turn);
+        assert!(
+            second.is_cancelled(),
+            "the stop reached the live registration, not the stale one"
+        );
+        assert!(
+            !first.is_cancelled(),
+            "the stale registration's token is not what the stop found"
+        );
+        drop(live);
+
+        let refusal = harness
+            .inner
+            .settlement
+            .request_stop(&identity, Some(turn), "user_stop")
+            .expect_err("no review and no claim remain for this turn");
+        assert_eq!(refusal.code, pet_rpc::RpcCode::NotAttached, "{refusal:?}");
+    }
+
+    /// Two turns' reviews coexist on one branch, and a stop naming each of them reaches only its
+    /// own.
+    ///
+    /// One entry per branch was a single slot: a second review overwrote the first, and a stop
+    /// naming the first turn then matched neither the registry nor the (sealed) claim. The map
+    /// is keyed by turn now, so both are live and cancellable in either order.
+    #[tokio::test]
+    async fn overlapping_reviews_are_separately_cancellable() {
+        let (harness, identity, key) = fixture("overlap");
+        let a_token = pet_kernel::CancelToken::new();
+        let b_token = pet_kernel::CancelToken::new();
+        let a = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:a", a_token.clone());
+        let _b = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:b", b_token.clone());
+
+        let stopped = harness
+            .inner
+            .settlement
+            .request_stop(&identity, Some("turn:a"), "user_stop")
+            .expect("turn A's review is a stop entry of its own");
+        assert_eq!(stopped.0, "turn:a");
+        assert!(a_token.is_cancelled(), "A's review was cancelled");
+        assert!(
+            !b_token.is_cancelled(),
+            "B's review is untouched by a stop naming A"
+        );
+
+        let stopped = harness
+            .inner
+            .settlement
+            .request_stop(&identity, Some("turn:b"), "user_stop")
+            .expect("B is still cancellable after A");
+        assert_eq!(stopped.0, "turn:b");
+        assert!(b_token.is_cancelled());
+        drop(a);
+    }
+
+    /// A stop that names no turn is a stop of the branch: every review in flight goes with it.
+    ///
+    /// The registry holds one entry per turn, so two reviews can overlap on one branch while the
+    /// claim is already gone. A stop that names no turn used to take the first entry only, which
+    /// left the other review running after the user had stopped the branch.
+    #[tokio::test]
+    async fn an_unnamed_stop_cancels_every_review_on_the_branch() {
+        let (harness, identity, key) = fixture("unnamed-overlap");
+        let a_token = pet_kernel::CancelToken::new();
+        let b_token = pet_kernel::CancelToken::new();
+        let _a = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:a", a_token.clone());
+        let _b = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:b", b_token.clone());
+
+        let stopped = harness
+            .inner
+            .settlement
+            .request_stop(&identity, None, "user_stop")
+            .expect("both reviews are in flight and either is a stop entry");
+        assert_eq!(stopped.0, "turn:a", "the ack names the first turn");
+        assert!(stopped.1, "this request is the first to cancel A");
+        assert!(a_token.is_cancelled(), "A's review was cancelled");
+        assert!(
+            b_token.is_cancelled(),
+            "a stop that names no turn stops the whole branch, not only the first turn"
+        );
+    }
+
+    /// A review registered after a stop is a new turn's work and is left alone.
+    ///
+    /// The stop cancels the reviews that exist when it runs; it is not a standing state that
+    /// reaches whatever registers next.
+    #[tokio::test]
+    async fn a_review_registered_after_a_stop_is_not_cancelled_by_it() {
+        let (harness, identity, key) = fixture("stop-then-new");
+        let a_token = pet_kernel::CancelToken::new();
+        let a = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:a", a_token.clone());
+        let stopped = harness
+            .inner
+            .settlement
+            .request_stop(&identity, None, "user_stop")
+            .expect("A's review is a stop entry");
+        assert_eq!(stopped.0, "turn:a");
+        assert!(a_token.is_cancelled());
+        drop(a);
+
+        let b_token = pet_kernel::CancelToken::new();
+        let _b = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:b", b_token.clone());
+        assert!(
+            !b_token.is_cancelled(),
+            "the stop already landed: a review registered afterwards is a new turn's work"
+        );
+    }
+
+    /// With the claim still live, an unnamed stop reaches it **and** the older review.
+    ///
+    /// `close_child_tasks` needs the live turn's id, so the claim is what the ack names; the
+    /// review from the previous turn is the rest of the branch's in-flight work.
+    #[tokio::test]
+    async fn an_unnamed_stop_reaches_the_live_claim_and_the_older_review() {
+        let (harness, identity, key) = fixture("claim-and-review");
+        let older_token = pet_kernel::CancelToken::new();
+        let _older = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:a", older_token.clone());
+        let claim_token = pet_kernel::CancelToken::new();
+        harness
+            .inner
+            .settlement
+            .branch(&key)
+            .install(RunningTurn::new(
+                "turn:b".into(),
+                claim_token.clone(),
+                None,
+                None,
+            ));
+
+        let stopped = harness
+            .inner
+            .settlement
+            .request_stop(&identity, None, "user_stop")
+            .expect("the live claim takes a stop");
+        assert_eq!(stopped.0, "turn:b", "the ack names the live claim");
+        assert!(stopped.1, "the claim is the first to be stopped");
+        assert!(claim_token.is_cancelled(), "the live turn was stopped");
+        assert!(
+            older_token.is_cancelled(),
+            "the previous turn's review is the branch's other in-flight work"
+        );
+    }
+
+    /// `close` answers whether a stop had landed by the moment it closed, and it closes under
+    /// the same lock a stop takes.
+    #[tokio::test]
+    async fn closing_a_registration_reports_the_stop_that_beat_it() {
+        let (harness, _identity, key) = fixture("close-order");
+        let token = pet_kernel::CancelToken::new();
+        let guard = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:closed", token.clone());
+        assert!(
+            !guard.close(),
+            "a review nobody stopped closes as not cancelled"
+        );
+        // Idempotent: a second close answers the same fact and removes nothing else.
+        assert!(!guard.close());
+
+        let token = pet_kernel::CancelToken::new();
+        let guard = harness
+            .inner
+            .settlement
+            .register_review(&key, "turn:stopped", token.clone());
+        token.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+        assert!(
+            guard.close(),
+            "a stop that landed first is visible at the decision point"
+        );
+    }
 
     #[tokio::test]
     async fn aborted_quarantined_worker_hands_off_an_accepted_stop() {
@@ -1578,6 +2211,7 @@ mod stop_tests {
                     deadline_ms: None,
                     role_id: None,
                     detach: false,
+                    origin: Default::default(),
                 },
             )
             .await

@@ -330,6 +330,29 @@ pub enum SteeringStatus {
     Undelivered,
 }
 
+impl SteeringStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SteeringStatus::Accepted => "accepted",
+            SteeringStatus::Drained => "drained",
+            SteeringStatus::Deferred => "deferred",
+            SteeringStatus::Undelivered => "undelivered",
+        }
+    }
+
+    /// The inverse of [`SteeringStatus::as_str`]. The status vocabulary lives here, so
+    /// a durable record is decoded against the same list that writes it.
+    pub fn parse(value: &str) -> Option<SteeringStatus> {
+        match value {
+            "accepted" => Some(SteeringStatus::Accepted),
+            "drained" => Some(SteeringStatus::Drained),
+            "deferred" => Some(SteeringStatus::Deferred),
+            "undelivered" => Some(SteeringStatus::Undelivered),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SteeringReceipt {
@@ -350,6 +373,169 @@ impl SteeringReceipt {
             reason: None,
         }
     }
+
+    /// The receipt as the log holds it.
+    ///
+    /// A retry answers with this and never with a freshly built receipt: two answers
+    /// for one submission would make "did it land?" depend on which call replied.
+    /// `None` means the durable payload does not decode against the status vocabulary,
+    /// which is a broken record rather than a state to guess at.
+    pub fn from_durable(record: &pet_store::SteeringReceiptRecord) -> Option<SteeringReceipt> {
+        Some(SteeringReceipt {
+            submission_id: record.submission_id.clone(),
+            accepted_at: record.accepted_at.clone()?,
+            target_turn_id: record.target_turn_id.clone(),
+            status: SteeringStatus::parse(&record.status)?,
+            reason: record.reason.clone(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MachineSteeringKind {
+    Checkpoint,
+    Review,
+    WrapUp,
+    Other,
+}
+
+impl MachineSteeringKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MachineSteeringKind::Checkpoint => "checkpoint",
+            MachineSteeringKind::Review => "review",
+            MachineSteeringKind::WrapUp => "wrap-up",
+            MachineSteeringKind::Other => "machine",
+        }
+    }
+
+    pub fn parse(value: &str) -> MachineSteeringKind {
+        match value {
+            "checkpoint" => MachineSteeringKind::Checkpoint,
+            "review" => MachineSteeringKind::Review,
+            "wrap-up" => MachineSteeringKind::WrapUp,
+            _ => MachineSteeringKind::Other,
+        }
+    }
+}
+
+/// Who authored a steering submission.
+///
+/// The distinction is durable, not just an in-memory label: a machine continuation is
+/// persisted with its own source/subtype, so a replay after restart still knows it is
+/// not a person's correction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteeringOrigin {
+    User,
+    Machine(MachineSteeringKind),
+}
+
+impl SteeringOrigin {
+    pub fn is_user(self) -> bool {
+        matches!(self, SteeringOrigin::User)
+    }
+
+    pub fn is_machine(self) -> bool {
+        !self.is_user()
+    }
+
+    pub fn source_kind(self) -> &'static str {
+        match self {
+            SteeringOrigin::User => "ui",
+            SteeringOrigin::Machine(_) => "integration",
+        }
+    }
+
+    pub fn machine_subtype(self) -> Option<&'static str> {
+        match self {
+            SteeringOrigin::User => None,
+            SteeringOrigin::Machine(kind) => Some(kind.as_str()),
+        }
+    }
+
+    /// Classifies a submission from its id and its intent payload.
+    ///
+    /// Machine markers are explicit: the checkpoint/wrap-up/review submission suffixes
+    /// and the persisted machine source/subtype. Everything else is the submitter's own
+    /// steering; a user text that merely contains the word "review" is not a machine
+    /// instruction.
+    pub fn classify(submission_id: &str, payload: Option<&Value>) -> SteeringOrigin {
+        let id = submission_id.to_ascii_lowercase();
+        if id.contains("-progress-warning-") || id.starts_with("submission:progress-warning") {
+            return SteeringOrigin::Machine(MachineSteeringKind::Other);
+        }
+        if let Some(payload) = payload {
+            if let Some(subtype) = payload
+                .pointer("/applicationSource/machine/subtype")
+                .and_then(Value::as_str)
+            {
+                return SteeringOrigin::Machine(MachineSteeringKind::parse(subtype));
+            }
+            if payload.get("sourceKind").and_then(Value::as_str) == Some("integration") {
+                return SteeringOrigin::Machine(
+                    kind_from_submission_id(submission_id).unwrap_or(MachineSteeringKind::Other),
+                );
+            }
+        }
+        match kind_from_submission_id(submission_id) {
+            Some(kind) => SteeringOrigin::Machine(kind),
+            None => SteeringOrigin::User,
+        }
+    }
+
+    pub fn from_persisted(
+        submission_id: &str,
+        source_kind: &str,
+        machine_subtype: Option<&str>,
+    ) -> SteeringOrigin {
+        let id = submission_id.to_ascii_lowercase();
+        if id.contains("-progress-warning-") || id.starts_with("submission:progress-warning") {
+            return SteeringOrigin::Machine(MachineSteeringKind::Other);
+        }
+        if let Some(subtype) = machine_subtype {
+            return SteeringOrigin::Machine(MachineSteeringKind::parse(subtype));
+        }
+        if source_kind == "integration" {
+            return SteeringOrigin::Machine(
+                kind_from_submission_id(submission_id).unwrap_or(MachineSteeringKind::Other),
+            );
+        }
+        match kind_from_submission_id(submission_id) {
+            Some(kind) => SteeringOrigin::Machine(kind),
+            None => SteeringOrigin::User,
+        }
+    }
+}
+
+fn kind_from_submission_id(submission_id: &str) -> Option<MachineSteeringKind> {
+    let id = submission_id.to_ascii_lowercase();
+    // Events written before applicationSource was persisted need the same machine-note
+    // classification as their newly marked counterparts.
+    if [
+        "-near-request-limit-",
+        "-output-limit-tool-call-",
+        "-output-limit-reasoning-only-",
+        "-malformed-tool-call-",
+        "-verification-followup-",
+    ]
+    .into_iter()
+    .any(|marker| id.contains(marker))
+    {
+        return Some(MachineSteeringKind::Other);
+    }
+    if id.contains("-checkpoint-")
+        || id.starts_with("submission:checkpoint")
+        || id.ends_with("-checkpoint")
+    {
+        return Some(MachineSteeringKind::Checkpoint);
+    }
+    if id.contains("-wrap-up") || id.ends_with("-wrap-up") {
+        return Some(MachineSteeringKind::WrapUp);
+    }
+    if id.contains("-fish-review-") || id.contains("-auto-review-") {
+        return Some(MachineSteeringKind::Review);
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -363,12 +549,32 @@ pub struct SteeringInput {
 pub trait SteeringQueue: Send + Sync {
     fn drain(&self) -> Vec<SteeringInput>;
     fn push(&self, input: SteeringInput);
+    fn offer_continuation(
+        &self,
+        admit: &mut dyn FnMut() -> Result<SteeringInput, crate::LoopError>,
+    ) -> Result<bool, crate::LoopError>;
     fn is_empty(&self) -> bool;
+    /// Confirms the generations actually adopted since the previous confirmation.
+    ///
+    /// The adopted-generation check and callback share one queue critical section. The callback
+    /// receives `Some(generation)` for a new adopted generation, or `None` when the queue is
+    /// confirmed empty without a new adopted user generation. A newer input still pending in the
+    /// queue is not confirmed by this call; an observer that arrives after its generation was
+    /// confirmed is stale and must not recreate pending input.
+    fn confirm_drained(&self, confirm: &mut dyn FnMut(Option<u64>)) -> bool;
     fn close_if_empty(&self) -> bool {
         self.is_empty()
     }
     fn queued(&self, close: bool) -> Vec<SteeringInput>;
     fn admitted(&self, submission_id: &str);
+    /// Takes an entry whose durable receipt already says the model replayed it.
+    ///
+    /// It is not the next turn's, so it must not reach [`SteeringQueue::deferred_at_close`]
+    /// — otherwise a close that lost a race to a drain would name a correction the log
+    /// says was delivered. The default is correct for a queue that keeps no such list.
+    fn delivered(&self, submission_id: &str) {
+        self.admitted(submission_id);
+    }
     fn reopen(&self);
     /// What this queue admitted after it closed for the turn, in admission order.
     ///
@@ -379,19 +585,227 @@ pub trait SteeringQueue: Send + Sync {
     fn deferred_at_close(&self) -> Vec<String> {
         Vec::new()
     }
+
+    /// Registers a callback fired when a real steering input is offered to this turn.
+    ///
+    /// Machine continuations (`offer_continuation`) do not fire it: only user steering ends a
+    /// blocking `wait`. The generation argument was assigned inside the same queue critical
+    /// section as the enqueue, so it orders this offer against every other offer and every
+    /// confirmation. The returned value is the highest user generation already pending at
+    /// registration, read under the same critical section, so an initial view can be seeded
+    /// without guessing whether an offer landed before or after registration.
+    fn observe_offers_with_generation(
+        &self,
+        _observer: Arc<dyn Fn(u64) + Send + Sync>,
+    ) -> Option<u64> {
+        None
+    }
+
+    /// Takes one submission out of the queue as adopted.
+    ///
+    /// `generation` is the durable user generation when the caller knows it; `None` keeps
+    /// the generation the queue assigned to the offer. A submission that came from its
+    /// durable row without ever entering the queue is recorded as seen, so a later offer of
+    /// the same submission is a duplicate rather than a new arrival.
+    fn adopt(
+        &self,
+        submission_id: &str,
+        _generation: Option<u64>,
+        _origin: SteeringOrigin,
+        deferred: bool,
+    ) {
+        if deferred {
+            self.admitted(submission_id);
+        } else {
+            self.delivered(submission_id);
+        }
+    }
+
+    /// Who authored the steering submission, as the durable fact states.
+    fn steering_origin(&self, _submission_id: &str) -> SteeringOrigin {
+        SteeringOrigin::User
+    }
 }
 
-#[derive(Debug, Default)]
+type SteeringObserver = Arc<dyn Fn(u64) + Send + Sync>;
+
+#[derive(Default)]
 struct SteeringState {
     closed: bool,
+    /// Admissions that passed the open check and are committing their durable row.
+    /// Closing waits for these before it reads the last pending rows.
+    accepting: usize,
     pending: Vec<SteeringInput>,
     submissions: std::collections::HashSet<String>,
+    origins: std::collections::HashMap<String, SteeringOrigin>,
     deferred: Vec<String>,
+    next_generation: u64,
+    pending_generations: std::collections::HashMap<String, u64>,
+    adopted_generation: u64,
+    confirmed_generation: u64,
+    observers: Vec<SteeringObserver>,
 }
 
-#[derive(Clone, Debug, Default)]
+impl std::fmt::Debug for SteeringState {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SteeringState")
+            .field("closed", &self.closed)
+            .field("pending", &self.pending)
+            .field("submissions", &self.submissions)
+            .field("origins", &self.origins)
+            .field("deferred", &self.deferred)
+            .field("next_generation", &self.next_generation)
+            .field("pending_generations", &self.pending_generations)
+            .field("adopted_generation", &self.adopted_generation)
+            .field("confirmed_generation", &self.confirmed_generation)
+            .finish()
+    }
+}
+
+impl SteeringState {
+    fn adopt_generation(&mut self, submission_id: &str, generation: Option<u64>) {
+        let queued = self.pending_generations.remove(submission_id);
+        if let Some(generation) = generation.or(queued) {
+            self.adopted_generation = self.adopted_generation.max(generation);
+            self.next_generation = self.next_generation.max(generation);
+        }
+    }
+
+    fn drain_all(&mut self) -> Vec<SteeringInput> {
+        let pending = std::mem::take(&mut self.pending);
+        for input in &pending {
+            self.adopt_generation(&input.submission_id, None);
+        }
+        pending
+    }
+
+    fn take(
+        &mut self,
+        submission_id: &str,
+        deferred: bool,
+        generation: Option<u64>,
+        origin: Option<SteeringOrigin>,
+    ) {
+        for input in &mut self.pending {
+            if input.submission_id == submission_id {
+                input.steering_receipt.status = if deferred {
+                    SteeringStatus::Deferred
+                } else {
+                    SteeringStatus::Drained
+                };
+            }
+        }
+        self.pending
+            .retain(|input| input.submission_id != submission_id);
+        let origin = origin
+            .or_else(|| self.origins.get(submission_id).copied())
+            .unwrap_or(SteeringOrigin::User);
+        self.origins.insert(submission_id.to_owned(), origin);
+        self.submissions.insert(submission_id.to_owned());
+        if origin.is_user() {
+            self.adopt_generation(submission_id, generation);
+        } else {
+            self.pending_generations.remove(submission_id);
+        }
+        // Admitted after the close: the turn stopped asking the model, so this entry
+        // is the next turn's and the terminal has to name it.
+        if deferred && self.closed && !self.deferred.iter().any(|id| id == submission_id) {
+            self.deferred.push(submission_id.to_owned());
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct SharedSteering {
     queue: Arc<Mutex<SteeringState>>,
+    accepting_changed: Arc<std::sync::Condvar>,
+}
+
+impl Default for SharedSteering {
+    fn default() -> SharedSteering {
+        SharedSteering {
+            queue: Arc::new(Mutex::new(SteeringState::default())),
+            accepting_changed: Arc::new(std::sync::Condvar::new()),
+        }
+    }
+}
+
+impl std::fmt::Debug for SharedSteering {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SharedSteering")
+            .field("queue", &self.queue)
+            .finish()
+    }
+}
+
+enum OfferOutcome {
+    Duplicate,
+    Rejected,
+    Enqueued {
+        generation: u64,
+        observers: Vec<SteeringObserver>,
+    },
+}
+
+impl OfferOutcome {
+    fn complete(self) -> bool {
+        match self {
+            OfferOutcome::Duplicate => true,
+            OfferOutcome::Rejected => false,
+            OfferOutcome::Enqueued {
+                generation,
+                observers,
+            } => {
+                for observer in observers {
+                    observer(generation);
+                }
+                true
+            }
+        }
+    }
+}
+
+fn offer_locked(
+    queue: &mut SteeringState,
+    input: SteeringInput,
+    generation: Option<u64>,
+    origin: SteeringOrigin,
+) -> OfferOutcome {
+    if queue.submissions.contains(&input.submission_id) {
+        return OfferOutcome::Duplicate;
+    }
+    if queue.closed {
+        return OfferOutcome::Rejected;
+    }
+    queue.origins.insert(input.submission_id.clone(), origin);
+    queue.submissions.insert(input.submission_id.clone());
+    let generation = match generation {
+        Some(generation) => {
+            queue.next_generation = queue.next_generation.max(generation);
+            generation
+        }
+        None => {
+            queue.next_generation = queue.next_generation.saturating_add(1);
+            queue.next_generation
+        }
+    };
+    if origin.is_user() {
+        queue
+            .pending_generations
+            .insert(input.submission_id.clone(), generation);
+    }
+    queue.pending.push(input);
+    let observers = if origin.is_user() {
+        queue.observers.clone()
+    } else {
+        Vec::new()
+    };
+    OfferOutcome::Enqueued {
+        generation,
+        observers,
+    }
 }
 
 impl SharedSteering {
@@ -400,31 +814,133 @@ impl SharedSteering {
     }
 
     pub fn offer(&self, input: SteeringInput) -> bool {
+        self.offer_inner(input, None, SteeringOrigin::User)
+    }
+
+    /// Reserves one steering admission against the closing gate.
+    ///
+    /// The caller commits its durable pending row while holding this reservation; a closing
+    /// pass sets `closed` and waits for in-flight reservations to finish before it reads the
+    /// last pending rows. That makes the durable row and the queue's refusal one ordered pair:
+    /// either the submission is queued before close, or it is persisted before close and the
+    /// closing pass materializes it, or it starts after close and never persists.
+    pub fn reserve_admission(&self) -> bool {
         let mut queue = self.queue.lock().expect("steering lock");
-        if queue.submissions.contains(&input.submission_id) {
-            return true;
-        }
         if queue.closed {
             return false;
         }
-        queue.submissions.insert(input.submission_id.clone());
-        queue.pending.push(input);
+        queue.accepting = queue.accepting.saturating_add(1);
         true
+    }
+
+    /// Releases an admission reservation after the durable row was committed, enqueueing the
+    /// submission when the queue is still open.
+    ///
+    /// `false` means the queue closed while this admission was in flight. The caller must not
+    /// report success; the closing pass reads the committed row from the store as pending.
+    pub fn offer_reserved(
+        &self,
+        input: SteeringInput,
+        generation: u64,
+        origin: SteeringOrigin,
+    ) -> bool {
+        let mut queue = self.queue.lock().expect("steering lock");
+        queue.accepting = queue.accepting.saturating_sub(1);
+        if queue.accepting == 0 {
+            self.accepting_changed.notify_all();
+        }
+        let outcome = offer_locked(&mut queue, input, Some(generation), origin);
+        drop(queue);
+        outcome.complete()
+    }
+
+    /// Releases an admission reservation that never reached `offer_reserved`.
+    pub fn release_admission(&self) {
+        let mut queue = self.queue.lock().expect("steering lock");
+        queue.accepting = queue.accepting.saturating_sub(1);
+        if queue.accepting == 0 {
+            self.accepting_changed.notify_all();
+        }
+    }
+
+    fn offer_inner(
+        &self,
+        input: SteeringInput,
+        generation: Option<u64>,
+        origin: SteeringOrigin,
+    ) -> bool {
+        let mut queue = self.queue.lock().expect("steering lock");
+        let outcome = offer_locked(&mut queue, input, generation, origin);
+        drop(queue);
+        outcome.complete()
+    }
+
+    pub fn observe_offers_with_generation(&self, observer: SteeringObserver) -> Option<u64> {
+        let mut queue = self.queue.lock().expect("steering lock");
+        queue.observers.push(observer);
+        queue
+            .pending
+            .iter()
+            .filter(|input| {
+                queue
+                    .origins
+                    .get(&input.submission_id)
+                    .copied()
+                    .unwrap_or(SteeringOrigin::User)
+                    .is_user()
+            })
+            .filter_map(|input| queue.pending_generations.get(&input.submission_id).copied())
+            .max()
     }
 }
 
 impl SteeringQueue for SharedSteering {
     fn drain(&self) -> Vec<SteeringInput> {
         let mut queue = self.queue.lock().expect("steering lock");
-        std::mem::take(&mut queue.pending)
+        queue.drain_all()
     }
 
     fn push(&self, input: SteeringInput) {
         let _ = self.offer(input);
     }
 
+    fn offer_continuation(
+        &self,
+        admit: &mut dyn FnMut() -> Result<SteeringInput, crate::LoopError>,
+    ) -> Result<bool, crate::LoopError> {
+        let mut queue = self.queue.lock().expect("steering lock");
+        if !queue.pending.is_empty() {
+            return Ok(false);
+        }
+        let input = admit()?;
+        queue.closed = false;
+        queue.origins.insert(
+            input.submission_id.clone(),
+            SteeringOrigin::Machine(MachineSteeringKind::Checkpoint),
+        );
+        if queue.submissions.contains(&input.submission_id) {
+            return Ok(true);
+        }
+        queue.submissions.insert(input.submission_id.clone());
+        queue.pending.push(input);
+        Ok(true)
+    }
+
     fn is_empty(&self) -> bool {
         self.queue.lock().expect("steering lock").pending.is_empty()
+    }
+
+    fn confirm_drained(&self, confirm: &mut dyn FnMut(Option<u64>)) -> bool {
+        let mut queue = self.queue.lock().expect("steering lock");
+        let pending_empty = queue.pending.is_empty();
+        let adopted = queue.adopted_generation;
+        if adopted > queue.confirmed_generation {
+            queue.confirmed_generation = adopted;
+            confirm(Some(adopted));
+        } else if pending_empty {
+            confirm(None);
+        }
+        pending_empty
     }
 
     fn close_if_empty(&self) -> bool {
@@ -438,30 +954,44 @@ impl SteeringQueue for SharedSteering {
 
     fn queued(&self, close: bool) -> Vec<SteeringInput> {
         let mut queue = self.queue.lock().expect("steering lock");
-        queue.closed |= close;
+        if close {
+            queue.closed = true;
+            while queue.accepting > 0 {
+                queue = self
+                    .accepting_changed
+                    .wait(queue)
+                    .unwrap_or_else(|poison| poison.into_inner());
+            }
+        }
         queue.pending.clone()
     }
 
     fn admitted(&self, submission_id: &str) {
         let mut queue = self.queue.lock().expect("steering lock");
         let closed = queue.closed;
-        for input in &mut queue.pending {
-            if input.submission_id == submission_id {
-                input.steering_receipt.status = if closed {
-                    SteeringStatus::Deferred
-                } else {
-                    SteeringStatus::Drained
-                };
-            }
-        }
-        queue
-            .pending
-            .retain(|input| input.submission_id != submission_id);
-        // Admitted after the close: the turn stopped asking the model, so this entry
-        // is the next turn's and the terminal has to name it.
-        if queue.closed && !queue.deferred.iter().any(|id| id == submission_id) {
-            queue.deferred.push(submission_id.to_owned());
-        }
+        queue.take(submission_id, closed, None, None);
+    }
+
+    fn delivered(&self, submission_id: &str) {
+        self.queue
+            .lock()
+            .expect("steering lock")
+            .take(submission_id, false, None, None);
+    }
+
+    fn adopt(
+        &self,
+        submission_id: &str,
+        generation: Option<u64>,
+        origin: SteeringOrigin,
+        deferred: bool,
+    ) {
+        self.queue.lock().expect("steering lock").take(
+            submission_id,
+            deferred,
+            generation,
+            Some(origin),
+        );
     }
 
     fn reopen(&self) {
@@ -470,6 +1000,20 @@ impl SteeringQueue for SharedSteering {
 
     fn deferred_at_close(&self) -> Vec<String> {
         self.queue.lock().expect("steering lock").deferred.clone()
+    }
+
+    fn observe_offers_with_generation(&self, observer: SteeringObserver) -> Option<u64> {
+        SharedSteering::observe_offers_with_generation(self, observer)
+    }
+
+    fn steering_origin(&self, submission_id: &str) -> SteeringOrigin {
+        self.queue
+            .lock()
+            .expect("steering lock")
+            .origins
+            .get(submission_id)
+            .copied()
+            .unwrap_or(SteeringOrigin::User)
     }
 }
 

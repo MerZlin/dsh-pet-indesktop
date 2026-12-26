@@ -271,6 +271,7 @@ async fn durable_document_digest_and_exec_scan_are_adopted_but_stdout_is_not() {
             turn_id: identity.turn_id.clone().unwrap(),
             attempt: 1,
             workspace_digest: String::new(),
+            content_digest: String::new(),
             action_digest: "action".into(),
             artifact_digest: "artifact".into(),
             new_facts_digest: "facts".into(),

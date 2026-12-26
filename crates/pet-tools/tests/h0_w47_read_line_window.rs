@@ -23,17 +23,20 @@ use pet_kernel::{CancelToken, Identity};
 use pet_tools::{FsRead, HostTools, HostWiring, ReadLimits};
 
 fn context(root: &Path, operation: &str) -> ToolContext {
+    scoped_context(root, operation, "turn:t1", "session:s", "branch:br")
+}
+
+fn scoped_context(
+    root: &Path,
+    operation: &str,
+    turn: &str,
+    session: &str,
+    branch: &str,
+) -> ToolContext {
     ToolContext {
-        identity: Identity::new(
-            "profile:p",
-            "instance:i",
-            1,
-            "backend:b",
-            "session:s",
-            "branch:br",
-        )
-        .with_turn("turn:t1")
-        .with_operation(operation),
+        identity: Identity::new("profile:p", "instance:i", 1, "backend:b", session, branch)
+            .with_turn(turn)
+            .with_operation(operation),
         workspace_root: root.to_path_buf(),
         permission_revision: 1,
         non_interactive: true,
@@ -172,6 +175,211 @@ async fn repeat_read_omits_body_and_reports_file_facts() {
         "edited body\nsecond line\n"
     );
     assert_eq!(numbered(&read(&ctx, args).await)[0].1, "edited body");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_new_turn_receives_the_body_again_for_the_same_read_arguments() {
+    let dir = temp_dir("new-turn");
+    let file = dir.join("note.txt");
+    let body = "unique body\nsecond line\n";
+    std::fs::write(&file, body).expect("fixture");
+    let first_turn = scoped_context(&dir, "op:1", "turn:t1", "session:new-turn", "branch:br");
+    let next_turn = scoped_context(&dir, "op:1", "turn:t2", "session:new-turn", "branch:br");
+    let args = json!({"path": normalized(&file)});
+
+    let first = read(&first_turn, args.clone()).await;
+    assert_eq!(numbered(&first)[0].1, "unique body");
+    let repeated = read(&first_turn, args.clone()).await;
+    assert!(repeated.output.is_none(), "same context repeat stays short");
+    assert!(repeated.summary.contains("unchanged since the last read"));
+
+    let fresh = read(&next_turn, args.clone()).await;
+    assert_eq!(fresh.outcome, Outcome::Succeeded, "{fresh:?}");
+    assert_eq!(
+        numbered(&fresh)[0].1,
+        "unique body",
+        "a new turn must receive the body again: {}",
+        fresh.summary
+    );
+    let repeated_again = read(&next_turn, args).await;
+    assert!(
+        repeated_again.output.is_none(),
+        "repeats within the new turn are still short"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn compaction_invalidation_returns_the_body_and_keeps_the_observed_revision() {
+    let dir = temp_dir("compaction-invalidation");
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "unique body\nsecond line\n").expect("fixture");
+    let session = "session:compaction-invalidation";
+    let ctx = scoped_context(&dir, "op:read", "turn:t1", session, "branch:br");
+    let args = json!({"path": normalized(&file)});
+    assert_eq!(
+        numbered(&read(&ctx, args.clone()).await)[0].1,
+        "unique body"
+    );
+    assert!(read(&ctx, args.clone()).await.output.is_none());
+
+    // An actual compaction cut folds the delivered body behind the summary.
+    pet_tools::invalidate_read_exposure(session, "branch:br");
+
+    let restored = read(&ctx, args).await;
+    assert_eq!(restored.outcome, Outcome::Succeeded, "{restored:?}");
+    assert_eq!(
+        numbered(&restored)[0].1,
+        "unique body",
+        "the same arguments must deliver the body again: {}",
+        restored.summary
+    );
+
+    // The observation survived the exposure drop: edit still sees the revision the
+    // session read, so an external change is caught as stale instead of authorized.
+    std::fs::write(&file, "changed by someone else\nsecond line\n").expect("external change");
+    let edit_ctx = scoped_context(&dir, "op:edit", "turn:t1", session, "branch:br");
+    let prepared = pet_tools::FsEdit
+        .prepare(
+            &json!({
+                "path": normalized(&file),
+                "oldText": "unique body",
+                "newText": "edited body"
+            }),
+            &edit_ctx,
+        )
+        .expect("the observed revision still authorizes an edit attempt");
+    let edited = pet_tools::FsEdit
+        .execute(&prepared, edit_ctx, CancelToken::new())
+        .await;
+    assert_eq!(edited.outcome, Outcome::Failed, "{edited:?}");
+    assert!(
+        edited.summary.contains("changed since"),
+        "stale detection must still compare against the observed revision: {}",
+        edited.summary
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn invalidation_keeps_the_observation_for_an_edit_without_a_second_read() {
+    let dir = temp_dir("invalidation-edit");
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "unique body\nsecond line\n").expect("fixture");
+    let session = "session:invalidation-edit";
+    let ctx = scoped_context(&dir, "op:read", "turn:t1", session, "branch:br");
+    let args = json!({"path": normalized(&file)});
+    assert_eq!(
+        numbered(&read(&ctx, args.clone()).await)[0].1,
+        "unique body"
+    );
+    assert!(read(&ctx, args).await.output.is_none());
+
+    pet_tools::invalidate_read_exposure(session, "branch:br");
+
+    let edit_ctx = scoped_context(&dir, "op:edit", "turn:t1", session, "branch:br");
+    let prepared = pet_tools::FsEdit
+        .prepare(
+            &json!({
+                "path": normalized(&file),
+                "oldText": "unique body",
+                "newText": "edited body"
+            }),
+            &edit_ctx,
+        )
+        .expect("dropping the exposure must not drop the file observation");
+    let edited = pet_tools::FsEdit
+        .execute(&prepared, edit_ctx, CancelToken::new())
+        .await;
+    assert_eq!(edited.outcome, Outcome::Succeeded, "{}", edited.summary);
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("edited file"),
+        "edited body\nsecond line\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn path_invalidation_only_drops_the_exposure_it_targets() {
+    let dir = temp_dir("path-invalidation");
+    let first_file = dir.join("a.txt");
+    let second_file = dir.join("b.txt");
+    std::fs::write(&first_file, "alpha body\n").expect("fixture a");
+    std::fs::write(&second_file, "beta body\n").expect("fixture b");
+    let session = "session:path-invalidation";
+    let ctx = scoped_context(&dir, "op:read", "turn:t1", session, "branch:br");
+    let first_args = json!({"path": normalized(&first_file)});
+    let second_args = json!({"path": normalized(&second_file)});
+    assert_eq!(
+        numbered(&read(&ctx, first_args.clone()).await)[0].1,
+        "alpha body"
+    );
+    assert_eq!(
+        numbered(&read(&ctx, second_args.clone()).await)[0].1,
+        "beta body"
+    );
+    assert!(read(&ctx, first_args.clone()).await.output.is_none());
+    assert!(read(&ctx, second_args.clone()).await.output.is_none());
+
+    pet_tools::invalidate_read_exposure_at(&ctx, &normalized(&first_file));
+
+    assert_eq!(
+        numbered(&read(&ctx, first_args).await)[0].1,
+        "alpha body",
+        "the invalidated path delivers its body again"
+    );
+    assert!(
+        read(&ctx, second_args).await.output.is_none(),
+        "an unrelated path keeps its repeat suppression"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn external_change_returns_new_body_and_still_refuses_a_stale_edit() {
+    let dir = temp_dir("external-change");
+    let file = dir.join("note.txt");
+    std::fs::write(&file, "old\n").expect("fixture");
+    let session = "session:external-change";
+    let ctx = scoped_context(&dir, "op:read", "turn:t1", session, "branch:br");
+    let args = json!({"path": normalized(&file)});
+    assert_eq!(
+        numbered(&read(&ctx, args.clone()).await),
+        vec![(1, "old".into())]
+    );
+    assert!(read(&ctx, args.clone()).await.output.is_none());
+
+    std::fs::write(&file, "new\n").expect("external change");
+
+    let edit_ctx = scoped_context(&dir, "op:edit", "turn:t1", session, "branch:br");
+    let prepared = pet_tools::FsEdit
+        .prepare(
+            &json!({
+                "path": normalized(&file),
+                "oldText": "old",
+                "newText": "edited"
+            }),
+            &edit_ctx,
+        )
+        .expect("the prior read still authorizes an edit attempt");
+    let edited = pet_tools::FsEdit
+        .execute(&prepared, edit_ctx, CancelToken::new())
+        .await;
+    assert_eq!(edited.outcome, Outcome::Failed, "{edited:?}");
+    assert!(
+        edited.summary.contains("changed since"),
+        "{}",
+        edited.summary
+    );
+
+    let fresh = read(&ctx, args).await;
+    assert_eq!(
+        numbered(&fresh),
+        vec![(1, "new".into())],
+        "an external modification always yields the new body: {}",
+        fresh.summary
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -583,7 +791,7 @@ fn strict_text(execution: &pet_kernel::ports::ToolExecution) -> String {
 /// A long ASCII file: the character ceiling is the one that arrives first, and the answer says so.
 ///
 /// For text that averages one byte per character the character ceiling is reached before the
-/// token one (12 000 estimated tokens is 48 000 bytes of English), so this is the case where a
+/// token one (12 000 estimated tokens is 48 000 ASCII characters), so this is the case where a
 /// reader can count what it got: the answer's 24 000 characters are its own ceiling, not a
 /// coincidence of byte arithmetic.
 #[tokio::test]
@@ -649,8 +857,8 @@ async fn a_cjk_or_emoji_file_is_cut_by_the_token_ceiling_without_halving_a_chara
     let dir = temp_dir("ceiling-tokens");
     let ctx = context(&dir, "operation:read-ceiling-tokens");
 
-    // Three bytes per character: 20 000 characters is 60 000 bytes, ~15 000 estimated tokens —
-    // over the token ceiling while still inside the character one.
+    // Each non-ASCII character bills five bytes: 20 000 characters is 100 006 billed bytes,
+    // ~25 002 estimated tokens — over the token ceiling while still inside the character one.
     let hanzi = dir.join("hanzi.txt");
     std::fs::write(&hanzi, "中".repeat(20_000)).expect("fixture");
     let execution = read(&ctx, json!({"path": normalized(&hanzi)})).await;
@@ -660,7 +868,7 @@ async fn a_cjk_or_emoji_file_is_cut_by_the_token_ceiling_without_halving_a_chara
     assert_eq!(
         details["limitHit"],
         json!("max_tokens"),
-        "three bytes per character reaches the token ceiling first: {details}"
+        "the class-based estimate reaches the token ceiling first: {details}"
     );
     assert_eq!(
         details["lineCut"],
@@ -701,8 +909,9 @@ async fn a_cjk_or_emoji_file_is_cut_by_the_token_ceiling_without_halving_a_chara
         execution.summary
     );
 
-    // Four bytes per character: 15 000 emoji is 60 000 bytes, and the same ceiling arrives first
-    // — but on line boundaries this time, so the guard covers both cut paths.
+    // Four UTF-8 bytes per character, billed five: 15 000 emoji is 60 000 bytes, and the same
+    // ceiling arrives first — but on line boundaries this time, so the guard covers both cut
+    // paths.
     let emoji = dir.join("emoji.txt");
     let body: String = (0..1_500)
         .map(|_| format!("{}\n", "🙂".repeat(10)))
@@ -726,13 +935,14 @@ async fn a_cjk_or_emoji_file_is_cut_by_the_token_ceiling_without_halving_a_chara
 /// The same Chinese file that the default pair cuts is read **whole** when the host declares a
 /// wider pair: the ceilings are a deployment's choice, and a wider one is honoured end to end.
 ///
-/// It also states the cost of the default: a 20 000-character page of Chinese is 15 000 estimated
-/// tokens, which is why the default token ceiling stops it and a wider one does not.
+/// It also states the cost of the default under the shared class-based estimate: 10 000 Chinese
+/// characters cost 50 006 billed bytes, ~12 502 estimated tokens — over the default 12 000
+/// token ceiling, which is why the default stops it and a wider one does not.
 #[tokio::test]
 async fn wider_declared_ceilings_read_the_same_file_whole() {
     let dir = temp_dir("ceiling-wider");
     let file = dir.join("hanzi.txt");
-    std::fs::write(&file, "中".repeat(20_000)).expect("fixture");
+    std::fs::write(&file, "中".repeat(10_000)).expect("fixture");
     let ctx = context(&dir, "operation:read-ceiling-wider");
 
     let cut = read(&ctx, json!({"path": normalized(&file)})).await;
@@ -758,7 +968,7 @@ async fn wider_declared_ceilings_read_the_same_file_whole() {
     assert_eq!(whole.outcome, Outcome::Succeeded, "{whole:?}");
     assert!(
         !whole.truncated,
-        "20 000 characters is inside both wider ceilings: {}",
+        "10 000 characters is inside both wider ceilings: {}",
         whole.summary
     );
     let details = whole.details.clone().expect("details");
@@ -769,14 +979,160 @@ async fn wider_declared_ceilings_read_the_same_file_whole() {
     );
     assert_eq!(details["maxChars"], json!(widest.max_chars), "{details}");
     assert_eq!(details["maxTokens"], json!(widest.max_tokens), "{details}");
-    assert_eq!(details["charsReturned"], json!(20_002), "{details}");
+    assert_eq!(details["charsReturned"], json!(10_002), "{details}");
     let bytes = whole.output.as_deref().map(<[u8]>::len).unwrap_or(0) as u64;
     assert_eq!(
         details["estimatedTokens"].as_u64(),
-        Some(bytes.div_ceil(4)),
-        "the estimate is over the answer's bytes (four per token), and this file is three bytes          per character: {details}"
+        Some(12_502),
+        "the estimate is over the answer's characters by class: 10 000 Chinese characters plus the numbered prefix cost 50 006 billed bytes: {details}"
     );
-    assert!(strict_text(&whole).ends_with(&"中".repeat(20_000)));
+    assert!(
+        12_502 > bytes.div_ceil(4),
+        "the old byte-over-four number undercounted Chinese: {bytes} bytes"
+    );
+    assert!(strict_text(&whole).ends_with(&"中".repeat(10_000)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A Chinese answer is charged at the same rate the context window charges Chinese text:
+/// every non-ASCII character costs `WIDE_CHAR_BYTES` (five) billed bytes, divided by
+/// `BYTES_PER_TOKEN` (four) once. 20 000 Chinese characters cost 100 006 billed bytes, so the
+/// default 12 000-token ceiling carries 9 598 characters (47 996 billed bytes -> 11 999
+/// estimated tokens) and the next character would cost 12 001.
+#[tokio::test]
+async fn a_cjk_answer_is_charged_at_the_context_window_rate() {
+    let dir = temp_dir("cjk-window-rate");
+    let file = dir.join("hanzi.txt");
+    std::fs::write(&file, "中".repeat(20_000)).expect("fixture");
+    let ctx = context(&dir, "operation:read-cjk-rate");
+    let execution = read(&ctx, json!({"path": normalized(&file)})).await;
+    assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+    assert!(execution.truncated, "{}", execution.summary);
+    let details = execution.details.clone().expect("details");
+    assert_eq!(details["limitHit"], json!("max_tokens"), "{details}");
+    assert_eq!(details["lineCut"], json!(true), "{details}");
+    assert_eq!(details["charsReturned"], json!(9_600), "{details}");
+    assert_eq!(details["estimatedTokens"], json!(11_999), "{details}");
+    assert_eq!(
+        details["maxTokens"],
+        json!(12_000),
+        "the declared ceiling stays in the same unit: {details}"
+    );
+    let text = strict_text(&execution);
+    assert_eq!(text, format!("1\u{2192}{}", "中".repeat(9_598)));
+    assert_eq!(
+        details["estimatedTokens"],
+        json!(pet_kernel::token_estimate::estimate_tokens(&text)),
+        "the answer's tokens are the shared estimator over the rendered text"
+    );
+    assert!(
+        execution.summary.contains("~11999 estimated token(s)"),
+        "the sentence reports the same estimate as the details: {}",
+        execution.summary
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Mixed ASCII and Chinese text is billed by character class, not by average bytes, and the
+/// line-cut boundary lands on the same billed-byte sum the context layer charges.
+#[tokio::test]
+async fn mixed_ascii_and_cjk_text_is_charged_by_character_class() {
+    let dir = temp_dir("mixed-window-rate");
+    let ctx = context(&dir, "operation:read-mixed-rate");
+
+    // Whole read: 4 000 ASCII (4 000 billed) + 4 000 Chinese (20 000 billed) + "1→" (6 billed)
+    // = 24 006 billed bytes -> 6 002 estimated tokens. The old bytes/4 was 4 001.
+    let whole_file = dir.join("mixed-whole.txt");
+    std::fs::write(
+        &whole_file,
+        format!("{}{}", "a".repeat(4_000), "中".repeat(4_000)),
+    )
+    .expect("fixture");
+    let execution = read(&ctx, json!({"path": normalized(&whole_file)})).await;
+    assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+    assert!(!execution.truncated, "{}", execution.summary);
+    let details = execution.details.clone().expect("details");
+    assert_eq!(details["limitHit"], json!(null), "{details}");
+    assert_eq!(details["estimatedTokens"], json!(6_002), "{details}");
+    let text = strict_text(&execution);
+    assert_eq!(
+        text,
+        format!("1\u{2192}{}{}", "a".repeat(4_000), "中".repeat(4_000))
+    );
+    assert_eq!(
+        details["estimatedTokens"],
+        json!(pet_kernel::token_estimate::estimate_tokens(&text)),
+        "mixed text is charged by the shared estimator over the rendered answer"
+    );
+
+    // Cut line: 4 000 ASCII + 10 000 Chinese. The prefix costs 6 billed, the ASCII 4 000, and
+    // the ceiling admits 8 798 Chinese (43 990 billed): 47 996 billed -> 11 999 tokens.
+    let cut_file = dir.join("mixed-cut.txt");
+    std::fs::write(
+        &cut_file,
+        format!("{}{}", "a".repeat(4_000), "中".repeat(10_000)),
+    )
+    .expect("fixture");
+    let execution = read(&ctx, json!({"path": normalized(&cut_file)})).await;
+    assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+    assert!(execution.truncated, "{}", execution.summary);
+    let details = execution.details.clone().expect("details");
+    assert_eq!(details["limitHit"], json!("max_tokens"), "{details}");
+    assert_eq!(details["lineCut"], json!(true), "{details}");
+    assert_eq!(details["charsReturned"], json!(12_800), "{details}");
+    assert_eq!(details["estimatedTokens"], json!(11_999), "{details}");
+    let text = strict_text(&execution);
+    assert_eq!(
+        text,
+        format!("1\u{2192}{}{}", "a".repeat(4_000), "中".repeat(8_798))
+    );
+    assert_eq!(
+        details["estimatedTokens"],
+        json!(pet_kernel::token_estimate::estimate_tokens(&text)),
+        "the cut mixed answer is charged by the same estimator"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The token ceiling is exact at its declared boundary: 203 Chinese characters plus the numbered
+/// prefix cost 1 021 billed bytes -> 256 estimated tokens under a 256-token ceiling; one more
+/// character costs 1 026 billed -> 257, so the ceiling cuts the line before it.
+#[tokio::test]
+async fn the_token_ceiling_is_the_shared_unit_at_the_boundary() {
+    let dir = temp_dir("token-boundary");
+    let ctx = context(&dir, "operation:read-token-boundary");
+    let limits = ReadLimits {
+        max_chars: 1_024,
+        max_tokens: 256,
+    };
+    let tool = FsRead::with_limits(limits);
+
+    let fits = dir.join("fits.txt");
+    std::fs::write(&fits, "中".repeat(203)).expect("fixture");
+    let execution = read_with(&tool, &ctx, json!({"path": normalized(&fits)})).await;
+    assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+    assert!(!execution.truncated, "{}", execution.summary);
+    let details = execution.details.clone().expect("details");
+    assert_eq!(details["limitHit"], json!(null), "{details}");
+    assert_eq!(details["lineCut"], json!(false), "{details}");
+    assert_eq!(details["charsReturned"], json!(205), "{details}");
+    assert_eq!(details["estimatedTokens"], json!(256), "{details}");
+    assert_eq!(details["maxTokens"], json!(256), "{details}");
+
+    let over = dir.join("over.txt");
+    std::fs::write(&over, "中".repeat(204)).expect("fixture");
+    let execution = read_with(&tool, &ctx, json!({"path": normalized(&over)})).await;
+    assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+    assert!(execution.truncated, "{}", execution.summary);
+    let details = execution.details.clone().expect("details");
+    assert_eq!(details["limitHit"], json!("max_tokens"), "{details}");
+    assert_eq!(details["lineCut"], json!(true), "{details}");
+    assert_eq!(details["charsReturned"], json!(205), "{details}");
+    assert_eq!(details["estimatedTokens"], json!(256), "{details}");
+    assert_eq!(
+        strict_text(&execution),
+        format!("1\u{2192}{}", "中".repeat(203))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

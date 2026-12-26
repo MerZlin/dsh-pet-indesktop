@@ -115,6 +115,72 @@ async fn capture(store: &Path) -> Result<ProviderRequest, String> {
     Ok(requests.remove(0))
 }
 
+fn validate_tool_schemas(tools: &[Value]) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for (index, tool) in tools.iter().enumerate() {
+        let name = tool["name"].as_str().unwrap_or("unnamed");
+        if tool["parameters"]["type"].as_str() != Some("object") {
+            problems.push(format!(
+                "tool #{index} ({name})/parameters: root requires type=object"
+            ));
+        }
+        validate_schema_node(
+            &tool["parameters"],
+            &format!("tool #{index} ({name})/parameters"),
+            &mut problems,
+        );
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "tool schemas are not accepted by the strict provider subset: {}",
+            problems.join("; ")
+        ))
+    }
+}
+
+fn validate_schema_node(schema: &Value, path: &str, problems: &mut Vec<String>) {
+    let Some(object) = schema.as_object() else {
+        return;
+    };
+    for (key, expected) in [("properties", "object"), ("items", "array")] {
+        if object.contains_key(key) && object.get("type").and_then(Value::as_str) != Some(expected)
+        {
+            problems.push(format!("{path}: {key} requires type={expected}"));
+        }
+    }
+    if object.contains_key("enum") && !object.contains_key("type") {
+        problems.push(format!("{path}: enum requires an explicit type"));
+    }
+    for (key, value) in object {
+        match key.as_str() {
+            "properties" => {
+                if let Some(properties) = value.as_object() {
+                    for (name, property) in properties {
+                        validate_schema_node(
+                            property,
+                            &format!("{path}/properties/{name}"),
+                            problems,
+                        );
+                    }
+                }
+            }
+            "items" | "if" | "then" | "else" | "not" | "additionalProperties" => {
+                validate_schema_node(value, &format!("{path}/{key}"), problems);
+            }
+            "allOf" | "anyOf" | "oneOf" => {
+                if let Some(branches) = value.as_array() {
+                    for (index, branch) in branches.iter().enumerate() {
+                        validate_schema_node(branch, &format!("{path}/{key}/{index}"), problems);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 pub fn plan(roots: &Roots) -> Result<Plan, String> {
     let store = FixtureStore::create()?;
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -125,6 +191,11 @@ pub fn plan(roots: &Roots) -> Result<Plan, String> {
     request
         .tools
         .sort_by(|left, right| left.name.cmp(&right.name));
+    let tool_values = serde_json::to_value(&request.tools).map_err(|error| error.to_string())?;
+    let tools = tool_values
+        .as_array()
+        .ok_or("tool declaration is not an array")?;
+    validate_tool_schemas(tools)?;
     let schemas =
         serde_json::to_string_pretty(&request.tools).map_err(|error| error.to_string())?;
     let mut system = request
@@ -169,6 +240,7 @@ pub(crate) fn check(roots: &Roots, findings: &mut Vec<Finding>) {
                 continue;
             }
         };
+        let expected = crate::canonical_text(&expected);
         if expected == current {
             continue;
         }
@@ -276,4 +348,46 @@ fn changed_line<'a>(expected: &'a str, current: &'a str) -> (usize, &'a str, &'a
         }
     }
     unreachable!("changed_line requires different text")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strict_tool_schema_validation_covers_roots_branches_and_nested_enums() {
+        let tools = vec![json!({
+            "name": "example",
+            "parameters": {
+                "properties": {"choice": {"enum": ["a", "b"]}},
+                "allOf": [{"if": {"properties": {"choice": {"const": "a"}}}}]
+            }
+        })];
+        let error = validate_tool_schemas(&tools).expect_err("missing types must be refused");
+        assert!(error.contains("parameters: properties requires type=object"));
+        assert!(error.contains("properties/choice: enum requires an explicit type"));
+        assert!(error.contains("allOf/0/if: properties requires type=object"));
+        assert!(error.contains("parameters: root requires type=object"));
+
+        let composition_only = vec![json!({
+            "name": "example",
+            "parameters": {"anyOf": [{"required": ["task"]}]}
+        })];
+        let error = validate_tool_schemas(&composition_only)
+            .expect_err("a composition-only root still requires an object type");
+        assert!(error.contains("parameters: root requires type=object"));
+
+        let valid = vec![json!({
+            "name": "example",
+            "parameters": {
+                "type": "object",
+                "properties": {"choice": {"type": "string", "enum": ["a", "b"]}},
+                "allOf": [{"if": {
+                    "type": "object",
+                    "properties": {"choice": {"const": "a"}}
+                }}]
+            }
+        })];
+        validate_tool_schemas(&valid).expect("explicit schema types are accepted");
+    }
 }

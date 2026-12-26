@@ -138,6 +138,7 @@ impl Fixture {
                     self.harness.tasks(),
                     Default::default(),
                 ))),
+                async_inputs: Some(Arc::new(NoAsyncInputs)),
                 ..pet_tools::HostWiring::default()
             },
         );
@@ -179,6 +180,20 @@ impl Fixture {
 struct NoLog;
 
 struct NoMemory;
+
+struct NoAsyncInputs;
+
+impl pet_kernel::ports::AsyncInputSource for NoAsyncInputs {
+    fn wait(
+        &self,
+        _identity: &Identity,
+        _selector: pet_kernel::ports::AsyncWaitSelector,
+        _timeout: std::time::Duration,
+        _cancel: CancelToken,
+    ) -> pet_kernel::ports::BoxFut<'_, pet_kernel::ports::AsyncWaitReadiness> {
+        Box::pin(async { pet_kernel::ports::AsyncWaitReadiness::Idle })
+    }
+}
 
 impl pet_tools::MemoryPropose for NoMemory {
     fn propose(
@@ -468,7 +483,7 @@ fn busy_script() -> Script {
 #[tokio::test(flavor = "multi_thread")]
 async fn x15_the_ceiling_and_the_wrap_up_are_stated_with_the_same_numbers() {
     let fixture = Fixture::new("x15", busy_script(), |config| {
-        config.loop_config.budget.max_model_requests = 2;
+        config.loop_config.budget.max_model_requests = Some(2);
     });
     let report = fixture
         .run(json!({"text": "一直做下去"}))

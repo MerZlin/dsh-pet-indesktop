@@ -331,7 +331,7 @@ pub(super) fn historical_request(
     None
 }
 
-pub(super) fn historical_text(payload: &Value, blobs: &dyn BlobReader, content: String) -> String {
+pub fn historical_text(payload: &Value, blobs: &dyn BlobReader, content: String) -> String {
     project(payload, blobs, content, |_| ReviewedBlock::default(), false).text
 }
 

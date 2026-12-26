@@ -51,9 +51,17 @@ pub const NO_RECORD: &str = "no_record";
 /// the tool returns cannot do that — until it runs, those credentials exist only in this
 /// process's memory, which is exactly what a kill takes away.
 ///
-/// Idempotent by construction: the same path gets the same `after`. A path that is in no
-/// prepared document is left alone — that is the ordinary `settle` path's job, and inventing
-/// an entry here would be a credential for an operation nobody prepared.
+/// The document is selected by `(operation_id, target path)`: a caller holding an operation id
+/// may only update that operation's own document, even when another operation in the same turn
+/// prepared the same path. The whole document is preserved with only the matching entry's
+/// `after` updated. A missing operation document or a path absent from the selected document is
+/// an explicit error; silently succeeding would leave a published file without a credential.
+/// The operation-id-less legacy call form still resolves a unique document that prepared the
+/// path, and a turn with no prepared documents at all remains a no-op for direct service
+/// callers / loops without a rewind port that never entered the rewind prepare step. Once any
+/// document exists for the turn, a missing operation document or missing target is an error.
+///
+/// Idempotent by construction: the same path gets the same `after`.
 pub fn record_after_path(
     store: &Store,
     identity: &Identity,
@@ -64,41 +72,162 @@ pub fn record_after_path(
     let documents = store
         .rewind_read(identity, turn)
         .map_err(|error| error.to_string())?;
-    for mut document in documents {
-        // `rewind_save` is scoped by operation, so the row has to name one. The document
-        // carries it; a document without one is not this function's to edit.
-        let mut row = identity.clone();
-        if row.operation_id.is_none() {
-            row.operation_id = document
-                .get("identity")
-                .and_then(|value| value.get("operationId"))
-                .and_then(Value::as_str)
-                .map(str::to_string);
-        }
-        if row.operation_id.is_none() {
-            continue;
-        }
-        let Some(entries) = document["entries"].as_array_mut() else {
-            continue;
-        };
-        let mut touched = false;
-        for entry in entries.iter_mut() {
-            if entry["target"]["normalized"].as_str() == Some(path) {
-                entry["after"] = json!({
-                    "state": if digest.is_some() { "file" } else { "absent" },
-                    "digest": digest,
-                });
-                touched = true;
-            }
-        }
-        if touched {
-            store
-                .rewind_save(row, document, false)
-                .map_err(|error| error.to_string())?;
-            return Ok(());
+    let caller_operation = identity.operation_id.clone();
+    if documents.is_empty() {
+        // No rewind ledger was prepared for this turn at all (a direct service caller or a
+        // loop without a rewind port): there is no document to keep in sync.
+        return Ok(());
+    }
+    let (selected, selected_operation) =
+        select_document(&documents, caller_operation.as_deref(), turn, path, true)?.ok_or_else(
+            || format!("the rewind target {path} is not in any prepared document for {turn}"),
+        )?;
+    let mut document = documents
+        .into_iter()
+        .nth(selected)
+        .ok_or_else(|| format!("the rewind document for {selected_operation} vanished"))?;
+    let Some(entries) = document["entries"].as_array_mut() else {
+        return Err(format!(
+            "the rewind document for {selected_operation} has no entries array"
+        ));
+    };
+    let mut touched = false;
+    for entry in entries.iter_mut() {
+        if entry["target"]["normalized"].as_str() == Some(path) {
+            entry["after"] = json!({
+                "state": if digest.is_some() { "file" } else { "absent" },
+                "digest": digest,
+            });
+            touched = true;
         }
     }
-    Ok(())
+    if !touched {
+        return Err(format!(
+            "the rewind target {path} is not prepared in the rewind document for {selected_operation}"
+        ));
+    }
+    let mut row = identity.clone();
+    row.operation_id = Some(selected_operation);
+    store
+        .rewind_save(row, document, false)
+        .map_err(|error| error.to_string())
+}
+
+/// Withdraws one path's durable `after` credential, returning its prepared entry to the state
+/// before the publish recorded it.
+///
+/// A rollback that puts a file back at its pre-merge bytes must not leave a persisted `after`
+/// for bytes the merge no longer owns: a process that exits before `settle` would otherwise
+/// read the ledger as a committed credential for a version that is not on disk. The document is
+/// selected by the same `(operation_id, path)` rule as [`record_after_path`]; a missing document
+/// or path means there is no credential to withdraw, and an entry that never recorded an
+/// `after` is left untouched without a write.
+pub fn withdraw_after_path(
+    store: &Store,
+    identity: &Identity,
+    turn: &str,
+    path: &str,
+) -> Result<(), String> {
+    let documents = store
+        .rewind_read(identity, turn)
+        .map_err(|error| error.to_string())?;
+    if documents.is_empty() {
+        return Ok(());
+    }
+    let caller_operation = identity.operation_id.clone();
+    let Some((selected, selected_operation)) =
+        select_document(&documents, caller_operation.as_deref(), turn, path, false)?
+    else {
+        return Ok(());
+    };
+    let mut document = documents
+        .into_iter()
+        .nth(selected)
+        .ok_or_else(|| format!("the rewind document for {selected_operation} vanished"))?;
+    let Some(entries) = document["entries"].as_array_mut() else {
+        return Ok(());
+    };
+    let mut touched = false;
+    for entry in entries.iter_mut() {
+        if entry["target"]["normalized"].as_str() == Some(path) {
+            if let Some(object) = entry.as_object_mut() {
+                if object.remove("after").is_some() {
+                    touched = true;
+                }
+            }
+        }
+    }
+    if !touched {
+        return Ok(());
+    }
+    let mut row = identity.clone();
+    row.operation_id = Some(selected_operation);
+    store
+        .rewind_save(row, document, false)
+        .map_err(|error| error.to_string())
+}
+
+fn select_document(
+    documents: &[Value],
+    caller_operation: Option<&str>,
+    turn: &str,
+    path: &str,
+    strict: bool,
+) -> Result<Option<(usize, String)>, String> {
+    let operation_of = |document: &Value| -> Option<String> {
+        document
+            .get("identity")
+            .and_then(|identity| identity.get("operationId"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let has_path = |document: &Value| -> bool {
+        document
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| entry["target"]["normalized"].as_str() == Some(path))
+            })
+    };
+    if let Some(operation) = caller_operation {
+        return match documents
+            .iter()
+            .position(|document| operation_of(document).as_deref() == Some(operation))
+        {
+            Some(index) => Ok(Some((index, operation.to_string()))),
+            None if strict => Err(format!(
+                "the rewind operation {operation} has no prepared document for {turn}"
+            )),
+            None => Ok(None),
+        };
+    }
+    let matching: Vec<(usize, String)> = documents
+        .iter()
+        .enumerate()
+        .filter_map(|(index, document)| {
+            if !has_path(document) {
+                return None;
+            }
+            operation_of(document).map(|operation| (index, operation))
+        })
+        .collect();
+    match matching.as_slice() {
+        [] if strict => Err(format!(
+            "the rewind target {path} is not in any prepared document for {turn}"
+        )),
+        [] => Ok(None),
+        [(index, operation)] => Ok(Some((*index, operation.clone()))),
+        many => Err(format!(
+            "the rewind target {path} is prepared by {} operations in {turn} ({}); record it with its operationId",
+            many.len(),
+            many.iter()
+                .map(|(_, operation)| operation.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
 }
 
 impl RewindService {

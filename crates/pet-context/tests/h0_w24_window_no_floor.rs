@@ -31,6 +31,8 @@ fn budget(window: u64, reserve: u64) -> ContextBudget {
         max_tokens: window,
         reserved_output_tokens: reserve,
         keep_recent_turns: pet_context::DEFAULT_KEEP_RECENT_TURNS,
+        threshold_permille: 1000,
+        retain_permille: 999,
         force_fold: false,
         cheap_layers: true,
     }

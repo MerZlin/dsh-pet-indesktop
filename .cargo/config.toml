@@ -1,0 +1,5 @@
+[env]
+# The deep async Harness/goal integration tests need ~2.5 MiB of test-thread stack in
+# debug builds; Rust's default 2 MiB overflows on a few goal/scheduler cases. 8 MiB
+# matches the usual Linux main-thread default and leaves room for future cases.
+RUST_MIN_STACK = "8388608"

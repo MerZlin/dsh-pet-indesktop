@@ -254,7 +254,7 @@ async fn an_open_task_is_still_stopped_by_its_request_ceiling() {
         ScriptedTurn::tool_use(vec![write_call(&file, "step")]),
     ])));
     let mut config = HarnessConfig::new(root.join("store"), root.join("workspace"));
-    config.loop_config.budget.max_model_requests = 3;
+    config.loop_config.budget.max_model_requests = Some(3);
     let report = run_one_shot(
         config,
         json!({

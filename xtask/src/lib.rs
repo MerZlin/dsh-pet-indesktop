@@ -138,6 +138,17 @@ fn read_text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The generator's single line-ending convention: LF on every platform.
+/// Windows checkouts (`core.autocrlf`) can hand back CRLF copies of tracked
+/// files; writing and comparing through this function keeps a checkout from
+/// masquerading as artifact drift while real byte edits stay red.
+pub(crate) fn canonical_text(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
 fn sorted_dir_entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries: Vec<PathBuf> = match fs::read_dir(dir) {
         Ok(entries) => entries
@@ -246,7 +257,8 @@ pub fn write_plan(plan: &Plan) -> Result<usize, String> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
         }
-        fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+        fs::write(path, canonical_text(text))
+            .map_err(|error| format!("{}: {error}", path.display()))?;
     }
     Ok(plan.files.len())
 }
@@ -343,6 +355,11 @@ pub const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("pet-loop", "pet-store"),
     ("pet-loop", "pet-permission"),
     ("pet-loop", "pet-context"),
+    // The loop applies plan revisions: `plan` is a tool, so the loop that dispatches tools
+    // reads the plan document the tool writes (`runner/tool_call.rs` parses the revision a
+    // plan tool call produced). It is still one direction only — `pet-tools` knows nothing
+    // about the loop.
+    ("pet-loop", "pet-tools"),
     // The protocol engine speaks the loop's display/approval vocabulary.
     ("pet-rpc", "pet-kernel"),
     ("pet-rpc", "pet-loop"),
@@ -590,7 +607,7 @@ pub fn check(roots: &Roots) -> Vec<Finding> {
     // 2. Freshness of every generated artifact (hand edit or stale generation).
     for (path, expected) in &first.files {
         match fs::read_to_string(path) {
-            Ok(actual) if &actual == expected => {}
+            Ok(actual) if canonical_text(&actual) == canonical_text(expected) => {}
             Ok(actual) => findings.push(Finding::error(
                 "artifact-stale",
                 format!(

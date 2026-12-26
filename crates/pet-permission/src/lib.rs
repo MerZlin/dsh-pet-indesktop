@@ -14,13 +14,14 @@ mod net_rules;
 
 use serde::{Deserialize, Serialize};
 
+use pet_kernel::event::ToolTarget;
 use pet_kernel::event::{
     ApprovalBlock, ApprovalResponseKind, Decision, DecisionReason, EffectClass, HardGuard,
     RespondedBy, RiskLevel, RuleSource, TargetBinding, TargetKind,
 };
 use pet_kernel::ports::{
     ApprovalRequirement, MismatchClass, PermissionMode, PermissionOutcome, PermissionRequest,
-    PreparedCall, RecheckOutcome, ToolDescriptor,
+    PreparedCall, RecheckOutcome, TargetObservation, ToolDescriptor,
 };
 
 pub use pathnorm::{is_within, normalize_path, NormalizedPath, PathNormError};
@@ -122,6 +123,15 @@ pub struct PolicyConfig {
     pub journal_roots: Vec<String>,
     /// Roots a parent task granted; a child may only narrow, never widen.
     pub parent_scope_roots: Vec<String>,
+    /// Hard path/process scope for a child task. `Some` roots mean path targets and process
+    /// working directories must stay inside them even under `host-auto` or `yolo`;
+    /// `Some(vec![])` refuses every path and process target. `None` is an ordinary turn.
+    ///
+    /// Set by the child runner for an isolated workspace copy and for `allowedPaths`, and
+    /// re-applied over the live policy on every read so a revocation cannot be widened and
+    /// a live narrowing still reaches calls that have not executed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_scope_roots: Option<Vec<String>>,
     /// Tools policy lets run without asking (still subject to every hard guard).
     pub allowed_tools: Vec<String>,
     /// Tools the user denied outright. Promoted to layer A as `HG-U-*` (P11).
@@ -353,6 +363,8 @@ impl PolicyConfig {
             journal_roots: vec![format!("{workspace_root}/.pet-store")],
             // A top-level request has no parent scope to be narrowed by.
             parent_scope_roots: vec![],
+            // A top-level request has no child path scope; the child runner adds one.
+            child_scope_roots: None,
             allowed_tools: vec![
                 "fs.read".to_string(),
                 "fs.list".to_string(),
@@ -540,6 +552,10 @@ impl PolicyConfig {
     /// tier was stated": a launch nobody told a tier keeps the workspace fence, because a
     /// value nobody stated must never become an authorization.
     pub fn reach_outside_workspace(&self) -> bool {
+        // A child scope is a hard directory boundary: no execution tier may widen it.
+        if self.child_scope_roots.is_some() {
+            return false;
+        }
         self.exec_tier_now()
             .map(ExecTier::answers_scope)
             .unwrap_or(false)
@@ -574,6 +590,326 @@ impl PolicyConfig {
         next.journal_roots = vec![root.to_string()];
         next
     }
+
+    /// The same policy narrowed to a different workspace root.
+    ///
+    /// A child that runs in its own copy of the workspace answers to every setting the parent
+    /// carries: only the root itself and the roots derived from it (trust, journal, and the
+    /// parent scope fence) move to the new root. Every other field — tool rules, denied tools,
+    /// approval rules, execution tier, disabled capabilities, plan mode, grants — is cloned
+    /// unchanged, so rebasing cannot reset a safety setting the parent was running under.
+    pub fn with_workspace_root(&self, workspace_root: &str) -> PolicyConfig {
+        let mut next = self.clone();
+        let from = self.workspace_root.trim_end_matches(['/', '\\']);
+        let to = workspace_root.trim_end_matches(['/', '\\']);
+        next.workspace_root = workspace_root.to_string();
+        if from.is_empty() || from == to {
+            return next;
+        }
+        let rebase = |root: &str| match strip_root_boundary(root, from, self.case_insensitive) {
+            Some(rest) => format!("{to}{rest}"),
+            None => root.to_string(),
+        };
+        next.trusted_roots = self.trusted_roots.iter().map(|root| rebase(root)).collect();
+        next.journal_roots = self.journal_roots.iter().map(|root| rebase(root)).collect();
+        next.parent_scope_roots = self
+            .parent_scope_roots
+            .iter()
+            .map(|root| rebase(root))
+            .collect();
+        if let Some(roots) = &self.child_scope_roots {
+            next.child_scope_roots = Some(roots.iter().map(|root| rebase(root)).collect());
+        }
+        next
+    }
+
+    /// Narrows this policy to a hard child path scope. Existing child scope roots are
+    /// intersected with the requested set, so a live narrowing is kept rather than widened.
+    pub fn with_child_scope_roots(&self, roots: Vec<String>) -> PolicyConfig {
+        let mut next = self.clone();
+        let normalized: Vec<String> = roots
+            .into_iter()
+            .map(|root| root.trim_end_matches(['/', '\\']).to_string())
+            .collect();
+        next.child_scope_roots = Some(match &self.child_scope_roots {
+            Some(existing) => intersect_scope_roots(existing, &normalized, self.case_insensitive),
+            None => normalized,
+        });
+        next
+    }
+
+    /// Applies the same hard scope check to one auxiliary target of a prepared call.
+    ///
+    /// Tools report auxiliary inputs (for example `doc.replace`'s `imagePath`) through
+    /// `Tool::auxiliary_targets`; this rebuilds a scoped view of the prepared call around that
+    /// target and asks [`PolicyConfig::scope_refusal`], so the path-normalization and fence
+    /// rules are not duplicated here.
+    pub fn auxiliary_scope_refusal(
+        &self,
+        descriptor: &ToolDescriptor,
+        prepared: &PreparedCall,
+        target: &TargetObservation,
+    ) -> Option<ScopeRefusal> {
+        let scoped = prepared_for_target(prepared, target);
+        self.scope_refusal(descriptor, &scoped)
+    }
+
+    /// Refuses a process call whose execution tier narrowed after it was admitted.
+    ///
+    /// `admitted_tier` is the tier the policy stated when the tool call was prepared. A
+    /// process call admitted under a wider tier (notably `host-auto`) may have relied on that
+    /// tier's automatic answer to a hard-guard ask; after the live policy narrows to a lower
+    /// tier, that implicit answer is void and a fresh decision is required even without an
+    /// approval record. Non-process calls are untouched.
+    pub fn exec_tier_narrowed_refusal(
+        &self,
+        descriptor: &ToolDescriptor,
+        prepared: &PreparedCall,
+        admitted_tier: Option<ExecTier>,
+    ) -> Option<ScopeRefusal> {
+        let process = prepared.exec.is_some()
+            || matches!(descriptor.effect_class, EffectClass::Execute)
+            || matches!(prepared.target.target_kind, TargetKind::Process)
+            || prepared
+                .observation
+                .as_ref()
+                .is_some_and(|observation| matches!(observation.target_kind, TargetKind::Process));
+        if !process {
+            return None;
+        }
+        let admitted_rank = admitted_tier.map(ExecTier::rank).unwrap_or(1);
+        let current_rank = self.exec_tier_rank();
+        if admitted_rank <= current_rank {
+            return None;
+        }
+        let admitted_label = admitted_tier.map(ExecTier::as_str).unwrap_or("unstated");
+        let current_label = self
+            .exec_tier_now()
+            .map(ExecTier::as_str)
+            .unwrap_or("unstated");
+        Some(ScopeRefusal {
+            rule_id: "HG-EXEC-TIER-NARROWED".to_string(),
+            message: format!(
+                "{} was admitted under execution tier `{admitted_label}` but the live policy \
+                 now states `{current_label}`; the tier-granted permission is no longer in \
+                 force and a fresh decision is required before this process can run",
+                descriptor.name
+            ),
+        })
+    }
+
+    /// The hard scope refusal for one prepared call, or `None` when it is inside.
+    ///
+    /// One implementation shared by permission evaluation (layer A) and the child tool
+    /// wrappers' `prepare`/`recheck`/`execute`, so "allowed at dispatch" and "allowed at the
+    /// execution point" cannot become two different rules.
+    pub fn scope_refusal(
+        &self,
+        descriptor: &ToolDescriptor,
+        prepared: &PreparedCall,
+    ) -> Option<ScopeRefusal> {
+        let observation_path = prepared.observation.as_ref().and_then(|observation| {
+            matches!(
+                observation.target_kind,
+                TargetKind::File | TargetKind::Directory
+            )
+            .then_some(observation.normalized.as_str())
+        });
+        let path_target = matches!(
+            prepared.target.target_kind,
+            TargetKind::File | TargetKind::Directory
+        ) || observation_path.is_some();
+        let target_text = prepared
+            .observation
+            .as_ref()
+            .map(|observation| observation.normalized.as_str())
+            .or(prepared.target.normalized_target.as_deref());
+        let known = prepared.observation.is_some() || prepared.target.normalized_target.is_some();
+        let compare = |path: &str| {
+            normalize_path(path, self.case_insensitive)
+                .map(|path| path.compare_key)
+                .unwrap_or_else(|_| {
+                    if self.case_insensitive {
+                        path.to_lowercase()
+                    } else {
+                        path.to_string()
+                    }
+                })
+        };
+        let within = |roots: &[String], candidate: &str| -> bool {
+            let candidate = compare(candidate);
+            roots
+                .iter()
+                .any(|root| is_within(&compare(root), &candidate))
+        };
+        let is_read = matches!(descriptor.effect_class, EffectClass::Read);
+        let path_rule = if is_read {
+            "HG-READ-SCOPE"
+        } else {
+            "HG-CROSS-SCOPE"
+        };
+        let process_target = prepared.exec.is_some()
+            || matches!(prepared.target.target_kind, TargetKind::Process)
+            || prepared
+                .observation
+                .as_ref()
+                .is_some_and(|observation| matches!(observation.target_kind, TargetKind::Process));
+
+        if let Some(scope) = self.child_scope_roots.as_deref() {
+            if path_target && (!known || !within(scope, target_text.unwrap_or_default())) {
+                let listed = if scope.is_empty() {
+                    "no paths are allowed".to_string()
+                } else {
+                    format!("allowed scope: {}", scope.join(", "))
+                };
+                return Some(ScopeRefusal {
+                    rule_id: path_rule.to_string(),
+                    message: format!(
+                        "{} is outside the child task's hard path scope ({listed})",
+                        target_text.unwrap_or("<unresolved>")
+                    ),
+                });
+            }
+            if matches!(descriptor.effect_class, EffectClass::Execute) || process_target {
+                let covers_workspace = scope.iter().any(|root| {
+                    compare(root.trim_end_matches(['/', '\\']))
+                        == compare(self.workspace_root.trim_end_matches(['/', '\\']))
+                });
+                if !covers_workspace {
+                    return Some(ScopeRefusal {
+                        rule_id: "HG-CROSS-SCOPE".to_string(),
+                        message: format!(
+                            "{} starts a process, which cannot be bounded to the child's \
+                             allowedPaths; a process is only allowed when the child scope covers \
+                             the whole workspace",
+                            descriptor.name
+                        ),
+                    });
+                }
+                if let Some(cwd) = prepared.exec.as_ref().and_then(|exec| exec.cwd.as_deref()) {
+                    if !within(scope, cwd) {
+                        return Some(ScopeRefusal {
+                            rule_id: "HG-CROSS-SCOPE".to_string(),
+                            message: format!(
+                                "the process working directory {cwd} is outside the child task's \
+                                 hard path scope"
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        let workspace_only = std::slice::from_ref(&self.workspace_root);
+        if descriptor.effect_class.is_mutating() {
+            let inside_workspace = target_text.is_some_and(|target| within(workspace_only, target));
+            let inside_parent = self.parent_scope_roots.is_empty()
+                || target_text.is_some_and(|target| within(&self.parent_scope_roots, target));
+            let out_of_scope =
+                !self.reach_outside_workspace() && (!inside_workspace || !inside_parent);
+            if !known || out_of_scope {
+                return Some(ScopeRefusal {
+                    rule_id: "HG-CROSS-SCOPE".to_string(),
+                    message: format!(
+                        "{} targets {}, which is outside the workspace {}",
+                        descriptor.name,
+                        target_text.unwrap_or("<unresolved>"),
+                        self.workspace_root
+                    ),
+                });
+            }
+        } else if is_read && path_target {
+            let inside_workspace = target_text.is_some_and(|target| within(workspace_only, target));
+            let inside_parent = self.parent_scope_roots.is_empty()
+                || target_text.is_some_and(|target| within(&self.parent_scope_roots, target));
+            if !self.reach_outside_workspace() && (!known || !inside_workspace || !inside_parent) {
+                return Some(ScopeRefusal {
+                    rule_id: "HG-READ-SCOPE".to_string(),
+                    message: format!(
+                        "{} reads {}, which is outside the workspace {}",
+                        descriptor.name,
+                        target_text.unwrap_or("<unresolved>"),
+                        self.workspace_root
+                    ),
+                });
+            }
+        } else if process_target && !self.reach_outside_workspace() {
+            if let Some(cwd) = prepared.exec.as_ref().and_then(|exec| exec.cwd.as_deref()) {
+                if !within(workspace_only, cwd) {
+                    return Some(ScopeRefusal {
+                        rule_id: "HG-CROSS-SCOPE".to_string(),
+                        message: format!(
+                            "the process working directory {cwd} is outside the workspace {}",
+                            self.workspace_root
+                        ),
+                    });
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Why one prepared call is outside a hard path/process scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopeRefusal {
+    pub rule_id: String,
+    pub message: String,
+}
+
+fn intersect_scope_roots(
+    existing: &[String],
+    requested: &[String],
+    case_insensitive: bool,
+) -> Vec<String> {
+    let key = |root: &str| {
+        let trimmed = root.trim_end_matches(['/', '\\']);
+        if case_insensitive {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let mut kept = Vec::new();
+    for wanted in requested {
+        let wanted_key = key(wanted);
+        for current in existing {
+            let current_key = key(current);
+            let narrowed = if is_within(&current_key, &wanted_key) {
+                Some(wanted.clone())
+            } else if is_within(&wanted_key, &current_key) {
+                Some(current.clone())
+            } else {
+                None
+            };
+            if let Some(root) = narrowed {
+                if !kept.iter().any(|known: &String| key(known) == key(&root)) {
+                    kept.push(root);
+                }
+            }
+        }
+    }
+    kept
+}
+
+/// Strips `from` off `root` only at a path boundary (or when equal), preserving the suffix.
+fn strip_root_boundary<'a>(root: &'a str, from: &str, case_insensitive: bool) -> Option<&'a str> {
+    let at_boundary = |rest: &str| rest.is_empty() || rest.starts_with(['/', '\\']);
+    if let Some(rest) = root.strip_prefix(from) {
+        if at_boundary(rest) {
+            return Some(rest);
+        }
+    }
+    if case_insensitive {
+        let root_lower = root.to_lowercase();
+        let from_lower = from.to_lowercase();
+        if let Some(rest) = root_lower.strip_prefix(&from_lower) {
+            if at_boundary(rest) && root.is_char_boundary(from.len()) {
+                return Some(&root[from.len()..]);
+            }
+        }
+    }
+    None
 }
 
 /// Sensitive roots (ask) and credential roots (deny) for this platform.
@@ -860,15 +1196,27 @@ struct LayerB {
 /// The single entry point. Returns the decision *and* the record fields, so the
 /// caller cannot invent a reason code the mapping table does not allow.
 pub fn evaluate(inputs: &EvaluationInputs<'_>) -> PermissionOutcome {
+    evaluate_with_auxiliary(inputs, &[])
+}
+
+/// The same decision, with the call's auxiliary filesystem inputs included in the hard
+/// guards (credential roots, sensitive roots, trusted/journal roots and the scope fence).
+///
+/// `auxiliary` carries resolved path targets from `Tool::auxiliary_targets`; it is checked
+/// without reading the file, so a forbidden image is refused before any bytes are consumed.
+pub fn evaluate_with_auxiliary(
+    inputs: &EvaluationInputs<'_>,
+    auxiliary: &[TargetObservation],
+) -> PermissionOutcome {
     let request = inputs.request;
     let config = inputs.config;
     let target = normalized_target(&request.prepared);
-    let hard = hard_guard(
+    let hard = hard_guard_with_auxiliaries(
         &request.descriptor,
         &request.prepared,
         &target,
         config,
-        request,
+        auxiliary,
     );
 
     let binding = TargetBinding {
@@ -1028,6 +1376,58 @@ pub fn evaluate(inputs: &EvaluationInputs<'_>) -> PermissionOutcome {
     }
 }
 
+fn prepared_for_target(prepared: &PreparedCall, target: &TargetObservation) -> PreparedCall {
+    let mut scoped = prepared.clone();
+    scoped.observation = Some(target.clone());
+    scoped.target = ToolTarget {
+        target_kind: target.target_kind,
+        normalized_target: Some(target.normalized.clone()),
+        version_state: Some(target.version_state),
+        target_version: Some(target.version.clone()),
+    };
+    scoped
+}
+
+/// The hard guards for the primary target plus every resolved auxiliary path target.
+fn hard_guard_with_auxiliaries(
+    descriptor: &ToolDescriptor,
+    prepared: &PreparedCall,
+    target: &TargetKey,
+    config: &PolicyConfig,
+    auxiliary: &[TargetObservation],
+) -> HardOutcome {
+    let mut hard = hard_guard(descriptor, prepared, target, config);
+    for target_observation in auxiliary {
+        let scoped = prepared_for_target(prepared, target_observation);
+        let scoped_target = normalized_target(&scoped);
+        let aux_hard = hard_guard(descriptor, &scoped, &scoped_target, config);
+        if aux_hard.verdict == Decision::Deny {
+            hard.verdict = Decision::Deny;
+        } else if aux_hard.verdict == Decision::Ask && hard.verdict == Decision::Allow {
+            hard.verdict = Decision::Ask;
+        }
+        hard.rule_ids.extend(aux_hard.rule_ids);
+    }
+    hard.rule_ids.sort();
+    hard.rule_ids.dedup();
+    hard
+}
+
+/// A live exec-point hard-guard denial for the primary and any auxiliary targets.
+///
+/// Asks are not returned: an approval may have answered them at dispatch. A deny here (for
+/// example a credential root or a scope fence that narrowed) must stop the side effect.
+pub fn hard_guard_denial(
+    config: &PolicyConfig,
+    descriptor: &ToolDescriptor,
+    prepared: &PreparedCall,
+    auxiliary: &[TargetObservation],
+) -> Option<Vec<String>> {
+    let target = normalized_target(prepared);
+    let hard = hard_guard_with_auxiliaries(descriptor, prepared, &target, config, auxiliary);
+    (hard.verdict == Decision::Deny).then_some(hard.rule_ids)
+}
+
 struct TargetKey {
     value: String,
     compare: String,
@@ -1155,8 +1555,8 @@ pub const OPAQUE_ASK_RULE: &str = "HG-EXEC-OPAQUE";
 /// | tier | writes in the workspace | processes | reach outside the workspace |
 /// |---|---|---|---|
 /// | [`ExecTier::ReadOnly`] | refused (the product's own write switch) | refused, whatever tool and whatever mode | no |
-/// | [`ExecTier::Workspace`] | as every guard allows | interpreters allowed; an opaque command shape still asks | no |
-/// | [`ExecTier::HostAuto`] | as every guard allows | interpreters and opaque command shapes allowed unattended | **yes** |
+/// | [`ExecTier::Workspace`] | as every guard allows | interpreters and inline command shapes allowed attended-or-not; a critical/sensitive target still asks | no |
+/// | [`ExecTier::HostAuto`] | as every guard allows | interpreters and inline command shapes allowed unattended | **yes** |
 ///
 /// The last column is [`ExecTier::answers_scope`], and it is the tier's definition rather
 /// than a side effect: the user who picks 「本机自动执行」 is telling the harness that the
@@ -1244,10 +1644,19 @@ impl ExecTier {
     ///
     /// The answer is per rule and stays narrow: a call that also raises a rule outside this
     /// list keeps asking, because a tier answers one question, not a call.
+    ///
+    /// `Workspace` answers the inline-command ask (`HG-EXEC-OPAQUE`) as well as the
+    /// interpreter ask: once the operator has allowed running Python/Node here, whether the
+    /// code arrives as a script file or as `python -c`/`node -e`/`powershell -c` is not a
+    /// different capability — the file form can do anything the inline form can. Keeping the
+    /// inline form denied only pushed the model into writing throwaway script files (four
+    /// such refusals in one real turn, S4 2026-12-19) and broke its working rhythm. A
+    /// critical/sensitive target or a path outside the workspace still asks/denies through
+    /// the other rules — the tier answers one class of question, not a call.
     pub fn answers(self, rule: &str) -> bool {
         match self {
             ExecTier::ReadOnly => false,
-            ExecTier::Workspace => rule == INTERPRETER_ASK_RULE,
+            ExecTier::Workspace => rule == INTERPRETER_ASK_RULE || rule == OPAQUE_ASK_RULE,
             ExecTier::HostAuto => rule == INTERPRETER_ASK_RULE || rule == OPAQUE_ASK_RULE,
         }
     }
@@ -1333,7 +1742,6 @@ fn hard_guard(
     prepared: &PreparedCall,
     target: &TargetKey,
     config: &PolicyConfig,
-    request: &PermissionRequest,
 ) -> HardOutcome {
     let mut deny: Vec<String> = Vec::new();
     let mut ask: Vec<String> = Vec::new();
@@ -1433,68 +1841,22 @@ fn hard_guard(
         }
     }
     if descriptor.effect_class.is_mutating() {
-        let inside_workspace = within(std::slice::from_ref(&config.workspace_root));
-        let inside_parent = if config.parent_scope_roots.is_empty() {
-            true
-        } else {
-            within(&config.parent_scope_roots)
-        };
-        // **Where the fence ends is the operator's choice, and it is the execution tier
-        // that states it.** Before this branch asked the tier, all three tiers gave the
-        // same answer about a path outside the workspace (three real runs, byte-identical
-        // refusals — `docs/plans/MODE-SELECTOR-AND-ECOSYSTEM-2026-11-16.md` §1.1), so the
-        // wide tier's own name was a half-truth.
-        //
-        // Two questions are answered here and only one of them follows the tier:
-        //
-        // * *is this location inside the fence?* — follows `answers_scope()`;
-        // * *can the guard observe this target at all?* — never follows it. `host-auto`
-        //   opens the fence, not the question "is this a location", so an unobservable
-        //   target and an unknown version still fail closed (P12).
-        let out_of_scope =
-            !config.reach_outside_workspace() && (!inside_workspace || !inside_parent);
-        if !target.known || out_of_scope {
-            deny.push("HG-CROSS-SCOPE".to_string());
+        // Hard scope refusal: the shared implementation also enforces a child's hard path
+        // scope (isolated copy / allowedPaths), which no execution tier or Yolo can lift.
+        if let Some(refusal) = config.scope_refusal(descriptor, prepared) {
+            deny.push(refusal.rule_id);
         }
         if prepared.target.version_state.is_none() {
             deny.push("HG-CROSS-SCOPE".to_string());
         }
-    } else if matches!(descriptor.effect_class, EffectClass::Read) {
-        // The fence is about the **workspace boundary**, not about the direction the
-        // bytes travel. A read that reaches past the declared workspace hands the model
-        // bytes nobody scoped — the end-to-end run read four evaluation fixtures that
-        // way (`docs` out of reach of the turn) — so the read side asks the same scope
-        // question the write side asks, under its own rule id: `HG-CROSS-SCOPE` stays
-        // the write-set rule of permission.md P37 and keeps its meaning.
-        //
-        // Only path targets are fenced: where a program lives says nothing about what
-        // a call touches (P11a), and a read-class tool whose target is not a path (a
-        // clock, a counter, a sleep) does not reach the file system at all.
-        //
-        // The boundary follows the tier for the same reason the write side does: a tier
-        // that may write anywhere but may read nowhere is the half-opened state, and a
-        // refusal the wide tier still gives is a refusal its name does not admit.
-        let path_target = matches!(
-            prepared.target.target_kind,
-            TargetKind::File | TargetKind::Directory
-        );
-        let inside_workspace = within(std::slice::from_ref(&config.workspace_root));
-        let inside_parent = if config.parent_scope_roots.is_empty() {
-            true
-        } else {
-            within(&config.parent_scope_roots)
-        };
-        if path_target
-            && !config.reach_outside_workspace()
-            && (!target.known || !inside_workspace || !inside_parent)
-        {
-            deny.push("HG-READ-SCOPE".to_string());
+    } else if process_target || matches!(descriptor.effect_class, EffectClass::Read) {
+        if let Some(refusal) = config.scope_refusal(descriptor, prepared) {
+            deny.push(refusal.rule_id);
         }
     }
     if matches!(descriptor.risk_level, RiskLevel::Critical) {
         ask.push("HG-SENS-PATH".to_string());
     }
-    let _ = request;
 
     if !deny.is_empty() {
         deny.sort();
@@ -2990,15 +3352,14 @@ mod tests {
             DecisionReason::NoninteractiveDefaultDeny
         );
 
-        // The narrowing that review demanded: the flag answers the interpreter ask and
-        // **nothing else**. Same executable, but this call also carries an opaque construct,
-        // so a second ask rule is raised and the flag must stop answering it — the call
-        // goes back to being a question for a human.
+        // Once interpreters are allowed, an inline/opaque command shape (`python -c`,
+        // `cmd /c a && b`) is the same capability as a script file — the flag answers the
+        // inline-command ask too, and the record still names both guards that asked.
         let mut opaque = exec_prepared("cmd", "C:/Windows/System32/cmd.exe");
         if let Some(exec) = opaque.exec.as_mut() {
             exec.opaque_constructs = vec!["pipeline".to_string()];
         }
-        let pending = evaluate(&EvaluationInputs {
+        let inline = evaluate(&EvaluationInputs {
             request: &request(
                 exec_decriptor(),
                 opaque,
@@ -3011,15 +3372,11 @@ mod tests {
             approval: None,
             session_revocation_epoch: 0,
         });
-        assert_eq!(
-            pending.decision,
-            Decision::Ask,
-            "a second ask rule must not be answered by the flag: {pending:?}"
-        );
+        assert_eq!(inline.decision, Decision::Allow, "{inline:?}");
         assert!(
-            rules(&pending).contains(&"HG-EXEC-OPAQUE".to_string()),
-            "the opaque-construct rule is what re-asks: {:?}",
-            rules(&pending)
+            rules(&inline).contains(&"HG-EXEC-OPAQUE".to_string()),
+            "the inline-command rule stays on the record: {:?}",
+            rules(&inline)
         );
     }
 
@@ -3033,7 +3390,11 @@ mod tests {
             rule_ids: rules.iter().map(|rule| rule.to_string()).collect(),
         };
         assert!(exec_ask_answered(&policy, &ask(&["HG-EXEC-INTERPRETER"])));
-        for extra in ["HG-SENS-PATH", "HG-NET-PRIVATE", "HG-EXEC-OPAQUE"] {
+        assert!(
+            exec_ask_answered(&policy, &ask(&["HG-EXEC-INTERPRETER", "HG-EXEC-OPAQUE"])),
+            "the workspace tier answers the inline-command ask as well as the interpreter ask"
+        );
+        for extra in ["HG-SENS-PATH", "HG-NET-PRIVATE"] {
             assert!(
                 !exec_ask_answered(&policy, &ask(&["HG-EXEC-INTERPRETER", extra])),
                 "{extra} must not be answered by the workspace tier"
@@ -3090,7 +3451,7 @@ mod tests {
         legacy.allow_interpreters = true;
         assert_eq!(legacy.exec_tier_now(), Some(ExecTier::Workspace));
         assert!(exec_ask_answered(&legacy, &ask(&["HG-EXEC-INTERPRETER"])));
-        assert!(!exec_ask_answered(
+        assert!(exec_ask_answered(
             &legacy,
             &ask(&["HG-EXEC-INTERPRETER", "HG-EXEC-OPAQUE"])
         ));
@@ -3192,6 +3553,156 @@ mod tests {
         let asked = evaluate_with(&request, &with_ask);
         assert_eq!(asked.decision, Decision::Ask, "{asked:?}");
         assert_eq!(asked.rule_source, RuleSource::PolicyConfig);
+    }
+
+    #[test]
+    fn rebasing_the_workspace_moves_only_workspace_derived_roots() {
+        let mut policy = PolicyConfig::for_workspace("C:/work", 7);
+        policy.allowed_tools.push("custom.allowed".to_string());
+        policy.denied_tools = vec!["exec.run".to_string()];
+        policy.permission_ask_tools = vec!["fs.write".to_string()];
+        policy.parent_scope_roots = vec!["C:/work/sub".to_string(), "C:/other".to_string()];
+        policy.plan_mode = true;
+        policy.exec_tier = Some(ExecTier::ReadOnly);
+        policy.disabled_capabilities = DisabledCapabilities {
+            tools: true,
+            write: true,
+            exec: true,
+        };
+        policy.capability_declaration_error = Some("unreadable".to_string());
+        policy.tasks_disabled = true;
+
+        let child_root = "C:/work/tasks/task_1/workspace";
+        let rebased = policy.with_workspace_root(child_root);
+
+        let mut expected = policy.clone();
+        expected.workspace_root = child_root.to_string();
+        expected.trusted_roots = vec![format!("{child_root}/.pet-trust")];
+        expected.journal_roots = vec![format!("{child_root}/.pet-store")];
+        expected.parent_scope_roots = vec![format!("{child_root}/sub"), "C:/other".to_string()];
+        assert_eq!(
+            rebased, expected,
+            "rebasing must move only the workspace root and the roots derived from it"
+        );
+    }
+
+    #[test]
+    fn a_child_scope_is_a_hard_fence_under_host_auto_and_yolo() {
+        let mut policy = PolicyConfig::for_workspace("C:/work/child", 1);
+        policy.exec_tier = Some(ExecTier::HostAuto);
+        let policy = policy.with_child_scope_roots(vec!["C:/work/child/allowed".to_string()]);
+        assert!(
+            !policy.reach_outside_workspace(),
+            "a child scope cannot be widened by host-auto"
+        );
+
+        let write_descriptor = descriptor(
+            EffectClass::Write,
+            RiskLevel::Medium,
+            ApprovalRequirement::OnMutation,
+        );
+        let inside = evaluate_with(
+            &request(
+                write_descriptor.clone(),
+                prepared("C:/work/child/allowed/note.txt", None),
+                PermissionMode::Yolo,
+                false,
+                false,
+            ),
+            &policy,
+        );
+        assert_eq!(inside.decision, Decision::Allow, "{inside:?}");
+
+        for outside in ["C:/work/child/other.txt", "C:/work/parent.txt"] {
+            let outcome = evaluate_with(
+                &request(
+                    write_descriptor.clone(),
+                    prepared(outside, None),
+                    PermissionMode::Yolo,
+                    false,
+                    false,
+                ),
+                &policy,
+            );
+            assert_eq!(outcome.decision, Decision::Deny, "{outside}: {outcome:?}");
+            assert!(
+                rules(&outcome).contains(&"HG-CROSS-SCOPE".to_string()),
+                "{outside}: {:?}",
+                rules(&outcome)
+            );
+        }
+
+        let read = evaluate_with(
+            &request(
+                read_descriptor("fs.read"),
+                prepared("C:/work/child/other.txt", Some("sha256:aa")),
+                PermissionMode::Yolo,
+                false,
+                false,
+            ),
+            &policy,
+        );
+        assert_eq!(read.decision, Decision::Deny, "{read:?}");
+        assert!(
+            rules(&read).contains(&"HG-READ-SCOPE".to_string()),
+            "{:?}",
+            rules(&read)
+        );
+    }
+
+    #[test]
+    fn narrowing_a_child_scope_intersects_and_never_widens() {
+        let policy = PolicyConfig::for_workspace("C:/work/child", 1);
+        let policy = policy.with_child_scope_roots(vec!["C:/work/child".to_string()]);
+        assert_eq!(
+            policy.child_scope_roots,
+            Some(vec!["C:/work/child".to_string()])
+        );
+
+        let narrowed = policy.with_child_scope_roots(vec![
+            "C:/work/child/sub".to_string(),
+            "C:/other".to_string(),
+        ]);
+        assert_eq!(
+            narrowed.child_scope_roots,
+            Some(vec!["C:/work/child/sub".to_string()]),
+            "a live narrowing must intersect with the child's scope"
+        );
+
+        let attempted_widening = narrowed.with_child_scope_roots(vec!["C:/work".to_string()]);
+        assert_eq!(
+            attempted_widening.child_scope_roots,
+            Some(vec!["C:/work/child/sub".to_string()]),
+            "a later read cannot widen an existing child scope"
+        );
+    }
+
+    #[test]
+    fn a_rebased_policy_keeps_plan_mode_and_fences_writes_to_the_new_root() {
+        let mut policy = config();
+        policy.plan_mode = true;
+        let rebased = policy.with_workspace_root("C:/work/child");
+        let write = prepared("C:/work/child/note.txt", None);
+        let outcome = evaluate_with(
+            &request(
+                descriptor(
+                    EffectClass::Write,
+                    RiskLevel::Medium,
+                    ApprovalRequirement::OnMutation,
+                ),
+                write,
+                PermissionMode::Yolo,
+                false,
+                false,
+            ),
+            &rebased,
+        );
+        assert_eq!(outcome.decision, Decision::Deny, "{outcome:?}");
+        assert!(
+            rules(&outcome).contains(&"HG-PLAN-READONLY".to_string()),
+            "plan mode must survive the workspace rebase: {:?}",
+            rules(&outcome)
+        );
     }
 
     #[test]

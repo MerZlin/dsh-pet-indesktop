@@ -11,7 +11,8 @@
 //! What this file pins:
 //!
 //! * three tiers, three answers — read-only refuses every write and every process,
-//!   workspace answers the interpreter ask, host-auto answers the opaque-command ask too;
+//!   workspace answers the interpreter and inline-command asks, host-auto also reaches
+//!   outside the workspace;
 //! * the workspace tier answers **only** the rules it covers: a sensitive path, a private
 //!   address or a credential root still asks, so a tier is not a policy bypass;
 //! * the old `--allow-interpreters` spelling and the tier are one judgment, and a pair
@@ -437,7 +438,9 @@ fn the_workspace_tier_answers_only_the_rules_it_names() {
         rules(&private)
     );
 
-    // An inline script the harness cannot decompose stays a question under this tier.
+    // An inline command shape (`python -c` / `node -e`) is the same capability as a
+    // script file once interpreters are allowed, so the workspace tier answers this ask
+    // too — the rule id stays on the record. A sensitive path still asks (above).
     let opaque = decide(
         &config,
         &exec_request(
@@ -447,11 +450,16 @@ fn the_workspace_tier_answers_only_the_rules_it_names() {
             PermissionMode::NonInteractive,
         ),
     );
-    assert_eq!(opaque.decision, Decision::Deny, "{opaque:?}");
+    assert_eq!(opaque.decision, Decision::Allow, "{opaque:?}");
     assert_eq!(
         opaque.decision_reason,
-        DecisionReason::NoninteractiveDefaultDeny,
+        DecisionReason::ConfigAllow,
         "{opaque:?}"
+    );
+    assert!(
+        rules(&opaque).contains(&"HG-EXEC-OPAQUE".to_string()),
+        "the guard that asked stays named: {:?}",
+        rules(&opaque)
     );
 
     // A write inside the workspace is not a hard-guard question at all: the tier narrows

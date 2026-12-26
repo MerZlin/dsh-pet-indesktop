@@ -461,3 +461,135 @@ fn the_help_lists_the_test_tools_flag() {
         "the flag must be documented on the `serve` usage line, got {line:?}"
     );
 }
+
+const RPC_GATE_GUARD_SECS: u64 = 30;
+const RPC_GATE_HOLD_MS: u64 = 1_500;
+
+#[derive(Default)]
+struct RpcGateState {
+    active: usize,
+    max_active: usize,
+    armed: usize,
+    released: bool,
+    all_armed_before_release: bool,
+}
+
+/// Spawns the real `serve` process with no parallel-read flag or config override: `LoopConfig`
+/// comes from `build_config` → `HarnessConfig::new` → `LoopConfig::default()`. Two real
+/// `test.gate` calls in one reply must both be inside their bodies before either is released.
+#[test]
+fn production_rpc_server_defaults_to_parallel_read_only_tool_batches() {
+    use std::net::TcpListener;
+    use std::sync::{Arc, Condvar, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback gate listener");
+    let port = listener.local_addr().expect("gate port").port();
+    let shared = Arc::new((Mutex::new(RpcGateState::default()), Condvar::new()));
+
+    let server_shared = Arc::clone(&shared);
+    let gate_server = std::thread::spawn(move || {
+        let mut handlers = Vec::new();
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().expect("accept gate connection");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(RPC_GATE_GUARD_SECS)))
+                .expect("read timeout");
+            let shared = Arc::clone(&server_shared);
+            handlers.push(std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let mut head = [0u8; 6];
+                stream.read_exact(&mut head).expect("read armed line");
+                assert_eq!(&head, b"armed\n");
+                let (lock, condvar) = &*shared;
+                let mut guard = lock.lock().expect("gate state");
+                guard.active += 1;
+                guard.max_active = guard.max_active.max(guard.active);
+                guard.armed += 1;
+                if guard.armed == 2 {
+                    guard.all_armed_before_release = true;
+                    guard.released = true;
+                    condvar.notify_all();
+                } else {
+                    let (next_guard, _) = condvar
+                        .wait_timeout_while(guard, Duration::from_millis(RPC_GATE_HOLD_MS), |s| {
+                            !s.released
+                        })
+                        .expect("wait for sibling gate");
+                    guard = next_guard;
+                    if !guard.released {
+                        guard.released = true;
+                        condvar.notify_all();
+                    }
+                }
+                drop(guard);
+                stream.write_all(b"1").expect("write release byte");
+                let mut extra = [0u8; 1];
+                let _ = stream.read(&mut extra);
+                shared.0.lock().expect("gate state").active -= 1;
+            }));
+        }
+        for handler in handlers {
+            handler.join().expect("gate handler joins");
+        }
+    });
+
+    let root = temp_root("rpc-default-parallel");
+    let script_path = root.join("script.json");
+    let body = json!({
+        "providerId": "test-scripted",
+        "modelId": "test-model",
+        "limits": {"contextWindow": 131072, "maxOutputTokens": 8192},
+        "turns": [
+            {
+                "toolCalls": [
+                    {"name": "test.gate", "arguments": {"port": port}},
+                    {"name": "test.gate", "arguments": {"port": port}}
+                ],
+                "finishReason": "tool_use",
+            },
+            {"text": "both gates answered", "finishReason": "stop"},
+        ],
+    });
+    std::fs::write(&script_path, serde_json::to_string_pretty(&body).unwrap())
+        .expect("script file");
+
+    let (_server, mut client) = spawn(&root, &script_path, &["--test-tools"], &[]);
+    let scope = client.hello_and_attach("session:rpc-default-parallel");
+    let started = Instant::now();
+    let terminal = client.run_turn(
+        &scope,
+        "session:rpc-default-parallel",
+        Duration::from_secs(60),
+    );
+    let elapsed = started.elapsed();
+    gate_server.join().expect("gate server joins");
+
+    let state = shared.0.lock().expect("gate state");
+    eprintln!(
+        "RPC_GATE_EVIDENCE elapsed_ms={} max_active={} all_armed_before_release={}",
+        elapsed.as_millis(),
+        state.max_active,
+        state.all_armed_before_release
+    );
+    assert!(
+        state.all_armed_before_release,
+        "both gate calls entered execute before either released"
+    );
+    assert_eq!(state.max_active, 2);
+    drop(state);
+
+    assert_eq!(terminal["terminalState"], json!("delivered_unverified"));
+    let calls = client.payloads("tool_call");
+    assert_eq!(calls.len(), 2);
+    let results = client.payloads("tool_result");
+    assert_eq!(results.len(), 2);
+    for (index, result) in results.iter().enumerate() {
+        assert_eq!(result["outcome"], json!("succeeded"), "{result}");
+        assert_eq!(result["pairState"], json!("paired"), "{result}");
+        assert_eq!(
+            result["operationId"], calls[index]["operationId"],
+            "each result pairs with the operation id of its own tool_call"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

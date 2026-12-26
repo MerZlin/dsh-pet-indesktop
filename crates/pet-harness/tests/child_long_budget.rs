@@ -48,6 +48,7 @@ fn request(task: &str, budget: TaskBudget, deadline_ms: Option<u64>) -> SpawnReq
         deadline_ms,
         role_id: None,
         detach: false,
+        origin: Default::default(),
     }
 }
 
@@ -452,10 +453,12 @@ fn a_stated_parent_bound_is_part_of_the_childs_limits() {
         parent_turn_id: "turn:t".to_string(),
         child_session_id: "session:c".to_string(),
         child_branch_id: "branch:c".to_string(),
+        role_id: None,
         instruction: "look".to_string(),
         workspace_mode: WorkspaceMode::ReadOnly,
         workspace_root: std::path::PathBuf::from("."),
         allowed_paths: Vec::new(),
+        evaluator_materials: None,
         granted_requests: 2,
         limits: inherited.clone(),
         brief: None,
@@ -466,6 +469,8 @@ fn a_stated_parent_bound_is_part_of_the_childs_limits() {
         ))),
         processes: std::sync::Arc::new(pet_harness::tasks::ProcessRegistry::new()),
         run_index: 0,
+        run_generation: 1,
+        task_service: None,
     };
     let section = pet_harness::tasks::child_system_section(&ctx);
     assert!(

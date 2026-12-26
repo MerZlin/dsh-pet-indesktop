@@ -1,3 +1,13 @@
+//! Host-registered rubric judge (the process behind `goal-judges.json`).
+//!
+//! Two bounds here are mirrored by the product's `pet/assistant/goal_criteria.py`:
+//! `timeout_ms <= 120_000` and `max_output_bytes <= 1_048_576`. If the judge timeout is
+//! ever relaxed, both sides move together and the cross-language consistency test stays.
+//! The 16 KiB rubric text bound (`rubric_text.rs::RUBRIC_TEXT_MAX_BYTES`) is a Windows
+//! argv protocol boundary (a whole command line is capped at 32 767 characters), because
+//! the rubric travels inside one command-line argument; it stays until the transport
+//! itself changes.
+
 use pet_kernel::{BoxFut, VerificationOutcome, Verifier, VerifyContext};
 use serde::Deserialize;
 

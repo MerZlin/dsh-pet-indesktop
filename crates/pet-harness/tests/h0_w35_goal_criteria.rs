@@ -27,6 +27,7 @@ fn turn(id: &str) -> TurnObservation {
         turn_id: id.into(),
         attempt: 1,
         workspace_digest: "workspace".into(),
+        content_digest: "workspace".into(),
         action_digest: "action".into(),
         artifact_digest: "artifact".into(),
         new_facts_digest: "facts".into(),
@@ -77,6 +78,7 @@ fn a_persons_attestation_is_completion_and_never_machine_verification() {
         evidence_ref: "user:accepted".into(),
         independence: Independence::UserAttested,
         passed: true,
+        proof_source: None,
     });
     goal.finish_turn(observation).unwrap();
     assert_eq!(
@@ -93,7 +95,7 @@ fn a_persons_attestation_is_completion_and_never_machine_verification() {
         goal.next_action
     );
     assert!(
-        goal.covered_on_resume("workspace"),
+        goal.covered_on_resume(std::path::Path::new("workspace"), "workspace"),
         "the record carries the proof it needed"
     );
     assert_eq!(
@@ -216,7 +218,10 @@ async fn pinned_independent_judge_advances_but_never_overrides_a_red_check() {
         assert!(result.evidence[0].passed);
         assert_eq!(result.status == GoalStatus::Completed, !check_red);
         if check_red {
-            assert!(!result.covered_on_resume(&result.evidence[0].workspace_digest));
+            assert!(!result.covered_on_resume(
+                std::path::Path::new("workspace"),
+                &result.evidence[0].workspace_digest
+            ));
         }
     }
 }
@@ -241,7 +246,7 @@ fn a_persons_attestation_completes_the_goal_and_stays_user_attested() {
     assert_eq!(result.evidence[0].independence, Independence::UserAttested);
     assert!(result.evidence[0].passed);
     assert!(
-        result.covered_on_resume("workspace"),
+        result.covered_on_resume(std::path::Path::new("workspace"), "workspace"),
         "the record now carries the proof it needed"
     );
     assert!(

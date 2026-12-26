@@ -9,7 +9,7 @@
       "schemaFile": "context.schema.json"
     },
     "events": {
-      "canonicalSha256": "97dbc776ec57970f6865ab002db2cd7d255cb3d1ca9c8ae945498b129e61882e",
+      "canonicalSha256": "1b39bfc8e8239194428354d59fd491231c4c246d4c08f230a000426291928401",
       "schemaFile": "events.schema.json"
     },
     "external-agent-backend": {
@@ -25,7 +25,7 @@
       "schemaFile": "import-bundle.schema.json"
     },
     "ipc": {
-      "canonicalSha256": "71a35486ccd7a96d266ca5b7f842c45a75e17d1fee20055856a5b735c2bfca39",
+      "canonicalSha256": "424b112f2fcc715dcc5a66658cbfcb180585de057a6bc901ce3847b9b33d3875",
       "schemaFile": "ipc.schema.json"
     },
     "service-lifecycle": {
@@ -37,7 +37,7 @@
       "schemaFile": "tool.schema.json"
     },
     "turn-lifecycle": {
-      "canonicalSha256": "bcefe4d9286428d96e32fb9b19d0c249d60d632d123477a3bf7f8f9400b11bf7",
+      "canonicalSha256": "bc090b0a8dd53a024d1ca9f20aecab7217bbc2b525dd4fb0f7cbee8bf26fcfd3",
       "schemaFile": "turn-lifecycle.schema.json"
     },
     "verification": {
@@ -745,6 +745,262 @@
       "newSha256": "71a35486ccd7a96d266ca5b7f842c45a75e17d1fee20055856a5b735c2bfca39",
       "previousSha256": "73aff713ae2779d4630526a594391584d38d9a4b674296e7d8edbd3db5f1a008",
       "reason": "task.resume joins the closed method catalog: continue one **terminal** child of the named parent turn on the identity it was spawned with (same childSessionId, same role/model snapshot, same request account), carrying the new instruction the resume adds. Params are `{identity, taskId, prompt}` — the same claim task.read makes, closed, with `prompt` required because a resume with nothing new to do is the same job run twice. The receipt is `taskResume` with `{taskId, parentTurnId, childSessionId, status: running|queued, queued}`; a child that cannot be continued is a fault (`-32602`, `data.reason=not_resumable` + the reason) rather than a field, so a view cannot mistake \"refused\" for \"started\". Additive: no existing method, field, enum value, limit or error code changed."
+    },
+    {
+      "approvedBy": "Astra kernel plan 2026-12-12, Batch 2 first half (keyed live context blocks)",
+      "contract": "events",
+      "date": "2026-12-13",
+      "newSha256": "848196a2700fccb8ca279aade318651de858f19229e0bffb84142e52ca6cf8ee",
+      "previousSha256": "97dbc776ec57970f6865ab002db2cd7d255cb3d1ca9c8ae945498b129e61882e",
+      "reason": "The goal is the one fact a compaction may not paraphrase, but the durable log had no record an assembly could re-state verbatim: a goal lived in the goal table and reached the model only inside a turn's text, where a summary replaces it. Added category live_context_block with payload {key, value, revision, retired}: a replaceable block — a newer record for the same key supersedes the older one, retired withdraws the key while the earlier records stay in the log — rendered verbatim between the summary and the conversation on every request. Additive only: one new category and its payload; no existing category, field, enum value, required key or limit changed, so previously valid events stay valid and a reader that does not know the category ignores it. Writer: the goal turn records its objective when it changes; reader and rendering: crates/pet-context/src/live.rs; payload validation: crates/pet-kernel/src/event.rs."
+    },
+    {
+      "approvedBy": "Astra kernel plan 2026-12-13, Batch 1 (steering receipts and plan revisions on the accept path)",
+      "contract": "ipc",
+      "date": "2026-12-13",
+      "newSha256": "a0bbc86ec74a2b30936b195b34d7475818bcd233f8f0180964a0240596a43a06",
+      "previousSha256": "71a35486ccd7a96d266ca5b7f842c45a75e17d1fee20055856a5b735c2bfca39",
+      "reason": "A steering submission's accept receipt stopped being a bare acknowledgement. It now carries `deliveryStatus = {status: accepted|drained|deferred|undelivered, reason}` so the client learns whether the words reached the running attempt or wait for the next one, and `planRevision = {planId, revision, baseRevision, changed, removedIds, replacedIds, createdByTurn}` so a client can show the plan the turn actually works to without a second read. Feature `plan-revision-v1` joins the closed feature list because deliveryStatus/planRevision are only sent when negotiated. Additive: two optional properties on an existing receipt and one feature name; no existing field, required key, enum value, limit or error code changed, so an older client ignores the new properties and a request without the feature reads as before."
+    },
+    {
+      "approvedBy": "Astra kernel plan 2026-12-13, Batch 3 (independent evaluator)",
+      "contract": "events",
+      "date": "2026-12-13",
+      "newSha256": "21e3235f081176a4eb198816ff3dabd491d87e936330705092c45543c39d9865",
+      "previousSha256": "848196a2700fccb8ca279aade318651de858f19229e0bffb84142e52ca6cf8ee",
+      "reason": "A goal's completion was judged by the turn that produced the work, in the same harness and against the same evidence context — self-certification that nobody watches unattended. A verdict now comes from a separate request that sees only the criteria, the artifacts read from disk and the evidence references, and it must be durable with its subject: added branch lane kind evaluator_verdict with {evaluatorId, goalId, goalRevision, parentTurnId, subjectDigest, verdict: pass|fail|unknown, evidenceRef, evidenceDigest}. A lane kind rather than a new category because the verdict is a branch-scoped audit fact, the same shape the lane already carries for approvals and background work; a new category instead of verification_evidence because the judge is a model in this process, and `verifierIndependence` has no honest value for that (its closed set means a separate process, host or a person). Additive: one lane kind and its closed object; no existing category, kind, field, enum value, required key or limit changed, so previously written events stay valid and a reader that does not know the kind already skips it (the fork reader matches on `branchId` only). Writer: crates/pet-harness/src/goals/evaluator.rs; payload validation: crates/pet-kernel/src/event.rs."
+    },
+    {
+      "approvedBy": "user mandate 2026-12-13 (CTX-01 long-task fold fix)",
+      "contract": "events",
+      "date": "2026-12-13",
+      "newSha256": "9b70eec7f783e72a8909ecaeaefd963f28a1af6d42346395cca0d77b65eca118",
+      "previousSha256": "21e3235f081176a4eb198816ff3dabd491d87e936330705092c45543c39d9865",
+      "reason": "A compaction that needed a cut and found none returned silently: the log showed an over-budget prompt and no record of why it never compacted, so a turn could keep asking with a prompt its window could not hold and an operator could not tell a refusal from a bug (CTX-01). Added category context_fold_declined with a closed payload {reason: no_events|no_boundary|would_split_pair|cut_would_not_advance, need: manual|budget|overflow|branch, overBudget, fromSequence, floorSequence, estimatedTokens, windowTokens, reservedOutputTokens}: the reason the assembler could not cut and the numbers the decision used. It is a diagnostic fact about one attempt and never replaces the context_compaction record a real cut writes. Additive only: one new category and its closed object; no existing category, field, enum value, required key or limit changed, so previously written events stay valid and a reader that does not know the category already skips it. Writer: the prompt assembly in crates/pet-context/src/lib.rs decides, crates/pet-loop/src/runner/context.rs records; payload validation: crates/pet-kernel/src/event.rs."
+    },
+    {
+      "approvedBy": "Astra kernel plan 2026-12-13, Batch 3 (independent evaluator)",
+      "contract": "ipc",
+      "date": "2026-12-13",
+      "newSha256": "7211590241dd5d26ba30d389a3beac5dd6ec044fcd3a2b75646f9c6ec6639945",
+      "previousSha256": "a0bbc86ec74a2b30936b195b34d7475818bcd233f8f0180964a0240596a43a06",
+      "reason": "A goal's acceptance said what is judged but not who judges it, so a client could not tell a goal the engine re-checks from one an independent reviewer child decides, and a person could not ask for the second: added `acceptance.judge = local|evaluator` to the goal card, with `local` the compatibility default for goals and clients that omit the field. Additive: one enum-valued property on an existing object; no existing field, required key, enum value, limit or error code changed, and a goal written before this reads as `local`. Writer: crates/pet-harness/src/goals/acceptance.rs; selection surface: the client-facing goal create/update acceptance, which is where a person states how their goal is accepted."
+    },
+    {
+      "approvedBy": "operator mandate: 4.5 kernel fixes (rejected tool-call identity)",
+      "contract": "events",
+      "date": "2026-12-17",
+      "newSha256": "4fab16a965d3f66dfc438dba0ddf9a723793829cba0964374c9815ea81e992c5",
+      "previousSha256": "9b70eec7f783e72a8909ecaeaefd963f28a1af6d42346395cca0d77b65eca118",
+      "reason": "A tool call refused or rejected before an operation exists is recorded as an unpaired_synthetic tool_result with no tool_call (rule C5), so a projection could show an empty tool and target identity. payloadToolResult gains two optional additive fields: `toolName` (the refused call's known tool name) and `target` (a bounded, safe ToolTarget read only from non-sensitive arguments, absent when none can be stated). Both are absent on paired results and older records; no existing field, required key or enum changed, so every previously valid event stays valid."
+    },
+    {
+      "approvedBy": "User task 2026-12-17 Batch T (Astra timeouts/output guidance)",
+      "contract": "events",
+      "date": "2026-12-17",
+      "newSha256": "5ff83382cec07396bd4541d3dadd7c8df68e16dba120af6a8046c5605b88dd28",
+      "previousSha256": "4fab16a965d3f66dfc438dba0ddf9a723793829cba0964374c9815ea81e992c5",
+      "reason": "Length recovery may run up to three bounded no-tool continuation attempts instead of one; turn_terminal.finalizationAttempts now admits 0..=3 and each finalization record may carry attemptIndex 1..=3. No other field, enum, required key or error code changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-17 Batch T (Astra timeouts/output guidance)",
+      "contract": "turn-lifecycle",
+      "date": "2026-12-17",
+      "newSha256": "bc090b0a8dd53a024d1ca9f20aecab7217bbc2b525dd4fb0f7cbee8bf26fcfd3",
+      "previousSha256": "bcefe4d9286428d96e32fb9b19d0c249d60d632d123477a3bf7f8f9400b11bf7",
+      "reason": "Length recovery may run up to three bounded no-tool continuation attempts instead of one: finalizationPayload.attemptIndex admits 1..=3, terminal/wrapup finalizationAttempts admit 0..=3, and bounded.deadlineMs admits 0 for an attempt bounded only by the request/idle policy rather than a fixed absolute deadline. No other field, enum, required key or error code changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-17 Batch C+D (Astra tool timeout guidance)",
+      "contract": "ipc",
+      "date": "2026-12-17",
+      "newSha256": "343d90bfea99828d530615f525282ac5903506a96bfde5180dbf64cd00f302b4",
+      "previousSha256": "7211590241dd5d26ba30d389a3beac5dd6ec044fcd3a2b75646f9c6ec6639945",
+      "reason": "Background process lifetimeMs becomes optional/null to express no implicit wall-clock lifetime; deadlineAt/lifetimeEnforced docs updated. Existing explicit numeric lifetimes remain valid; additive nullable field and documentation only."
+    },
+    {
+      "approvedBy": "User task 2026-12-17 R2a (Astra #15 usage.query row ceiling)",
+      "contract": "ipc",
+      "date": "2026-12-17",
+      "newSha256": "ef9e8e614c0e21b4b2dbd5780386dcbb0a36547c2c1eb4d7d394ff6dcbcd5ddb",
+      "previousSha256": "343d90bfea99828d530615f525282ac5903506a96bfde5180dbf64cd00f302b4",
+      "reason": "usage.query limitRows ceiling widens from 64 to 4096 (default stays 64 for existing clients) and usageResult.requests maxItems follows to 4096, so a long turn's whole ledger can be read while one reply stays bounded; truncated semantics are unchanged. No method, field, required key, enum or error code changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-18 (cache miss classification telemetry)",
+      "contract": "events",
+      "date": "2026-12-18",
+      "newSha256": "83746f9c5c24caf3d3bdbdfe036b8327d7480d71cbc531a4f938c43cf67e4a3a",
+      "previousSha256": "5ff83382cec07396bd4541d3dadd7c8df68e16dba120af6a8046c5605b88dd28",
+      "reason": "The per-request cache observation had no stated miss amount or comparison baseline, so a reader could not distinguish a normal append from an unexplained provider miss. usageBlock.cache gains three additive observation fields: previousInputTokens (input of the previous comparable Round row), cacheMissTokens (input - cached when reported and consistent with L8), and missKind (cache_unreported|cold_start|epoch_break|shape_change|normal_append|server_miss_or_unknown). No existing field, enum, limit or error code changed; existing rows read as null for the new fields."
+    },
+    {
+      "approvedBy": "User task 2026-12-18 (fish-school reservation observability)",
+      "contract": "ipc",
+      "date": "2026-12-18",
+      "newSha256": "4020bb1f27153c8863cca85274049957d3323a7c4d217976e1429a3f74370b2e",
+      "previousSha256": "ef9e8e614c0e21b4b2dbd5780386dcbb0a36547c2c1eb4d7d394ff6dcbcd5ddb",
+      "reason": "taskListResult carried the ledger and pool limits but no ready count of un-settled children, queued children or the total child reservation, so a UI could only re-derive them (or report zero when absent). Added three additive nullable fields: reservedRequestsTotal (the ledger's reservedByChild sum), pendingChildren (non-terminal children, including queued, matching the pool refusal facts), and queuedChildren (children waiting for a slot); null means unknown, including for durable answers where the live turn state is not held. No existing field, required key, enum or error code changed."
+    },
+    {
+      "approvedBy": "Lead 2026-12-18 (final review compatibility fix)",
+      "contract": "events",
+      "date": "2026-12-18",
+      "newSha256": "bf0c0da4eddbcaed904c2289b9e3332c0e1e17e9e804902ca837bec43f1743aa",
+      "previousSha256": "83746f9c5c24caf3d3bdbdfe036b8327d7480d71cbc531a4f938c43cf67e4a3a",
+      "reason": "The three additive cache observation fields (previousInputTokens, cacheMissTokens, missKind) are optional, not required: rows written before this batch carry no such keys and must still validate against the current schema. Producers still emit all three on every new usage row; readers treat an absent field as null. No other semantics changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-18 (request shape telemetry)",
+      "contract": "events",
+      "date": "2026-12-18",
+      "newSha256": "ef402d444dc81120ddb2bb76a608f621bca761507b7a9fee0f9b1887e0fbb2c6",
+      "previousSha256": "bf0c0da4eddbcaed904c2289b9e3332c0e1e17e9e804902ca837bec43f1743aa",
+      "reason": "Cache miss observations could not tell which request shape caused a miss (a reasoning-disabled retry, a tools-withheld finalization, a checkpoint or a summary). usageBlock gains an optional requestShape object (intent: round|parent_wrap_up|finalization|checkpoint|summary; reasoningEnabled/toolsOffered nullable; shapeChanges: reasoning_disabled|reasoning_enabled|tools_withheld|tools_restored), not added to required: rows written before it existed omit the key (or carry null) and still validate. No existing field, required key, enum, limit or error code changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-18 (child token usage)",
+      "contract": "ipc",
+      "date": "2026-12-18",
+      "newSha256": "4d103b3e1fb1dc0b9f5cd60bf0577a479c9ed29040c0e0ea93715b0c26f4af97",
+      "previousSha256": "4020bb1f27153c8863cca85274049957d3323a7c4d217976e1429a3f74370b2e",
+      "reason": "Optional nullable usage and usageUnavailableReason on task.list children and task.read, plus childrenUsage on task.list. Totals include all generations; incomplete measurements stay null. Existing required fields are unchanged."
+    },
+    {
+      "approvedBy": "User task 2026-12-20 (durable exec async input facts)",
+      "contract": "events",
+      "date": "2026-12-20",
+      "newSha256": "102b865d983480c6ce4687e7621e5aae7a529fe01ef60a6b04b41cfe911688f1",
+      "previousSha256": "ef402d444dc81120ddb2bb76a608f621bca761507b7a9fee0f9b1887e0fbb2c6",
+      "reason": "Background exec facts lived only in the process-local registry, so a restart lost terminals and receipts, crash-open starts could not be settled, and a fork cut had no durable record to respect. Added three additive branch lane kinds: background_started {kind, taskId, revision, program}, background_ended {kind, taskId, revision, program, status: completed|failed|cancelled|unknown, exitCode: integer|null, stopReason: string|null, stdoutRef: blobRef|null, stderrRef: blobRef|null}, and background_accepted {kind, taskId, revision}. Started/ended/accepted events share the existing branch log and deterministic ids; unknown is explicit for crash recovery and never upgraded to completed. Additive only: existing categories, kinds, fields, required keys and limits are unchanged."
+    },
+    {
+      "approvedBy": "User task 2026-12-20 (parent/child task messages)",
+      "contract": "events",
+      "date": "2026-12-20",
+      "newSha256": "0b099770eed9413ca82aa27b9c58d0a3ee88414b90b485de1ac9d994c165d4ae",
+      "previousSha256": "102b865d983480c6ce4687e7621e5aae7a529fe01ef60a6b04b41cfe911688f1",
+      "reason": "Parent-to-child work guidance and child-to-parent structured messages had no durable lane record. Added four additive branch lane kinds: task_guidance {kind, taskId, runGeneration, messageId, message, parentTurnId, sourceKind: integration, source: coordinator}, task_guidance_accepted {kind, taskId, runGeneration, messageId}, task_response {kind, taskId, runGeneration, responseId, responseKind: finding|blocker|progress, summary, message, parentTurnId, sourceKind: integration, source: subagent}, and task_response_accepted {kind, taskId, runGeneration, responseId}. Guidance and responses share the branch log with deterministic ids and receipt acceptance; machine guidance is explicitly integration/coordinator rather than user steering. Additive only: existing categories, kinds, fields, required keys and limits are unchanged."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (task message sender provenance)",
+      "contract": "events",
+      "date": "2026-12-21",
+      "newSha256": "282463cffc581ec6c7831573aa6155002a0efb2226f145c61e63a21edbfd7501",
+      "previousSha256": "0b099770eed9413ca82aa27b9c58d0a3ee88414b90b485de1ac9d994c165d4ae",
+      "reason": "task_guidance and task_response carry the envelope's target scope (the child's branch, then the parent's branch) and the writing instance, so neither record said which instance/backend/session/turn actually sent it: a child's response on the parent branch could not be traced back to the child that wrote it. Added an optional `provenance` (eventIdentity) to both kinds, stating the sender's own profile/instance/backend/session/branch/turn/operation. Not added to required: records written before it existed omit the key and stay valid, while a value that is present is held to the same identity rules as the envelope (closed object, namespaced ids, instanceEpoch >= 1). No existing field, required key, enum, limit or error code changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (durable async collaboration)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "8f30a4bef41d8719c8a639edfa84ef2b12629efae310a2e71f324b21730550a2",
+      "previousSha256": "4d103b3e1fb1dc0b9f5cd60bf0577a479c9ed29040c0e0ea93715b0c26f4af97",
+      "reason": "The IPC surface now carries durable asynchronous collaboration facts: pending steering with a replayable body reference and generation, scoped task result revisions and origins, structured message delivery state, and read-count observations for bounded projections. These additions keep existing methods and required fields compatible: older clients can omit the new fields, legacy task rows and accepted events remain readable, and scope, revision and generation validation rejects cross-branch consumption instead of silently accepting it."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (task.cancel contract closure)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "86afd15cd0f46d6997fff9dd4afdd6a0463559d01423438a81e15fbef5e53929",
+      "previousSha256": "8f30a4bef41d8719c8a639edfa84ef2b12629efae310a2e71f324b21730550a2",
+      "reason": "The taskCancelResult body has carried a real `pending` flag since the honest-quiescence work, but the schema neither declared it nor allowed it (additionalProperties=false), so every real task.cancel success failed a strict read. Declared `pending` (required) and corrected the `settled`/`drained`/`quiescent` descriptions to match what the service proves: a terminal record, a settlement that actually published, and a registry reading taken with the answer. `unknown_task` is now documented as a business answer (accepted=false) whose phase is `unknown` because there is no state to report. No existing field, enum member or limit changed; additive plus descriptions."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (Command Center /btw side question)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "7268434f35c232415bf3247f649a4bc69a071b2a95c5de2d0b14317b3f21bc57",
+      "previousSha256": "86afd15cd0f46d6997fff9dd4afdd6a0463559d01423438a81e15fbef5e53929",
+      "reason": "Additive session.sideQuestion extension for the /btw one-shot read-only side question: request {sessionId, question}, response sideQuestionResult {kind, sideQuestionId, status, question, answer?, error?, usage?, cache{usedSnapshot, sourceTurnId?, cacheReadTokens?, cacheWriteTokens?}}. No existing field, enum member or limit changed; the method catalog and result union grew."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (Command Center /btw side question)",
+      "contract": "events",
+      "date": "2026-12-21",
+      "newSha256": "0cca860982ba0c0ab0bba16b4a6322a8fdbc642caf3bef179c936e5eb3d75283",
+      "previousSha256": "282463cffc581ec6c7831573aa6155002a0efb2226f145c61e63a21edbfd7501",
+      "reason": "Additive side-question observability categories (side_question_started/completed/failed/cancelled) with payloadSideQuestion. Side-channel records only: the main transcript, compaction, goal accounting, todo projection and checkpoint creation ignore them. No existing category, field or enum member changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (session.compact manual compaction RPC)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "18737e7e7189b3b9184134e5ff957ff64a16a126dc6dd72cfa8622cf3388603c",
+      "previousSha256": "7268434f35c232415bf3247f649a4bc69a071b2a95c5de2d0b14317b3f21bc57",
+      "reason": "Additive session.compact method for manual /compact: request {sessionId, branchId?}, result sessionCompactResult {kind, sessionId, branchId?, status: completed|alreadyRunning|empty|cancelled, summaryRef?, eventId?, sequence?, contextRevision?, reason?, eventRange?, summarySource?, summaryFallback?, detail?}. Reuses the automatic compaction path and durable context_compaction event; no existing field, enum member, limit or error code changed. The method catalog and result union grew."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (rpcError errorName schema closure)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "73a4ac7674c7ba1a85d52448d11a36596f75cfeca6b2da29eef97eca4e1790ae",
+      "previousSha256": "18737e7e7189b3b9184134e5ff957ff64a16a126dc6dd72cfa8622cf3388603c",
+      "reason": "Harness IPC error frames have always carried errorName from RpcCode::name() in RpcFault::to_value, but rpcError was closed without declaring it, so every real error frame failed the schema. Declared errorName as a required enum matching the §12 code-name table, required it alongside code and message, and paired every code with its exact errorName while keeping the error object closed and data optional. No code, error code, method, result shape or limit changed; fixture valid error frames now include errorName."
+    },
+    {
+      "approvedBy": "User review 2026-12-21 (sideQuestion branch identity)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "805ce94f26d1cbc18016ac4b2e28c3f728d68a3ac485b524b31e0a975e13bc81",
+      "previousSha256": "73a4ac7674c7ba1a85d52448d11a36596f75cfeca6b2da29eef97eca4e1790ae",
+      "reason": "session.sideQuestion gained optional branchId so /btw snapshots are isolated per (session, branch) and events land on the target branch. Omitted branchId resolves only when the session has a unique branch; several branches are refused with -32602 (data.reason=branch_required); no-history sessions fall back to branch:main for the first-turn fresh build. No existing field, enum member or limit changed; additive optional request field."
+    },
+    {
+      "approvedBy": "User review 2026-12-21 (sideQuestion real cancellation)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "5ea73b11b11484b41781b27bdeafb72d8dfa2fb4e24fde821d163b7ba8973dd8",
+      "previousSha256": "805ce94f26d1cbc18016ac4b2e28c3f728d68a3ac485b524b31e0a975e13bc81",
+      "reason": "Additive session.sideQuestionCancel and optional caller-supplied sideQuestionId on session.sideQuestion so /btw cancellation stops the server-side model request and answers truthful business statuses (cancel_requested / already_finished / not_found) with strict session/branch ownership. No existing field, enum member or limit changed."
+    },
+    {
+      "approvedBy": "User review 2026-12-21 (sideQuestion bounded lifecycle)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "eddd45845446c96c1370b6afb984610450efc30ad0cbf05310c000722489d25b",
+      "previousSha256": "5ea73b11b11484b41781b27bdeafb72d8dfa2fb4e24fde821d163b7ba8973dd8",
+      "reason": "Description-only closure for the bounded /btw side-question lifecycle: branchId omission now names the session's unique current history head (a fork/recall head counts before it has local events; several distinct heads are refused with branch_required); sideQuestionParams documents the explicit concurrency bounds (4 per connection, 8 harness-wide) and the -32020 backpressure refusal (data.reason=side_question_backpressure) before registration; sideQuestionCancelResult documents the single authoritative terminal decision so a cancel during finalization (or after it) answers already_finished with finalStatus and never flips to cancel_requested. No field, required key, enum member, limit value or error code changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-21 (inherited message recall)",
+      "contract": "events",
+      "date": "2026-12-21",
+      "newSha256": "2874b15e1d11b72033808bb5224c26c4b7b592e1ed5b3b820bcbbd629806a5c3",
+      "previousSha256": "0cca860982ba0c0ab0bba16b4a6322a8fdbc642caf3bef179c936e5eb3d75283",
+      "reason": "Recalling a user message inherited from an ancestor branch needs a fork declaration that names the ancestor-owned anchor and its lineage cut instead of pretending a local parent sequence. Added three optional fields to payloadBranchFork: anchorBranchId, anchorLineagePosition, lineageCut. Older fork records omit them and keep their parent-local anchor semantics; records that carry them are validated by the kernel gate (anchorBranchId differs from parent, forkedAtSequence is 0, anchorLineagePosition = lineageCut + 1) while the store keeps cutting each lineage segment precisely. Additive only: no existing required field, enum or limit changed."
+    },
+    {
+      "approvedBy": "User review 2026-12-21 (sideQuestion pre-cancel tombstones)",
+      "contract": "ipc",
+      "date": "2026-12-21",
+      "newSha256": "21c70a07c40b56e105150f4a9de1c5d8f1082bff4e5a9e2eb15157685f78a020",
+      "previousSha256": "eddd45845446c96c1370b6afb984610450efc30ad0cbf05310c000722489d25b",
+      "reason": "Description-only closure for cancel-before-register side questions: an unknown-id session.sideQuestionCancel keeps the not_found receipt while recording a bounded pre-cancel tombstone keyed by (sessionId, branchId?, sideQuestionId). The next matching session.sideQuestion settles as cancelled without calling the model or occupying an active slot, with the normal cancelled result shape and durable events, and its id stays reserved in the finished ledger so an immediate duplicate conflicts; a different branch/session, a different registration after the tombstone is consumed, or a reuse after FIFO eviction is unaffected. No field, required key, enum member, limit value or error code changed."
+    },
+    {
+      "approvedBy": "User task 2026-12-22 (multi-turn review goal and reference recovery)",
+      "contract": "events",
+      "date": "2026-12-22",
+      "newSha256": "ba1186dcb0937d2494a6080a145e46f215ca5251066a172fe107764158dc5aa1",
+      "previousSha256": "2874b15e1d11b72033808bb5224c26c4b7b592e1ed5b3b820bcbbd629806a5c3",
+      "reason": "Automatic whole-delivery review must retain the original goal, later user feedback and reference images across turns instead of seeing only the latest submission. payloadUserIntent gains an optional `attachments` array of declared image inputs {kind, path, bytes, sha256?}; existing events omit it and remain valid. New turns can rebuild the goal chain and reference paths from durable lineage, including after a provider failure or process restart."
+    },
+    {
+      "approvedBy": "User requirement 2026-12-23 (continuous read-only /btw)",
+      "contract": "events",
+      "date": "2026-12-23",
+      "newSha256": "1b39bfc8e8239194428354d59fd491231c4c246d4c08f230a000426291928401",
+      "previousSha256": "ba1186dcb0937d2494a6080a145e46f215ca5251066a172fe107764158dc5aa1",
+      "reason": "A continuous read-only side conversation needs an independent session identity and durable recovery references while the main transcript stays isolated. payloadSideQuestion gains optional sideConversationId, sideSessionId, sideBranchId, seedSnapshotRef and resultRef. Existing side-question events and their required fields are unchanged."
+    },
+    {
+      "approvedBy": "User requirement 2026-12-23 (continuous read-only /btw)",
+      "contract": "ipc",
+      "date": "2026-12-23",
+      "newSha256": "424b112f2fcc715dcc5a66658cbfcb180585de057a6bc901ce3847b9b33d3875",
+      "previousSha256": "21c70a07c40b56e105150f4a9de1c5d8f1082bff4e5a9e2eb15157685f78a020",
+      "reason": "Added session.sideConversation for an explicit new or continued read-only side conversation, with an optional resume boolean. Its result may carry sideSessionId, sideBranchId and full prior question/answer history so a client can resume and render the conversation. The original one-shot session.sideQuestion remains in the catalog with its existing parameters and result contract; all new result fields are optional."
     }
   ]
 }

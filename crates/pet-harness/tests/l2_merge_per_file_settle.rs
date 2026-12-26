@@ -74,6 +74,46 @@ fn prepare_merge(store: &Store, id: &Identity, paths: &[&str]) {
         .expect("prepare");
 }
 
+fn operation_identity(operation: &str) -> Identity {
+    let mut id = identity();
+    id.operation_id = Some(operation.to_string());
+    id
+}
+
+/// Prepares one operation's document with its own identity (the operation selector).
+fn prepare_for(store: &Store, identity: &Identity, paths: &[&str]) {
+    let entries: Vec<Value> = paths
+        .iter()
+        .map(|path| json!({"target": target(path), "status": "prepared"}))
+        .collect();
+    store
+        .rewind_prepare(
+            identity.clone(),
+            json!({"identity": identity, "status": "prepared", "entries": entries}),
+            Vec::new(),
+        )
+        .expect("prepare");
+}
+
+fn document_for(store: &Store, identity: &Identity, turn: &str, operation: &str) -> Value {
+    store
+        .rewind_read(identity, turn)
+        .expect("rewind read")
+        .into_iter()
+        .find(|document| document["identity"]["operationId"] == json!(operation))
+        .unwrap_or_else(|| panic!("no document for {operation}"))
+}
+
+fn entry_of(document: &Value, path: &str) -> Value {
+    document["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|entry| entry["target"]["normalized"] == json!(path))
+        .unwrap_or_else(|| panic!("no entry for {path} in {document}"))
+        .clone()
+}
+
 fn entry_for(answer: &pet_harness::rewind_service::Availability, path: &str) -> Value {
     answer
         .entries
@@ -167,35 +207,215 @@ fn a_deleted_file_records_absence_not_a_digest() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Recording a path that no prepared document names is a no-op, not a new credential.
+/// Recording a path that the prepared document does not name is an explicit error, not a silent
+/// success: a missing target means the credential would otherwise be dropped.
 #[test]
-fn an_unprepared_path_is_left_alone() {
+fn an_unprepared_path_is_an_explicit_error() {
     let root = scratch("unprepared");
     let store = open_store(&root);
     let id = identity();
     prepare_merge(&store, &id, &["known.txt"]);
 
-    record_after_path(
+    let error = record_after_path(
         &store,
         &id,
         "turn:t1",
         "stranger.txt",
         Some(sha256_digest(b"x")),
     )
-    .expect("no-op");
+    .expect_err("a path absent from the prepared document must be refused");
 
-    let service = RewindService(store.clone());
-    let answer = service.availability(&id, "turn:t1").expect("availability");
     assert!(
-        answer
-            .entries
-            .iter()
-            .all(|entry| entry["target"]["normalized"] != json!("stranger.txt")),
-        "a credential for an operation nobody prepared would be a fact about a write that was \
-         never authorised: {:?}",
-        answer.entries
+        error.contains("stranger.txt"),
+        "the error names the missing target: {error}"
+    );
+    let documents = store.rewind_read(&id, "turn:t1").expect("documents");
+    assert!(
+        documents.iter().all(|document| {
+            document["entries"].as_array().is_some_and(|entries| {
+                entries
+                    .iter()
+                    .all(|entry| entry["target"]["normalized"] != json!("stranger.txt"))
+            })
+        }),
+        "no credential may be invented for an unprepared path: {documents:?}"
     );
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The same turn can have two operations that prepared the same path. Selection is by
+/// `(operationId, path)`, the whole document keeps its other prepared entries, and a path only
+/// prepared by another operation is refused instead of cross-writing that document.
+#[test]
+fn two_operations_reusing_a_path_keep_their_own_documents_intact() {
+    let root = scratch("two-ops");
+    let store = open_store(&root);
+    let op_one = operation_identity("operation:one");
+    let op_two = operation_identity("operation:two");
+    store
+        .record_turn_start(&op_one, "turn:t1", None)
+        .expect("turn start");
+    prepare_for(&store, &op_one, &["x.txt", "y.txt"]);
+    prepare_for(&store, &op_two, &["x.txt", "z.txt"]);
+
+    let one_x = sha256_digest(b"one-x");
+    let two_x = sha256_digest(b"two-x");
+    record_after_path(&store, &op_one, "turn:t1", "x.txt", Some(one_x.clone()))
+        .expect("operation one records x");
+    let docs = store.rewind_read(&op_one, "turn:t1").expect("documents");
+    let one = docs
+        .iter()
+        .find(|doc| doc["identity"]["operationId"] == json!("operation:one"))
+        .expect("operation one document");
+    let two = docs
+        .iter()
+        .find(|doc| doc["identity"]["operationId"] == json!("operation:two"))
+        .expect("operation two document");
+    assert_eq!(
+        entry_of(one, "x.txt")["after"]["digest"],
+        json!(one_x),
+        "operation one's x gets its credential: {one}"
+    );
+    assert!(
+        entry_of(one, "y.txt").get("after").is_none(),
+        "operation one's other prepared path survives untouched: {one}"
+    );
+    assert!(
+        entry_of(two, "x.txt").get("after").is_none(),
+        "operation two's duplicate x must not be touched by operation one: {two}"
+    );
+    assert!(
+        entry_of(two, "z.txt").get("after").is_none(),
+        "operation two's other path is untouched: {two}"
+    );
+
+    let error = record_after_path(
+        &store,
+        &op_one,
+        "turn:t1",
+        "z.txt",
+        Some(sha256_digest(b"wrong-op-z")),
+    )
+    .expect_err("operation one may not record operation two's path");
+    assert!(
+        error.contains("z.txt") && error.contains("operation:one"),
+        "the refusal names the target and operation: {error}"
+    );
+    let missing_document = operation_identity("operation:missing");
+    let error = record_after_path(
+        &store,
+        &missing_document,
+        "turn:t1",
+        "x.txt",
+        Some(sha256_digest(b"missing-op")),
+    )
+    .expect_err("an operation with no prepared document is an explicit error");
+    assert!(
+        error.contains("operation:missing") && error.contains("no prepared document"),
+        "{error}"
+    );
+    let docs = store.rewind_read(&op_one, "turn:t1").expect("documents");
+    let one = docs
+        .iter()
+        .find(|doc| doc["identity"]["operationId"] == json!("operation:one"))
+        .expect("operation one document");
+    let two = docs
+        .iter()
+        .find(|doc| doc["identity"]["operationId"] == json!("operation:two"))
+        .expect("operation two document");
+    assert!(entry_of(one, "y.txt").get("after").is_none(), "{one}");
+    assert!(entry_of(two, "z.txt").get("after").is_none(), "{two}");
+
+    record_after_path(&store, &op_two, "turn:t1", "x.txt", Some(two_x.clone()))
+        .expect("operation two records x");
+    let docs = store.rewind_read(&op_one, "turn:t1").expect("documents");
+    let one = docs
+        .iter()
+        .find(|doc| doc["identity"]["operationId"] == json!("operation:one"))
+        .expect("operation one document");
+    let two = docs
+        .iter()
+        .find(|doc| doc["identity"]["operationId"] == json!("operation:two"))
+        .expect("operation two document");
+    assert_eq!(
+        entry_of(one, "x.txt")["after"]["digest"],
+        json!(one_x),
+        "operation one's x credential is not overwritten by operation two: {one}"
+    );
+    assert!(entry_of(one, "y.txt").get("after").is_none(), "{one}");
+    assert_eq!(
+        entry_of(two, "x.txt")["after"]["digest"],
+        json!(two_x),
+        "operation two's x got its own credential: {two}"
+    );
+    assert!(entry_of(two, "z.txt").get("after").is_none(), "{two}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A store restart keeps both operations' documents and both prepared paths (x/y) complete:
+/// recording one path after reopen must not drop the already recorded sibling path or touch a
+/// duplicate path in another operation.
+#[test]
+fn recording_two_paths_across_a_restart_keeps_the_whole_document() {
+    let root = scratch("restart-docs");
+    let op_one = operation_identity("operation:one");
+    let op_two = operation_identity("operation:two");
+    let one_x = sha256_digest(b"one-x");
+    let two_y = sha256_digest(b"two-y");
+    let one_y = sha256_digest(b"one-y");
+    let two_z = sha256_digest(b"two-z");
+    {
+        let store = open_store(&root);
+        store
+            .record_turn_start(&op_one, "turn:t1", None)
+            .expect("turn start");
+        prepare_for(&store, &op_one, &["x.txt", "y.txt"]);
+        prepare_for(&store, &op_two, &["y.txt", "z.txt"]);
+        record_after_path(&store, &op_one, "turn:t1", "x.txt", Some(one_x.clone()))
+            .expect("one x before restart");
+        record_after_path(&store, &op_two, "turn:t1", "y.txt", Some(two_y.clone()))
+            .expect("two y before restart");
+    }
+    // Restart: reopen the store and continue the same turn's prepared documents.
+    let store = open_store(&root);
+    record_after_path(&store, &op_one, "turn:t1", "y.txt", Some(one_y.clone()))
+        .expect("one y after restart");
+    record_after_path(&store, &op_two, "turn:t1", "z.txt", Some(two_z.clone()))
+        .expect("two z after restart");
+    let one = document_for(&store, &op_one, "turn:t1", "operation:one");
+    let two = document_for(&store, &op_two, "turn:t1", "operation:two");
+    assert_eq!(
+        entry_of(&one, "x.txt")["after"]["digest"],
+        json!(one_x),
+        "{one}"
+    );
+    assert_eq!(
+        entry_of(&one, "y.txt")["after"]["digest"],
+        json!(one_y),
+        "{one}"
+    );
+    assert_eq!(
+        one["entries"].as_array().map(Vec::len),
+        Some(2),
+        "x/y document stays complete across the restart: {one}"
+    );
+    assert_eq!(
+        entry_of(&two, "y.txt")["after"]["digest"],
+        json!(two_y),
+        "{two}"
+    );
+    assert_eq!(
+        entry_of(&two, "z.txt")["after"]["digest"],
+        json!(two_z),
+        "{two}"
+    );
+    assert_eq!(
+        two["entries"].as_array().map(Vec::len),
+        Some(2),
+        "the other operation keeps its duplicate y and z intact: {two}"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }
 

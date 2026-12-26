@@ -278,7 +278,7 @@ impl Fixture {
             // the turn's own wall clock is nowhere near spent.
             request_timeout_ms: 100,
             budget: pet_loop::BudgetConfig {
-                max_model_requests: 8,
+                max_model_requests: Some(8),
                 max_wall_clock_ms: 120_000,
                 max_tokens: None,
             },

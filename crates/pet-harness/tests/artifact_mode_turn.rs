@@ -457,6 +457,172 @@ async fn a_turn_that_wrote_a_file_completes_on_an_artifacts_pass() {
     fixture.cleanup();
 }
 
+#[cfg(windows)]
+fn checker_pid_running(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
+        .output()
+        .expect("tasklist runs");
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\","))
+}
+
+#[cfg(unix)]
+fn checker_pid_running(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// External Stop while an `ArtifactVerifier` checker and its child are running:
+/// the turn settles cancelled well inside the verifier deadline, with the whole
+/// checker tree gone, no verification evidence and no extra model call.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_stop_interrupts_a_running_artifact_checker_tree() {
+    const CHECKER_TIMEOUT_MS: u64 = 12_000;
+    let layout = Layout::new("artifact-external-stop");
+    let script = Script::new(vec![
+        ScriptedTurn::tool_use(vec![write_call(&layout.file, "draft\n")]),
+        ScriptedTurn::text("报告写好了"),
+    ]);
+    let fixture = Fixture::new(layout, script);
+
+    let marker = fixture.layout.root.join("artifact-pids.txt");
+    let script_path = fixture.layout.root.join("checker_sleep.py");
+    std::fs::write(
+        &script_path,
+        "import os, subprocess, sys, time\n\
+         child = subprocess.Popen([sys.executable, '-B', '-c', 'import time; time.sleep(60)'])\n\
+         with open(sys.argv[1], 'w', encoding='utf-8') as f:\n\
+         \x20   f.write(f'{os.getpid()},{child.pid}\\n')\n\
+         time.sleep(60)\n",
+    )
+    .expect("checker script");
+    let wrapper = if cfg!(windows) {
+        let bat = fixture.layout.root.join("checker-wrap.bat");
+        std::fs::write(
+            &bat,
+            format!(
+                "@echo off\r\npython -B \"{}\" \"{}\"\r\n",
+                script_path.display(),
+                marker.display()
+            ),
+        )
+        .expect("wrapper bat");
+        bat
+    } else {
+        let sh = fixture.layout.root.join("checker-wrap.sh");
+        std::fs::write(
+            &sh,
+            format!(
+                "#!/bin/sh\npython3 -B '{}' '{}'\n",
+                script_path.display(),
+                marker.display()
+            ),
+        )
+        .expect("wrapper sh");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        sh
+    };
+
+    let runner = fixture.runner().with_artifact_verifier(Arc::new(
+        ArtifactVerifier::with_exe(&wrapper).with_timeout_ms(CHECKER_TIMEOUT_MS),
+    ));
+    let cancel = CancelToken::new();
+    let control = TurnControl {
+        cancel: cancel.clone(),
+        ..fixture.control()
+    };
+    let request = fixture.request("写一份报告");
+
+    let stopper_marker = marker.clone();
+    let stopper = tokio::spawn(async move {
+        let mut pids = None;
+        for _ in 0..500 {
+            if let Ok(text) = std::fs::read_to_string(&stopper_marker) {
+                let parts: Vec<&str> = text.trim().split(',').collect();
+                if parts.len() == 2 {
+                    if let (Ok(parent), Ok(child)) =
+                        (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+                    {
+                        pids = Some((parent, child));
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (parent_pid, child_pid) = pids.expect("the checker wrote its pid marker");
+        assert!(
+            checker_pid_running(parent_pid),
+            "checker pid {parent_pid} running"
+        );
+        assert!(
+            checker_pid_running(child_pid),
+            "child pid {child_pid} running"
+        );
+        let stop_at = tokio::time::Instant::now();
+        cancel.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+        (stop_at, parent_pid, child_pid)
+    });
+
+    let run = runner.run_turn(request, control);
+    let (turn_result, stopper_result) =
+        tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            tokio::join!(run, stopper)
+        })
+        .await
+        .expect("the turn must not hang past its checker deadline after external Stop");
+    let report = turn_result.expect("the turn settles");
+    let (stop_at, parent_pid, child_pid) = stopper_result.expect("stopper joins");
+
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::Cancelled,
+        "{:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.reason_codes[0].code, "user_cancelled");
+    assert_eq!(report.exit_code, 4);
+    assert!(report.execution_quiescent, "{report:?}");
+    assert_eq!(report.model_calls, 2, "no model request after Stop");
+    assert_eq!(
+        fixture.provider.requests().len(),
+        2,
+        "no extra provider request after Stop"
+    );
+    assert!(
+        fixture.evidence_records().is_empty(),
+        "an aborted artifact verification writes no evidence: {:?}",
+        fixture.evidence_records()
+    );
+
+    let elapsed_after_stop = stop_at.elapsed();
+    assert!(
+        elapsed_after_stop < std::time::Duration::from_secs(5),
+        "artifact Stop took {}ms to finish (limit 5000ms, checker timeout {CHECKER_TIMEOUT_MS}ms)",
+        elapsed_after_stop.as_millis()
+    );
+    assert!(
+        !checker_pid_running(parent_pid),
+        "checker parent pid {parent_pid} still running after cancel settled"
+    );
+    assert!(
+        !checker_pid_running(child_pid),
+        "checker child pid {child_pid} still running after cancel settled"
+    );
+
+    fixture.cleanup();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_artifact_changed_after_the_write_fails_and_the_model_can_put_it_back() {
     let layout = Layout::new("changed");

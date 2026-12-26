@@ -28,6 +28,7 @@ mod brokers;
 mod budget;
 pub mod environment;
 pub mod evidence;
+pub mod hooks;
 pub mod idle;
 pub mod parallel;
 pub mod progress;
@@ -35,6 +36,7 @@ mod prompt;
 pub mod readout;
 pub mod reconcile;
 pub mod recovery;
+pub mod retry;
 mod runner;
 pub mod snapshot;
 mod suffix;
@@ -63,11 +65,16 @@ pub use budget::{
     BUDGET_TOP_UP_REQUESTED_BY, BUDGET_TOP_UP_REQUESTS, BUDGET_TOP_UP_WALL_CLOCK_MS,
     DEFAULT_MAX_WALL_CLOCK_MS,
 };
+pub use hooks::{
+    HookContext, HookDecision, HookError, HookFailure, HookFault, HookPayload, HookPoint,
+    HookPolicy, HookRegistry, HookRun, HookVerdict, LoopHook, OnFailure, StepCeilingGuard,
+    BUILTIN_STEP_CEILING, LOOP_POINTS,
+};
 pub use idle::StreamIdlePolicy;
 pub use prompt::{
     base_system_prompt, SystemLayer, BASE_PROMPT_VERSION, BASE_PROTOCOL_MARKER,
-    CALLER_RULES_MARKER, CAPABILITY_SNAPSHOT_MARKER, HOST_RULES_MARKER, MEMORY_MARKER,
-    SYSTEM_LAYER_ORDER,
+    CALLER_RULES_MARKER, CAPABILITY_SNAPSHOT_MARKER, DIMINISHING_RETURNS_GUIDANCE,
+    HOST_RULES_MARKER, MEMORY_MARKER, SYSTEM_LAYER_ORDER,
 };
 pub use readout::TurnBudgetReading;
 pub use reconcile::{
@@ -75,11 +82,16 @@ pub use reconcile::{
     ReconcileError, ReconcileOutcome, ReconcileRequest,
 };
 pub use recovery::{owner_can_attest, recover, RecoveryOutcome, TurnSettlement};
+pub use retry::RetryBackoff;
 pub use runner::interrupted::InterruptedUsage;
 pub use runner::refresh_application_request;
 pub use runner::{
-    effect_needs_approval, target_is_known, version_state_name, ContextMemory, LivePolicy,
-    PlanSource, RuntimeSnapshotSource, TurnRunner, CONTEXT_MEMORY_SESSIONS, NEXT_SHRINK_PERCENTS,
+    baseline_path_identity, effect_needs_approval, file_observation_recovery_runs,
+    forget_file_observation_recovery_for_tests, target_is_known, version_state_name, BaselineState,
+    ContextMemory, FishReviewPort, FishReviewRequest, HostExecObservation,
+    HostVerificationObservation, LivePolicy, PathBaseline, PlanSource, RequestIntent,
+    RequestObserver, ReviewerStanding, RuntimeSnapshotSource, SessionCompaction,
+    SessionCompactionRecord, TurnRunner, CONTEXT_MEMORY_SESSIONS, NEXT_SHRINK_PERCENTS,
     TOOL_CATALOG_LINE_CHARS,
 };
 pub use snapshot::{
@@ -125,10 +137,22 @@ const CAPTURE_QUOTE_LIMIT: usize = 900;
 ///
 /// Matched case-insensitively and as substrings, because that is how the toolchains
 /// spell it: `fail` covers `FAIL`, `FAILED`, `failing` and `failures:`, which is what
-/// `cargo test`, `pytest` and `latexmk` print. Each entry has to be a phrase a passing
-/// line does not carry — `fail` cannot appear inside `PASS`, and `missing` names an
-/// absent artifact rather than a present one.
-const FAILURE_MARKERS: &[&str] = &["fail", "missing", "not answered", "未通过"];
+/// `cargo test`, `pytest` and `latexmk` print; `error:` covers the way an interpreter
+/// names the cause it refused to run with (`ImportError:`, `ModuleNotFoundError:`,
+/// `_pytest.config.exceptions.UsageError:`); and `traceback (most recent call last)` is
+/// the line that tells such a stack from ordinary output, including the exceptions that
+/// are not called `…Error` (`SystemExit`, `KeyboardInterrupt`). Each entry has to be a
+/// phrase a passing line does not carry — `fail` cannot appear inside `PASS`, `missing`
+/// names an absent artifact rather than a present one, and `errors: 0` does not match
+/// `error:` because the colon has to follow the word.
+const FAILURE_MARKERS: &[&str] = &[
+    "fail",
+    "missing",
+    "not answered",
+    "error:",
+    "traceback (most recent call last)",
+    "未通过",
+];
 
 #[derive(Clone, Debug)]
 pub struct LoopConfig {
@@ -170,6 +194,14 @@ pub struct LoopConfig {
     /// not 1 024.
     pub max_output_tokens: Option<u64>,
     pub budget: BudgetConfig,
+    /// Warning-first shape guard for repeated read-only calls, no-progress stalls and
+    /// per-class failure streaks (`crate::progress`). Configurable so tests and embedders
+    /// can inject small thresholds; defaults warn at 3/5/8, 12/24 and 3/6/9 and configure
+    /// no hard stop (`max_repeats`, `max_stall_steps`, `max_consecutive_failures` are 0).
+    pub progress: progress::ProgressLimits,
+    /// Proactive fold trigger as a fraction of the declared window in permille
+    /// (`ContextBudget::threshold_permille`). 0 keeps the pet-context default (800).
+    pub context_threshold_permille: u32,
     pub turn_checkpoints: bool,
     pub resource_budget: bool,
     pub request_limit_explicit: bool,
@@ -189,8 +221,25 @@ pub struct LoopConfig {
     pub ui_available: bool,
     pub source_kind: SourceKind,
     pub max_repair_attempts: u32,
+    /// How many expensive automatic verification follow-ups one turn may issue after a
+    /// failed verifier verdict.
+    ///
+    /// This limits only the automatic "hand the finding back and ask again" loop, not a
+    /// turn's ordinary model rounds: a normal turn still runs until the model finishes, the
+    /// user cancels, or a real bound fires. The default is
+    /// [`DEFAULT_VERIFICATION_FOLLOW_UP_LIMIT`] (`3`); a caller that needs a different
+    /// explicit budget sets it here, and the inline refusal and hook facts read the same
+    /// configured value.
+    pub verification_follow_up_limit: u32,
+    /// Idle grace for the closing wait over this turn's non-detached children, in
+    /// milliseconds. Reset by every observable progress signal; the parent's explicit wall
+    /// clock (when stated) caps it. Default [`DEFAULT_CHILD_CLOSE_IDLE_MS`].
+    pub child_close_idle_ms: u64,
     /// How long an `ask` waits for an answer before it is recorded as `expired`.
-    /// Configurable because the expiry path is otherwise a two-minute test.
+    /// This is a human-approval TTL (an unanswered approval is denied), not a model request
+    /// timeout. Configurable because the expiry path is otherwise a two-minute test; the
+    /// build default is [`USER_DECISION_TIMEOUT_MS`], shared with the question window because
+    /// both wait on a person.
     pub approval_timeout_ms: u64,
     /// How long a question to the person waits before the turn takes its declared default.
     ///
@@ -198,26 +247,24 @@ pub struct LoopConfig {
     /// nobody answers fails the operation closed, while a question that nobody answers is
     /// answered by the turn's own declared default. Both are bounded — a turn must never be
     /// left waiting on a person who is not coming back — and this is the question's bound.
-    /// Configurable because the expiry path is otherwise a two-minute test.
+    /// This is a human-decision TTL (the turn takes its declared default answer), not a model
+    /// request timeout. Configurable because the expiry path is otherwise a two-minute test;
+    /// the build default is [`USER_DECISION_TIMEOUT_MS`], the same window an approval waits in.
     pub question_timeout_ms: u64,
-    /// The ceiling on **one** model request, in wall-clock milliseconds.
+    /// The ceiling on **one** model request, in wall-clock milliseconds, when one was
+    /// configured explicitly.
     ///
-    /// H0-A12: the normal rounds passed `deadline: None` and relied on the adapter's own
-    /// HTTP timeout, so the loop's wall-clock budget was only ever checked *between*
-    /// calls. A request that took the adapter's full 120 s and was then internally retried
-    /// blew through the turn budget with the loop looking on: each retry was inside the
-    /// adapter, invisible here, and the round returned normally afterwards. The turn then
-    /// discovered it was over budget having already spent it.
-    ///
-    /// So every model request now gets `min(this, what is left of the turn's wall clock)`.
-    /// The value matches the adapter's own default so nothing gets shorter by accident;
-    /// what changes is that the loop no longer sends an unbounded request, and that a
-    /// deadline hit is reported as the wall clock running out rather than as an internal
-    /// error the model is blamed for.
+    /// The build default is [`MODEL_REQUEST_TIMEOUT_MS`] (`0`): no per-request absolute
+    /// deadline. A request is bounded by the explicit turn wall clock (when the caller
+    /// stated one) plus the stream-idle watchdog, which resets on every valid chunk; a
+    /// healthy stream that keeps producing output is therefore never cut off at a fixed
+    /// whole-request duration. When configured (`> 0`), every model request gets
+    /// `min(this, what is left of the turn's wall clock)` and a fired deadline names
+    /// which bound it was.
     pub request_timeout_ms: u64,
-    /// Opt in to the stream-idle pilot. Off by default because legitimate
-    /// silence varies by provider and proxy, and the allowances are uncalibrated.
-    /// The original request deadline remains the sole timer when this is off.
+    /// Whether the stream-idle watchdog runs. **On by default**: the watchdog bounds a
+    /// connection that stops speaking (300 s per phase, reset by every valid chunk, with a
+    /// 30 s mid-stream grace) instead of an absolute per-request timeout.
     pub stream_idle_enabled: bool,
     /// How long a provider stream may say **nothing** before the turn stops
     /// waiting — per silence phase, never one number (`crates/pet-loop/src/idle.rs`).
@@ -228,38 +275,38 @@ pub struct LoopConfig {
     /// opens and then neither speaks nor closes spends nothing and still hangs the
     /// turn. A policy of all zeros is exactly the pre-watchdog behaviour.
     pub stream_idle: StreamIdlePolicy,
+    /// Backoff between the turn loop's own transient retries (a pre-output silent stream
+    /// that is re-asked, and other transient recovery requests). Defaults to the reference
+    /// 500 ms → 10 s exponential policy with ±10 % jitter; tests inject small values here
+    /// instead of sleeping through production waits.
+    pub retry_backoff: RetryBackoff,
     /// Whether one reply's contiguous read-only calls may be dispatched together (P1-9).
     ///
-    /// `false` is the default and it is byte-for-byte the old behaviour: every call of a
-    /// reply is prepared, authorized, executed and recorded before the next one starts.
-    /// `true` lets a **contiguous run** of calls whose descriptors each declare
-    /// `read_only && concurrent_safe` reach the execute point together — see
-    /// [`crate::parallel`] for what that does and does not change. Three things stay
-    /// exactly as they were: the records (every call still writes its own `tool_call`,
-    /// permission decision and `tool_result`), the order *within* a call, and the refusal of
-    /// a writer from ever sharing a batch with anything.
-    ///
-    /// Off by default because the flag decides how many programs a tool layer may have
-    /// running at once, and a tool's `concurrent_safe` declaration has never been exercised
-    /// by a dispatcher before this switch existed.
+    /// **On by default**: a **contiguous run** of calls whose descriptors each declare
+    /// `read_only && concurrent_safe` and which pass [`crate::parallel::batchable`] reach
+    /// the execute point together. Setting `false` restores the serial behaviour: every
+    /// call of a reply is prepared, authorized, executed and recorded before the next one
+    /// starts. Three things stay the same in both modes: every call writes its own
+    /// `tool_call`, permission decision and `tool_result`; records within a call stay in
+    /// order; and a writer never shares a batch with anything.
     pub parallel_read_only: bool,
     /// Whether each request states where this process is running — the working directory, the
     /// branch, the last commit and how many files are staged, unstaged and untracked (P2-3,
     /// `docs/design/FEIYU-T0-AGENT-DESIGN.md` §2.6.3). See [`environment`].
     ///
-    /// **On by default**, which is the opposite of `parallel_read_only` above and for the reason
-    /// that one is off: this flag decides no concurrency, no permission and no side effect. It
-    /// adds one line the model has to have to talk about a repository truthfully, and the cost is
-    /// one bounded `git` probe per request.
-    ///
-    /// **Where the line goes is the whole design.** Into the request's own tail — after the
-    /// messages the context assembler produced — and never into the system message, because the
-    /// system message is the cached prefix. A branch name in the prefix would be a full cache
-    /// miss on every commit; here it invalidates nothing before it. `false` is byte-for-byte the
-    /// request this loop sent before the flag existed: `request_messages` appends
-    /// nothing, and `crates/pet-harness/tests/p2_3_environment_tail.rs` compares the two requests'
-    /// bytes to keep that a fact rather than a promise.
+    /// **On by default**: this flag decides no concurrency, no permission and no side effect.
+    /// It probes on first use and after a potentially mutating round. The assembler appends the
+    /// line as user background on change and once after a cut, preserving its position between
+    /// requests. Switching it off excludes the line altogether.
     pub environment_tail: bool,
+    /// Whether the fish school is on for this turn (the harness sets it from the
+    /// committed connections document's `fishSchool.enabled`). On, the loop injects one
+    /// model-visible reminder after the first mutating tool step when no `task.spawn`
+    /// has been called yet: the switch is an authorisation, not a suggestion, and a
+    /// silent solo run is exactly what the school is meant to prevent (S5, 2026-12-18).
+    pub fish_school_enabled: bool,
+    /// Installed only on parent turns that may delegate before delivery.
+    pub fish_review: Option<Arc<dyn FishReviewPort>>,
 }
 
 impl LoopConfig {
@@ -268,8 +315,9 @@ impl LoopConfig {
     /// **Only [`LoopConfig::wall_clock_explicit`] is a statement.** A number in
     /// `budget.max_wall_clock_ms` is not: the build's own default lives there, and so does the
     /// arithmetic a budget top-up performs on that default. An unstated turn must keep working
-    /// while it makes progress (its request budget, token gate and the loop's shape ceilings
-    /// still bound it), and a top-up must not turn the default into a ceiling nobody asked for.
+    /// while it makes progress (its request budget, token gate and any explicitly configured
+    /// shape ceilings still bound it), and a top-up must not turn the default into a ceiling
+    /// nobody asked for.
     ///
     /// Every production caller that means a limit sets the flag: the launch
     /// (`--max-wall-clock-ms`), a goal's remaining bound, and a child's resolved bound. Tests
@@ -279,11 +327,65 @@ impl LoopConfig {
             .then_some(self.budget.max_wall_clock_ms)
     }
 
+    /// The ceiling on model requests in one turn, when the caller explicitly set one.
+    ///
+    /// `None` is the default: a normal long task may run hundreds of requests and is
+    /// bounded by the model's context window, wall clock, progress/repeat/failure
+    /// ceilings and any explicit token budget. `--max-requests N` states `Some(N)` and
+    /// is honoured as a hard request ceiling; a budget top-up extends that explicit
+    /// ceiling when it exists.
     pub fn request_limit(&self) -> Option<u64> {
-        (!(self.resource_budget || self.turn_checkpoints) || self.request_limit_explicit)
-            .then_some(self.budget.max_model_requests)
+        self.budget.max_model_requests
     }
 }
+
+/// Shared default duration for two independent human-decision clocks, in milliseconds.
+/// Each approval and question starts its own expiry window.
+///
+/// Consumed twice, and each consumer states its own consequence:
+///
+/// * `LoopConfig::approval_timeout_ms` stamps `expires_at` on the published `ApprovalRequest`
+///   (`runner/tool_call.rs`). An approval nobody answers is recorded `expired` and the gated
+///   operation fails closed — "nobody said no" is still not a yes.
+/// * `LoopConfig::question_timeout_ms` stamps `expires_at` on `question_pending`. A question
+///   nobody answers is answered by the default the turn itself declared, because the turn may
+///   not be left waiting on a person who is not coming back.
+///
+/// This is a **user-decision TTL**, not a model request timeout: a slow endpoint and an
+/// absent person are different failures. The model path has no fixed per-request deadline by
+/// default (see [`MODEL_REQUEST_TIMEOUT_MS`]) and is bounded by the stream-idle watchdog and
+/// any explicit turn wall clock. Both fields ([`LoopConfig::approval_timeout_ms`] and
+/// [`LoopConfig::question_timeout_ms`]) remain configurable for products that want a
+/// different approval/question expiry.
+const USER_DECISION_TIMEOUT_MS: u64 = 120_000;
+
+/// The default allowance for expensive automatic verification follow-ups in one turn.
+///
+/// Three, from the stop-hook rule this is ported from (`STOP_FOLLOW_UP_LIMIT` in
+/// `dim-agent-capabilities/src/hooks/runner.rs`): a turn gets three consecutive chances to
+/// act on what the check said. Configurable through
+/// [`LoopConfig::verification_follow_up_limit`]; it bounds only that follow-up loop, never
+/// the ordinary rounds of a goal or coding turn.
+pub const DEFAULT_VERIFICATION_FOLLOW_UP_LIMIT: u32 = 3;
+
+/// How long a parent turn waiting to deliver lets its own still-running child stay quiet
+/// before it stops waiting, in milliseconds.
+///
+/// This is an **idle** allowance, not a total cap: every observable progress signal (the
+/// running count dropping, the child's coordinate text moving, or its adopted result
+/// changing) resets the clock, and an explicit turn wall clock remains the hard ceiling.
+/// The build default is 20 s; tests and deployments that want a different wait set
+/// [`LoopConfig::child_close_idle_ms`].
+pub const DEFAULT_CHILD_CLOSE_IDLE_MS: u64 = 20_000;
+
+/// The default ceiling on **one** model request, in milliseconds.
+///
+/// `0` means no per-request absolute deadline: a healthy long task is bounded by the
+/// explicit turn wall clock (when stated) and by the stream-idle watchdog (300 s per
+/// phase, reset by every valid chunk), never by a fixed whole-request duration. A caller
+/// that explicitly configures `request_timeout_ms > 0` still gets a per-request cap
+/// (`min(this, remaining wall clock)`), and a fired cap is reported as a provider fact.
+const MODEL_REQUEST_TIMEOUT_MS: u64 = 0;
 
 impl Default for LoopConfig {
     fn default() -> Self {
@@ -303,6 +405,8 @@ impl Default for LoopConfig {
                 .to_string(),
             max_output_tokens: None,
             budget: BudgetConfig::default(),
+            progress: progress::ProgressLimits::default(),
+            context_threshold_permille: 0,
             turn_checkpoints: false,
             resource_budget: false,
             request_limit_explicit: false,
@@ -313,13 +417,18 @@ impl Default for LoopConfig {
             ui_available: false,
             source_kind: SourceKind::Cli,
             max_repair_attempts: 1,
-            approval_timeout_ms: 120_000,
-            question_timeout_ms: 120_000,
-            request_timeout_ms: 120_000,
-            stream_idle_enabled: false,
+            verification_follow_up_limit: DEFAULT_VERIFICATION_FOLLOW_UP_LIMIT,
+            child_close_idle_ms: DEFAULT_CHILD_CLOSE_IDLE_MS,
+            approval_timeout_ms: USER_DECISION_TIMEOUT_MS,
+            question_timeout_ms: USER_DECISION_TIMEOUT_MS,
+            request_timeout_ms: MODEL_REQUEST_TIMEOUT_MS,
+            stream_idle_enabled: true,
             stream_idle: StreamIdlePolicy::default(),
-            parallel_read_only: false,
+            retry_backoff: RetryBackoff::default(),
+            parallel_read_only: true,
             environment_tail: true,
+            fish_school_enabled: false,
+            fish_review: None,
         }
     }
 }
@@ -685,7 +794,12 @@ impl From<StoreError> for LoopError {
 /// (`pet_loop::recovery`). One spelling, so a reader comparing two of them is comparing
 /// the same thing.
 pub(crate) fn succeeded_fact(operation_id: &str, result_digest: &str) -> String {
-    format!("operation:{operation_id}:succeeded:{result_digest}")
+    // `operation_id` in the ledger and durable `tool_result` rows already carries
+    // `operation:`. Encode the prefix exactly once so `operation:operation:` never leaks.
+    let bare = operation_id
+        .strip_prefix("operation:")
+        .unwrap_or(operation_id);
+    format!("operation:{bare}:succeeded:{result_digest}")
 }
 
 /// The canonical order of a fact list: byte order, exact duplicates removed, different
@@ -705,11 +819,14 @@ pub(crate) fn canonical_facts<I: IntoIterator<Item = String>>(facts: I) -> Vec<S
 /// because a reader compares them: the same facts must produce the same canonical array
 /// and the same digest, whichever one ended the turn. `None` when the list is empty,
 /// which is the only reading the contract leaves for "no progress".
-pub(crate) fn partial_results_record(
+///
+/// The put's claim comes back with the bytes: every caller writes the record that names the
+/// digest in its own settlement batch, so the release has to wait for that batch.
+pub(crate) fn partial_results_record_owned(
     store: &Store,
     turn_id: &str,
     facts: &[String],
-) -> Result<(Option<pet_kernel::BlobRef>, String), LoopError> {
+) -> Result<(Option<pet_store::BlobPut>, String), LoopError> {
     let digest = payload_digest(&json!({
         "turnId": turn_id,
         "partialFacts": facts,
@@ -723,10 +840,11 @@ pub(crate) fn partial_results_record(
     // `{turnId, partialFacts}` and deliberately not over these bytes.
     let bytes =
         canonicalize(&json!(facts)).map_err(|error| LoopError::Internal(error.to_string()))?;
-    Ok((Some(store.put_blob(bytes.as_bytes())?), digest))
+    Ok((Some(store.put_blob_owned(bytes.as_bytes())?), digest))
 }
 
-/// Cuts `text` to at most `limit` characters, saying that it did.
+/// Cuts `text` to at most `limit` characters, keeping both its opening and final
+/// constraints and marking the omission.
 ///
 /// Characters, not bytes: a finding about a Chinese path must not be cut inside a
 /// character, and both callers state their limit in characters (the feedback limit and
@@ -737,8 +855,15 @@ fn bounded(text: &str, limit: usize) -> String {
     }
     let notice = format!("\n[truncated at the {limit}-character limit]");
     let keep = limit.saturating_sub(notice.chars().count());
-    let mut cut: String = text.chars().take(keep).collect();
+    if keep == 0 {
+        return notice.chars().take(limit).collect();
+    }
+    let head = keep / 2;
+    let tail = keep - head;
+    let total = text.chars().count();
+    let mut cut: String = text.chars().take(head).collect();
     cut.push_str(&notice);
+    cut.extend(text.chars().skip(total - tail));
     cut
 }
 
@@ -848,10 +973,19 @@ fn failure_focused_quote(body: &str, limit: usize) -> String {
 ///
 /// So the quote is chosen by what the lines *say* rather than by where they sit: every
 /// line carrying a [`FAILURE_MARKERS`] marker is kept, then the line on each side of it
-/// (a verdict and its cause are adjacent lines far more often than not), and only then
-/// the rest — the PASS lines — with whatever budget those leave. Lines are emitted in
-/// their original order, and a place where lines were left out says so, so a check that
-/// fails quietly reads differently from one whose log was trimmed.
+/// (a verdict and its cause are adjacent lines far more often than not), then the ending
+/// — the last lines of the stream, where a traceback, a compiler and a test runner state
+/// the cause last — and only then the rest, the PASS lines, with whatever budget those
+/// leave. Lines are emitted in their original order, and a place where lines were left
+/// out says so, so a check that fails quietly reads differently from one whose log was
+/// trimmed.
+///
+/// The ending is reserved because the line that names the cause frequently carries no
+/// marker of its own: a Python traceback ends in `SystemExit: 2`, a test summary in
+/// `========================= 1 failed in 0.05s =========================`, and the
+/// exception signature — `ModuleNotFoundError: No module named 'x'` — sits on the last
+/// line of a screen of `runpy` frames. Without it, a trimmed capture of that traceback
+/// was start-up frames from top to bottom and the answer was cut off.
 ///
 /// Two shapes must not become empty or misleading: a capture with no marker at all is
 /// quoted from its head, exactly as before, and a capture whose lines all fit is quoted
@@ -863,10 +997,14 @@ fn failure_focused_quote(body: &str, limit: usize) -> String {
 fn failure_focused_window(body: &str, limit: usize) -> Quote {
     /// The line that says something did not pass.
     const VERDICT: u8 = 0;
-    /// A line next to one, which is where the cause usually sits.
-    const CONTEXT: u8 = 1;
+    /// A line of the ending, where the cause of a failure is stated last.
+    const CLOSING: u8 = 1;
+    /// A line next to a verdict, which is where the cause usually sits.
+    const CONTEXT: u8 = 2;
     /// A line with nothing failing in it.
-    const FILL: u8 = 2;
+    const FILL: u8 = 3;
+    /// How much of the budget the ending may keep for itself.
+    const CLOSING_SHARE: usize = 3;
 
     let lines: Vec<&str> = body.lines().collect();
     let failing: Vec<usize> = lines
@@ -889,9 +1027,26 @@ fn failure_focused_window(body: &str, limit: usize) -> Quote {
         let first = index.saturating_sub(1);
         let last = (index + 1).min(lines.len() - 1);
         for slot in &mut rank[first..=last] {
-            if *slot != VERDICT {
+            if *slot == FILL {
                 *slot = CONTEXT;
             }
+        }
+    }
+
+    // The ending, reserved before the passing fill: read from the last line upward, so a
+    // long head cannot spend the whole budget before the line that names the cause is
+    // reached. The last line is always eligible, because a line longer than its share is
+    // still the answer; the rest of the share is what bounds it.
+    let closing = (limit / CLOSING_SHARE).max(1);
+    let mut closing_used = 0;
+    for index in (0..lines.len()).rev() {
+        let cost = lines[index].chars().count() + 1;
+        if closing_used > 0 && closing_used + cost > closing {
+            break;
+        }
+        closing_used += cost;
+        if rank[index] != VERDICT {
+            rank[index] = CLOSING;
         }
     }
 
@@ -900,7 +1055,7 @@ fn failure_focused_window(body: &str, limit: usize) -> Quote {
     let cost = |index: usize| lines[index].chars().count() + 1;
     let mut kept = vec![false; lines.len()];
     let mut used = 0;
-    for tier in [VERDICT, CONTEXT, FILL] {
+    for tier in [VERDICT, CLOSING, CONTEXT, FILL] {
         for (index, _) in lines.iter().enumerate() {
             if kept[index] || rank[index] != tier {
                 continue;
@@ -924,9 +1079,9 @@ fn failure_focused_window(body: &str, limit: usize) -> Quote {
 
     // The gap markers are small but they are not free, and how many there are is known
     // only once the lines are chosen — so they are paid for by giving back whole lines:
-    // the passing ones first, their context last, never a verdict.
+    // the passing ones first, their context next, and the ending last, never a verdict.
     let mut quote = assemble_quote(&lines, &kept);
-    for tier in [FILL, CONTEXT] {
+    for tier in [FILL, CONTEXT, CLOSING] {
         while quote.chars().count() > limit {
             let Some(index) = (0..lines.len())
                 .rev()
@@ -1030,6 +1185,7 @@ mod tool_table_identity_tests {
             connection_id: String::new(),
             endpoint: String::new(),
             endpoint_digest: String::new(),
+            workspace_root: String::new(),
         };
         let with_tools = context_identity_with_tools(&base, &[declaration("fs.read")]);
         let without_tools = context_identity_with_tools(&base, &[]);
@@ -1420,6 +1576,31 @@ mod quote_tests {
     }
 
     #[test]
+    fn a_bounded_goal_keeps_the_opening_and_final_constraints() {
+        let text = format!(
+            "真实GI、丁达尔光、SSR、4K程序化材质、体积臭气、自然飞虫；{}水迹的分布和反射要真实可信。不能用任何网上的素材、模型、贴图，全部由你自己生成。",
+            "体积光与飞虫细节；".repeat(30)
+        );
+        let bounded = bounded(&text, 240);
+        assert!(bounded.contains("真实GI、丁达尔光、SSR"));
+        assert!(bounded.contains("水迹的分布和反射要真实可信"));
+        assert!(bounded.contains("不能用任何网上的素材、模型、贴图"));
+        assert!(bounded.chars().count() <= 240);
+    }
+
+    /// The marker added for interpreter endings is the colon form, so a log that counts
+    /// its own clean run still reads as a log with nothing wrong in it.
+    #[test]
+    fn a_log_that_only_counts_zero_errors_is_not_a_failure() {
+        let body: String = (0..400)
+            .map(|index| format!("chunk {index}: 0 errors, 0 warnings\n"))
+            .collect();
+        let quote = failure_focused_quote(&body, CAPTURE_QUOTE_LIMIT);
+        let expected: String = body.chars().take(CAPTURE_QUOTE_LIMIT).collect();
+        assert_eq!(quote, expected, "`0 errors` is not `error:`: {quote:?}");
+    }
+
+    #[test]
     fn the_failing_lines_are_reserved_before_any_passing_line() {
         let mut body: String = (0..40)
             .map(|index| format!("B report {index}: section PASS\n"))
@@ -1466,6 +1647,250 @@ b2: FAILED
         assert!(quote.contains("X: detail"), "{quote}");
     }
 
+    /// The shape the field reported: `python -m pytest` refused to start, so every frame
+    /// on screen is `runpy`/pytest machinery and the line that names the cause — the
+    /// exception — is the last one. Longer than the whole quote, so a plain head of it is
+    /// frames and nothing else.
+    fn python_startup_traceback(exception: &str) -> String {
+        let site = r"C:\Users\me\AppData\Roaming\Python\Python313\site-packages";
+        let pytest_main = format!(r"{site}\pytest\__main__.py");
+        let pytest_config = format!(r"{site}\_pytest\config\__init__.py");
+        let pluggy_manager = format!(r"{site}\pluggy\_manager.py");
+        let importlib_metadata = format!(r"{site}\importlib\metadata\__init__.py");
+        let importlib_init = format!(r"{site}\importlib\__init__.py");
+        let pytest_asyncio = format!(r"{site}\pytest_asyncio\plugin.py");
+        let frames: [(&str, u32, &str, &str); 22] = [
+            (
+                "<frozen runpy>",
+                198,
+                "_run_module_as_main",
+                "code = _run_code(code, main_globals, None,",
+            ),
+            ("<frozen runpy>", 88, "_run_code", "exec(code, run_globals)"),
+            (
+                pytest_main.as_str(),
+                5,
+                "<module>",
+                "raise SystemExit(pytest.console_main())",
+            ),
+            (pytest_main.as_str(), 5, "console_main", "code = main()"),
+            (
+                pytest_config.as_str(),
+                192,
+                "main",
+                "config = _prepareconfig(args, None)",
+            ),
+            (
+                pytest_config.as_str(),
+                203,
+                "_prepareconfig",
+                "config = pluginmanager.hook.pytest_cmdline_parse(",
+            ),
+            (
+                pytest_config.as_str(),
+                228,
+                "pytest_cmdline_parse",
+                "self.parse(args)",
+            ),
+            (
+                pytest_config.as_str(),
+                264,
+                "parse",
+                "self._preparse(args, addopts=addopts)",
+            ),
+            (
+                pytest_config.as_str(),
+                380,
+                "_preparse",
+                r#"self.pluginmanager.load_setuptools_entrypoints("pytest11")"#,
+            ),
+            (
+                pluggy_manager.as_str(),
+                420,
+                "load_setuptools_entrypoints",
+                "plugin = ep.load()",
+            ),
+            (
+                importlib_metadata.as_str(),
+                179,
+                "load",
+                "module = import_module(match.group('module'))",
+            ),
+            (
+                importlib_init.as_str(),
+                90,
+                "import_module",
+                "return _bootstrap._gcd_import(name[level:], package, level)",
+            ),
+            (
+                "<frozen importlib._bootstrap>",
+                1387,
+                "_gcd_import",
+                "return _find_and_load(name, _gcd_import)",
+            ),
+            (
+                "<frozen importlib._bootstrap>",
+                1360,
+                "_find_and_load",
+                "module = _find_and_load_unlocked(name, import_)",
+            ),
+            (
+                "<frozen importlib._bootstrap>",
+                1331,
+                "_find_and_load_unlocked",
+                "spec.loader.exec_module(module)",
+            ),
+            (
+                "<frozen importlib._bootstrap>",
+                935,
+                "_load_unlocked",
+                "return module",
+            ),
+            (
+                "<frozen importlib._bootstrap_external>",
+                995,
+                "exec_module",
+                "exec(code, module.__dict__)",
+            ),
+            (
+                "<frozen importlib._bootstrap_external>",
+                1046,
+                "exec_module",
+                "spec.loader.exec_module(module)",
+            ),
+            (
+                "<frozen importlib._bootstrap>",
+                488,
+                "_call_with_frames_removed",
+                "exec(code, module.__dict__)",
+            ),
+            (
+                "<frozen importlib._bootstrap>",
+                1178,
+                "_exec_module",
+                "_load_unlocked(spec)",
+            ),
+            (
+                "<frozen importlib._bootstrap>",
+                1331,
+                "_find_and_load_unlocked",
+                "spec.loader.exec_module(module)",
+            ),
+            (
+                pytest_asyncio.as_str(),
+                12,
+                "<module>",
+                "from . import fixtures",
+            ),
+        ];
+        let mut body = String::from("Traceback (most recent call last):\n");
+        for (file, line, func, source) in frames {
+            body.push_str(&format!("  File \"{file}\", line {line}, in {func}\n"));
+            body.push_str(&format!("    {source}\n"));
+        }
+        body.push_str(exception);
+        body.push('\n');
+        body
+    }
+
+    /// The bug the field reported: every kept frame is pytest start-up, and the exception
+    /// that names the cause is past the end of the quote — four follow-ups could not act
+    /// on it. The exception signature has to be inside the same budget.
+    #[test]
+    fn a_python_traceback_keeps_the_exception_a_plain_head_lost() {
+        let body = python_startup_traceback(
+            "ModuleNotFoundError: No module named 'pytest_asyncio.fixtures'",
+        );
+        // The bug, stated: the head of the capture is frames, and the cause is not in it.
+        let head: String = body.chars().take(CAPTURE_QUOTE_LIMIT).collect();
+        assert!(!head.contains("ModuleNotFoundError"), "{head}");
+
+        let quote = failure_focused_quote(&body, CAPTURE_QUOTE_LIMIT);
+        assert!(
+            quote.contains("ModuleNotFoundError: No module named 'pytest_asyncio.fixtures'"),
+            "the exception is the finding: {quote}"
+        );
+        assert!(
+            quote.contains("Traceback (most recent call last):"),
+            "the line the failure starts at is kept as well, not traded for the tail: {quote}"
+        );
+        assert!(
+            quote.chars().count() <= CAPTURE_QUOTE_LIMIT,
+            "{} characters",
+            quote.chars().count()
+        );
+    }
+
+    /// An ending that carries no failure word at all: the cause is named by the exception
+    /// line, and that line is the last one. A chooser that only aims at markers can keep
+    /// the traceback header and still lose the answer.
+    #[test]
+    fn an_ending_without_a_failure_word_is_kept_as_the_last_word() {
+        let body = python_startup_traceback("SystemExit: 2");
+        let head: String = body.chars().take(CAPTURE_QUOTE_LIMIT).collect();
+        // `SystemExit` appears inside a frame's source line; the exception line is what
+        // the head must not reach.
+        assert!(!head.lines().any(|line| line == "SystemExit: 2"), "{head}");
+
+        let quote = failure_focused_quote(&body, CAPTURE_QUOTE_LIMIT);
+        assert!(
+            quote.contains("SystemExit: 2"),
+            "the ending says what happened, even without a marker: {quote}"
+        );
+        assert!(
+            quote.contains("Traceback (most recent call last):"),
+            "{quote}"
+        );
+        assert!(
+            quote.chars().count() <= CAPTURE_QUOTE_LIMIT,
+            "{} characters",
+            quote.chars().count()
+        );
+    }
+
+    /// The other direction: a failing line at the head is not traded away for the ending.
+    /// A build log that says FAIL on its first line and then chatters for thousands of
+    /// characters still quotes its failure.
+    #[test]
+    fn a_failing_line_at_the_head_survives_a_long_passing_tail() {
+        let mut body = String::from("E: sections 1-4 missing; b2 FAIL\n");
+        for index in 0..200 {
+            body.push_str(&format!("B report {index}: section {index} PASS\n"));
+        }
+        body.push_str("done: 200 documents checked\n");
+        let quote = failure_focused_quote(&body, CAPTURE_QUOTE_LIMIT);
+        assert!(
+            quote.contains("E: sections 1-4 missing; b2 FAIL"),
+            "the failing line is the finding: {quote}"
+        );
+        assert!(
+            quote.contains("done: 200 documents checked"),
+            "the ending is kept as well: {quote}"
+        );
+        assert!(
+            quote.chars().count() <= CAPTURE_QUOTE_LIMIT,
+            "{} characters",
+            quote.chars().count()
+        );
+    }
+
+    /// The ending is cut in characters, not bytes: a multi-byte message at the end of a
+    /// traceback survives whole.
+    #[test]
+    fn a_multibyte_ending_is_kept_whole() {
+        let body = python_startup_traceback("ValueError: 配置项 pricing.tax_rate 的类型不对");
+        let quote = failure_focused_quote(&body, CAPTURE_QUOTE_LIMIT);
+        assert!(
+            quote.contains("ValueError: 配置项 pricing.tax_rate 的类型不对"),
+            "{quote}"
+        );
+        assert!(
+            quote.chars().count() <= CAPTURE_QUOTE_LIMIT,
+            "{} characters",
+            quote.chars().count()
+        );
+    }
+
     #[test]
     fn an_empty_capture_yields_an_empty_quote() {
         assert_eq!(failure_focused_quote("", CAPTURE_QUOTE_LIMIT), "");
@@ -1490,7 +1915,7 @@ mod cancel_resolution_tests {
         started: bool,
         quiescent: Option<bool>,
     ) {
-        ledger.dispatch(operation_id, "test.tool", EffectClass::Execute);
+        ledger.dispatch(operation_id, "test.tool", EffectClass::Execute, None);
         if started {
             ledger.crossed_execute_barrier(operation_id);
         }
@@ -1510,6 +1935,37 @@ mod cancel_resolution_tests {
                 quiescent,
             );
         }
+    }
+
+    #[test]
+    fn succeeded_facts_encode_operation_id_exactly_once() {
+        let digest = format!("sha256:{}", "c".repeat(64));
+        assert_eq!(
+            crate::succeeded_fact("operation:turn-x-1-42", &digest),
+            format!("operation:turn-x-1-42:succeeded:{digest}")
+        );
+        assert_eq!(
+            crate::succeeded_fact("bare-suffix-1", &digest),
+            format!("operation:bare-suffix-1:succeeded:{digest}")
+        );
+        let mut ledger = OperationLedger::default();
+        ledger_entry(
+            &mut ledger,
+            "operation:turn-x-1-42",
+            Some(Outcome::Succeeded),
+            Some(&digest),
+            true,
+            Some(true),
+        );
+        let facts = ledger.facts();
+        assert_eq!(
+            facts,
+            vec![format!("operation:turn-x-1-42:succeeded:{digest}")]
+        );
+        assert!(
+            facts.iter().all(|f| !f.contains("operation:operation:")),
+            "fact string must carry operation: prefix exactly once: {facts:?}"
+        );
     }
 
     /// Only a committed success with a digest is a fact: a failure, an unknown result
@@ -1554,7 +2010,7 @@ mod cancel_resolution_tests {
 
         assert_eq!(
             ledger.facts(),
-            vec![format!("operation:operation:t-1:succeeded:{digest}")]
+            vec![format!("operation:t-1:succeeded:{digest}")]
         );
     }
 
@@ -1587,8 +2043,8 @@ mod cancel_resolution_tests {
         assert_eq!(
             facts,
             vec![
-                format!("operation:operation:a-10:succeeded:{digest}"),
-                format!("operation:operation:a-2:succeeded:{digest}"),
+                format!("operation:a-10:succeeded:{digest}"),
+                format!("operation:a-2:succeeded:{digest}"),
             ],
             "byte order puts a-10 before a-2"
         );
@@ -1709,7 +2165,7 @@ mod cancel_resolution_tests {
         // A dispatch that left no entry: either a defect in the ledger or a record
         // assembled around it. The conjunction over nothing must not answer for it.
         let mut gap = OperationLedger::default();
-        gap.dispatch("operation:gone-1", "test.tool", EffectClass::Execute);
+        gap.dispatch("operation:gone-1", "test.tool", EffectClass::Execute, None);
         gap.entries.clear();
         assert!(
             !gap.execution_quiescent(),
@@ -1952,6 +2408,77 @@ mod wall_clock_statement_tests {
         assert_eq!(
             checkpoints.wall_clock_limit_ms(),
             Some(DEFAULT_MAX_WALL_CLOCK_MS)
+        );
+    }
+}
+
+#[cfg(test)]
+mod request_limit_tests {
+    use super::*;
+
+    #[test]
+    fn the_request_ceiling_is_optional_and_only_explicit_when_stated() {
+        let config = LoopConfig::default();
+        assert_eq!(config.request_limit(), None);
+        assert_eq!(BudgetConfig::default().max_model_requests, None);
+
+        let mut explicit = LoopConfig {
+            request_limit_explicit: true,
+            ..LoopConfig::default()
+        };
+        explicit.budget.max_model_requests = Some(7);
+        assert_eq!(explicit.request_limit(), Some(7));
+
+        let mut checkpoints = LoopConfig {
+            turn_checkpoints: true,
+            ..LoopConfig::default()
+        };
+        checkpoints.budget.max_model_requests = Some(12);
+        assert_eq!(
+            checkpoints.request_limit(),
+            Some(12),
+            "turn checkpoints do not disable an explicit request ceiling"
+        );
+
+        let resource = LoopConfig {
+            resource_budget: true,
+            ..LoopConfig::default()
+        };
+        assert_eq!(resource.request_limit(), None);
+
+        // A top-up extends an explicit ceiling; a round without one keeps none.
+        let grant = BudgetTopUpGrant {
+            root_turn_id: "turn:t1".into(),
+            stopped_turn_id: "turn:t1".into(),
+            granted_turn_id: "turn:t2".into(),
+            requested_by: BUDGET_TOP_UP_REQUESTED_BY.into(),
+            granted_at: "2026-01-01T00:00:00.000Z".into(),
+            requests: BUDGET_TOP_UP_REQUESTS,
+            wall_clock_ms: BUDGET_TOP_UP_WALL_CLOCK_MS,
+            max_model_requests_before: Some(32),
+            max_model_requests_after: Some(40),
+            max_wall_clock_ms_before: DEFAULT_MAX_WALL_CLOCK_MS,
+            max_wall_clock_ms_after: DEFAULT_MAX_WALL_CLOCK_MS + BUDGET_TOP_UP_WALL_CLOCK_MS,
+        };
+        let explicit_budget = BudgetConfig {
+            max_model_requests: Some(32),
+            ..BudgetConfig::default()
+        };
+        let topped = LoopConfig {
+            budget: explicit_budget.topped_up(&grant),
+            request_limit_explicit: true,
+            ..LoopConfig::default()
+        };
+        assert_eq!(topped.request_limit(), Some(40));
+
+        let unlimited = LoopConfig {
+            budget: BudgetConfig::default().topped_up(&grant),
+            ..LoopConfig::default()
+        };
+        assert_eq!(unlimited.request_limit(), None);
+        assert_eq!(
+            unlimited.budget.max_wall_clock_ms,
+            DEFAULT_MAX_WALL_CLOCK_MS + BUDGET_TOP_UP_WALL_CLOCK_MS
         );
     }
 }

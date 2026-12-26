@@ -10,6 +10,10 @@
 //! against recorded chunk shapes; a live call requires a key in the environment
 //! and is deliberately not part of the automated test run.
 
+mod content;
+mod stream;
+
+pub use content::{ContentKind, ContentNormalizer};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -27,9 +31,7 @@ use pet_kernel::CancelToken;
 use crate::auth::{AuthMode, Credential};
 use crate::retry::{classify_failure, AttemptFailure};
 use crate::sse::{BoundHit, Frame, FrameReader, LineBuffer, StreamBounds};
-use crate::transport::{
-    sleep_until, staged_failure, with_observed_usage, AttemptBudget, NO_ATTEMPT_ALLOWED,
-};
+use crate::transport::{staged_failure, with_observed_usage, AttemptBudget, NO_ATTEMPT_ALLOWED};
 
 /// One SSE line may not exceed this, in bytes.
 ///
@@ -70,18 +72,44 @@ pub enum ReasoningDialect {
 }
 
 impl ReasoningDialect {
+    /// The dialect an OpenAI-compatible Chat Completions endpoint speaks, read from
+    /// its base URL.
+    ///
+    /// Only the official DeepSeek host is matched, by exact host equality after URL
+    /// parsing — never by suffix or substring — so a look-alike host keeps the
+    /// endpoint default.
+    pub fn for_base_url(base_url: &str) -> ReasoningDialect {
+        let host = reqwest::Url::parse(base_url.trim())
+            .ok()
+            .filter(|url| matches!(url.scheme(), "http" | "https"))
+            .and_then(|url| url.host_str().map(str::to_owned));
+        match host.as_deref() {
+            Some(host) if host.eq_ignore_ascii_case("api.deepseek.com") => {
+                ReasoningDialect::ThinkingType
+            }
+            _ => ReasoningDialect::OpenAiEffort,
+        }
+    }
+
     /// Whether this dialect has a field that means "do not think".
     pub fn can_disable(self) -> bool {
         !matches!(self, ReasoningDialect::Unsupported)
     }
 
-    /// Whether this dialect's field also takes a *level* beside "off".
+    /// Whether this dialect can carry a *level* beside "off".
     ///
-    /// Only the `reasoning_effort` spelling does. The DeepSeek-style `thinking.type` is
-    /// on/off and has no depth, so a level written there would be a claim the endpoint cannot
-    /// read — the same defect the empty `reasoning` object was.
+    /// Both OpenAI-dialect spellings can. `openai_chat` writes `reasoning_effort` directly
+    /// (OpenAI-style endpoints and relays alike). The DeepSeek-style dialect used to be
+    /// "on/off only" here, which made the official `api.deepseek.com` endpoint — whose own
+    /// `/models` listing declares `effort.supported_levels` and whose classic chat path sends
+    /// `reasoning_effort: "high"` — silently drop every level. On that dialect a level is
+    /// written as `reasoning_effort` together with `thinking: {"type": "enabled"}`; "off"
+    /// keeps its `thinking.type = "disabled"` spelling.
     pub fn takes_levels(self) -> bool {
-        matches!(self, ReasoningDialect::OpenAiEffort)
+        matches!(
+            self,
+            ReasoningDialect::OpenAiEffort | ReasoningDialect::ThinkingType
+        )
     }
 
     /// The capability this dialect declares to the loop.
@@ -109,34 +137,47 @@ pub enum ReasoningEffort {
     Unspecified,
     /// 关掉思考。wire 上仍是 `"none"` —— 与降级路径同一个字面量。
     None,
+    Minimal,
     Low,
     Medium,
     High,
+    XHigh,
+    Max,
 }
 
 impl ReasoningEffort {
     /// wire 上的字面量。`Unspecified` 没有字面量：它什么都不写。
+    ///
+    /// The vocabulary is the providers' own: OpenAI-style `minimal`/`low`/`medium`/`high`/
+    /// `xhigh`, and DeepSeek V4's `low`/`high`/`max`. A level only ever reaches the wire
+    /// when the model's own declaration names it; this list is what can be *expressed*.
     pub fn wire(self) -> Option<&'static str> {
         match self {
             ReasoningEffort::Unspecified => None,
             ReasoningEffort::None => Some("none"),
+            ReasoningEffort::Minimal => Some("minimal"),
             ReasoningEffort::Low => Some("low"),
             ReasoningEffort::Medium => Some("medium"),
             ReasoningEffort::High => Some("high"),
+            ReasoningEffort::XHigh => Some("xhigh"),
+            ReasoningEffort::Max => Some("max"),
         }
     }
 
     /// 从命令行或配置文件里的字面量读回一个档位。
     ///
-    /// 严格：只有 `none`/`low`/`medium`/`high` 四个词。拼错时不返回
-    /// `Unspecified` —— 那会让一个打错的 `--reasoning-effort=hgih` 静默变成“不表态”，
-    /// 而调用方以为自己调深了思考。
+    /// 严格：只认供应商声明里出现的档位名（`none`/`minimal`/`low`/`medium`/`high`/
+    /// `xhigh`/`max`）。拼错时不返回 `Unspecified` —— 那会让一个打错的
+    /// `--reasoning-effort=hgih` 静默变成“不表态”，而调用方以为自己调深了思考。
     pub fn parse(text: &str) -> Option<ReasoningEffort> {
         match text.trim().to_ascii_lowercase().as_str() {
             "none" => Some(ReasoningEffort::None),
+            "minimal" => Some(ReasoningEffort::Minimal),
             "low" => Some(ReasoningEffort::Low),
             "medium" => Some(ReasoningEffort::Medium),
             "high" => Some(ReasoningEffort::High),
+            "xhigh" => Some(ReasoningEffort::XHigh),
+            "max" => Some(ReasoningEffort::Max),
             _ => None,
         }
     }
@@ -146,9 +187,12 @@ impl ReasoningEffort {
         match self {
             ReasoningEffort::Unspecified => "unspecified",
             ReasoningEffort::None => "none",
+            ReasoningEffort::Minimal => "minimal",
             ReasoningEffort::Low => "low",
             ReasoningEffort::Medium => "medium",
             ReasoningEffort::High => "high",
+            ReasoningEffort::XHigh => "xhigh",
+            ReasoningEffort::Max => "max",
         }
     }
 }
@@ -163,24 +207,33 @@ impl ReasoningEffort {
 /// 任何模型都不必先声明它才能被关掉。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ReasoningEfforts {
+    pub minimal: bool,
     pub low: bool,
     pub medium: bool,
     pub high: bool,
+    pub xhigh: bool,
+    pub max: bool,
 }
 
 impl ReasoningEfforts {
     /// 一个都没声明。就是 `Default`，写成常量是为了在调用点读得出意图。
     pub const NONE: ReasoningEfforts = ReasoningEfforts {
+        minimal: false,
         low: false,
         medium: false,
         high: false,
+        xhigh: false,
+        max: false,
     };
 
-    /// 三个档位全声明。
+    /// 所有可表达的档位全声明。
     pub const ALL: ReasoningEfforts = ReasoningEfforts {
+        minimal: true,
         low: true,
         medium: true,
         high: true,
+        xhigh: true,
+        max: true,
     };
 
     /// 从一份档位名称列表读声明。
@@ -196,13 +249,16 @@ impl ReasoningEfforts {
         for name in names {
             match name.trim().to_ascii_lowercase().as_str() {
                 "" => {}
+                "minimal" => efforts.minimal = true,
                 "low" => efforts.low = true,
                 "medium" => efforts.medium = true,
                 "high" => efforts.high = true,
+                "xhigh" => efforts.xhigh = true,
+                "max" => efforts.max = true,
                 "none" => {}
                 other => {
                     return Err(format!(
-                        "{other:?} is not a reasoning level; use low/medium/high"
+                        "{other:?} is not a reasoning level; use none/minimal/low/medium/high/xhigh/max"
                     ))
                 }
             }
@@ -216,15 +272,18 @@ impl ReasoningEfforts {
     pub fn accepts(self, effort: ReasoningEffort) -> bool {
         match effort {
             ReasoningEffort::Unspecified | ReasoningEffort::None => true,
+            ReasoningEffort::Minimal => self.minimal,
             ReasoningEffort::Low => self.low,
             ReasoningEffort::Medium => self.medium,
             ReasoningEffort::High => self.high,
+            ReasoningEffort::XHigh => self.xhigh,
+            ReasoningEffort::Max => self.max,
         }
     }
 
     /// 一个档位都没声明。
     pub fn is_empty(self) -> bool {
-        !self.low && !self.medium && !self.high
+        !self.minimal && !self.low && !self.medium && !self.high && !self.xhigh && !self.max
     }
 }
 
@@ -236,6 +295,9 @@ pub struct OpenAiCompatConfig {
     /// Name of the environment variable holding the key. The value is read at
     /// construction and never stored in this struct.
     pub api_key_env: String,
+    /// Whole-request HTTP timeout in milliseconds. `0` (the default) means no
+    /// whole-request timeout: a live stream is bounded by the loop's stream-idle
+    /// watchdog and explicit turn wall clock, never by a hidden client total timeout.
     pub request_timeout_ms: u64,
     /// The model's declared window facts. Required: this adapter has no default
     /// one, so a request can never be built from an invented 4 096-token answer
@@ -301,12 +363,12 @@ impl OpenAiCompatConfig {
             base_url: base_url.trim_end_matches('/').to_string(),
             model_id: model_id.to_string(),
             api_key_env: "OPENAI_API_KEY".to_string(),
-            request_timeout_ms: 120_000,
+            request_timeout_ms: 0,
             limits,
             max_stream_line_bytes: DEFAULT_MAX_STREAM_LINE_BYTES,
             max_stream_bytes: DEFAULT_MAX_STREAM_BYTES,
             capabilities: ModelCapabilities::from_limits(limits),
-            reasoning_dialect: ReasoningDialect::default(),
+            reasoning_dialect: ReasoningDialect::for_base_url(base_url),
             reasoning_effort: ReasoningEffort::default(),
             declared_reasoning_efforts: ReasoningEfforts::default(),
             auth_mode: AuthMode::default(),
@@ -557,11 +619,13 @@ pub async fn discover_model(
     crate::limits::DeclaredLimits,
     crate::capabilities::DeclaredCapabilities,
 ) {
-    let Some(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(request_timeout_ms))
-        .build()
-        .ok()
-    else {
+    let builder = reqwest::Client::builder();
+    let builder = if request_timeout_ms == 0 {
+        builder
+    } else {
+        builder.timeout(std::time::Duration::from_millis(request_timeout_ms))
+    };
+    let Some(client) = builder.build().ok() else {
         return (
             crate::limits::DeclaredLimits::default(),
             crate::capabilities::DeclaredCapabilities::default(),
@@ -841,7 +905,7 @@ impl OpenAiCompatProvider {
             ReasoningEffort::None
         };
         match self.config.reasoning_dialect {
-            // 有档位的方言：`none` 与 `low/medium/high` 是同一个字段的不同取值。模型没
+            // 有档位的方言：`none` 与 low/minimal/medium/high/xhigh/max 是同一个字段的不同取值。模型没
             // 声明过的取值不写（声明判断在 `wire_effort` 里），而 `none` 不需要声明 ——
             // 关思考是任何模型都读得懂的一句话。
             ReasoningDialect::OpenAiEffort => {
@@ -849,10 +913,14 @@ impl OpenAiCompatProvider {
                     body["reasoning_effort"] = Value::String(spelling.to_string());
                 }
             }
-            // 只有开/关、没有深浅的方言：档位没有可写的地方，关的那一句照旧。
+            // DeepSeek 风格的方言：关的那一句是 `thinking.type = "disabled"`；
+            // 声明过的档位写成 `thinking.type = "enabled"` + `reasoning_effort`。
             ReasoningDialect::ThinkingType => {
                 if effort == ReasoningEffort::None {
                     body["thinking"] = serde_json::json!({"type": "disabled"});
+                } else if let Some(spelling) = self.config.wire_effort(effort) {
+                    body["thinking"] = serde_json::json!({"type": "enabled"});
+                    body["reasoning_effort"] = Value::String(spelling.to_string());
                 }
             }
             // No declared spelling: writing an object the endpoint ignores would be
@@ -1130,7 +1198,6 @@ impl Provider for OpenAiCompatProvider {
             // once for every adapter (`crate::transport::exchange`): a cancel token wins
             // over a deadline, a deadline wins over a retry, and a retry only happens for
             // the classes that say the endpoint never pronounced on this request.
-            let deadline = budget.deadline();
             // Construction is not an attempt (I2): the body is built before the attempt is
             // claimed, so an encoder that refuses spends nothing and keeps its own stage.
             // Chat Completions can express every history this kernel holds, so that refusal
@@ -1140,142 +1207,71 @@ impl Provider for OpenAiCompatProvider {
             let encode =
                 |request: &ProviderRequest| -> Result<Value, String> { Ok(self.body(request)) };
             let mut bodies = crate::transport::Bodies::new(None);
-            let response = crate::transport::exchange(
-                &self.api_key,
-                &mut budget,
-                &cancel,
-                &self.endpoint(),
-                |redirect| {
-                    bodies
-                        .prepare(&mut request, self.refresh_request, encode, redirect)
-                        .map_err(|reason| self.failed(ProviderErrorClass::Internal, reason))
-                },
-                |target, body| self.prepare_post(target, body),
-                |request| self.post_once(request),
-            )
-            .await?;
-
-            let mut stream = response.bytes_stream();
-            let mut accumulator = StreamAccumulator {
-                wire_to_internal,
-                ..StreamAccumulator::default()
-            };
-            let mut frames = FrameReader::with_terminator(SSE_TERMINATOR);
-            // Three bounds, three questions (D4.5-A7, H0-A21): how long one line may
-            // be, how much one *event* may carry before it is dispatched, and how much
-            // one response may cost. All are refusals — never a truncation of what
-            // arrived, because a shortened frame can look like a complete one and then
-            // be *executed*. The bookkeeping is the SSE layer's, not this adapter's: it is
-            // the same three questions for every protocol.
-            let mut buffer = LineBuffer::new(StreamBounds {
-                line: self.config.max_stream_line_bytes,
-                response: self.config.max_stream_bytes,
-            });
             loop {
-                // The deadline brackets the body too, not only the wait for its headers:
-                // an endpoint that sends one byte a minute holds the turn's clock exactly
-                // as well as one that never answers (H0-A11).
-                let next = tokio::select! {
+                let response = crate::transport::exchange(
+                    &self.api_key,
+                    &mut budget,
+                    &cancel,
+                    &self.endpoint(),
+                    |redirect| {
+                        bodies
+                            .prepare(&mut request, self.refresh_request, encode, redirect)
+                            .map_err(|reason| self.failed(ProviderErrorClass::Internal, reason))
+                    },
+                    |target, body| self.prepare_post(target, body),
+                    |request| self.post_once(request),
+                )
+                .await?;
+
+                let mut accumulator = StreamAccumulator {
+                    wire_to_internal: wire_to_internal.clone(),
+                    ..StreamAccumulator::default()
+                };
+                let bounds = StreamBounds {
+                    line: self.config.max_stream_line_bytes,
+                    response: self.config.max_stream_bytes,
+                };
+                let read = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {
                         return Err(ProviderError::cancelled()
-                            .with_observed_usage(&accumulator.usage.clone())
+                            .with_observed_usage(&accumulator.usage)
                             .with_attempts(budget.made()));
                     }
-                    _ = sleep_until(deadline) => {
-                        let observed = accumulator.usage.clone();
+                    _ = budget.until_deadline() => {
                         return Err(crate::transport::deadline_error(
                             &self.api_key,
                             budget.deadline_ms(),
-                            &observed,
+                            &accumulator.usage,
                             budget.made(),
                         ));
                     }
-                    item = stream.next() => item,
+                    result = stream::read(response, bounds, &mut accumulator, sink) => result,
                 };
-                let Some(chunk) = next else {
-                    break;
-                };
-                let chunk = chunk.map_err(|error| {
-                    let observed = accumulator.usage.clone();
-                    self.failed_at(
-                        ProviderErrorClass::Transport,
-                        Stage::Stream,
-                        &observed,
-                        budget.made(),
-                        with_observed_usage(
-                            staged_failure(Stage::Stream, error.to_string()),
-                            &observed,
-                        ),
-                    )
-                })?;
-                if let Err(hit) = buffer.push(&chunk) {
-                    // Returned, not truncated: dropping the response closes the
-                    // connection, and nothing has been handed to the loop — the
-                    // accumulator never reaches `finish`, so no tool call is dispatched.
-                    let observed = accumulator.usage.clone();
-                    return Err(self.failed_at(
-                        hit.class(),
-                        hit.stage(),
-                        &observed,
-                        budget.made(),
-                        staged_failure(hit.stage(), hit.refusal()),
-                    ));
-                }
-                while let Some(line) = buffer.next_line() {
-                    if absorb_line(&mut frames, &mut accumulator, sink, &line) {
-                        let observed = accumulator.usage.clone();
-                        let mut outcome = accumulator
-                            .finish(sink)
-                            .map_err(|fault| self.refuse(fault, &observed, budget.made()))?;
+                let observed = accumulator.usage.clone();
+                let safe = !accumulator.has_visible_output();
+                match read.and_then(|()| accumulator.finish(sink)) {
+                    Ok(mut outcome) => {
                         outcome.attempts = budget.made();
                         return Ok(outcome);
                     }
-                    // The other unbounded half: one event's payload, accumulated across
-                    // its `data:` lines and not yet dispatched by a blank line.
-                    if let Err(hit) = buffer.check_event(&frames) {
-                        let observed = accumulator.usage.clone();
-                        return Err(self.failed_at(
-                            hit.class(),
-                            hit.stage(),
-                            &observed,
-                            budget.made(),
-                            staged_failure(hit.stage(), hit.refusal()),
-                        ));
+                    Err(fault) if safe && fault.class.is_retryable() => {
+                        crate::transport::retry_before_output(
+                            &self.api_key,
+                            &mut budget,
+                            &cancel,
+                            AttemptFailure {
+                                class: fault.class,
+                                stage: fault.stage,
+                                message: fault.message,
+                                retry_after: None,
+                            },
+                        )
+                        .await?;
                     }
-                }
-                // Only the unterminated tail is left, which is the one line that can
-                // still grow without a boundary.
-                if let Err(hit) = buffer.check_tail() {
-                    // The line has not ended yet, so it is not even parseable. Refusing
-                    // here is what stops an endpoint that never sends `\n` from deciding
-                    // this process's memory ceiling.
-                    let observed = accumulator.usage.clone();
-                    return Err(self.failed_at(
-                        hit.class(),
-                        hit.stage(),
-                        &observed,
-                        budget.made(),
-                        staged_failure(hit.stage(), hit.refusal()),
-                    ));
+                    Err(fault) => return Err(self.refuse(fault, &observed, budget.made())),
                 }
             }
-            // A body that stops at the terminator may lose its closing newline; the
-            // frame is still complete, so read it before the stream is judged. A
-            // frame that was cut mid-JSON stays an incomplete event, which changes
-            // nothing: the missing terminator below is what decides.
-            if let Some(rest) = buffer.take_rest() {
-                absorb_line(&mut frames, &mut accumulator, sink, &rest);
-            }
-            // The HTTP body ending is not the message ending. `finish` succeeds only
-            // when `[DONE]` arrived, so a truncated answer is a transport failure
-            // here and never a completed turn.
-            let observed = accumulator.usage.clone();
-            let mut outcome = accumulator
-                .finish(sink)
-                .map_err(|fault| self.refuse(fault, &observed, budget.made()))?;
-            outcome.attempts = budget.made();
-            Ok(outcome)
         })
     }
 }
@@ -1410,6 +1406,10 @@ pub struct StreamAccumulator {
     /// Wire name → internal name for the request this stream belongs to.
     #[serde(skip)]
     pub wire_to_internal: BTreeMap<String, String>,
+    #[serde(default)]
+    pub content: ContentNormalizer,
+    #[serde(default)]
+    pub reasoning_from_native: bool,
     /// A sticky refusal caused by the stream's own bytes (H0-A08/A22).
     ///
     /// Set by [`StreamAccumulator::refuse`] and read only by
@@ -1419,9 +1419,41 @@ pub struct StreamAccumulator {
     /// answer the model gave.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fault: Option<String>,
+    /// The first refusal was an explicit server failure before any output.
+    #[serde(skip)]
+    pub server_error: bool,
 }
 
 impl StreamAccumulator {
+    fn has_visible_output(&self) -> bool {
+        !self.text.is_empty()
+            || !self.reasoning.is_empty()
+            || !self.tool_calls.is_empty()
+            || self.usage.is_measured()
+    }
+
+    fn before_output(&self) -> bool {
+        !self.has_visible_output() && self.fault.is_none()
+    }
+
+    fn emit_content(&mut self, kind: ContentKind, text: String, sink: &mut dyn ProviderSink) {
+        if text.is_empty() {
+            return;
+        }
+        match kind {
+            ContentKind::Answer => {
+                self.text.push_str(&text);
+                sink.on_text(&text);
+            }
+            ContentKind::Reasoning => {
+                if !self.reasoning_from_native {
+                    self.reasoning.push_str(&text);
+                    sink.on_reasoning(&text);
+                }
+            }
+        }
+    }
+
     /// Records a refusal caused by the stream's own bytes. The first one wins.
     pub fn refuse(&mut self, reason: impl Into<String>) {
         if self.fault.is_none() {
@@ -1433,6 +1465,19 @@ impl StreamAccumulator {
         // The endpoint's own refusal, sent inside a `200`. It carries no `choices`,
         // which is exactly why it used to be dropped (H0-A08).
         if let Some(error) = chunk.get("error").filter(|value| !value.is_null()) {
+            if self.before_output() {
+                self.server_error = chunk.get("usage").is_none_or(Value::is_null)
+                    && chunk.get("choices").is_none_or(|choices| {
+                        choices.is_null() || choices.as_array().is_some_and(Vec::is_empty)
+                    })
+                    && crate::retry::class_from_error_object(error).is_none()
+                    && ["type", "code"].iter().any(|key| {
+                        matches!(
+                            error.get(key).and_then(Value::as_str),
+                            Some("server_error" | "upstream_error")
+                        )
+                    });
+            }
             self.refuse(format!(
                 "the provider reported an error inside the stream: {}",
                 stream_error_text(error)
@@ -1440,7 +1485,26 @@ impl StreamAccumulator {
             return;
         }
         if let Some(usage) = chunk.get("usage") {
-            if usage.is_object() {
+            let measured = usage.is_object()
+                && [
+                    "prompt_tokens",
+                    "completion_tokens",
+                    "prompt_cache_hit_tokens",
+                    "prompt_cache_miss_tokens",
+                ]
+                .iter()
+                .any(|name| usage.get(name).and_then(Value::as_u64).is_some())
+                || usage
+                    .get("prompt_tokens_details")
+                    .and_then(|details| details.get("cached_tokens"))
+                    .and_then(Value::as_u64)
+                    .is_some()
+                || usage
+                    .get("completion_tokens_details")
+                    .and_then(|details| details.get("reasoning_tokens"))
+                    .and_then(Value::as_u64)
+                    .is_some();
+            if measured {
                 self.absorb_usage(usage);
                 sink.on_usage(self.usage.clone());
             }
@@ -1472,20 +1536,28 @@ impl StreamAccumulator {
             let Some(delta) = choice.get("delta") else {
                 continue;
             };
-            if let Some(text) = delta.get("content").and_then(|value| value.as_str()) {
-                if !text.is_empty() {
-                    self.text.push_str(text);
-                    sink.on_text(text);
-                }
-            }
             if let Some(reasoning) = delta
                 .get("reasoning_content")
-                .or_else(|| delta.get("reasoning"))
                 .and_then(|value| value.as_str())
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    delta
+                        .get("reasoning")
+                        .and_then(|value| value.as_str())
+                        .filter(|text| !text.is_empty())
+                })
             {
-                if !reasoning.is_empty() {
+                if self.reasoning.is_empty() {
+                    self.reasoning_from_native = true;
+                }
+                if self.reasoning_from_native {
                     self.reasoning.push_str(reasoning);
                     sink.on_reasoning(reasoning);
+                }
+            }
+            if let Some(text) = delta.get("content").and_then(|value| value.as_str()) {
+                for (kind, piece) in self.content.push(text, !self.text.is_empty()) {
+                    self.emit_content(kind, piece, sink);
                 }
             }
             if let Some(calls) = delta.get("tool_calls").and_then(|value| value.as_array()) {
@@ -1630,6 +1702,13 @@ impl StreamAccumulator {
         // terminator so a broken frame is not reported as a short answer. Both refuse
         // the response before any tool callback fires (H0-A08/A22).
         if let Some(fault) = self.fault.take() {
+            if self.server_error && self.before_output() {
+                return Err(StreamFault {
+                    class: ProviderErrorClass::ServerError,
+                    stage: Stage::Stream,
+                    message: staged_failure(Stage::Stream, fault),
+                });
+            }
             return Err(StreamFault::protocol(fault));
         }
         if !self.saw_done {
@@ -1637,6 +1716,9 @@ impl StreamAccumulator {
                 "the provider stream ended without its [DONE] terminator: the answer was \
                  truncated, not finished",
             ));
+        }
+        for (kind, piece) in self.content.finish() {
+            self.emit_content(kind, piece, sink);
         }
         if self.usage.is_measured() && self.usage_after_finish {
             // `include_usage` puts the usage object after the finish reason, which is
@@ -1685,6 +1767,7 @@ impl StreamAccumulator {
             }
             // A declared truncation is not a protocol failure, but a pruned call is
             // still something that happened: name it rather than dropping it silently.
+            sink.on_pruned_tool_calls(refused.len());
             for reason in &refused {
                 eprintln!("pet-providers: pruned under finish_reason=length: {reason}");
             }
@@ -2100,6 +2183,449 @@ mod tests {
         let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
         assert_eq!(outcome.reasoning, "thinking");
         assert_eq!(outcome.text, "answer");
+    }
+
+    #[test]
+    fn thinking_tags_in_content_are_reclassified_across_chunks() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        for text in ["<think", "ing>plan", "</think", "ing>answer"] {
+            accumulator.apply(
+                &serde_json::json!({
+                    "choices": [{"delta": {"content": text}}]
+                }),
+                &mut sink,
+            );
+        }
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "plan");
+        assert_eq!(outcome.text, "answer");
+        assert_eq!(sink.reasoning, "plan");
+        assert_eq!(sink.text, "answer");
+    }
+
+    #[test]
+    fn a_gateway_thinking_prefix_without_its_angle_bracket_is_reclassified() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": "<thinkingNow plan</thinking>answer"}}]
+            }),
+            &mut sink,
+        );
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "Now plan");
+        assert_eq!(outcome.text, "answer");
+        assert_eq!(sink.reasoning, "Now plan");
+        assert_eq!(sink.text, "answer");
+    }
+
+    #[test]
+    fn a_gateway_thinking_prefix_allows_comparison_operators() {
+        for chunks in [
+            vec!["<thinkingNow compare 3 > 2</thinking>answer"],
+            vec!["<thinkingNow compare 3 >", " 2</thinking>answer"],
+        ] {
+            let mut accumulator = StreamAccumulator::default();
+            let mut sink = RecordingSink::default();
+            for text in chunks {
+                accumulator.apply(
+                    &serde_json::json!({
+                        "choices": [{"delta": {"content": text}}]
+                    }),
+                    &mut sink,
+                );
+            }
+            let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+            assert_eq!(outcome.reasoning, "Now compare 3 > 2");
+            assert_eq!(outcome.text, "answer");
+            assert_eq!(sink.reasoning, "Now compare 3 > 2");
+            assert_eq!(sink.text, "answer");
+        }
+    }
+
+    #[test]
+    fn a_gateway_thinking_prefix_allows_a_compact_comparison() {
+        for chunks in [
+            vec!["<thinkingNow(3>2)</thinking>answer"],
+            vec!["<thinkingNow(3>", "2)</thinking>answer"],
+        ] {
+            let mut accumulator = StreamAccumulator::default();
+            let mut sink = RecordingSink::default();
+            for text in chunks {
+                accumulator.apply(
+                    &serde_json::json!({"choices": [{"delta": {"content": text}}]}),
+                    &mut sink,
+                );
+            }
+            let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+            assert_eq!(outcome.reasoning, "Now(3>2)");
+            assert_eq!(outcome.text, "answer");
+        }
+    }
+
+    #[test]
+    fn thinking_prefixed_xml_attributes_survive_every_chunk_boundary() {
+        for text in [
+            "<thinkingProcess id=\"a\"><thinking>plan</thinking></thinkingProcess>",
+            "<thinkingProcess ><thinking>p</thinking></thinkingProcess>",
+            "<thinkingProcess id=\"a>b\"><thinking>plan</thinking></thinkingProcess>",
+            "<thinkingA·B><thinking>p</thinking></thinkingA·B>",
+            "<thinkingA e\u{0301}=\"1\"><thinking>p</thinking></thinkingA>",
+            "<thinkingA id=\"a&amp;b\"><thinking>p</thinking></thinkingA>",
+            "<thinkingA id=\"&#x41;\"><thinking>p</thinking></thinkingA>",
+            "<thinkingA id=\"&#65;\"><thinking>p</thinking></thinkingA>",
+        ] {
+            for split in text
+                .char_indices()
+                .map(|(index, _)| index)
+                .chain([text.len()])
+            {
+                let mut accumulator = StreamAccumulator::default();
+                let mut sink = RecordingSink::default();
+                for chunk in [&text[..split], &text[split..]] {
+                    accumulator.apply(
+                        &serde_json::json!({"choices": [{"delta": {"content": chunk}}]}),
+                        &mut sink,
+                    );
+                }
+                let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+                assert_eq!(outcome.reasoning, "", "{text} split at {split}");
+                assert_eq!(outcome.text, text, "split at {split}");
+                assert_eq!(sink.text, text, "sink split at {split}");
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_xml_attributes_fall_back_to_the_gateway_thinking_form() {
+        for (text, reasoning) in [
+            (
+                "<thinkingNow url=\"a&b\">0</thinking>answer",
+                "Now url=\"a&b\">0",
+            ),
+            (
+                "<thinkingNow id=\"1\" id=\"2\">0</thinking>answer",
+                "Now id=\"1\" id=\"2\">0",
+            ),
+            (
+                "<thinkingNow id=\"a\u{c}b\">0</thinking>answer",
+                "Now id=\"a\u{c}b\">0",
+            ),
+            (
+                "<thinkingNow\u{c}id=\"a\">0</thinking>answer",
+                "Now\u{c}id=\"a\">0",
+            ),
+        ] {
+            let mut accumulator = StreamAccumulator::default();
+            let mut sink = RecordingSink::default();
+            accumulator.apply(
+                &serde_json::json!({"choices": [{"delta": {"content": text}}]}),
+                &mut sink,
+            );
+            let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+            assert_eq!(outcome.reasoning, reasoning);
+            assert_eq!(outcome.text, "answer");
+        }
+    }
+
+    #[test]
+    fn native_reasoning_wins_a_mixed_chunk_regardless_of_tag_completion() {
+        let whole = serde_json::json!({
+            "choices": [{"delta": {
+                "content": "<thinkingNow plan</thinking>answer",
+                "reasoning_content": "native"
+            }}]
+        });
+        let first = serde_json::json!({
+            "choices": [{"delta": {
+                "content": "<thinkingNow plan",
+                "reasoning_content": "native"
+            }}]
+        });
+        let second = serde_json::json!({
+            "choices": [{"delta": {"content": "</thinking>answer"}}]
+        });
+        for chunks in [vec![whole], vec![first, second]] {
+            let mut accumulator = StreamAccumulator::default();
+            let mut sink = RecordingSink::default();
+            for chunk in chunks {
+                accumulator.apply(&chunk, &mut sink);
+            }
+            let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+            assert_eq!(outcome.reasoning, "native");
+            assert_eq!(outcome.text, "answer");
+            assert_eq!(sink.reasoning, "native");
+            assert_eq!(sink.text, "answer");
+        }
+    }
+
+    #[test]
+    fn thinking_content_does_not_change_tool_calls() {
+        let mut accumulator = StreamAccumulator {
+            wire_to_internal: wire_tool_names(["fs.read"].into_iter()),
+            ..StreamAccumulator::default()
+        };
+        let mut sink = RecordingSink::default();
+        for chunk in [
+            serde_json::json!({"choices": [{"delta": {"content": "<thinking>plan</thinking>"}}]}),
+            serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "fs_read", "arguments": "{}"}}]}}]}),
+            serde_json::json!({"choices": [{"delta": {"content": "answer"}, "finish_reason": "tool_calls"}]}),
+        ] {
+            accumulator.apply(&chunk, &mut sink);
+        }
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "plan");
+        assert_eq!(outcome.text, "answer");
+        assert_eq!(outcome.tool_calls.len(), 1);
+        assert_eq!(outcome.tool_calls[0].tool_name, "fs.read");
+    }
+
+    #[test]
+    fn a_literal_thinking_tag_after_the_answer_is_not_reclassified() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": "answer <thinking>literal"}}]
+            }),
+            &mut sink,
+        );
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "");
+        assert_eq!(outcome.text, "answer <thinking>literal");
+    }
+
+    #[test]
+    fn a_literal_thinking_prefixed_xml_element_is_not_lost() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": "<thinkingProcess>valid</thinkingProcess>"}}]
+            }),
+            &mut sink,
+        );
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "");
+        assert_eq!(outcome.text, "<thinkingProcess>valid</thinkingProcess>");
+    }
+
+    #[test]
+    fn tagged_and_native_reasoning_are_not_duplicated() {
+        for native_first in [false, true] {
+            let mut accumulator = StreamAccumulator::default();
+            let mut sink = RecordingSink::default();
+            let tagged = serde_json::json!({
+                "choices": [{"delta": {"content": "<thinking>tagged</thinking>answer"}}]
+            });
+            let native = serde_json::json!({
+                "choices": [{"delta": {"reasoning_content": "native"}}]
+            });
+            for chunk in if native_first {
+                vec![native, tagged]
+            } else {
+                vec![tagged, native]
+            } {
+                accumulator.apply(&chunk, &mut sink);
+            }
+            let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+            let expected = if native_first { "native" } else { "tagged" };
+            assert_eq!(outcome.reasoning, expected);
+            assert_eq!(sink.reasoning, expected);
+            assert_eq!(outcome.text, "answer");
+        }
+    }
+
+    #[test]
+    fn leading_whitespace_does_not_hide_a_thinking_tag() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": " \n<thinking>plan</thinking>answer"}}]
+            }),
+            &mut sink,
+        );
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "plan");
+        assert_eq!(outcome.text, "answer");
+    }
+
+    #[test]
+    fn thinking_normalization_survives_a_serde_round_trip() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": "<thinking>plan"}}]
+            }),
+            &mut sink,
+        );
+        let encoded = serde_json::to_string(&accumulator).expect("encode");
+        let mut restored: StreamAccumulator = serde_json::from_str(&encoded).expect("decode");
+        restored.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": " more</thinking>answer"}}]
+            }),
+            &mut sink,
+        );
+        let outcome = terminated(restored).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "plan more");
+        assert_eq!(outcome.text, "answer");
+    }
+
+    #[test]
+    fn thinking_normalization_handles_every_utf8_boundary() {
+        let text = "<thinking>思考🧠</thinking>答案";
+        let boundaries = text
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain(std::iter::once(text.len()))
+            .collect::<Vec<_>>();
+        let byte_chunks = boundaries
+            .windows(2)
+            .map(|bounds| text[bounds[0]..bounds[1]].to_string())
+            .collect::<Vec<_>>();
+        let char_chunks = text.chars().map(|ch| ch.to_string()).collect::<Vec<_>>();
+        for chunks in [char_chunks, byte_chunks] {
+            let mut accumulator = StreamAccumulator::default();
+            let mut sink = RecordingSink::default();
+            for chunk in chunks {
+                accumulator.apply(
+                    &serde_json::json!({
+                        "choices": [{"delta": {"content": chunk}}]
+                    }),
+                    &mut sink,
+                );
+            }
+            let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+            assert_eq!(outcome.reasoning, "思考🧠");
+            assert_eq!(outcome.text, "答案");
+            assert_eq!(sink.reasoning, "思考🧠");
+            assert_eq!(sink.text, "答案");
+        }
+    }
+
+    #[test]
+    fn a_pending_tag_prefix_does_not_count_as_output() {
+        for text in ["<think", "<thinking", "<thinking>"] {
+            let mut accumulator = StreamAccumulator::default();
+            let mut sink = RecordingSink::default();
+            accumulator.apply(
+                &serde_json::json!({
+                    "choices": [{"delta": {"content": text}}]
+                }),
+                &mut sink,
+            );
+            assert!(accumulator.before_output(), "no sink output yet: {text}");
+        }
+    }
+
+    #[test]
+    fn nested_xml_is_never_split_at_an_inner_thinking_close() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        accumulator.apply(&serde_json::json!({
+            "choices": [{"delta": {"content": "<thinkingProcess><thinking>plan</thinking></thinkingProcess>"}}]
+        }), &mut sink);
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "");
+        assert_eq!(
+            outcome.text,
+            "<thinkingProcess><thinking>plan</thinking></thinkingProcess>"
+        );
+    }
+
+    #[test]
+    fn leading_whitespace_is_preserved_for_an_ordinary_tag() {
+        let mut accumulator = StreamAccumulator::default();
+        let mut sink = RecordingSink::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": "    <thinkingProcess>valid</thinkingProcess>"}}]
+            }),
+            &mut sink,
+        );
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "");
+        assert_eq!(outcome.text, "    <thinkingProcess>valid</thinkingProcess>");
+    }
+
+    #[test]
+    fn an_old_snapshot_keeps_existing_text_as_the_answer_boundary() {
+        let mut accumulator: StreamAccumulator = serde_json::from_value(serde_json::json!({
+            "text": "answer",
+            "reasoning": "",
+            "toolCalls": {},
+            "finishReason": null,
+            "usage": {"inputTokens": 0, "outputTokens": 0},
+            "sawDone": false
+        }))
+        .expect("old snapshot");
+        let mut sink = RecordingSink::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": "<thinking>literal</thinking>"}}]
+            }),
+            &mut sink,
+        );
+        let outcome = terminated(accumulator).finish(&mut sink).expect("finish");
+        assert_eq!(outcome.reasoning, "");
+        assert_eq!(outcome.text, "answer<thinking>literal</thinking>");
+    }
+
+    #[test]
+    fn a_server_error_before_output_stays_retry_safe() {
+        let mut accumulator = StreamAccumulator::default();
+        assert!(!accumulator.has_visible_output());
+        accumulator.apply(
+            &serde_json::json!({
+                "error": {"type": "server_error", "message": "temporary"}
+            }),
+            &mut RecordingSink::default(),
+        );
+        assert!(!accumulator.has_visible_output());
+        accumulator.apply(
+            &serde_json::json!({
+                "choices": [{"delta": {"content": "later output"}}]
+            }),
+            &mut RecordingSink::default(),
+        );
+        assert!(accumulator.has_visible_output());
+    }
+
+    #[test]
+    fn an_upstream_error_before_output_is_retryable() {
+        let mut accumulator = StreamAccumulator::default();
+        accumulator.apply(
+            &serde_json::json!({
+                "error": {
+                    "type": "upstream_error",
+                    "message": "Response ended before completion"
+                }
+            }),
+            &mut RecordingSink::default(),
+        );
+        let fault = terminated(accumulator)
+            .finish(&mut RecordingSink::default())
+            .expect_err("the upstream failure ends this attempt");
+        assert_eq!(fault.class, ProviderErrorClass::ServerError);
+
+        let mut used = StreamAccumulator::default();
+        used.apply(
+            &serde_json::json!({"choices": [{"delta": {"content": "partial"}}]}),
+            &mut RecordingSink::default(),
+        );
+        used.apply(
+            &serde_json::json!({"error": {"type": "upstream_error", "message": "cut off"}}),
+            &mut RecordingSink::default(),
+        );
+        let fault = terminated(used)
+            .finish(&mut RecordingSink::default())
+            .expect_err("an answer cannot be repeated after visible output");
+        assert_eq!(fault.class, ProviderErrorClass::Protocol);
     }
 
     /// `prompt_tokens` is the **full** input and `cached_tokens` its subset: a cache
@@ -2591,6 +3117,89 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_official_deepseek_host_selects_the_thinking_type_dialect() {
+        for (base_url, expected) in [
+            ("https://api.deepseek.com", ReasoningDialect::ThinkingType),
+            (
+                "https://api.deepseek.com/v1",
+                ReasoningDialect::ThinkingType,
+            ),
+            (
+                "https://API.DEEPSEEK.COM/v1",
+                ReasoningDialect::ThinkingType,
+            ),
+            (
+                "https://api.deepseek.com:443/v1",
+                ReasoningDialect::ThinkingType,
+            ),
+            ("https://api.openai.com/v1", ReasoningDialect::OpenAiEffort),
+            ("https://custom.example/v1", ReasoningDialect::OpenAiEffort),
+            ("http://127.0.0.1:8080/v1", ReasoningDialect::OpenAiEffort),
+            (
+                "https://api.deepseek.com.evil.example/v1",
+                ReasoningDialect::OpenAiEffort,
+            ),
+            (
+                "https://evil.example/api.deepseek.com/v1",
+                ReasoningDialect::OpenAiEffort,
+            ),
+            (
+                "https://api.deepseek.com@evil.example/v1",
+                ReasoningDialect::OpenAiEffort,
+            ),
+            (
+                "https://evil-api.deepseek.com/v1",
+                ReasoningDialect::OpenAiEffort,
+            ),
+            ("api.deepseek.com", ReasoningDialect::OpenAiEffort),
+        ] {
+            let config = OpenAiCompatConfig::new(base_url, "m1", test_limits());
+            assert_eq!(
+                config.reasoning_dialect, expected,
+                "{base_url} must select {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_deepseek_downgrade_writes_thinking_disabled_and_other_hosts_keep_their_dialect() {
+        let mut request = sample_request();
+        request.reasoning_enabled = false;
+
+        let config = OpenAiCompatConfig::new(
+            "https://api.deepseek.com/v1",
+            "deepseek-chat",
+            test_limits(),
+        );
+        let provider =
+            OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
+        let body = request_body_for_test(&provider, &request);
+        assert_eq!(
+            body["thinking"],
+            serde_json::json!({"type": "disabled"}),
+            "a DeepSeek length recovery must turn thinking off in its own dialect: {body:?}"
+        );
+        assert!(body.get("reasoning_effort").is_none(), "{body:?}");
+
+        for base_url in [
+            "https://api.openai.com/v1",
+            "https://custom.example/v1",
+            "https://api.deepseek.com.evil.example/v1",
+        ] {
+            let config = OpenAiCompatConfig::new(base_url, "m1", test_limits());
+            let provider =
+                OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
+            let body = request_body_for_test(&provider, &request);
+            assert_eq!(
+                body["reasoning_effort"],
+                serde_json::json!("none"),
+                "{base_url} keeps the OpenAI effort dialect: {body:?}"
+            );
+            assert!(body.get("thinking").is_none(), "{base_url}: {body:?}");
+        }
+    }
+
     /// The positive control for the paragraph above: a dialect that can spell the
     /// downgrade says so, and the request that *wants* thinking is left alone.
     #[test]
@@ -2743,45 +3352,109 @@ mod tests {
         );
     }
 
-    /// 只有开关、没有深浅的方言不会因为一个档位就编出一个字段。
+    /// DeepSeek 风格方言（官方 `api.deepseek.com`）：关思考仍是 `thinking.type = disabled`，
+    /// 声明过的档位写成 `thinking.type = enabled` + `reasoning_effort`。
+    ///
+    /// The provider's own `/models` listing declares `effort.supported_levels`
+    /// (`["low","high","max"]` for DeepSeek V4) and its classic chat path sends both fields;
+    /// treating this dialect as "on/off only" silently dropped every level on the official
+    /// endpoint. A level the model did not declare is still never sent.
     #[test]
-    fn a_dialect_without_levels_writes_no_level() {
-        for dialect in [
-            ReasoningDialect::ThinkingType,
-            ReasoningDialect::Unsupported,
-        ] {
-            let mut config = test_config()
-                .with_reasoning_effort(ReasoningEffort::Medium)
-                .with_reasoning_efforts(ReasoningEfforts::ALL);
-            config.reasoning_dialect = dialect;
-            let provider =
-                OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
-            let body = request_body_for_test(&provider, &sample_request());
-            for field in ["reasoning_effort", "thinking", "reasoning"] {
-                assert!(
-                    body.get(field).is_none(),
-                    "{dialect:?} 没有档位可写，{field:?} 不该出现: {body:?}"
-                );
-            }
+    fn the_deepseek_dialect_carries_a_declared_level_and_none_stays_disabled() {
+        let mut config = test_config()
+            .with_reasoning_effort(ReasoningEffort::Medium)
+            .with_reasoning_efforts(ReasoningEfforts::ALL);
+        config.reasoning_dialect = ReasoningDialect::ThinkingType;
+        let provider =
+            OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
+        let body = request_body_for_test(&provider, &sample_request());
+        assert_eq!(
+            body["reasoning_effort"],
+            serde_json::json!("medium"),
+            "{body:?}"
+        );
+        assert_eq!(
+            body["thinking"],
+            serde_json::json!({"type": "enabled"}),
+            "{body:?}"
+        );
+
+        // 未声明的档位在这个方言上也不发，连 thinking: enabled 都不写。
+        let mut config = test_config()
+            .with_reasoning_effort(ReasoningEffort::Max)
+            .with_reasoning_efforts(ReasoningEfforts {
+                low: true,
+                high: true,
+                ..ReasoningEfforts::NONE
+            });
+        config.reasoning_dialect = ReasoningDialect::ThinkingType;
+        let provider =
+            OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
+        let body = request_body_for_test(&provider, &sample_request());
+        for field in ["reasoning_effort", "thinking", "reasoning"] {
+            assert!(
+                body.get(field).is_none(),
+                "max 未声明就不写 {field:?}: {body:?}"
+            );
         }
     }
 
-    /// 档位名严格：打错的一个词是“没有这个档位”，不是“不表态”。
+    /// 没有任何可写字段的方言不会因为一个档位就编出一个字段。
+    #[test]
+    fn a_dialect_without_levels_writes_no_level() {
+        let mut config = test_config()
+            .with_reasoning_effort(ReasoningEffort::Medium)
+            .with_reasoning_efforts(ReasoningEfforts::ALL);
+        config.reasoning_dialect = ReasoningDialect::Unsupported;
+        let provider =
+            OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
+        let body = request_body_for_test(&provider, &sample_request());
+        for field in ["reasoning_effort", "thinking", "reasoning"] {
+            assert!(
+                body.get(field).is_none(),
+                "Unsupported 没有档位可写，{field:?} 不该出现: {body:?}"
+            );
+        }
+    }
+
+    /// 供应商声明的档位名都认（含 DeepSeek 的 `max` 与 OpenAI 的 `minimal`/`xhigh`）；
+    /// 打错的一个词是“没有这个档位”，不是“不表态”。
     #[test]
     fn a_level_is_only_its_own_word() {
         for (text, expected) in [
             ("none", ReasoningEffort::None),
+            ("minimal", ReasoningEffort::Minimal),
             ("low", ReasoningEffort::Low),
             ("Medium", ReasoningEffort::Medium),
             (" high ", ReasoningEffort::High),
+            ("xhigh", ReasoningEffort::XHigh),
+            ("max", ReasoningEffort::Max),
         ] {
             assert_eq!(ReasoningEffort::parse(text), Some(expected), "{text:?}");
         }
-        for text in ["", "hgih", "minimal", "max", "0"] {
+        for text in ["", "hgih", "ultra", "0"] {
             assert_eq!(
                 ReasoningEffort::parse(text),
                 None,
-                "{text:?} 不是这一批认的档位，不能读成不表态"
+                "{text:?} 不是供应商认的档位，不能读成不表态"
+            );
+        }
+        // 供应商声明里的每个档位名都能原样走到线上。
+        for (effort, expected) in [
+            (ReasoningEffort::Minimal, "minimal"),
+            (ReasoningEffort::XHigh, "xhigh"),
+            (ReasoningEffort::Max, "max"),
+        ] {
+            let config = test_config()
+                .with_reasoning_effort(effort)
+                .with_reasoning_efforts(ReasoningEfforts::ALL);
+            let provider =
+                OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
+            let body = request_body_for_test(&provider, &sample_request());
+            assert_eq!(
+                body["reasoning_effort"],
+                serde_json::json!(expected),
+                "{body:?}"
             );
         }
     }

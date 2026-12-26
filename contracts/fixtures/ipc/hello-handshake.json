@@ -216,6 +216,7 @@
         "id": "c-hello-4",
         "error": {
           "code": -32001,
+          "errorName": "version_mismatch",
           "message": "version_mismatch",
           "data": {
             "serverProtocolVersion": "ipc/2",

@@ -40,11 +40,26 @@ pub type Pending<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Whether one call of a reply may share a dispatch group with its neighbours.
 ///
+/// Tools whose `read_only && concurrent_safe` declaration does not match their implementation,
+/// so parallel batching refuses them even though the descriptor says yes.
+///
+/// * `task.respond` persists a structured message to the task store and wakes the coordinator's
+///   wait (`TaskControl::respond` → `respond_child`), a side effect dressed as a read.
+/// * `doc.read` reads and rewrites a process-wide continuation cursor keyed by
+///   `(session, branch, canonical path)` (`pending_worker_cursors`), so two calls on the same
+///   document would compute their resume point from the same snapshot and overwrite each other.
+///
+/// Excluded here rather than by changing `pet-tools` so the declarations and tools stay owned
+/// by their crate; removing an entry is safe once the underlying behaviour is fixed.
+pub const EXCLUDED_CONCURRENT_DECLARATIONS: &[&str] = &["task.respond", "doc.read"];
+
 /// Four different facts answer `false`, and none of them is a batch: the switch is off (every
 /// call is its own group), the name is not registered (its refusal has to be recorded in the
-/// call's own place), or the tool declared that it either writes or cannot run beside itself.
+/// call's own place), the tool declared that it either writes or cannot run beside itself, or
+/// its declaration is in [`EXCLUDED_CONCURRENT_DECLARATIONS`].
 pub fn batchable(config: &LoopConfig, tools: &ToolRegistry, draft: &ToolCallDraft) -> bool {
     config.parallel_read_only
+        && !EXCLUDED_CONCURRENT_DECLARATIONS.contains(&draft.tool_name.as_str())
         && tools
             .get(&draft.tool_name)
             .map(|tool| {
@@ -60,8 +75,8 @@ pub fn batchable(config: &LoopConfig, tools: &ToolRegistry, draft: &ToolCallDraf
 /// contiguous because the reply's order is the model's own statement about what depends on
 /// what. Read, write, read is three groups: the second read has to see the write.
 ///
-/// With the switch off (the default) every group holds exactly one call, so the round
-/// dispatches them one at a time, in the order they were asked for.
+/// With the switch off every group holds exactly one call, so the round dispatches them
+/// one at a time, in the order they were asked for.
 pub fn dispatch_groups(
     config: &LoopConfig,
     tools: &ToolRegistry,

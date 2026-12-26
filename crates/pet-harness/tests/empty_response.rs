@@ -2,19 +2,23 @@
 //!
 //! Upstream classifies a completed response with no content as `EMPTY_RESPONSE` and puts
 //! it in the default retry set (`dsh` `packages/llm/llm/src/error.ts:42`,
-//! `llm-pi-ai/src/stream.ts:104`, `llm/src/retry-policy.ts:19`). Copied straight across,
-//! that rule would re-send a request whose tools have already run — which is exactly what
-//! this harness must never do.
-//!
-//! So the classification is borrowed and the retry is gated on turn state
+//! `llm-pi-ai/src/stream.ts:104`, `llm/src/retry-policy.ts:19`). The classification is
+//! borrowed; the retry is bounded by this turn's own state
 //! (`evidence/45/D4.5-ASTRA-DECISIONS-2026-11-13.md` §A4/A5):
 //!
-//! * one more request, only when nothing was dispatched, nothing irreversible happened,
-//!   the turn was not cancelled and the request ceiling still allows one;
-//! * never after a tool ran, never past the ceiling, never for a reasoning-only answer —
-//!   that one has its own code and its own meaning;
-//! * the requests it costs are real rows in the turn's usage ledger, so "one retry" is
-//!   countable in the record instead of being a story.
+//! * at most two more requests per class, only when nothing irreversible happened, the
+//!   turn was not cancelled and the request ceiling still allows one;
+//! * whether a tool already ran does **not** gate the re-ask (2026-12-18): an empty
+//!   completion produced nothing, so asking again replays nothing. The old
+//!   `tool_executions == 0` clause made the recovery dead in every long turn and let a
+//!   transient provider silence end the turn (real runs S2/S4/S5);
+//! * after a clean tool run an empty completion is delivered as the local summary
+//!   ("Ran N tool operations; the model stopped without a summary.") — that branch runs
+//!   before the retry check (the two tool tests below);
+//! * never past the ceiling, never for a reasoning-only answer — that one has its own
+//!   code and its own meaning;
+//! * the requests it costs are real rows in the turn's usage ledger, so the retry count
+//!   is countable in the record instead of being a story.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -186,7 +190,7 @@ impl Fixture {
     }
 }
 
-/// The empty completion arrives on a turn that has done nothing yet. One more request is
+/// The empty completion arrives on a turn that has done nothing yet. One retry is
 /// allowed — and the record shows exactly two requests, not one.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_completion_with_nothing_dispatched_is_asked_once_more() {
@@ -198,7 +202,7 @@ async fn an_empty_completion_with_nothing_dispatched_is_asked_once_more() {
     });
     let report = fixture
         .run("say something", true, |config| {
-            config.budget.max_model_requests = 4;
+            config.budget.max_model_requests = Some(4);
         })
         .await;
 
@@ -212,7 +216,7 @@ async fn an_empty_completion_with_nothing_dispatched_is_asked_once_more() {
     assert_eq!(
         fixture.provider.call_count(),
         2,
-        "one retry, and the retry is a real request"
+        "the retry is a real request"
     );
     assert_eq!(
         report.request_usage.len(),
@@ -232,9 +236,10 @@ async fn an_empty_completion_with_nothing_dispatched_is_asked_once_more() {
     fixture.cleanup();
 }
 
-/// The counterexample that matters: a tool already ran. Re-sending the request would ask
-/// the model to answer a question whose side effect is already on disk, and the turn's
-/// own record would then describe a workspace it did not produce.
+/// A tool already ran cleanly: the empty completion is the "stopped without a summary"
+/// delivery (DeliveredUnverified with the local summary), not a retry — the delivery
+/// branch runs before the retry check. (2026-12-18: the `tool_executions == 0` gate that
+/// used to sit in front of the retry check is gone; the delivery is unchanged.)
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_completion_after_a_tool_ran_is_not_retried() {
     let fixture = Fixture::new("after-tool", |workspace| {
@@ -250,7 +255,7 @@ async fn an_empty_completion_after_a_tool_ran_is_not_retried() {
     });
     let report = fixture
         .run("write note.txt", false, |config| {
-            config.budget.max_model_requests = 8;
+            config.budget.max_model_requests = Some(8);
         })
         .await;
 
@@ -260,6 +265,38 @@ async fn an_empty_completion_after_a_tool_ran_is_not_retried() {
         "the work request and the empty one: no third request after a side effect"
     );
     assert_eq!(report.tool_executions, 1);
+    fixture.cleanup();
+}
+
+/// A tool already ran and failed (the operation is known, not clean): the empty completion
+/// is now asked again once — the gate no longer refuses on `tool_executions > 0`, and a
+/// failed read left nothing to replay (2026-12-18).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_completion_after_a_failed_tool_is_asked_again_once() {
+    let fixture = Fixture::new("after-failed-tool", |workspace| {
+        vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "fs.read".to_string(),
+                arguments: json!({"path": display(&workspace.join("missing.txt"))}),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text(""),
+            ScriptedTurn::text("the answer, after the failed tool"),
+        ]
+    });
+    let report = fixture
+        .run("read missing.txt", false, |config| {
+            config.budget.max_model_requests = Some(8);
+        })
+        .await;
+
+    assert_eq!(
+        fixture.provider.call_count(),
+        3,
+        "the failed tool round, the empty completion, and the one bounded re-ask"
+    );
+    assert_eq!(report.tool_executions, 1);
+    assert_eq!(report.answer, "the answer, after the failed tool");
     fixture.cleanup();
 }
 
@@ -277,7 +314,7 @@ async fn a_turn_that_already_succeeded_does_not_end_as_empty_response() {
     });
     let report = fixture
         .run("write answer.txt", false, |config| {
-            config.budget.max_model_requests = 8;
+            config.budget.max_model_requests = Some(8);
         })
         .await;
 
@@ -311,17 +348,26 @@ async fn a_turn_that_already_succeeded_does_not_end_as_empty_response() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_without_tools_fails_if_its_one_retry_is_also_empty() {
+async fn a_turn_without_tools_fails_after_two_empty_retries() {
     let fixture = Fixture::new("retry-still-empty", |_| {
         vec![ScriptedTurn::text(""), ScriptedTurn::text("")]
     });
     let report = fixture.run("say something", false, |_| {}).await;
 
-    assert_eq!(fixture.provider.call_count(), 2);
-    assert_eq!(report.request_usage.len(), 2);
+    assert_eq!(
+        fixture.provider.call_count(),
+        3,
+        "the original request plus two bounded empty-completion retries"
+    );
+    assert_eq!(report.request_usage.len(), 3);
     assert_eq!(fixture.tool_calls(), 0);
     assert_eq!(report.terminal_state, TerminalState::Failed);
     assert_eq!(report.reason_codes[0].code, "empty_response");
+    let detail = report.reason_codes[0].detail.clone().unwrap_or_default();
+    assert!(
+        detail.contains("2 retries were already issued"),
+        "the record states the retry allowance was spent: {detail}"
+    );
     fixture.cleanup();
 }
 
@@ -338,7 +384,7 @@ async fn an_empty_completion_at_the_request_ceiling_gets_no_retry() {
     });
     let report = fixture
         .run("say something", false, |config| {
-            config.budget.max_model_requests = 1;
+            config.budget.max_model_requests = Some(1);
         })
         .await;
 
@@ -365,7 +411,7 @@ async fn reasoning_without_text_keeps_its_own_code_and_is_not_retried() {
     });
     let report = fixture
         .run("say something", false, |config| {
-            config.budget.max_model_requests = 8;
+            config.budget.max_model_requests = Some(8);
         })
         .await;
 

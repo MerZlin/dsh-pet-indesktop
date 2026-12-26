@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use pet_context::{HistorySource, ProjectedUserText, RowDecision};
 use pet_kernel::event::EventEnvelope;
-use pet_kernel::ports::{ChatMessage, ProviderRequest, Role};
+use pet_kernel::ports::{ChatMessage, ImagePart, ProviderRequest, Role, ToolMediaFact};
 use pet_store::{ApplicationVerdict, Store, StoreError};
 use serde_json::Value;
 
@@ -30,6 +30,56 @@ pub(super) struct StoreBlobs<'a>(pub &'a Store, pub Option<&'a TurnSession<'a>>)
 impl pet_context::BlobReader for StoreBlobs<'_> {
     fn read_blob(&self, digest: &str) -> Option<Vec<u8>> {
         self.0.get_blob(digest).ok()
+    }
+
+    fn tool_media_image(&self, operation_id: &str, fact: &ToolMediaFact) -> Option<ImagePart> {
+        let session = self.1?;
+        if !session.tool_images_projection {
+            return None;
+        }
+        let key = crate::attachments::tool_media_fact_key(operation_id, fact)?;
+        let current_turn = session
+            .read_media
+            .iter()
+            .any(|media| media.operation_id == operation_id);
+        if current_turn
+            && !session.sent_tool_media.contains(&key)
+            && !session.admitted_tool_media.contains(&key)
+        {
+            return None;
+        }
+        if let Some(media) = session.read_media.iter().find(|media| {
+            media.operation_id == operation_id
+                && crate::attachments::read_media_key(media).as_deref() == Some(key.as_str())
+        }) {
+            return crate::attachments::media_part(&media.fact);
+        }
+        let wire_sha256 = fact.wire_sha256.as_deref()?;
+        // A historical picture is replayable only when its own admission proof exists and
+        // matches this operation, source and wire digest. The media blob's presence alone is
+        // not evidence: a picture a window refused, or bytes left by another operation, must
+        // not re-enter history on its own.
+        let (proof_digest, proof_bytes) =
+            crate::attachments::media_admission_proof_for_fact(operation_id, fact)?;
+        let stored_proof = self.0.get_blob(&proof_digest).ok()?;
+        if stored_proof != proof_bytes {
+            return None;
+        }
+        let bytes = self.0.get_blob(wire_sha256).ok()?;
+        if pet_kernel::canonical::sha256_digest(&bytes) != wire_sha256 {
+            return None;
+        }
+        let wire_bytes = fact.wire_bytes.unwrap_or(fact.bytes);
+        if bytes.len() as u64 != wire_bytes {
+            return None;
+        }
+        Some(ImagePart {
+            mime: fact.mime.clone(),
+            sha256: wire_sha256.to_string(),
+            source: fact.source.clone(),
+            bytes: wire_bytes,
+            data_base64: pet_kernel::base64::encode(&bytes),
+        })
     }
 
     fn live_user_text(
@@ -227,40 +277,56 @@ fn without_applications(
 /// answer is `false`, and the text is the same slot with that block gone.
 ///
 /// `room` is the tokens this attempt may grow by, measured against `current`. The ledger is
-/// in bytes: the estimator bills `ceil(bytes / BYTES_PER_TOKEN)`, so a byte growth of at most
-/// `room * BYTES_PER_TOKEN` cannot move the token estimate by more than `room`, while adding
-/// up per-row token roundings could overshoot by a token per row. A block is restored only
-/// as a whole row prefix that fits; the rest stays in the candidate for the next POST (B2).
+/// in those same tokens and asks the estimator the window is charged with: a span is judged
+/// on the text the slot would actually hold, because the estimator bills a wide character
+/// more than its UTF-8 bytes and no byte count can stand in for that answer. A span is
+/// restored only when the text with the decisions so far fits
+/// `estimate_tokens(current) + room`; spans not yet reviewed are withheld in that probe, and
+/// a withheld span only shrinks the result, so the slot this returns cannot leave the room.
+/// A block is restored only as a whole row prefix that fits; the rest stays in the candidate
+/// for the next POST (B2).
 fn reviewed_text(
     mapped: &ProjectedUserText,
     current: &str,
     room: u64,
     mut review: impl FnMut(&str) -> Vec<String>,
 ) -> (String, bool) {
-    let room_bytes = i128::from(room).saturating_mul(i128::from(pet_context::BYTES_PER_TOKEN));
-    let mut remaining =
-        room_bytes.saturating_sub(mapped.text().len() as i128 - current.len() as i128);
+    // Ask the authority once per span. Every text below replays these answers, so a probe
+    // never reaches the authority and never searches the slot for text that may have shifted.
+    let mut answers: Vec<Vec<String>> = Vec::new();
+    drop(mapped.reproject(|block| {
+        answers.push(review(block));
+        None
+    }));
+
+    let budget = pet_context::estimate_tokens(current).saturating_add(room);
+    let mut chosen: Vec<Option<String>> = vec![None; answers.len()];
     let mut carried = false;
-    let reprojected = mapped.reproject(|block| {
-        let block_bytes = block.len() as i128;
-        let chosen = review(block).into_iter().rev().find(|replacement| {
-            !replacement.is_empty() && replacement.len() as i128 - block_bytes <= remaining
-        });
-        match chosen {
-            Some(replacement) => {
-                remaining -= replacement.len() as i128 - block_bytes;
+    for (span, candidates) in answers.iter().enumerate() {
+        // Shortest first is the call site's order, so the longest prefix that fits the room
+        // wins, and every row it does not take stays in the candidate for the next POST.
+        for candidate in candidates
+            .iter()
+            .rev()
+            .filter(|candidate| !candidate.is_empty())
+        {
+            chosen[span] = Some(candidate.clone());
+            if pet_context::estimate_tokens(&project(mapped, &chosen)) <= budget {
                 carried = true;
-                Some(replacement)
+                break;
             }
-            None => {
-                // Withheld: its bytes leave the request, so a later block on this same
-                // attempt may use the room it did not take.
-                remaining += block_bytes;
-                None
-            }
+            chosen[span] = None;
         }
-    });
-    (reprojected.into_text(), carried)
+    }
+    (project(mapped, &chosen), carried)
+}
+
+/// `mapped` with each application span replaced by the choice recorded for it.
+fn project(mapped: &ProjectedUserText, chosen: &[Option<String>]) -> String {
+    let mut spans = chosen.iter();
+    mapped
+        .reproject(|_| spans.next().cloned().flatten())
+        .into_text()
 }
 
 /// The assembled slot as the request must carry it.
@@ -362,7 +428,7 @@ pub(super) struct ApplicationRoom {
     pub prompt_tokens: u64,
 }
 
-/// One slot's per-attempt re-read, with the room its bytes may grow into.
+/// One slot's per-attempt re-read, with the room its tokens may grow into.
 struct SlotRefresh {
     index: usize,
     /// The request rebuilt with this slot's application spans removed.
@@ -404,7 +470,7 @@ impl SlotRefresh {
         }
         let current = request.messages[self.index].text.clone();
         let current_tokens = pet_context::estimate_tokens(&current);
-        // The assembled prompt less the slot's own bytes, plus what this attempt carries:
+        // The assembled prompt less the slot's own tokens, plus what this attempt carries:
         // the room left is therefore about this attempt, not about the visible projection
         // the assembly measured (B2).
         let prompt_now = self
@@ -1066,8 +1132,8 @@ mod tests {
             .expect("the slot is the ask")
             .expect("no visible span still fits");
         let candidate = pet_context::CandidateProjection {
-            text: "ask ABCDE tail".into(),
-            applications: std::iter::once(4..9).collect(),
+            text: "ask ABCDEFGH tail".into(),
+            applications: std::iter::once(4..12).collect(),
         };
         let mapped = candidate_slot(&candidate, &original, &ranges, &slot)
             .expect("the candidate describes the same slot");
@@ -1075,22 +1141,112 @@ mod tests {
         let room = 1;
         let (slot, restored) = refreshed(&display, mapped, room);
         let mut request = request(messages);
-        // A whole five-byte row does not fit one token of room; the first row prefix does.
+        // Eight bytes move this slot's estimate by two tokens and five by one, so the whole
+        // row does not fit one token of room while its five-byte prefix does.
         assert!(slot.apply(&mut request, |block, _| {
-            vec![block[..1].to_string(), block.to_string()]
+            vec![
+                block[..1].to_string(),
+                block[..5].to_string(),
+                block.to_string(),
+            ]
         }));
-        assert_eq!(request.messages[0].text, format!("ask A tail{SUFFIX}"));
+        assert_eq!(request.messages[0].text, format!("ask ABCDE tail{SUFFIX}"));
         let delta = restored.load(Ordering::SeqCst);
-        assert!(delta >= 0);
-        assert!(
-            request.messages[0].text.len() <= display.len() + (room as usize) * 4,
-            "the byte ledger bounds the growth the token room allows"
+        assert_eq!(
+            delta, 1,
+            "the booked delta is the estimate's own difference"
         );
         assert!(
-            pet_context::estimate_tokens(&display) as i64 + delta
-                <= pet_context::estimate_tokens(&display) as i64 + room as i64,
+            pet_context::estimate_tokens(&request.messages[0].text)
+                <= pet_context::estimate_tokens(&display) + room,
             "the booked prompt includes what the review actually added"
         );
+    }
+
+    #[test]
+    fn a_cjk_row_that_fits_the_byte_ledger_is_withheld_by_the_estimator() {
+        // One CJK character is three UTF-8 bytes, inside the four bytes a one-token room used
+        // to buy, but the estimator charges it five: two tokens, not three quarters of one.
+        let current = "ask tail";
+        let mapped = ProjectedUserText::from_mapped_text(
+            "ask 中tail".into(),
+            std::iter::once(4..7).collect(),
+        )
+        .expect("the span fits");
+        assert_eq!(
+            mapped.text().len() - current.len(),
+            3,
+            "the old ledger's premise: three bytes fit one token's worth of bytes"
+        );
+        assert!(
+            pet_context::estimate_tokens(mapped.text()) > pet_context::estimate_tokens(current) + 1,
+            "the same row costs two tokens"
+        );
+        let (text, carried) = reviewed_text(&mapped, current, 1, |block| vec![block.to_owned()]);
+        assert!(!carried, "two tokens do not fit one token of room");
+        assert_eq!(text, current);
+        // The same row is live once the room really is two tokens: the answer follows the
+        // estimate, so the byte count decides nothing.
+        let (text, carried) = reviewed_text(&mapped, current, 2, |block| vec![block.to_owned()]);
+        assert!(carried);
+        assert_eq!(text, mapped.text());
+    }
+
+    #[test]
+    fn a_mixed_row_that_fits_the_byte_ledger_is_withheld_by_the_estimator() {
+        // Four UTF-8 bytes, exactly one token of room under a byte ledger, but one of them is
+        // wide, so the estimator bills six: two tokens.
+        let current = "ask tail";
+        let mapped = ProjectedUserText::from_mapped_text(
+            "ask 中atail".into(),
+            std::iter::once(4..8).collect(),
+        )
+        .expect("the span fits");
+        assert_eq!(
+            mapped.text().len() - current.len(),
+            pet_context::BYTES_PER_TOKEN as usize
+        );
+        assert!(
+            pet_context::estimate_tokens(mapped.text()) > pet_context::estimate_tokens(current) + 1
+        );
+        let (text, carried) = reviewed_text(&mapped, current, 1, |block| vec![block.to_owned()]);
+        assert!(
+            !carried,
+            "a four-byte row is not a one-token row when one byte is wide"
+        );
+        assert_eq!(text, current);
+    }
+
+    #[test]
+    fn every_character_composition_stays_inside_the_room_it_was_given() {
+        // The ledger promises a token bound, and the rate a character is billed at depends on
+        // its class rather than on its byte length: the bound has to hold for ASCII, CJK and
+        // the two mixed, at every room a retry can be handed.
+        for (head, block, tail) in [
+            ("ask ", "ABCDE", " tail"),
+            ("ask ", "中", " tail"),
+            ("ask ", "中a", " tail"),
+            ("问 ", "abc", " 好"),
+            ("问 ", "中文", " 好"),
+        ] {
+            for room in 0..4 {
+                let current = format!("{head}{tail}");
+                let mapped = ProjectedUserText::from_mapped_text(
+                    format!("{head}{block}{tail}"),
+                    std::iter::once(head.len()..head.len() + block.len()).collect(),
+                )
+                .expect("the span fits");
+                let (text, _) =
+                    reviewed_text(&mapped, &current, room, |text| vec![text.to_owned()]);
+                assert!(
+                    pet_context::estimate_tokens(&text)
+                        <= pet_context::estimate_tokens(&current) + room,
+                    "{current:?} with {block:?} at room {room} estimated {} over {}",
+                    pet_context::estimate_tokens(&text),
+                    pet_context::estimate_tokens(&current) + room
+                );
+            }
+        }
     }
 
     #[test]

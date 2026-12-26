@@ -7,14 +7,8 @@
 //! "fix the bug" could not tell a clean `main` from a dirty feature branch, and every claim it
 //! made about "the repository" was made blind.
 //!
-//! **Where it goes, and why there.** Into the request's own tail: appended to the messages after
-//! everything the context assembler produced, never into the system message. The system message
-//! is the cached prefix — the same bytes in the same order on every request of every turn, which
-//! is the only reason a cache hit is possible — and a branch name cannot live there without
-//! paying a full prefix miss every time somebody commits. Here it costs the suffix of one
-//! request, is recomputed for the next one, and sits in the same place every time (see
-//! `TurnSession::request_messages`, which appends it last, exactly where the image placeholder
-//! and a replayed refusal already go).
+//! The assembler appends the exact line as user background on first use, on change and after
+//! compaction. Between updates it stays at its original position before subsequent replies.
 //!
 //! **Honest, or nothing.** Three failures are three different facts and each is stated in its own
 //! words: no runnable `git`, a directory that is not a repository, and a `git` that ran and
@@ -35,9 +29,10 @@ use crate::verify::{run_text, BoundedText};
 
 /// The ceiling on the whole probe: both commands together, not each.
 ///
-/// It is short on purpose. This runs on every request of every turn, and a model call is waiting
-/// behind it; a probe that needs longer than this is a fact worth stating ("it did not finish")
-/// rather than something worth making the person wait for.
+/// It is short on purpose. The probe runs on the first request and whenever the environment
+/// line is stale (after a mutating call whose effect is not ruled out), not on every round;
+/// a model call is waiting behind it, so a probe that needs longer than this states its
+/// unfinished status instead of holding up the request.
 pub const PROBE_TIMEOUT_MS: u64 = 1_500;
 
 /// The `git status` questions, asked as one command.
@@ -522,6 +517,10 @@ fn remaining_ms(deadline: Instant) -> u64 {
 }
 
 #[cfg(test)]
+#[path = "../../../test-support/non_git_temp.rs"]
+mod non_git_temp;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -554,14 +553,12 @@ mod tests {
     }
 
     fn scratch(label: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
+        let name = format!(
             "pet-env-{label}-{}-{}",
             std::process::id(),
             pet_kernel::time::now_epoch_millis()
-        ));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).expect("scratch directory");
-        root
+        );
+        super::non_git_temp::create_root(&name, false)
     }
 
     /// A repository on a branch this test names itself, with one commit, so the assertions can

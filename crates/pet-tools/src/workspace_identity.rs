@@ -48,6 +48,11 @@ pub const CONTENT_HASH_BUDGET_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkspaceDigest {
     pub digest: String,
+    /// A stable projection of the tree's **content** only: paths, sizes and content digests for
+    /// the files whose bytes were hashed, and paths and sizes for the rest. Modification times
+    /// are deliberately absent, so touching or re-writing a file with the same bytes is not a
+    /// change; this is the progress key a goal compares between turns.
+    pub content_digest: String,
     /// Regular files the walker visited.
     pub files: usize,
     /// The bound this walk used; once `truncated`, the digest covers a prefix of that size.
@@ -101,6 +106,7 @@ pub fn digest_with_limit(root: &Path, limit: usize) -> Result<WorkspaceDigest, S
     }
 
     let mut entries: BTreeMap<String, String> = BTreeMap::new();
+    let mut content_entries: BTreeMap<String, String> = BTreeMap::new();
     let mut remaining_content = CONTENT_HASH_BUDGET_BYTES;
     let mut content_bytes = 0u64;
     let mut files = 0usize;
@@ -132,19 +138,25 @@ pub fn digest_with_limit(root: &Path, limit: usize) -> Result<WorkspaceDigest, S
             .map(|duration| duration.as_nanos().to_string())
             .unwrap_or_else(|| "unknown".to_string());
         let mut fingerprint = format!("file:{size}:{modified}");
+        let mut content_fingerprint = format!("file:{size}");
         if size <= MAX_HASHED_FILE_BYTES && size <= remaining_content {
             match std::fs::read(path) {
                 Ok(bytes) => {
                     remaining_content = remaining_content.saturating_sub(bytes.len() as u64);
                     content_bytes = content_bytes.saturating_add(bytes.len() as u64);
-                    fingerprint.push_str(&format!(":sha256:{}", sha256_digest(&bytes)));
+                    let digest = sha256_digest(&bytes);
+                    fingerprint.push_str(&format!(":sha256:{digest}"));
+                    content_fingerprint.push_str(&format!(":sha256:{digest}"));
                 }
                 Err(error) => {
-                    fingerprint.push_str(&format!(":unreadable:{error}"));
+                    let reason = format!(":unreadable:{error}");
+                    fingerprint.push_str(&reason);
+                    content_fingerprint.push_str(&reason);
                 }
             }
         }
-        entries.insert(relative, fingerprint);
+        entries.insert(relative.clone(), fingerprint);
+        content_entries.insert(relative, content_fingerprint);
     }
 
     let mut links: BTreeMap<String, String> = BTreeMap::new();
@@ -172,8 +184,20 @@ pub fn digest_with_limit(root: &Path, limit: usize) -> Result<WorkspaceDigest, S
         "contentBytes": content_bytes,
     });
     let canonical = canonicalize(&document).map_err(|error| error.to_string())?;
+    let content_document = json!({
+        "version": 1,
+        "files": content_entries,
+        "symlinks": links,
+        "unreadable": unreadable,
+        "truncated": walk.hit_file_limit,
+        "fileLimit": limit,
+        "contentHashBudgetBytes": CONTENT_HASH_BUDGET_BYTES,
+        "contentBytes": content_bytes,
+    });
+    let content_canonical = canonicalize(&content_document).map_err(|error| error.to_string())?;
     Ok(WorkspaceDigest {
         digest: sha256_digest(canonical.as_bytes()),
+        content_digest: sha256_digest(content_canonical.as_bytes()),
         files,
         file_limit: limit,
         symlinks: walk.skipped_symlinks,

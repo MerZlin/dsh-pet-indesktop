@@ -389,7 +389,7 @@ impl Verifier for HeldVerifier {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stop_before_verifier_returns_keeps_evidence_and_prevents_delivery() {
+async fn stop_before_verifier_returns_discards_late_evidence_and_prevents_delivery() {
     let fixture = Fixture::new("stop-verifier", ANSWER, "checkpoint prose");
     let verifier = Arc::new(HeldVerifier::default());
     let runner = fixture.runner_with(verifier.clone());
@@ -410,9 +410,9 @@ async fn stop_before_verifier_returns_keeps_evidence_and_prevents_delivery() {
     assert_eq!(report.terminal_state, TerminalState::Cancelled);
     assert_eq!(report.model_calls, 2);
     let events = fixture.events();
-    assert!(events.iter().any(|event| {
-        event.category == Category::VerificationEvidence && event.payload["verdict"] == "verified"
-    }));
+    assert!(!events
+        .iter()
+        .any(|event| { event.category == Category::VerificationEvidence }));
     assert!(!events
         .iter()
         .any(|event| event.category == Category::Delivery));

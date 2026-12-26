@@ -13,11 +13,13 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Notify;
 
 use pet_kernel::canonical::sha256_digest;
 use pet_kernel::event::{Category, EventEnvelope, FsyncScope, Stage, Watermark};
 use pet_kernel::ports::AcceptanceReceipt;
 use pet_kernel::{AcceptanceReceipt as Receipt, Identity};
+use pet_rpc::server::SideQuestionStart;
 use pet_rpc::{
     ApprovalFanoutDecision, ApprovalFanoutRequest, ApprovalOutcome, ApprovalRespondRequest,
     Backend, CancelOutcome, EndpointMode, RpcCode, RpcFault, Server, ServiceInfo,
@@ -66,6 +68,33 @@ struct StubBackend {
     tasks: Mutex<Option<Arc<dyn pet_rpc::TaskPort>>>,
     /// The background-service surface, likewise `None` unless a test is about it.
     background: Mutex<Option<Arc<dyn pet_rpc::BackgroundPort>>>,
+    /// The compaction a test armed, taken by the next `compact_session` call.
+    compact: Mutex<Option<StubCompact>>,
+    /// How many armed compaction runs are currently in flight; a second request while
+    /// one runs reports the contract's structured `alreadyRunning`.
+    compact_active: AtomicU64,
+    /// Every `session.sideQuestionCancel` the RPC layer delivered to the backend.
+    side_question_cancels: AtomicU64,
+    /// The answer the next `/btw` run returns, when a test armed one.
+    side_question_answer: Mutex<Option<String>>,
+}
+
+/// One armed compaction. `started` fires when the backend run begins, `release`
+/// lets it answer, and `dropped` fires when the run's future is dropped — which is
+/// the only cancellation a disconnect has, and exactly what must happen on EOF.
+struct StubCompact {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+    dropped: Arc<Notify>,
+    result: Value,
+}
+
+/// The test's half of a [`StubCompact`]: the clock a test waits on, so nothing
+/// ever sleeps to guess where the run is.
+struct CompactHandle {
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+    dropped: Arc<Notify>,
 }
 
 impl StubBackend {
@@ -87,6 +116,10 @@ impl StubBackend {
             config: Mutex::new(None),
             tasks: Mutex::new(None),
             background: Mutex::new(None),
+            compact: Mutex::new(None),
+            compact_active: AtomicU64::new(0),
+            side_question_cancels: AtomicU64::new(0),
+            side_question_answer: Mutex::new(None),
         })
     }
 
@@ -149,6 +182,28 @@ impl StubBackend {
             },
         );
     }
+
+    /// Arms the next `session.compact`: the run announces its start, waits for
+    /// `release`, then answers with `result`.
+    fn arm_compact(&self, result: Value) -> CompactHandle {
+        let handle = CompactHandle {
+            started: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+            dropped: Arc::new(Notify::new()),
+        };
+        *self.compact.lock().expect("compact") = Some(StubCompact {
+            started: Arc::clone(&handle.started),
+            release: Arc::clone(&handle.release),
+            dropped: Arc::clone(&handle.dropped),
+            result,
+        });
+        handle
+    }
+
+    /// Arms the next `session.sideQuestion` to answer with `answer`.
+    fn set_side_question_answer(&self, answer: &str) {
+        *self.side_question_answer.lock().expect("side question") = Some(answer.to_string());
+    }
 }
 
 impl Backend for StubBackend {
@@ -172,7 +227,7 @@ impl Backend for StubBackend {
             endpoint_id: "endpoint:stub".to_string(),
             endpoint_mode: EndpointMode::WindowsNamedPipe,
             limits: self.limits.clone(),
-            features: vec!["events.durable".to_string()],
+            features: vec!["events.durable".to_string(), "plan-revision-v1".to_string()],
             server_started_at: pet_kernel::time::now_rfc3339_millis(),
             store_root: "D:/stub/store".to_string(),
             workspace_root: "D:/stub/workspace".to_string(),
@@ -226,6 +281,8 @@ impl Backend for StubBackend {
             status: "accepted".to_string(),
             result_ref: None,
             turn_id: None,
+            delivery_status: None,
+            plan_revision: None,
         };
         map.insert(key, (digest, receipt.clone()));
         Ok(pet_kernel::AcceptOutcome::New(receipt))
@@ -462,6 +519,96 @@ impl Backend for StubBackend {
     ) -> Result<Option<Vec<u8>>, RpcFault> {
         Ok(None)
     }
+
+    fn compact_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        _branch_id: Option<&'a str>,
+    ) -> pet_kernel::ports::BoxFut<'a, Result<Value, RpcFault>> {
+        let gate = self.compact.lock().expect("compact").take();
+        Box::pin(async move {
+            let Some(gate) = gate else {
+                if self.compact_active.load(Ordering::SeqCst) > 0 {
+                    return Ok(json!({
+                        "kind": "sessionCompact",
+                        "sessionId": session_id,
+                        "status": "alreadyRunning",
+                        "detail": "a manual compaction is already running for this session/branch",
+                    }));
+                }
+                return Err(RpcFault::new(
+                    RpcCode::MethodNotFound,
+                    "this backend does not serve compaction",
+                ));
+            };
+            struct Active<'b>(&'b AtomicU64);
+            impl Drop for Active<'_> {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::SeqCst);
+                }
+            }
+            self.compact_active.fetch_add(1, Ordering::SeqCst);
+            let _active = Active(&self.compact_active);
+            gate.started.notify_one();
+            // Dropping this guard is the run being torn down: an abort on disconnect
+            // must land here, or the model call behind the compaction is detached.
+            struct Aborted(Arc<Notify>);
+            impl Drop for Aborted {
+                fn drop(&mut self) {
+                    self.0.notify_one();
+                }
+            }
+            let _aborted = Aborted(Arc::clone(&gate.dropped));
+            gate.release.notified().await;
+            Ok(gate.result.clone())
+        })
+    }
+
+    fn begin_side_question(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        _requested_id: Option<&str>,
+    ) -> Result<SideQuestionStart, RpcFault> {
+        let Some(answer) = self
+            .side_question_answer
+            .lock()
+            .expect("side question")
+            .clone()
+        else {
+            return Err(RpcFault::new(
+                RpcCode::MethodNotFound,
+                "this backend does not serve side questions",
+            ));
+        };
+        let side_question_id = format!("side-question:{}-1", session_id.replace(':', "-"));
+        let question = question.to_string();
+        Ok(SideQuestionStart {
+            session_id: session_id.to_string(),
+            branch_id: branch_id.unwrap_or("branch:b1").to_string(),
+            side_question_id: side_question_id.clone(),
+            registration_id: 1,
+            run: Box::pin(async move {
+                Ok(json!({
+                    "kind": "sideQuestion",
+                    "sideQuestionId": side_question_id,
+                    "question": question,
+                    "answer": answer,
+                }))
+            }),
+        })
+    }
+
+    fn side_question_cancel(
+        &self,
+        _session_id: &str,
+        _side_question_id: &str,
+        _branch_id: Option<&str>,
+    ) -> Result<Value, RpcFault> {
+        self.side_question_cancels.fetch_add(1, Ordering::SeqCst);
+        Ok(json!({"kind": "sideQuestionCancel", "cancelled": true}))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -565,6 +712,11 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Client<S> {
     }
 
     async fn hello(&mut self) -> Value {
+        self.hello_features(vec![json!({"name":"events.durable","required":true})])
+            .await
+    }
+
+    async fn hello_features(&mut self, features: Vec<Value>) -> Value {
         self.call(
             "hello",
             json!({
@@ -572,7 +724,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Client<S> {
                 "minProtocolVersion": "ipc/1",
                 "clientKind": "test",
                 "clientVersion": "1",
-                "features": [{"name": "events.durable", "required": true}],
+                "features": features,
                 "transport": "windows-named-pipe",
             }),
         )
@@ -695,8 +847,22 @@ async fn submit_returns_the_receipt_and_a_resend_returns_the_same_one() {
     let receipt = &first["result"]["receipt"];
     assert_eq!(receipt["receiptId"], "receipt:sub1");
     assert_eq!(receipt["status"], "accepted");
+    assert!(receipt.get("deliveryStatus").is_none());
+    assert!(receipt.get("planRevision").is_none());
     assert_eq!(first["result"]["duplicateOf"], Value::Null);
     assert_eq!(backend.started_turns.load(Ordering::SeqCst), 1);
+
+    let legacy: Receipt = serde_json::from_value(json!({
+        "receiptId": "receipt:legacy",
+        "acceptedSequence": 1,
+        "acceptedAt": pet_kernel::time::now_rfc3339_millis(),
+        "payloadDigest": pet_kernel::canonical::payload_digest(&json!({"text":"legacy"})).unwrap(),
+        "status": "accepted"
+    }))
+    .expect("legacy receipt payload deserializes");
+    assert_eq!(legacy.status, "accepted");
+    assert!(legacy.delivery_status.is_none());
+    assert!(legacy.plan_revision.is_none());
 
     let second = client.call("session.submit", params).await;
     assert_eq!(second["result"]["receipt"]["receiptId"], "receipt:sub1");
@@ -706,6 +872,31 @@ async fn submit_returns_the_receipt_and_a_resend_returns_the_same_one() {
         1,
         "a resend must not start a second turn"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_revision_feature_returns_delivery_status_receipt_object() {
+    let (_backend, _server, mut client) = start(pet_rpc::Limits::default()).await;
+    let hello = client
+        .hello_features(vec![
+            json!({"name":"events.durable","required":true}),
+            json!({"name":"plan-revision-v1","required":true}),
+        ])
+        .await;
+    assert!(hello["result"]["featuresAccepted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature == "plan-revision-v1"));
+    let response = client.call("session.submit", json!({
+        "identity": identity().to_value(),
+        "submission": {"submissionId":"submission:revision-feature", "payload":{"text":"hello"}}
+    })).await;
+    assert_eq!(
+        response["result"]["receipt"]["deliveryStatus"],
+        json!({"status":"accepted","reason":null})
+    );
+    assert!(response["result"]["receipt"].get("planRevision").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -972,6 +1163,52 @@ async fn event_fetch_pages_and_reports_exhaustion() {
     assert_eq!(result["nextSequence"], 3);
     assert_eq!(result["highWatermark"], 3);
     assert_eq!(result["exhausted"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn event_fetch_pages_by_bytes_without_crossing_the_frame_limit() {
+    let mut limits = pet_rpc::Limits::test_small();
+    limits.max_frame_bytes = 4096;
+    let (backend, _server, mut client) = start(limits).await;
+    client.hello().await;
+    for sequence in 1..=4 {
+        backend.push_event(event(sequence, &"x".repeat(1500)));
+    }
+
+    let mut from = 1;
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        let response = client
+            .call(
+                "event.fetch",
+                json!({
+                    "identity": identity().to_value(),
+                    "fromSequence": from,
+                    "toSequence": null,
+                    "limitEvents": 1000,
+                    "instance": {"instanceId": "instance:stub", "instanceEpoch": 7},
+                }),
+            )
+            .await;
+        let result = &response["result"];
+        assert_eq!(result["kind"], "fetch", "{response}");
+        let events = result["events"].as_array().expect("events");
+        assert!(
+            !events.is_empty(),
+            "every nonterminal page advances: {response}"
+        );
+        seen.extend(
+            events
+                .iter()
+                .map(|row| row["sequence"].as_u64().expect("sequence")),
+        );
+        from = result["nextSequence"].as_u64().expect("nextSequence");
+        if result["exhausted"].as_bool() == Some(true) {
+            break;
+        }
+    }
+    assert_eq!(seen, [1, 2, 3, 4]);
+    assert_eq!(from, 5);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2739,7 +2976,7 @@ fn usage_row(request_id: &str, source: &str, input: u64, cached: Option<u64>) ->
             "hitRate": if cached.is_some() { json!(0.5) } else { Value::Null },
         },
         "estimated": if source == "provider_missing" {
-            json!({"estimatorVersion": "pet-loop-bytes4-v1", "inputTokens": 900, "outputTokens": 64})
+            json!({"estimatorVersion": pet_loop::USAGE_ESTIMATOR_VERSION, "inputTokens": 900, "outputTokens": 64})
         } else {
             Value::Null
         },
@@ -2795,7 +3032,7 @@ async fn usage_query_returns_the_asked_turns_own_rows() {
     );
     assert_eq!(
         rows[1]["estimated"]["estimatorVersion"],
-        "pet-loop-bytes4-v1"
+        pet_loop::USAGE_ESTIMATOR_VERSION
     );
     assert_eq!(response["result"]["usageComplete"], false);
     assert_eq!(
@@ -2875,6 +3112,107 @@ async fn the_reader_ceiling_is_honoured_and_reported() {
     assert_eq!(
         response["result"]["truncated"], true,
         "a short answer says it is short: {response}"
+    );
+}
+
+/// The reader ceiling was widened from 64 to 4096 so a long turn can be read whole, while the
+/// default still bounds old clients to 64 and a ledger past 4096 is cut at the contract ceiling
+/// rather than answered without bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_usage_ceiling_reads_a_long_ledger_and_caps_at_4096() {
+    let (backend, _server, mut client) = start(pet_rpc::Limits::default()).await;
+    client.hello().await;
+    let long_rows: Vec<Value> = (1..=4097)
+        .map(|index| {
+            usage_row(
+                &format!("request:long-{index}"),
+                "provider_reported",
+                index,
+                Some(1),
+            )
+        })
+        .collect();
+    backend.set_usage("turn:long", long_rows, true, vec![]);
+
+    // No limitRows: the compatible default is still 64 and says it truncated.
+    let defaulted = client
+        .call(
+            "usage.query",
+            json!({"identity": identity().to_value(), "turnId": "turn:long"}),
+        )
+        .await;
+    assert_eq!(
+        defaulted["result"]["requests"].as_array().unwrap().len(),
+        64,
+        "{defaulted}"
+    );
+    assert_eq!(defaulted["result"]["truncated"], true, "{defaulted}");
+
+    // A caller can ask past the old 64 ceiling and receives that many rows in order.
+    let widened = client
+        .call(
+            "usage.query",
+            json!({"identity": identity().to_value(), "turnId": "turn:long", "limitRows": 100}),
+        )
+        .await;
+    let rows = widened["result"]["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 100, "{widened}");
+    assert_eq!(rows[0]["requestId"], "request:long-1");
+    assert_eq!(rows[99]["requestId"], "request:long-100");
+    assert_eq!(widened["result"]["truncated"], true, "{widened}");
+
+    // 4097 rows against a 4096 ceiling stops at 4096 and marks the cut.
+    let capped = client
+        .call(
+            "usage.query",
+            json!({"identity": identity().to_value(), "turnId": "turn:long", "limitRows": 4096}),
+        )
+        .await;
+    let rows = capped["result"]["requests"].as_array().unwrap();
+    assert_eq!(rows.len(), 4096, "{}", rows.len());
+    assert_eq!(rows[4095]["requestId"], "request:long-4096");
+    assert_eq!(capped["result"]["truncated"], true);
+
+    // A request beyond the ceiling is clamped, not rejected and not unbounded.
+    let clamped = client
+        .call(
+            "usage.query",
+            json!({"identity": identity().to_value(), "turnId": "turn:long", "limitRows": 5000}),
+        )
+        .await;
+    assert_eq!(
+        clamped["result"]["requests"].as_array().unwrap().len(),
+        4096,
+        "{clamped}"
+    );
+    assert_eq!(clamped["result"]["truncated"], true);
+
+    // Exactly 4096 rows fit whole: the ceiling is a bound, not a truncation of its own.
+    backend.set_usage(
+        "turn:exact",
+        (1..=4096)
+            .map(|index| {
+                usage_row(
+                    &format!("request:exact-{index}"),
+                    "provider_reported",
+                    index,
+                    Some(1),
+                )
+            })
+            .collect(),
+        true,
+        vec![],
+    );
+    let whole = client
+        .call(
+            "usage.query",
+            json!({"identity": identity().to_value(), "turnId": "turn:exact", "limitRows": 4096}),
+        )
+        .await;
+    assert_eq!(whole["result"]["requests"].as_array().unwrap().len(), 4096);
+    assert_eq!(
+        whole["result"]["truncated"], false,
+        "4096 rows are the whole ledger: {whole}"
     );
 }
 
@@ -4539,4 +4877,331 @@ async fn an_expected_revision_below_one_is_refused_before_the_decision() {
             ),
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// session.compact concurrency and the oversize-response boundary
+// ---------------------------------------------------------------------------
+
+/// Sends `session.compact` without waiting for the answer and returns the id used.
+async fn send_compact(client: &mut Client, session: &str) -> u64 {
+    let id = client.next_id;
+    client.next_id += 1;
+    client
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session.compact",
+            "params": {"sessionId": session, "branchId": "branch:b1"},
+        }))
+        .await;
+    id
+}
+
+/// Reads one frame, failing with a named timeout instead of hanging if none arrives.
+async fn next_frame(client: &mut Client) -> Value {
+    tokio::time::timeout(Duration::from_secs(6), client.read_frame())
+        .await
+        .expect("timed out waiting for a server frame")
+        .expect("the connection closed while a frame was expected")
+}
+
+/// Reads until the response for `id` arrives, ignoring anything else on the way.
+async fn read_response(client: &mut Client, id: u64) -> Value {
+    loop {
+        let frame = next_frame(client).await;
+        if frame.get("id") == Some(&json!(id)) {
+            return frame;
+        }
+    }
+}
+
+/// Sends one ping without waiting for its answer and returns its id.
+async fn send_ping(client: &mut Client) -> u64 {
+    let id = client.next_id;
+    client.next_id += 1;
+    client
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "ping",
+            "params": {},
+        }))
+        .await;
+    id
+}
+
+/// A compaction is a long model call. While it runs, the same connection must still
+/// read and answer control traffic — the defect this pins: the read loop awaited the
+/// compact inline, so a `session.sideQuestionCancel` queued behind it was answered
+/// only after the model call finished, if the client was still there at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_compact_does_not_block_a_side_question_cancel() {
+    let (backend, _server, mut client) = start(pet_rpc::Limits::default()).await;
+    client.hello().await;
+    let gate = backend.arm_compact(json!({"kind": "compact", "status": "compacted"}));
+    let compact_id = send_compact(&mut client, "session:s1").await;
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .expect("the compaction must start");
+
+    let cancel = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.call(
+            "session.sideQuestionCancel",
+            json!({
+                "sessionId": "session:s1",
+                "sideQuestionId": "side-question:sq1",
+                "branchId": "branch:b1",
+            }),
+        ),
+    )
+    .await
+    .expect("the cancel must be answered while the compaction is still running");
+    assert_eq!(cancel["result"]["kind"], "sideQuestionCancel", "{cancel}");
+    assert_eq!(
+        backend.side_question_cancels.load(Ordering::SeqCst),
+        1,
+        "the cancel must reach the backend while the compaction is still running: {cancel}"
+    );
+
+    gate.release.notify_one();
+    let reply = read_response(&mut client, compact_id).await;
+    assert_eq!(reply["id"], json!(compact_id), "{reply}");
+    assert_eq!(reply["result"]["status"], "compacted", "{reply}");
+}
+
+/// Ordinary requests stay serialised on the connection loop: while a compact runs in
+/// the background, pings sent back-to-back are answered in request order, and the
+/// compact's own answer carries its original id exactly once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_compact_keeps_ordinary_methods_ordered_and_answers_each_id_once() {
+    let (backend, _server, mut client) = start(pet_rpc::Limits::default()).await;
+    client.hello().await;
+    let gate = backend.arm_compact(json!({"kind": "compact", "status": "compacted"}));
+    let compact_id = send_compact(&mut client, "session:s1").await;
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .expect("the compaction must start");
+
+    let first_ping = send_ping(&mut client).await;
+    let second_ping = send_ping(&mut client).await;
+    let first = next_frame(&mut client).await;
+    let second = next_frame(&mut client).await;
+    assert_eq!(first["id"], json!(first_ping), "{first}");
+    assert_eq!(second["id"], json!(second_ping), "{second}");
+    assert_eq!(first["result"]["kind"], "ping", "{first}");
+    assert_eq!(second["result"]["kind"], "ping", "{second}");
+
+    gate.release.notify_one();
+    let compact = read_response(&mut client, compact_id).await;
+    assert_eq!(compact["id"], json!(compact_id), "{compact}");
+    assert_eq!(compact["result"]["status"], "compacted", "{compact}");
+
+    // A following request must not find a duplicate compact reply queued in front of it.
+    let later_ping = send_ping(&mut client).await;
+    let later = next_frame(&mut client).await;
+    assert_eq!(
+        later["id"],
+        json!(later_ping),
+        "the compact answer must have been sent exactly once: {later}"
+    );
+    assert_eq!(later["result"]["kind"], "ping", "{later}");
+}
+
+/// The other half of the lifecycle: when the client goes away mid-compaction, the
+/// run must be torn down with the connection. A compact that outlives its connection
+/// is a detached model call — nobody can cancel it and nobody receives its answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disconnect_aborts_the_in_flight_compact() {
+    let (backend, _server, mut client) = start(pet_rpc::Limits::default()).await;
+    client.hello().await;
+    let gate = backend.arm_compact(json!({"kind": "compact", "status": "compacted"}));
+    let _compact_id = send_compact(&mut client, "session:s1").await;
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .expect("the compaction must start");
+
+    drop(client);
+    tokio::time::timeout(Duration::from_secs(5), gate.dropped.notified())
+        .await
+        .expect("disconnecting must abort the compaction, not detach it");
+}
+
+/// EOF is a disconnect too: the read loop must observe it while the compact is still
+/// running, abort the backend run, and enqueue no frame on the closing lanes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_eof_aborts_the_in_flight_compact_and_sends_nothing_after() {
+    let (backend, _server, mut client) = start(pet_rpc::Limits::default()).await;
+    client.hello().await;
+    let gate = backend.arm_compact(json!({"kind": "compact", "status": "compacted"}));
+    let _compact_id = send_compact(&mut client, "session:s1").await;
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .expect("the compaction must start");
+
+    client
+        .stream
+        .shutdown()
+        .await
+        .expect("shutting down the client write half must signal EOF");
+    tokio::time::timeout(Duration::from_secs(5), gate.dropped.notified())
+        .await
+        .expect("EOF must abort the compaction, not detach it");
+
+    let mut buffer = [0u8; 64];
+    let read = tokio::time::timeout(Duration::from_secs(5), client.stream.read(&mut buffer))
+        .await
+        .expect("the server must close the connection after EOF")
+        .expect("read from the server");
+    assert_eq!(
+        read,
+        0,
+        "no frame may be sent after the lanes close: {:?}",
+        String::from_utf8_lossy(&buffer[..read])
+    );
+}
+
+/// While one compact is running, a second request on the same connection is still
+/// handed to the backend: per-branch overlap is the backend's decision and returns
+/// the contract's structured `status="alreadyRunning"`, not an invented connection
+/// refusal. Once the first finishes, a later compact runs normally.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_compact_while_one_runs_reaches_the_backend_and_is_not_refused() {
+    let (backend, _server, mut client) = start(pet_rpc::Limits::default()).await;
+    client.hello().await;
+    let gate = backend.arm_compact(json!({"kind": "compact", "status": "compacted"}));
+    let first_id = send_compact(&mut client, "session:s1").await;
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .expect("the first compaction must start");
+
+    let second_id = send_compact(&mut client, "session:s1").await;
+    let second = read_response(&mut client, second_id).await;
+    assert_eq!(second["id"], json!(second_id), "{second}");
+    assert!(second.get("error").is_none(), "{second}");
+    assert_eq!(second["result"]["kind"], "sessionCompact", "{second}");
+    assert_eq!(second["result"]["status"], "alreadyRunning", "{second}");
+
+    gate.release.notify_one();
+    let first = read_response(&mut client, first_id).await;
+    assert_eq!(first["id"], json!(first_id), "{first}");
+    assert_eq!(first["result"]["status"], "compacted", "{first}");
+
+    let next_gate = backend.arm_compact(json!({"kind": "compact", "status": "compacted"}));
+    next_gate.release.notify_one();
+    let third_id = send_compact(&mut client, "session:s1").await;
+    let third = read_response(&mut client, third_id).await;
+    assert_eq!(third["result"]["status"], "compacted", "{third}");
+}
+
+/// A legal side question whose request frame sits exactly at `maxFrameBytes` still
+/// has a result (question echoed plus answer) that cannot fit one outbound frame.
+/// The run succeeded, but the response used to become an anonymous `server.notice`,
+/// so the caller's open request id was never answered. The send boundary must answer
+/// that id with an explicit error instead, without truncating a success or inventing
+/// a second framing protocol.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legal_side_question_near_the_frame_limit_gets_a_correlated_oversize_error() {
+    const MAX_FRAME: usize = 4096;
+    let mut limits = pet_rpc::Limits::test_small();
+    limits.max_frame_bytes = MAX_FRAME as u64;
+    let (backend, _server, mut client) = start(limits).await;
+    client.hello().await;
+    backend.set_side_question_answer(&"a".repeat(1000));
+
+    let id = client.next_id;
+    client.next_id += 1;
+    let base = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session.sideQuestion",
+        "params": {"sessionId": "session:s1", "question": ""},
+    }))
+    .expect("serialize request envelope")
+    .len()
+        + 1;
+    let question_len = MAX_FRAME - base;
+    assert!(
+        question_len > 3000,
+        "the boundary question must sit near maxFrameBytes: {question_len} bytes"
+    );
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": "session.sideQuestion",
+        "params": {"sessionId": "session:s1", "question": "q".repeat(question_len)},
+    });
+    assert_eq!(
+        serde_json::to_vec(&request)
+            .expect("serialize request")
+            .len()
+            + 1,
+        MAX_FRAME,
+        "the inbound request must be a legal frame at the byte limit"
+    );
+    client.send(&request).await;
+
+    let reply = read_response(&mut client, id).await;
+    assert_eq!(reply["jsonrpc"], "2.0", "{reply}");
+    assert_eq!(reply["id"], json!(id), "{reply}");
+    assert_eq!(reply["error"]["code"], -32030, "{reply}");
+    assert_eq!(reply["error"]["errorName"], "frame_too_large", "{reply}");
+    assert_eq!(
+        reply["error"]["data"]["reason"], "result_exceeds_frame",
+        "the refusal must name why the result never arrived: {reply}"
+    );
+    assert!(reply.get("result").is_none(), "{reply}");
+    assert!(
+        serde_json::to_vec(&reply).expect("serialize reply").len() < MAX_FRAME,
+        "the correlated error reply must itself fit one frame"
+    );
+
+    // The connection stays usable and no second frame (a chunk or a second reply)
+    // answers the oversize request: the next frame must be this ping's answer.
+    let ping_id = send_ping(&mut client).await;
+    let ping = next_frame(&mut client).await;
+    assert_eq!(
+        ping["id"],
+        json!(ping_id),
+        "the error reply must be the only frame answering the oversize result: {ping}"
+    );
+    assert_eq!(ping["result"]["kind"], "ping", "{ping}");
+}
+
+/// The same boundary on the compaction path: the run finishes, the result is one
+/// legal value, and it simply does not fit one frame. The answer must still be
+/// correlated — an error reply with the request's id, not a notice nobody can match.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_oversize_compact_result_is_answered_with_the_request_id() {
+    let mut limits = pet_rpc::Limits::test_small();
+    limits.max_frame_bytes = 4096;
+    let (backend, _server, mut client) = start(limits).await;
+    client.hello().await;
+    let gate = backend.arm_compact(json!({"kind": "compact", "summary": "s".repeat(8000)}));
+    let compact_id = send_compact(&mut client, "session:s1").await;
+    tokio::time::timeout(Duration::from_secs(5), gate.started.notified())
+        .await
+        .expect("the compaction must start");
+    gate.release.notify_one();
+
+    let reply = read_response(&mut client, compact_id).await;
+    assert_eq!(reply["jsonrpc"], "2.0", "{reply}");
+    assert_eq!(reply["id"], json!(compact_id), "{reply}");
+    assert_eq!(reply["error"]["code"], -32030, "{reply}");
+    assert_eq!(reply["error"]["errorName"], "frame_too_large", "{reply}");
+    assert_eq!(
+        reply["error"]["data"]["reason"], "result_exceeds_frame",
+        "{reply}"
+    );
+    assert!(reply.get("result").is_none(), "{reply}");
+
+    let ping_id = send_ping(&mut client).await;
+    let ping = next_frame(&mut client).await;
+    assert_eq!(
+        ping["id"],
+        json!(ping_id),
+        "the error reply must be the only frame answering the oversize result: {ping}"
+    );
+    assert_eq!(ping["result"]["kind"], "ping", "{ping}");
 }

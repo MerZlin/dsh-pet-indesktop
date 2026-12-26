@@ -149,6 +149,7 @@ impl Provider for ScriptedProvider {
                     observed_usage: None,
                     attempts: 1,
                     deadline_exceeded: false,
+                    parent_budget: None,
                 });
             }
             let outcome = match step {
@@ -892,7 +893,7 @@ async fn a_finalization_is_booked_under_the_empty_tool_table() {
         .run(
             1,
             "read the input",
-            |config| config.budget.max_model_requests = 1,
+            |config| config.budget.max_model_requests = Some(1),
             |_| {},
         )
         .await;

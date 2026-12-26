@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 
 use pet_kernel::ports::BoxFut;
 use pet_tools::tasks::{
-    BatchItemReply, BatchReply, TaskBatchCall, TaskControl, TaskResumeCall, TaskResumeReply,
-    TaskSpawnCall, TaskSpawnReply,
+    BatchItemReply, BatchReply, TaskBatchCall, TaskControl, TaskReadRequest, TaskResumeCall,
+    TaskResumeReply, TaskSendCall, TaskSendReply, TaskSpawnCall, TaskSpawnReply,
 };
 
 use crate::tasks::model::{
@@ -87,6 +87,7 @@ impl TaskControl for TaskControlBridge {
                 deadline_ms: call.deadline_ms,
                 role_id: call.role_id.clone(),
                 detach: call.detach,
+                origin: super::model::TaskOrigin::ModelTaskSpawn,
             };
             match self.service.spawn(&self.scope(&call)?, request).await {
                 Ok(receipt) => Ok(TaskSpawnReply {
@@ -96,6 +97,7 @@ impl TaskControl for TaskControlBridge {
                     granted_requests: receipt.granted_requests,
                     wall_clock_ms: receipt.wall_clock_ms,
                     tool_time_ms: receipt.tool_time_ms,
+                    role_id: receipt.role_id,
                 }),
                 // The reason travels as text because that is what the model reads. It is never
                 // dropped: "refused" without "why" is the answer that makes a model retry blindly.
@@ -131,6 +133,7 @@ impl TaskControl for TaskControlBridge {
                         deadline_ms: item.call.deadline_ms,
                         role_id: item.call.role_id.clone(),
                         detach: item.call.detach,
+                        origin: super::model::TaskOrigin::ModelTaskSpawn,
                     },
                     // The narrowing an item adds: extra constraints/acceptance, never a goal.
                     brief: ChildBrief {
@@ -165,8 +168,26 @@ impl TaskControl for TaskControlBridge {
     fn prepare_merge<'a>(
         &'a self,
         identity: &'a pet_kernel::Identity,
-    ) -> BoxFut<'a, Result<Option<pet_tools::task_merge::MergeProposal>, String>> {
-        Box::pin(async move { self.service.prepare_merge(identity).await })
+    ) -> BoxFut<'a, Result<pet_tools::tasks::MergeReadiness, String>> {
+        Box::pin(async move {
+            // One translation from the service's own three-way answer, so the tool layer
+            // cannot grow a second interpretation of "pending" or "changed".
+            Ok(match self.service.merge_readiness(identity)? {
+                crate::tasks::service::MergeReadiness::Ready(plan) => {
+                    pet_tools::tasks::MergeReadiness::Ready(plan)
+                }
+                crate::tasks::service::MergeReadiness::Pending { running } => {
+                    pet_tools::tasks::MergeReadiness::Pending { running }
+                }
+                crate::tasks::service::MergeReadiness::Changed {
+                    task_id,
+                    result_revision,
+                } => pet_tools::tasks::MergeReadiness::Changed {
+                    task_id,
+                    result_revision,
+                },
+            })
+        })
     }
     fn merge_proposal(
         &self,
@@ -210,8 +231,40 @@ impl TaskControl for TaskControlBridge {
         })
     }
 
+    fn send(&self, call: TaskSendCall) -> BoxFut<'_, Result<TaskSendReply, String>> {
+        Box::pin(async move { self.service.send_guidance(&call) })
+    }
+
+    fn auto_roles(&self) -> bool {
+        self.service.fish_school_enabled()
+    }
+
     fn list(&self, parent_turn_id: &str) -> Value {
-        self.service.tree(parent_turn_id)
+        let mut tree = self.service.tree(parent_turn_id);
+        if let Some(store) = self.service.store_ref() {
+            let scope = match store.turn(parent_turn_id) {
+                Ok(Some(turn)) => Ok((turn.session_id, turn.branch_id)),
+                Ok(None) => Err(format!(
+                    "the parent turn `{parent_turn_id}` has no recorded route, so child results \
+                     cannot be checked against the current branch"
+                )),
+                Err(error) => Err(format!("the parent turn route could not be read: {error}")),
+            };
+            match scope {
+                Ok((session_id, branch_id)) => {
+                    if let Err(error) =
+                        super::stored::align_tree_results(store, &session_id, &branch_id, &mut tree)
+                    {
+                        super::stored::mark_tree_read_failed(
+                            &mut tree,
+                            format!("the branch's visible task results could not be read: {error}"),
+                        );
+                    }
+                }
+                Err(reason) => super::stored::mark_tree_read_failed(&mut tree, reason),
+            }
+        }
+        tree
     }
 
     fn read(&self, task_id: &str) -> Result<Value, String> {
@@ -219,36 +272,42 @@ impl TaskControl for TaskControlBridge {
         // and a running one are the same task, and a reader that learned the role while it ran
         // must not lose it the moment it settles.
         let identity = self.service.identity_of(task_id).unwrap_or_default();
-        match self.service.read(task_id) {
-            Some(result) => {
-                let mut view = result.to_view();
-                if let Some(object) = view.as_object_mut() {
-                    object.insert("role".to_string(), identity.role_view());
-                    object.insert("identity".to_string(), identity.identity_view());
-                }
-                Ok(view)
-            }
-            None => {
-                // A task that exists but has not finished is a different answer from one that
-                // never existed, and the difference matters to a model waiting on work.
-                match self.service.child(task_id) {
-                    Some(child) => Ok(json!({
-                        "taskId": child.task_id,
-                        "parentTurnId": child.parent_turn_id,
-                        "childSessionId": child.child_session_id,
-                        "status": child.phase.as_str(),
-                        "summary": "this child has not settled yet; its result is folded in \
-                                    when it finishes",
-                        "reservedRequests": child.reserved_requests,
-                        "role": identity.role_view(),
-                        "identity": identity.identity_view(),
-                    })),
-                    None => Err(format!(
-                        "there is no task `{task_id}`; task.list shows the ids this turn created"
-                    )),
-                }
-            }
-        }
+        let child = self.service.child(task_id).ok_or_else(|| {
+            format!("there is no task `{task_id}`; task.list shows the ids this turn created")
+        })?;
+        let mut view = match child.result {
+            Some(result) => result.to_view(),
+            None => json!({
+                "taskId": child.task_id,
+                "parentTurnId": child.parent_turn_id,
+                "childSessionId": child.child_session_id,
+                "status": child.phase.as_str(),
+                "summary": "this child has not settled yet; its result is folded in \
+                            when it finishes",
+                "reservedRequests": child.reserved_requests,
+            }),
+        };
+        view["role"] = identity.role_view();
+        view["identity"] = identity.identity_view();
+        view["origin"] = serde_json::json!(self
+            .service
+            .origin_of(task_id)
+            .unwrap_or(super::model::TaskOrigin::Unknown)
+            .as_str());
+        super::usage::attach_usage(
+            self.service.store_ref(),
+            child.phase == super::model::ChildPhase::Settled,
+            &mut view,
+        );
+        Ok(view)
+    }
+
+    fn read_in_scope(
+        &self,
+        request: &TaskReadRequest,
+        identity: &pet_kernel::Identity,
+    ) -> Result<Value, String> {
+        self.service.read_in_scope(request, identity)
     }
 
     fn cancel(&self, task_id: &str) -> Result<Value, String> {

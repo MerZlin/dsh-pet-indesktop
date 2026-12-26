@@ -4,7 +4,7 @@
 //! shape: a turn that is cancelled records `partialFacts` built **only** from
 //! operations that are `committed_before_cancel` *and* `succeeded` *and* carry a
 //! verifiable result digest, one fact per operation as
-//! `operation:<operationId>:succeeded:<resultDigest>`; the digest is
+//! `<operationId>:succeeded:<resultDigest>` (single `operation:` prefix); the digest is
 //! `payload_digest({turnId, partialFacts})` (C7 canonical, never the blob bytes'
 //! digest); the ref is `null` for the empty set and the canonical compact JSON
 //! array otherwise; and `toolResolutions` covers every dispatched operation exactly
@@ -471,7 +471,7 @@ fn committed_operations(events: &[EventEnvelope]) -> Vec<String> {
 
 /// The facts the resolution must contain, recomputed from the durable rows only: a
 /// committed operation whose committed result is `succeeded`, named as
-/// `operation:<id>:succeeded:<payload digest of that result record>`.
+/// `<operationId>:succeeded:<payload digest>` (`operationId` keeps its single `operation:` prefix).
 fn facts_from_durable_records(events: &[EventEnvelope]) -> Vec<String> {
     let committed = committed_operations(events);
     let mut facts: Vec<String> = events
@@ -483,10 +483,7 @@ fn facts_from_durable_records(events: &[EventEnvelope]) -> Vec<String> {
             if !committed.iter().any(|id| id == operation) {
                 return None;
             }
-            Some(format!(
-                "operation:{operation}:succeeded:{}",
-                result_digest(event)
-            ))
+            Some(format!("{operation}:succeeded:{}", result_digest(event)))
         })
         .collect();
     facts.sort();

@@ -94,6 +94,7 @@ fn child(task_id: &str, state: &str) -> TaskChildRow {
         detached: false,
         wall_clock_ms: None,
         tool_time_ms: None,
+        origin: None,
     }
 }
 
@@ -191,9 +192,13 @@ fn merged_but_unread_result_is_still_offered() {
     store
         .task_record_result(result("tk-1", 1, "renamed the helper"))
         .expect("record");
+    let entry = pet_store::tasks::MergeEntry::new("tk-1".to_string(), 1);
     store
-        .task_mark_consumed("tk-1", 1, "2026-11-18T00:02:00.000Z")
-        .expect("mark consumed");
+        .claim_merge_results(std::slice::from_ref(&entry), "2026-11-18T00:02:00.000Z")
+        .expect("merge claim");
+    store
+        .commit_merge_results(&[entry], "2026-11-18T00:03:00.000Z")
+        .expect("merge committed");
     let source = StoreChildResults::new(store.clone());
 
     let adoption = source
@@ -296,5 +301,155 @@ fn long_summary_is_elided_without_splitting_a_character() {
     assert!(
         adoption.text.chars().count() < long.chars().count(),
         "the block must be smaller than the summary it elides"
+    );
+}
+
+#[test]
+fn a_failed_result_read_is_unavailable_and_recovers_without_a_new_event() {
+    let root = scratch("read-failure-recovery");
+    let store = Store::open(StoreOptions::new(
+        root.join("store-read-failure-recovery"),
+        "profile:test",
+        "instance:t2",
+        1,
+    ))
+    .expect("store opens");
+    let turn_id = "turn:parent-1";
+    let identity = pet_kernel::Identity::new(
+        "profile:test",
+        "instance:t2",
+        1,
+        "backend:local-harness",
+        "session:read-failure",
+        "branch:main",
+    )
+    .with_turn(turn_id);
+    store
+        .record_turn_start(&identity, turn_id, None)
+        .expect("record the parent turn");
+    let appended = store
+        .append_events(vec![pet_store::NewEvent::new(
+            "event:task-result-read-failure",
+            pet_kernel::event::Category::Branch,
+            &identity,
+            serde_json::json!({
+                "kind": "task_result",
+                "taskId": "tk-1",
+                "resultRevision": 1,
+                "parentTurnId": turn_id,
+                "resultKind": "committed",
+                "summary": "durable child output",
+                "resultRef": "task-result://tk-1/1",
+                "artifactRefs": "[]",
+                "verificationState": "verified",
+                "baseDigest": "blake3:base",
+                "changedPaths": "[]",
+                "requestsUsed": 2,
+                "recordedAt": "2026-11-18T00:01:00.000Z",
+                "origin": "model_task_spawn"
+            }),
+        )])
+        .expect("write the result lane");
+    store
+        .publish_through(
+            &identity.session_id,
+            &identity.branch_id,
+            appended[0].sequence,
+        )
+        .expect("publish the result lane");
+    let scope = ChildTurnScope {
+        session_id: identity.session_id.clone(),
+        branch_id: identity.branch_id.clone(),
+        turn_id: turn_id.to_string(),
+    };
+    let source = StoreChildResults::new(store.clone());
+    let connection = rusqlite::Connection::open(pet_store::schema::db_path(
+        &root.join("store-read-failure-recovery"),
+    ))
+    .expect("open raw store");
+    let (row_id, digest): (i64, String) = connection
+        .query_row(
+            "SELECT row_id, row_digest FROM events \
+             WHERE json_extract(envelope, '$.payload.kind') = 'task_result'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the result has a durable lane row");
+    connection
+        .execute(
+            "UPDATE events SET row_digest = 'sha256:corrupt' WHERE row_id = ?1",
+            [row_id],
+        )
+        .expect("inject a read failure");
+
+    let unavailable = source
+        .adopted_for_turn(&scope)
+        .expect("a failed read is explicit, not an empty result");
+    assert!(unavailable.text.contains("temporarily unavailable"));
+    assert!(unavailable.refs.is_empty());
+
+    connection
+        .execute(
+            "UPDATE events SET row_digest = ?2 WHERE row_id = ?1",
+            rusqlite::params![row_id, digest],
+        )
+        .expect("restore the durable row");
+    let recovered = source
+        .adopted_for_turn(&scope)
+        .expect("the same visible result is readable after recovery");
+    assert!(recovered.text.contains("durable child output"));
+    assert_eq!(recovered.refs, vec!["tk-1@1".to_string()]);
+}
+
+/// The fixed part of a result line (long id, its source, and the `task.read` handle) is what
+/// makes it readable and recallable. When even that does not fit the page budget, the fact is
+/// deferred whole instead of being confirmed with a receipt for a line the page could not hold.
+#[test]
+fn a_fixed_part_larger_than_the_budget_defers_the_result_without_a_receipt() {
+    let root = scratch("fixed-over-budget");
+    let store = open_store(&root, "fixed-over-budget");
+    let task_id = format!("tk-{}", "i".repeat(1_200));
+    store
+        .task_record_result(result(&task_id, 1, "body"))
+        .expect("record");
+    let source = StoreChildResults::new(store).with_token_budget(200);
+
+    let adoption = source.adopted_for_turn(&scope(PARENT_TURN));
+
+    assert!(
+        adoption.is_none(),
+        "the fixed line alone exceeds the page budget; it must not carry a receipt: {:?}",
+        adoption.map(|adoption| (adoption.text, adoption.refs))
+    );
+}
+
+/// A budget that only fits the fixed line still shows a recallable fact: the line names the
+/// task, its `task.read` arguments and its result reference, and fits the budget.
+#[test]
+fn a_budget_that_allows_only_the_fixed_line_keeps_the_recall_handle() {
+    let root = scratch("compact-recall");
+    let store = open_store(&root, "compact-recall");
+    let summary = "the full body ".repeat(200);
+    store
+        .task_record_result(result("tk-1", 1, &summary))
+        .expect("record");
+    let budget = 215;
+    let source = StoreChildResults::new(store).with_token_budget(budget);
+
+    let adoption = source
+        .adopted_for_turn(&scope(PARENT_TURN))
+        .expect("a compact result still travels");
+
+    assert_eq!(adoption.refs, vec!["tk-1@1".to_string()]);
+    assert!(
+        pet_context::estimate_tokens(&adoption.text) <= budget,
+        "the page fits its budget: {} against {budget}",
+        pet_context::estimate_tokens(&adoption.text)
+    );
+    assert!(adoption.text.contains("tk-1"), "the fact is named");
+    assert!(
+        adoption.text.contains("task.read") && adoption.text.contains("task-result://tk-1/1"),
+        "the compact form keeps the recall handle: {}",
+        adoption.text
     );
 }

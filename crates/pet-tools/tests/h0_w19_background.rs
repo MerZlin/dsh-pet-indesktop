@@ -47,10 +47,12 @@ impl Fixture {
         let workspace = root.join("workspace");
         std::fs::create_dir_all(&workspace).expect("workspace");
         std::fs::write(workspace.join("inside.txt"), "INSIDE\n").expect("file");
+        let processes = Arc::new(BackgroundProcesses::new());
+        processes.set_retention_log(Arc::new(MemoryRetentionLog));
         Fixture {
             root,
             workspace,
-            processes: Arc::new(BackgroundProcesses::new()),
+            processes,
         }
     }
 
@@ -416,6 +418,163 @@ fn a_background_process_is_stopped_when_its_lifetime_runs_out() {
     let _ = std::fs::remove_dir_all(&fixture.root);
 }
 
+/// Without an explicit `lifetimeMs` no wall-clock timer is armed: the view says there is no
+/// deadline and no lifetime enforcement, and the process is not killed for age alone. An
+/// explicit lifetime past the old ten-minute default / thirty-minute ceiling is accepted.
+#[test]
+fn no_implicit_timer_is_armed_and_a_long_explicit_lifetime_is_honoured() {
+    let fixture = Fixture::new("no-implicit-timer");
+    let (task_id, pid) = start_slow(&fixture, "turn:w19-i1", CancelToken::new());
+    let details = list_details(&fixture, "turn:w19-i1");
+    let entry = entry_of(&details, &task_id);
+    assert_eq!(entry["state"], json!("running"), "{entry}");
+    assert_eq!(
+        entry["deadlineAt"],
+        Value::Null,
+        "no implicit deadline is invented: {entry}"
+    );
+    assert_eq!(entry["deadlineScope"], json!("session_end"), "{entry}");
+    assert_eq!(
+        entry["lifetimeEnforced"],
+        json!(false),
+        "with no explicit lifetime there is no wall-clock timer to enforce: {entry}"
+    );
+    assert_eq!(entry["lifetimeMs"], Value::Null, "{entry}");
+    assert!(process_exists(pid));
+    let stop = {
+        let ctx = fixture.ctx("turn:w19-i1");
+        let prepared = fixture
+            .stop()
+            .prepare(&json!({"taskId": task_id}), &ctx)
+            .expect("prepare stop");
+        runtime().block_on(fixture.stop().execute(&prepared, ctx, CancelToken::new()))
+    };
+    assert_eq!(stop.outcome, Outcome::Succeeded, "{}", stop.summary);
+
+    // An explicit lifetime beyond both the old 10-minute default and the old 30-minute ceiling
+    // is a positive integer the caller may choose; it arms a real explicit deadline.
+    let long_lifetime = 31 * 60 * 1000u64;
+    let ctx = fixture.ctx("turn:w19-i2");
+    let prepared = fixture
+        .start()
+        .prepare(
+            &json!({"program": SLOW_PROGRAM, "args": SLOW_ARGS, "lifetimeMs": long_lifetime}),
+            &ctx,
+        )
+        .expect("an explicit lifetime longer than 30 minutes is accepted");
+    let execution = runtime().block_on(fixture.start().execute(&prepared, ctx, CancelToken::new()));
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "{}",
+        execution.summary
+    );
+    let details = execution.details.expect("details");
+    let long_id = details["taskId"].as_str().expect("taskId").to_string();
+    assert_eq!(details["deadlineScope"], json!("explicit"), "{details}");
+    assert_eq!(details["lifetimeEnforced"], json!(true), "{details}");
+    assert_eq!(details["lifetimeMs"], json!(long_lifetime), "{details}");
+    assert!(
+        details["deadlineAt"].as_str().is_some(),
+        "an explicit lifetime names its deadline timestamp: {details}"
+    );
+
+    let ctx = fixture.ctx("turn:w19-i2");
+    let prepared = fixture
+        .stop()
+        .prepare(&json!({"taskId": long_id}), &ctx)
+        .expect("prepare stop");
+    let _ = runtime().block_on(fixture.stop().execute(&prepared, ctx, CancelToken::new()));
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
+/// A background process that exits on its own is reported as `exited` with its own exit code;
+/// there is no stop reason pretending somebody killed it.
+#[test]
+fn a_background_process_that_finishes_reports_exited_with_its_exit_code() {
+    let fixture = Fixture::new("natural-exit");
+    let ctx = fixture.ctx("turn:w19-natural");
+    let prepared = fixture
+        .start()
+        .prepare(
+            &json!({"program": "cmd", "args": ["/c", "exit", "7"]}),
+            &ctx,
+        )
+        .expect("prepare");
+    let execution = runtime().block_on(fixture.start().execute(&prepared, ctx, CancelToken::new()));
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "{}",
+        execution.summary
+    );
+    let details = execution.details.expect("details");
+    let task_id = details["taskId"].as_str().expect("taskId").to_string();
+    let entry = wait_until_stopped(
+        &fixture,
+        "turn:w19-natural",
+        &task_id,
+        Duration::from_secs(10),
+    );
+    assert_eq!(entry["state"], json!("exited"), "{entry}");
+    assert_eq!(entry["exitCode"], json!(7), "{entry}");
+    assert_eq!(entry["stopReason"], Value::Null, "{entry}");
+    assert_eq!(entry["deadlineAt"], Value::Null, "{entry}");
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
+struct MemoryRetentionLog;
+
+impl pet_tools::background::RetentionLog for MemoryRetentionLog {
+    fn record(&self, _record: &pet_tools::background::RetentionRecord) -> Result<String, String> {
+        Ok("event:test-retention".to_string())
+    }
+}
+
+/// A process with no explicit lifetime is owned by the turn until the user retains it; the
+/// retain moves it to the session and a session end still stops it.
+#[test]
+fn a_retained_process_without_a_lifetime_lives_until_the_session_ends() {
+    let fixture = Fixture::new("retain-session-end");
+    fixture
+        .processes
+        .set_retention_log(Arc::new(MemoryRetentionLog));
+    let ctx = fixture.ctx("turn:w19-retain");
+    let (task_id, pid) = start_slow(&fixture, "turn:w19-retain", CancelToken::new());
+    fixture
+        .processes
+        .retain(&task_id, &ctx.identity, None)
+        .expect("retain");
+    let details = list_details(&fixture, "turn:w19-retain");
+    let entry = entry_of(&details, &task_id);
+    assert_eq!(entry["ownerScope"], json!("session"), "{entry}");
+    assert_eq!(entry["cancelArmed"], json!(false), "{entry}");
+    assert_eq!(entry["lifetimeEnforced"], json!(false), "{entry}");
+    assert_eq!(entry["deadlineAt"], Value::Null, "{entry}");
+    assert_eq!(entry["state"], json!("running"), "{entry}");
+    assert!(process_exists(pid));
+
+    let stopped = runtime().block_on(fixture.processes.stop_session(&ctx.identity));
+    assert_eq!(stopped, vec![task_id.clone()]);
+    let entry = wait_until_stopped(
+        &fixture,
+        "turn:w19-retain",
+        &task_id,
+        Duration::from_secs(15),
+    );
+    assert_eq!(entry["state"], json!("stopped"), "{entry}");
+    assert_eq!(entry["stopReason"], json!("its session ended"), "{entry}");
+    let gone_deadline = Instant::now() + Duration::from_secs(10);
+    while process_exists(pid) && Instant::now() < gone_deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        !process_exists(pid),
+        "pid {pid} survived the session ending"
+    );
+    let _ = std::fs::remove_dir_all(&fixture.root);
+}
+
 #[test]
 fn a_lifetime_outside_the_range_is_refused_rather_than_replaced() {
     let fixture = Fixture::new("bad-lifetime");
@@ -461,7 +620,7 @@ fn exec_prepare(fixture: &Fixture, program: &str, args: &[&str]) -> Result<Value
 /// Inside the fenced tier the *fence* already refuses a path outside the workspace, so a
 /// test that ran only there would assert the fence's message and never reach this rule. The
 /// case the rule exists for is the operator who has said "this machine is in reach": the fence
-/// is open, and a ten-minute `rg /` is still the wrong question.
+/// is open, and a long-running `rg /` is still the wrong question.
 fn exec_prepare_open(fixture: &Fixture, program: &str, args: &[&str]) -> Result<Value, String> {
     let mut ctx = fixture.ctx("turn:w19-guard");
     ctx.outside_workspace = true;
@@ -471,7 +630,7 @@ fn exec_prepare_open(fixture: &Fixture, program: &str, args: &[&str]) -> Result<
     }
 }
 
-/// One `rg /` can spend the whole ten-minute ceiling and answer with the first files of a disk.
+/// One `rg /` can run for a very long time and answer with the first files of a disk.
 /// The refusal has to happen before the spawn, and it has to point at the tool that does this
 /// with a deadline and a statement about what it did not look at.
 #[test]

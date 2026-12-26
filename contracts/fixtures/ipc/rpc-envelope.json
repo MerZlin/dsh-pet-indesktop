@@ -312,6 +312,7 @@
         "id": null,
         "error": {
           "code": -32700,
+          "errorName": "parse_error",
           "message": "parse error",
           "data": { "closeAfter": "true" }
         }
@@ -324,6 +325,7 @@
         "id": "c-x-1",
         "error": {
           "code": -32601,
+          "errorName": "method_not_found",
           "message": "method not found",
           "data": { "method": "session.explode" }
         }
@@ -443,7 +445,7 @@
       "frame": {
         "jsonrpc": "2.0",
         "id": "c-bad-5",
-        "error": { "code": -32099, "message": "something went wrong" }
+        "error": { "code": -32099, "errorName": "unregistered", "message": "something went wrong" }
       }
     },
     {
@@ -466,7 +468,7 @@
         "jsonrpc": "2.0",
         "id": "c-bad-6",
         "result": { "kind": "ping", "serverTime": "2026-02-01T10:00:00Z", "instanceEpoch": 7 },
-        "error": { "code": -32603, "message": "internal error" }
+        "error": { "code": -32603, "errorName": "internal_error", "message": "internal error" }
       }
     },
     {
@@ -741,7 +743,7 @@
       "frame": {
         "jsonrpc": "2.0",
         "id": "c-approval-7",
-        "error": { "code": -32603, "message": "turn already ended" }
+        "error": { "code": -32603, "errorName": "internal_error", "message": "turn already ended" }
       }
     }
   ],
@@ -793,7 +795,7 @@
       "ruleId": "F13",
       "why": "After a terminal error the connection is closed. A frame arriving in the same buffer must not be dispatched: the peer has already been told the connection is over.",
       "frames": [
-        { "jsonrpc": "2.0", "id": "c-t-1", "error": { "code": -32003, "message": "hello required" } },
+        { "jsonrpc": "2.0", "id": "c-t-1", "error": { "code": -32003, "errorName": "hello_required", "message": "hello required" } },
         { "jsonrpc": "2.0", "id": "c-t-2", "method": "session.submit", "params": { "identity": { "profileId": "profile:p1", "instanceId": "instance:i1", "instanceEpoch": 7, "backendId": "backend:local-harness", "sessionId": "session:s1", "branchId": "branch:b1" }, "submission": { "submissionId": "submission:u9", "payload": { "text": "late" } } } }
       ]
     }

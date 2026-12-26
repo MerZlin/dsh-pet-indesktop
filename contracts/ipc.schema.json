@@ -104,7 +104,8 @@
         "lease",
         "diagnostics",
         "attach-atomic",
-        "scheduleHost.v1"
+        "scheduleHost.v1",
+        "plan-revision-v1"
       ],
       "description": "Closed list for ipc/1. A feature is a negotiated capability, never an authorization (authorization is G1-4)."
     },
@@ -282,6 +283,37 @@
         "acceptedAt": {"$ref": "#/$defs/timestamp"},
         "payloadDigest": {"$ref": "#/$defs/digest"},
         "status": {"const": "accepted"},
+        "deliveryStatus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status"],
+          "properties": {
+            "status": {"type": "string", "enum": ["accepted", "drained", "deferred", "undelivered"]},
+            "reason": {"oneOf": [{"type": "string"}, {"type": "null"}]}
+          }
+        },
+        "planRevision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "planId",
+            "revision",
+            "baseRevision",
+            "changed",
+            "removedIds",
+            "replacedIds",
+            "createdByTurn"
+          ],
+          "properties": {
+            "planId": {"$ref": "#/$defs/namespacedId"},
+            "revision": {"type": "integer", "minimum": 1},
+            "baseRevision": {"type": "integer", "minimum": 0},
+            "changed": {"type": "boolean"},
+            "removedIds": {"type": "array", "items": {"type": "string"}},
+            "replacedIds": {"type": "array", "items": {"type": "string"}},
+            "createdByTurn": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]}
+          }
+        },
         "resultRef": {"type": "string", "minLength": 1, "maxLength": 512},
         "turnId": {
           "$ref": "#/$defs/namespacedId",
@@ -1118,6 +1150,208 @@
         "duplicate": {"type": "boolean"}
       }
     },
+    "sessionCompactParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId"],
+      "properties": {
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "Optional explicit branch. When omitted, a session with exactly one branch resolves to it; a session with several branches is refused with -32602 (data.reason=\"branch_required\") instead of guessing."
+        }
+      }
+    },
+    "sessionCompactResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "sessionId", "status"],
+      "properties": {
+        "kind": {"const": "sessionCompact"},
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {"$ref": "#/$defs/namespacedId"},
+        "status": {
+          "type": "string",
+          "enum": ["completed", "alreadyRunning", "empty", "cancelled"],
+          "description": "`completed` = one durable manual context_compaction record was written; `alreadyRunning` = another compaction holds this session/branch (nothing queued); `empty` = no conversation history or no legal boundary to fold; `cancelled` = the caller's token stopped this compaction before any cut was recorded."
+        },
+        "summaryRef": {"$ref": "#/$defs/blobRef"},
+        "eventId": {"$ref": "#/$defs/namespacedId"},
+        "sequence": {"type": "integer", "minimum": 1},
+        "contextRevision": {"type": "integer", "minimum": 0},
+        "reason": {"type": "string", "enum": ["manual", "budget", "overflow", "branch"]},
+        "eventRange": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fromSequence", "toSequence"],
+          "properties": {
+            "fromSequence": {"type": "integer", "minimum": 1},
+            "toSequence": {"type": "integer", "minimum": 1}
+          }
+        },
+        "summarySource": {"type": "string", "enum": ["mechanical", "model"]},
+        "summaryFallback": {"type": "string"},
+        "detail": {
+          "type": "string",
+          "description": "A human-readable explanation for `empty`, `alreadyRunning` or `cancelled`; absent for `completed`."
+        }
+      },
+      "description": "One manual compaction's structured outcome. Completed cuts include the durable event/revision and summary reference; a completed result never carries an error, and an error never pretends to be completed."
+    },
+    "sideQuestionParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "question"],
+      "properties": {
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "Optional explicit branch. When omitted, the session's unique current history head resolves to it (a recall/fork declaration counts as the new head even before that branch has local events); a session whose branches resolve to several distinct heads is refused with -32602 (data.reason=\"branch_required\") instead of guessing; a session with no history falls back to branch:main for the first-turn fresh build."
+        },
+        "question": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The side question. Empty or whitespace-only input is refused by the command center before any RPC; the method itself requires a non-empty question."
+        },
+        "sideQuestionId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "Optional caller-supplied id so a client can cancel before the response arrives. Refused with -32602 (data.reason=\"side_question_conflict\") while active or retained in the bounded finished ledger; omitted means the server generates one."
+        }
+      },
+      "description": "One `/btw` side question request. At most 4 side questions may be active per connection and 8 across the harness; beyond that the request is refused locally with -32020 backpressure (data.reason=\"side_question_backpressure\", data.scope=\"connection\" or \"harness\", plus limit/active) before registration, without affecting the main turn. A request whose identity matches a live pre-cancel tombstone (same sessionId, branchId and sideQuestionId; or any branch when the cancel omitted branchId) settles as cancelled without calling the model and without occupying an active slot, with the same result shape and durable events as a normal cancellation; its id remains reserved in the finished ledger so an immediate duplicate still conflicts."
+    },
+    "sideConversationParams": {
+      "allOf": [
+        {"$ref": "#/$defs/sideQuestionParams"},
+        {
+          "type": "object",
+          "properties": {
+            "resume": {
+              "type": "boolean",
+              "description": "True only for an explicit continuation of an earlier completed side conversation. False starts a new independent side conversation. A resume reuses that conversation's durable history and read-only tool context; it never relaxes the old side-question id conflict rules."
+            }
+          }
+        }
+      ],
+      "description": "One explicit new or continued `/btw` read-only side conversation."
+    },
+    "sideQuestionUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inputTokens", "outputTokens"],
+      "properties": {
+        "inputTokens": {"type": "integer", "minimum": 0},
+        "outputTokens": {"type": "integer", "minimum": 0},
+        "cachedInputTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "cacheWriteTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "reasoningTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "source": {
+          "type": "string",
+          "enum": ["provider_missing", "provider_reported", "provider_stream_final"]
+        },
+        "missing": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["reason"],
+              "properties": {"reason": {"type": "string", "minLength": 1}}
+            },
+            {"type": "null"}
+          ]
+        },
+        "raw": {}
+      }
+    },
+    "sideQuestionCache": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["usedSnapshot"],
+      "properties": {
+        "usedSnapshot": {
+          "type": "boolean",
+          "description": "True when the request reused the latest cache-safe main request snapshot; false on the first-turn fresh build."
+        },
+        "sourceTurnId": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]},
+        "cacheReadTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "cacheWriteTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+      }
+    },
+    "sideQuestionResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "sideQuestionId", "status", "question", "cache"],
+      "properties": {
+        "kind": {"const": "sideQuestion"},
+        "sideQuestionId": {"$ref": "#/$defs/namespacedId"},
+        "status": {"type": "string", "enum": ["completed", "failed", "cancelled"]},
+        "question": {"type": "string", "minLength": 1},
+        "answer": {"type": "string"},
+        "error": {"type": "string"},
+        "usage": {"oneOf": [{"$ref": "#/$defs/sideQuestionUsage"}, {"type": "null"}]},
+        "cache": {"$ref": "#/$defs/sideQuestionCache"},
+        "sideSessionId": {"$ref": "#/$defs/namespacedId"},
+        "sideBranchId": {"$ref": "#/$defs/namespacedId"},
+        "history": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["question", "status"],
+            "properties": {
+              "question": {"type": "string"},
+              "answer": {"type": "string"},
+              "error": {"type": "string"},
+              "status": {"type": "string", "enum": ["completed", "failed", "cancelled"]}
+            }
+          }
+        }
+      },
+      "description": "One `/btw` side question's structured outcome. It never enters the main conversation transcript."
+    },
+    "sideQuestionCancelParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sessionId", "sideQuestionId"],
+      "properties": {
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "sideQuestionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "Optional explicit branch ownership check. When present it must equal the branch the side question was registered on; a mismatch is refused with -32602 (data.reason=\"side_question_mismatch\"). For an id that is not registered yet, the given branch scopes the pre-cancel tombstone to that branch; when omitted the tombstone matches the next request for that session and id on any branch, while explicit branch tombstones never affect another branch."
+        }
+      }
+    },
+    "sideQuestionCancelResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "sessionId",
+        "sideQuestionId",
+        "status",
+        "cancelRequested",
+        "alreadyRequested"
+      ],
+      "properties": {
+        "kind": {"const": "sideQuestionCancel"},
+        "sessionId": {"$ref": "#/$defs/namespacedId"},
+        "sideQuestionId": {"$ref": "#/$defs/namespacedId"},
+        "branchId": {"$ref": "#/$defs/namespacedId"},
+        "status": {
+          "type": "string",
+          "enum": ["cancel_requested", "already_finished", "not_found"],
+          "description": "`cancel_requested`: the side question was still running and its own cancel token was signalled; `already_finished`: the id already has a single authoritative terminal status — it is finalizing (the terminal status is decided but the final event is still being published) or retained in the bounded finished ledger — and carries that finalStatus; a cancel never changes a finalized status; `not_found`: no active or finished registration exists (never existed, evicted, or a restarted process). For an unknown id the cancel still records a bounded pre-cancel tombstone for that session/branch/id (or any branch when branchId is omitted); the next matching sideQuestion settles cancelled once without calling the provider or occupying an active slot, while a different branch/session, a different registration after the tombstone is consumed, or an id reused after FIFO eviction is unaffected."
+        },
+        "cancelRequested": {"type": "boolean"},
+        "alreadyRequested": {
+          "type": "boolean",
+          "description": "True when a repeated cancel hits an active side question whose token was already signalled."
+        },
+        "finalStatus": {"type": "string", "enum": ["completed", "failed", "cancelled"]}
+      },
+      "description": "Outcome of cancelling one side question. Cancellation only changes a still-running request; after the single authoritative terminal decision it observes already_finished with finalStatus. Never claims success for an unknown or already-finished request."
+    },
     "backgroundTaskId": {
       "type": "string",
       "pattern": "^bg-[0-9]{1,12}$",
@@ -1254,12 +1488,12 @@
         },
         "deadlineAt": {
           "oneOf": [{"$ref": "#/$defs/timestamp"}, {"type": "null"}],
-          "description": "The explicit deadline still in force, if the caller named one. Retaining lifts the implicit deadline; it never lifts an explicit one."
+          "description": "The explicit deadline still in force, if the caller named one. Without an explicit `lifetimeMs` no wall-clock deadline exists (`null`); a retain never lifts an explicit one."
         },
         "deadlineScope": {"type": "string", "enum": ["explicit", "session_end"]},
         "lifetimeEnforced": {
           "type": "boolean",
-          "description": "Whether the implicit lifetime is still counting down against this service. A retain lifts it (`false`); an explicit `lifetimeMs` is never lifted, so that service reports `true` with a `deadlineAt` still in force. Without this the view would say \"running\" while a timer nobody can see is counting down to kill it."
+          "description": "Whether a wall-clock lifetime is armed for this service. It is `true` only when the caller declared an explicit `lifetimeMs` (never lifted by a retain); without one there is no timer (`false`). Without this the view would say \"running\" while a timer nobody can see is counting down to kill it."
         },
         "cancelArmed": {
           "type": "boolean",
@@ -1273,7 +1507,10 @@
         "cwd": {"type": "string"},
         "startedAt": {"$ref": "#/$defs/timestamp"},
         "ageMs": {"type": "integer", "minimum": 0},
-        "lifetimeMs": {"type": "integer", "minimum": 1},
+        "lifetimeMs": {
+          "oneOf": [{"type": "integer", "minimum": 1}, {"type": "null"}],
+          "description": "The explicit lifetime in milliseconds when the caller declared one; `null` when no wall-clock timer is armed and the process lives until its owner ends or the user stops it."
+        },
         "exitCode": {"oneOf": [{"type": "integer"}, {"type": "null"}]},
         "activeProcesses": {
           "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
@@ -1383,6 +1620,23 @@
         "userActionEventRef": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]}
       }
     },
+    "taskTokenUsage": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["inputTokens", "outputTokens"],
+          "properties": {
+            "inputTokens": {"type": "integer", "minimum": 0},
+            "cachedInputTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "outputTokens": {"type": "integer", "minimum": 0},
+            "reasoningTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+          }
+        },
+        {"type": "null"}
+      ],
+      "description": "Measured across all runs, including resumes. Cached and reasoning counts are subsets of input and output respectively; null when not fully reported. A null usage means at least one run is unavailable or incomplete."
+    },
     "taskRoleSnapshot": {
       "type": "object",
       "additionalProperties": false,
@@ -1481,9 +1735,25 @@
         },
         "budgetMode": {"type": "string", "enum": ["finite", "unbounded", "unknown"]},
         "available": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+        "reservedRequestsTotal": {
+          "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+          "description": "Total requests the ledger still holds for children that have not settled: the sum of `ledger.reservedByChild`. `null` when no ledger is known. It is the committed reservation, not spent tokens or requests."
+        },
+        "pendingChildren": {
+          "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+          "description": "Children that have not reached a terminal phase (spawned, running, or queued — queued children are not settled). The same count the pool refusal facts report. `null` when this process does not hold the turn and only the durable rows are known."
+        },
+        "queuedChildren": {
+          "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+          "description": "Children waiting for a concurrency slot; a subset of `pendingChildren` and of the queue admission order. `null` when the live turn state is not held here."
+        },
         "ledger": {
           "oneOf": [{"type": "object"}, {"type": "null"}],
           "description": "The pool's ledger as the service reports it (`limit`, `spent`, `parentSpent`, `spentByChild`, `reservedByChild`)."
+        },
+        "childrenUsage": {
+          "$ref": "#/$defs/taskTokenUsage",
+          "description": "Sum across all children, null if the list or any child usage is unavailable."
         },
         "children": {
           "type": "array",
@@ -1492,6 +1762,8 @@
             "additionalProperties": false,
             "required": ["taskId", "parentTurnId", "childSessionId", "phase", "role", "identity"],
             "properties": {
+              "usage": {"$ref": "#/$defs/taskTokenUsage"},
+              "usageUnavailableReason": {"oneOf": [{"type": "string"}, {"type": "null"}]},
               "taskId": {"$ref": "#/$defs/namespacedId"},
               "parentTurnId": {"$ref": "#/$defs/namespacedId"},
               "childSessionId": {"$ref": "#/$defs/namespacedId"},
@@ -1499,6 +1771,11 @@
               "phase": {
                 "type": "string",
                 "enum": ["spawned", "queued", "running", "settled", "unknown"]
+              },
+              "origin": {
+                "type": "string",
+                "enum": ["model_task_spawn", "auto_reviewer", "goals_evaluator", "unknown"],
+                "description": "How the child was started, recorded at spawn: `model_task_spawn` for `task.spawn`, `auto_reviewer` for the harness's automatic whole-delivery reviewer, `goals_evaluator` for an internal goals evaluator. A resume keeps the original value; a row that predates the field reads `unknown` and is never guessed from prompt text or role id."
               },
               "detached": {
                 "type": "boolean",
@@ -1600,6 +1877,8 @@
       ],
       "properties": {
         "kind": {"const": "taskRead"},
+        "usage": {"$ref": "#/$defs/taskTokenUsage"},
+        "usageUnavailableReason": {"oneOf": [{"type": "string"}, {"type": "null"}]},
         "taskId": {"$ref": "#/$defs/namespacedId"},
         "parentTurnId": {"$ref": "#/$defs/namespacedId"},
         "childSessionId": {"$ref": "#/$defs/namespacedId"},
@@ -1614,6 +1893,11 @@
         },
         "workspaceMode": {"type": "string", "enum": ["read_only", "isolated_write"]},
         "phase": {"type": "string", "enum": ["spawned", "queued", "running", "settled", "unknown"]},
+        "origin": {
+          "type": "string",
+          "enum": ["model_task_spawn", "auto_reviewer", "goals_evaluator", "unknown"],
+          "description": "How the child was started, recorded at spawn; a resume keeps the original value, and an old row reads `unknown` rather than a guess. The same field `task.list` carries."
+        },
         "detached": {
           "type": "boolean",
           "description": "The detach authorization recorded at spawn: the parent's normal end neither waits for nor cancels this child, and a queued one is admitted as slots free. The same bit `task.list` carries."
@@ -1687,7 +1971,8 @@
         "phase",
         "settled",
         "drained",
-        "quiescent"
+        "quiescent",
+        "pending"
       ],
       "properties": {
         "kind": {"const": "taskCancel"},
@@ -1700,7 +1985,7 @@
         "reason": {
           "type": "string",
           "enum": ["cancel_requested", "already_settled", "unknown_task"],
-          "description": "`cancel_requested` = accepted; `already_settled` = nothing to stop (a terminal child); `unknown_task` = nothing by that id. A child owned by another turn is refused at the fault level (-32042 not_attached) instead, because that is a claim about the caller, not a fact about the child."
+          "description": "`cancel_requested` = accepted; `already_settled` = nothing to stop (a terminal child); `unknown_task` = nothing by that id (the phase is then `unknown`, because there is no state to report). A child owned by another turn is refused at the fault level (-32042 not_attached) instead, because that is a claim about the caller, not a fact about the child."
         },
         "phaseBefore": {
           "type": "string",
@@ -1710,21 +1995,25 @@
         "cancelRequested": {"type": "boolean"},
         "settled": {
           "type": "boolean",
-          "description": "True when the child holds a terminal record after this call. A stop that could not be confirmed still terminates the row: a child left looking 'running' after the user pressed stop is the fake busy this surface exists to end."
+          "description": "True only when the child holds a terminal record after this call. It is **not** inferred from the stop being accepted: a settlement whose durable write or publication was refused leaves the child non-terminal, and this stays false."
         },
         "drained": {
           "type": "boolean",
-          "description": "True only when the child settled **itself** inside the drain bound. False is the timeout path: the service recorded what it could prove and said so."
+          "description": "True only when the child settled **itself** inside the drain bound and its settlement was published. False is either the timeout path or the unpublished-settlement path, and `pending` says which."
         },
         "quiescent": {
           "type": "boolean",
-          "description": "True only when the child is terminal AND no process it registered can still prove it is running. Never inferred from `settled`."
+          "description": "True only when the child is terminal, its settlement is published (not `pending`), AND no process it registered can still prove it is running — read from the registry at the moment of this answer, never inferred from `settled`. A terminal row whose process survives is reported here as non-quiescent."
+        },
+        "pending": {
+          "type": "boolean",
+          "description": "True when the cancel was requested but the child's settlement was not published: its cancellation is real, its terminal record is not (yet), and its reservation stays on the turn's books. `quiescence_pending` in `note` says the same thing in words. False means `settled`/`quiescent` are the finished answer."
         },
         "processesStillRunning": {
           "type": "array",
           "maxItems": 64,
           "items": {"type": "string", "maxLength": 512},
-          "description": "The processes this child registered that cannot prove they stopped, as `<taskId>: <description>` lines. Empty is a claim the registry can back; a non-empty list means `quiescent` is false and the child's side effects may still be happening."
+          "description": "The processes this child registered that cannot prove they stopped, as `<taskId>: <description>` lines, read when this answer was formed. Empty is a claim the registry can back; a non-empty list means `quiescent` is false and the child's side effects may still be happening."
         },
         "note": {
           "type": "string",
@@ -1912,8 +2201,8 @@
         "limitRows": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 64,
-          "description": "Ceiling on returned request rows. The producer already bounds a turn to the loop's request budget; this is the reader's own ceiling, so a caller can never be handed an unbounded array."
+          "maximum": 4096,
+          "description": "Ceiling on returned request rows (default 64). Up to 4096 lets a client read a long turn's whole ledger; the bounds still cap one reply, and a caller can never be handed an unbounded array."
         }
       }
     },
@@ -1926,7 +2215,7 @@
         "turnId": {"$ref": "#/$defs/namespacedId"},
         "requests": {
           "type": "array",
-          "maxItems": 64,
+          "maxItems": 4096,
           "items": {"type": "object"},
           "description": "The turn's per-request ledger rows, in booking order, each one an events-contract `usageBlock` (validated against that schema, not restated here). The rows are the fact; no total is returned, because a total that cannot be decomposed is exactly what context.md L1 forbids."
         },
@@ -2194,6 +2483,9 @@
         {"$ref": "#/$defs/recallResult"},
         {"$ref": "#/$defs/rewindReadResult"},
         {"$ref": "#/$defs/rewindRestoreResult"},
+        {"$ref": "#/$defs/sessionCompactResult"},
+        {"$ref": "#/$defs/sideQuestionResult"},
+        {"$ref": "#/$defs/sideQuestionCancelResult"},
         {"$ref": "#/$defs/taskListResult"},
         {"$ref": "#/$defs/taskReadResult"},
         {"$ref": "#/$defs/taskCancelResult"},
@@ -2296,6 +2588,10 @@
         "session.attach",
         "session.detach",
         "session.list",
+        "session.compact",
+        "session.sideQuestion",
+        "session.sideConversation",
+        "session.sideQuestionCancel",
         "history.memorySources",
         "history.invalidate",
         "event.fetch",
@@ -2580,6 +2876,31 @@
           "then": {"properties": {"params": {"$ref": "#/$defs/sessionListParams"}}}
         },
         {
+          "if": {"required": ["method"], "properties": {"method": {"const": "session.compact"}}},
+          "then": {"properties": {"params": {"$ref": "#/$defs/sessionCompactParams"}}}
+        },
+        {
+          "if": {
+            "required": ["method"],
+            "properties": {"method": {"const": "session.sideQuestion"}}
+          },
+          "then": {"properties": {"params": {"$ref": "#/$defs/sideQuestionParams"}}}
+        },
+        {
+          "if": {
+            "required": ["method"],
+            "properties": {"method": {"const": "session.sideConversation"}}
+          },
+          "then": {"properties": {"params": {"$ref": "#/$defs/sideConversationParams"}}}
+        },
+        {
+          "if": {
+            "required": ["method"],
+            "properties": {"method": {"const": "session.sideQuestionCancel"}}
+          },
+          "then": {"properties": {"params": {"$ref": "#/$defs/sideQuestionCancelParams"}}}
+        },
+        {
           "if": {"required": ["method"], "properties": {"method": {"const": "blob.read"}}},
           "then": {"properties": {"params": {"$ref": "#/$defs/blobReadParams"}}}
         }
@@ -2605,14 +2926,223 @@
         "error": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["code", "message"],
+          "required": ["code", "errorName", "message"],
           "properties": {
             "code": {"$ref": "#/$defs/errorCode"},
+            "errorName": {"$ref": "#/$defs/errorName"},
             "message": {"type": "string", "minLength": 1, "maxLength": 256},
             "data": {"type": "object"}
-          }
+          },
+          "allOf": [
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32700}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "parse_error"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32600}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "invalid_request"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32601}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "method_not_found"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32602}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "invalid_params"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32603}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "internal_error"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32001}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "version_mismatch"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32002}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "protocol_violation"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32003}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "hello_required"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32004}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "hello_already_done"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32005}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "feature_unsupported"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32010}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "cursor_expired"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32012}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "epoch_changed"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32013}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "cursor_from_future"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32020}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "backpressure"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32022}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "connection_quota_exceeded"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32023}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "session_quota_exceeded"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32025}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "subscription_quota_exceeded"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32026}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "approval_quota_exceeded"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32030}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "frame_too_large"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32031}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "parse_depth_exceeded"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32032}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "framing_error"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32041}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "unauthorized"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32042}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "not_attached"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32043}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "approval_already_resolved"}}
+              }
+            },
+            {
+              "if": {"required": ["code"], "properties": {"code": {"const": -32051}}},
+              "then": {
+                "required": ["errorName"],
+                "properties": {"errorName": {"const": "instance_mismatch"}}
+              }
+            }
+          ]
         }
       }
+    },
+    "errorName": {
+      "type": "string",
+      "enum": [
+        "parse_error",
+        "invalid_request",
+        "method_not_found",
+        "invalid_params",
+        "internal_error",
+        "version_mismatch",
+        "protocol_violation",
+        "hello_required",
+        "hello_already_done",
+        "feature_unsupported",
+        "cursor_expired",
+        "epoch_changed",
+        "cursor_from_future",
+        "backpressure",
+        "connection_quota_exceeded",
+        "session_quota_exceeded",
+        "subscription_quota_exceeded",
+        "approval_quota_exceeded",
+        "frame_too_large",
+        "parse_depth_exceeded",
+        "framing_error",
+        "unauthorized",
+        "not_attached",
+        "approval_already_resolved",
+        "instance_mismatch"
+      ],
+      "description": "The stable machine name of the error code, from RpcCode::name() in pet-rpc and the §12 table. Every Harness IPC error frame carries it as a required field; it is paired with its numeric `code` by the rpcError schema, so a client may branch on either without parsing `message`. ACP error frames are outside this contract."
     },
     "errorCode": {
       "type": "integer",
@@ -3326,6 +3856,10 @@
           "type": "object",
           "required": ["mode", "criteria"],
           "properties": {
+            "judge": {
+              "enum": ["local", "evaluator"],
+              "description": "`local` is the compatibility default for clients and goals that omit this field; `evaluator` requests a read-only reviewer child."
+            },
             "mode": {
               "enum": ["all"],
               "description": "The acceptance mode. `all` is the only value the engine judges: every `required` criterion must have passing evidence of its own kind (machine for check/artifact/rubric, a person's attestation for manual). A mode the engine cannot honour is not declared — the wire has no `any`, so no client can read one shape from this file and another from the runner."

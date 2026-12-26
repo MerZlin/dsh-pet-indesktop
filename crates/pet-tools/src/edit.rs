@@ -1,11 +1,11 @@
-//! `fs.edit`: read-then-edit with a unique match and a revision check.
+//! `fs.edit`: read-or-write-then-edit with a unique match and a revision check.
 //!
 //! Design follows dim's
 //! `crates/dim-agent-capabilities/src/workspace_tools/files/edit.rs` (MIT,
 //! Copyright the dim contributors; upstream checkout at
 //! `D:/dsh-pet-4.5/research/upstream/dim`): the replacement is derived
-//! from the bytes this session actually read, the old text must match exactly
-//! once, and the file's revision is re-checked before the write so an edit
+//! from the bytes this session actually read or wrote, the old text must match
+//! exactly once, and the file's revision is re-checked before the write so an edit
 //! computed against stale content is refused instead of applied. It is not a
 //! port: pet-harness has no per-file lock manager, so the same guarantees are
 //! carried by the read ledger in [`crate::read_ledger`] plus the tool's own
@@ -28,7 +28,7 @@ use crate::verify_on_write::{self, SyntaxVerdict};
 use crate::read_ledger;
 use crate::{
     absolute_argument, build_prepared, ensure_inside_workspace, observe_file, operation_id,
-    short_digest, write_atomically,
+    short_digest, write_atomically_checked, ConditionalWriteError,
 };
 
 pub const FS_EDIT_VERSION: &str = "1";
@@ -64,9 +64,10 @@ impl Tool for FsEdit {
             timeout_ms: 10_000,
             max_output_bytes: 4 * 1024,
             approval_requirement: ApprovalRequirement::OnMutation,
-            description: "Replace one exact piece of text in a file the session has read with \
-                          fs.read. The old text must match exactly once, and the file must not \
-                          have changed since it was read."
+            description: "Replace one exact piece of text in a file this session read with \
+                          fs.read or wrote with fs.write. Old text must match exactly once and \
+                          file must still match last read/write; outside change makes edit \
+                          fail — re-check current content."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -117,8 +118,9 @@ impl Tool for FsEdit {
         // refused anyway. The authoritative check repeats in `execute`.
         if read_ledger::lookup(ctx, &observation.normalized).is_none() {
             return Err(ToolError::invalid_input(format!(
-                "fs.edit needs a prior fs.read of {} in this session: read the file, then derive \
-                 oldText from what it actually says",
+                "fs.edit needs a prior fs.read or a successful fs.write of {} in this session: \
+                 read the file or use the content this session wrote, then derive oldText from \
+                 what it actually contains",
                 observation.normalized
             )));
         }
@@ -180,7 +182,8 @@ impl Tool for FsEdit {
             let Some(record) = read_ledger::lookup(&ctx, &observation.normalized) else {
                 return ToolExecution::not_started(
                     ErrorClass::InvalidInput,
-                    "the file is no longer in this session's read set; read it again before editing",
+                    "the file is no longer in this session's read or write record; read it again \
+                     before editing",
                 );
             };
             let bytes = match std::fs::read(&observation.normalized) {
@@ -196,17 +199,18 @@ impl Tool for FsEdit {
                     )
                 }
             };
-            // Staleness is measured against the revision of the *read*, not
-            // against the moment before the write: a change made between the two
-            // makes the edit's premise false, and the other writer's bytes must
-            // survive.
+            // Staleness is measured against the revision this session recorded
+            // (from its read or its own write), not against the moment before
+            // the write: a change made between the two makes the edit's premise
+            // false, and the other writer's bytes must survive.
             let current = sha256_digest(&bytes);
             if current != record.revision {
                 return ToolExecution {
                     outcome: Outcome::Failed,
                     summary: format!(
-                        "{} changed since it was read ({} -> {}); nothing was written. Read it \
-                         again and derive oldText from the new content.",
+                        "{} changed since this session last read or wrote it ({} -> {}); nothing \
+                         was written. Re-check the current content, read it again, and derive \
+                         oldText from the new content.",
                         observation.normalized,
                         short_digest(&record.revision),
                         short_digest(&current)
@@ -271,16 +275,41 @@ impl Tool for FsEdit {
             updated.push_str(&content[index + old_text.len()..]);
             let lines_after = updated.lines().count();
             let diff = diff_summary(&content, old_text, new_text, match_line);
-            if let Err(error) =
-                write_atomically(Path::new(&observation.normalized), updated.as_bytes())
-            {
+            if let Err(error) = write_atomically_checked(
+                Path::new(&observation.normalized),
+                updated.as_bytes(),
+                &record.revision,
+            ) {
+                let (summary, class) = match error {
+                    ConditionalWriteError::Conflict { actual, .. } => {
+                        let actual = actual
+                            .as_deref()
+                            .map(short_digest)
+                            .unwrap_or_else(|| "absent".to_string());
+                        (
+                            format!(
+                                "{} changed before the edit could be published ({} -> {}); the \
+                                 newer version was preserved and nothing was written. Re-check \
+                                 the current content, read it again, and derive oldText from the \
+                                 new content.",
+                                observation.normalized,
+                                short_digest(&record.revision),
+                                actual
+                            ),
+                            ErrorClass::InvalidInput,
+                        )
+                    }
+                    ConditionalWriteError::Io(error) => {
+                        (format!("write failed: {error}"), ErrorClass::ExternalError)
+                    }
+                };
                 return ToolExecution {
                     outcome: Outcome::Failed,
-                    summary: format!("write failed: {error}"),
+                    summary,
                     output: None,
                     output_digest: None,
                     exit_code: None,
-                    error_class: Some(ErrorClass::ExternalError),
+                    error_class: Some(class),
                     truncated: false,
                     execution_quiescent: true,
                     side_effect_started: false,

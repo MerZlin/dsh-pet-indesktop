@@ -41,6 +41,35 @@ pub enum RpcCode {
 }
 
 impl RpcCode {
+    /// Every code this build declares (the closed `errorCode` set).
+    pub const ALL: [RpcCode; 25] = [
+        RpcCode::ParseError,
+        RpcCode::InvalidRequest,
+        RpcCode::MethodNotFound,
+        RpcCode::InvalidParams,
+        RpcCode::InternalError,
+        RpcCode::VersionMismatch,
+        RpcCode::ProtocolViolation,
+        RpcCode::HelloRequired,
+        RpcCode::HelloAlreadyDone,
+        RpcCode::FeatureUnsupported,
+        RpcCode::CursorExpired,
+        RpcCode::EpochChanged,
+        RpcCode::CursorFromFuture,
+        RpcCode::Backpressure,
+        RpcCode::ConnectionQuotaExceeded,
+        RpcCode::SessionQuotaExceeded,
+        RpcCode::SubscriptionQuotaExceeded,
+        RpcCode::ApprovalQuotaExceeded,
+        RpcCode::FrameTooLarge,
+        RpcCode::ParseDepthExceeded,
+        RpcCode::FramingError,
+        RpcCode::Unauthorized,
+        RpcCode::NotAttached,
+        RpcCode::ApprovalAlreadyResolved,
+        RpcCode::InstanceMismatch,
+    ];
+
     pub fn number(self) -> i32 {
         match self {
             RpcCode::ParseError => -32700,
@@ -177,6 +206,10 @@ pub const METHODS: &[&str] = &[
     "session.attach",
     "session.detach",
     "session.list",
+    "session.compact",
+    "session.sideQuestion",
+    "session.sideConversation",
+    "session.sideQuestionCancel",
     "history.memorySources",
     "history.invalidate",
     "event.fetch",
@@ -280,5 +313,69 @@ mod tests {
     fn a_parse_error_carries_a_null_id() {
         let fault = RpcFault::closing(RpcCode::ParseError, "not json");
         assert_eq!(fault.to_value(None)["id"], Value::Null);
+    }
+
+    #[test]
+    fn every_error_frame_name_and_pair_matches_the_contract_schema() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|path| path.parent())
+            .expect("workspace root")
+            .join("contracts")
+            .join("ipc.schema.json");
+        let text = std::fs::read_to_string(&path).expect("read ipc.schema.json");
+        let schema: Value = serde_json::from_str(&text).expect("ipc.schema.json parses");
+        let names: Vec<String> = schema["$defs"]["errorName"]["enum"]
+            .as_array()
+            .expect("errorName enum")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        let codes: Vec<i64> = schema["$defs"]["errorCode"]["enum"]
+            .as_array()
+            .expect("errorCode enum")
+            .iter()
+            .filter_map(Value::as_i64)
+            .collect();
+        let pairings: std::collections::BTreeMap<i64, String> = schema["$defs"]["rpcError"]
+            ["properties"]["error"]["allOf"]
+            .as_array()
+            .expect("error pairing")
+            .iter()
+            .map(|branch| {
+                (
+                    branch["if"]["properties"]["code"]["const"]
+                        .as_i64()
+                        .expect("pair code"),
+                    branch["then"]["properties"]["errorName"]["const"]
+                        .as_str()
+                        .expect("pair name")
+                        .to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(RpcCode::ALL.len(), names.len());
+        assert_eq!(RpcCode::ALL.len(), codes.len());
+        assert_eq!(RpcCode::ALL.len(), pairings.len());
+        for code in RpcCode::ALL {
+            let name = code.name();
+            assert!(names.iter().any(|declared| declared == name));
+            assert!(codes.contains(&i64::from(code.number())));
+            assert_eq!(
+                pairings.get(&i64::from(code.number())).map(String::as_str),
+                Some(name)
+            );
+            let frame =
+                RpcFault::new(code, "something failed").to_value(Some(&serde_json::json!(1)));
+            let error = frame["error"].as_object().expect("error object");
+            let keys: std::collections::BTreeSet<&str> = error.keys().map(String::as_str).collect();
+            assert_eq!(
+                keys,
+                std::collections::BTreeSet::from(["code", "errorName", "message"])
+            );
+            assert_eq!(error["code"], serde_json::json!(code.number()));
+            assert_eq!(error["errorName"], serde_json::json!(name));
+        }
     }
 }

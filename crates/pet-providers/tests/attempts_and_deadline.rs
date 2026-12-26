@@ -34,6 +34,7 @@ use pet_kernel::ports::{
     RecordingSink, Role,
 };
 use pet_providers::openai::{OpenAiCompatConfig, OpenAiCompatProvider};
+use pet_providers::transport::{with_retry_waiter, RetryWaiter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -49,6 +50,8 @@ enum Reply {
     RateLimited(&'static str),
     /// `200` with this stream, then the connection closes.
     Sse(&'static str),
+    /// `200` with this stream after a delay, then the connection closes.
+    SseAfter(&'static str, Duration),
     /// Accept the request and say nothing for this long, then close.
     Silent(Duration),
 }
@@ -89,6 +92,10 @@ impl Endpoint {
                             .await;
                         }
                         Reply::Sse(body) => respond(stream, "200 OK", body).await,
+                        Reply::SseAfter(body, delay) => {
+                            tokio::time::sleep(delay).await;
+                            respond(stream, "200 OK", body).await;
+                        }
                         Reply::Silent(stall) => {
                             tokio::time::sleep(stall).await;
                             drop(stream);
@@ -233,16 +240,63 @@ async fn an_answer_reports_the_attempts_that_reached_the_endpoint() {
     let endpoint = Endpoint::start(Reply::Unavailable).await;
     let provider = endpoint.provider();
     let mut sink = RecordingSink::default();
-    let error = provider
-        .stream(request(u32::MAX, None), &mut sink, CancelToken::new())
-        .await
-        .expect_err("every attempt is a 503");
+    let waiter = RetryWaiter::new(|_| Box::pin(async {}));
+    let error = with_retry_waiter(
+        waiter,
+        provider.stream(request(u32::MAX, None), &mut sink, CancelToken::new()),
+    )
+    .await
+    .expect_err("every attempt is a 503");
     assert_eq!(
         endpoint.requests(),
-        4,
-        "with no caller ceiling the adapter's own policy (three retries) decides"
+        6,
+        "with no caller ceiling the adapter's own policy (five retries) decides"
     );
-    assert_eq!(error.attempts, 4);
+    assert_eq!(error.attempts, 6);
+}
+
+/// The default provider config carries no whole-request absolute timeout, so a healthy
+/// slow response is not cut by a hidden reqwest total timeout. An explicit non-zero
+/// timeout still works (covered by `cancel_and_error_body`).
+#[cfg(feature = "retry")]
+#[tokio::test]
+async fn the_default_provider_client_has_no_whole_request_timeout() {
+    let endpoint = Endpoint::start(Reply::SseAfter(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"slow\"}}]}
+
+data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}
+
+data: [DONE]
+
+",
+        Duration::from_millis(250),
+    ))
+    .await;
+    let provider = endpoint.provider();
+    assert_eq!(
+        OpenAiCompatConfig::new(
+            "http://127.0.0.1:1",
+            "loopback-model",
+            ModelLimits {
+                context_window: 131_072,
+                max_output_tokens: 8_192,
+            },
+        )
+        .request_timeout_ms,
+        0,
+        "the default provider config states no per-request timeout"
+    );
+    let mut sink = RecordingSink::default();
+    let started = Instant::now();
+    let outcome = provider
+        .stream(request(u32::MAX, None), &mut sink, CancelToken::new())
+        .await
+        .expect("a slow-but-successful response is not cut");
+    assert_eq!(outcome.text, "slow");
+    assert!(
+        started.elapsed() >= Duration::from_millis(200),
+        "the response really waited"
+    );
 }
 
 /// **A11.** A deadline bounds the wait for the response headers: the endpoint accepts the

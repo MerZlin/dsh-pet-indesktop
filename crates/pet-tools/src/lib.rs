@@ -7,6 +7,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,9 @@ use pet_kernel::ports::{
     ApprovalRequirement, BoxFut, ExecShape, MismatchClass, PreparedCall, RecheckOutcome,
     TargetObservation, Tool, ToolContext, ToolDescriptor, ToolError, ToolExecution, ToolMediaFact,
     ToolRegistry, TOOL_MEDIA_KEY, VISION_BASIS_NATIVE, VISION_BASIS_NONE,
+};
+use pet_kernel::token_estimate::{
+    billed_bytes, billed_bytes_of, tokens_from_billed, BYTES_PER_TOKEN,
 };
 use pet_kernel::CancelToken;
 use pet_kernel::ToolTarget;
@@ -41,6 +45,7 @@ pub mod process_limits;
 mod process_tree;
 mod read_ledger;
 mod recall;
+mod recall_index;
 mod repeat_read;
 pub mod rewind;
 mod scratch;
@@ -49,6 +54,7 @@ mod search;
 mod test_support;
 mod walk;
 mod workspace_changes;
+pub use workspace_changes::{path_is_covered_by_scan, path_is_covered_by_scan_display};
 pub mod workspace_identity;
 
 pub mod doc_worker;
@@ -61,6 +67,7 @@ pub mod skills;
 pub mod task_merge;
 pub mod tasks;
 pub mod verify_on_write;
+pub mod wait;
 pub mod web;
 
 pub use ask::{Ask, ASK_ANSWER_BYTES, ASK_VERSION};
@@ -70,8 +77,9 @@ pub use doc::{
 pub use edit::FsEdit;
 pub use host::{HostSearch, HostTools, HostWiring, SearchSource, HOST_TOOLS_ENV};
 pub use memory::{
-    MemoryProposal, MemoryProposalOutcome, MemoryPropose, MemoryRemember, MEMORY_KINDS,
-    MEMORY_REMEMBER_TOOL, MEMORY_REMEMBER_VERSION, MEMORY_SCOPES, MEMORY_TEXT_MAX_CHARS,
+    explicit_remember_request, user_asked_to_remember, MemoryProposal, MemoryProposalOutcome,
+    MemoryPropose, MemoryRemember, MEMORY_KINDS, MEMORY_REMEMBER_TOOL, MEMORY_REMEMBER_VERSION,
+    MEMORY_SCOPES, MEMORY_TEXT_MAX_CHARS,
 };
 pub use memory_read::{
     render_line, MemoryEntryView, MemoryQueryAnswer, MemoryQueryRequest, MemoryQueryTool,
@@ -80,13 +88,24 @@ pub use memory_read::{
     MEMORY_QUERY_TOOL, MEMORY_READ_ANSWER_BYTES, MEMORY_READ_TOOL, MEMORY_READ_VERSION,
 };
 pub use plan::{
-    plan_from_arguments, Plan, PlanCompletion, PlanCounts, PlanError, PlanItem, PlanLimits,
-    PlanRevision, PlanStatus, PlanUpdate, PLAN_COMPLETION_BASIS, PLAN_ID_MAX_CHARS,
-    PLAN_ITEM_MAX_CHARS, PLAN_MAX_ITEMS, PLAN_TOOL,
+    apply_plan_update, plan_from_arguments, DeliveryCheck, DeliveryCheckStatus, Plan,
+    PlanCompletion, PlanCounts, PlanError, PlanItem, PlanLimits, PlanRevision, PlanStatus,
+    PlanUpdate, PLAN_COMPLETION_BASIS, PLAN_ID_MAX_CHARS, PLAN_ITEM_MAX_CHARS, PLAN_MAX_ITEMS,
+    PLAN_TOOL,
+};
+pub use read_ledger::{
+    forget_session_for_tests, invalidate_read_exposure, invalidate_read_exposure_at,
+    restore_file_observations, RecoveredFileObservation,
 };
 pub use recall::{
-    recall_query, Recall, RecallAnswer, RecallFault, RecallQuery, RecallRecord, RecallScope,
-    RecallSource, RECALL_MAX_RECORDS, RECALL_OUTPUT_MAX_BYTES, RECALL_TOOL,
+    recall_call, recall_query, Recall, RecallAnswer, RecallCall, RecallFault, RecallQuery,
+    RecallRecord, RecallScope, RecallSearch, RecallSource, RECALL_MAX_RECORDS,
+    RECALL_OUTPUT_MAX_BYTES, RECALL_TOOL,
+};
+pub use recall_index::{
+    IndexEntry, OutputMatch, SearchCursor, SearchHit, SearchRequest, SearchTerm, TurnIndex,
+    TurnSpan, RECALL_SEARCH_OUTPUT_SCAN_MAX_BYTES, RECALL_SEARCH_QUERY_MAX_CHARS,
+    RECALL_SEARCH_SCAN_MAX_RECORDS, SEARCH_CURSOR_PREFIX,
 };
 pub use search::{FsGlob, FsSearch};
 pub use skills::{
@@ -134,11 +153,12 @@ pub const EXEC_RUN_VERSION: &str = "3";
 ///
 /// Two ceilings bound a read ([`DEFAULT_READ_MAX_CHARS`], [`DEFAULT_READ_MAX_TOKENS`]), and both
 /// are stated in units a reader can check against the answer itself. This number exists for the
-/// case neither of them reaches: one line of 4-byte characters reaches the token ceiling at
-/// `DEFAULT_READ_MAX_TOKENS × BYTES_PER_ESTIMATED_TOKEN` = 48 000 bytes, so a normal answer
-/// never comes near 65 536 — but a bug in the accounting would, and a file is not allowed to
-/// turn into a memory claim. It is also the `max_output_bytes` the descriptor declares, so the
-/// backstop the model is told about is the one the collector enforces.
+/// case neither of them reaches: a line reaches the token ceiling at
+/// `DEFAULT_READ_MAX_TOKENS × BYTES_PER_TOKEN` = 48 000 billed bytes, and a character is never
+/// billed fewer bytes than its UTF-8 length, so a normal answer never comes near 65 536 — but a
+/// bug in the accounting would, and a file is not allowed to turn into a memory claim. It is
+/// also the `max_output_bytes` the descriptor declares, so the backstop the model is told about
+/// is the one the collector enforces.
 const DEFAULT_READ_LIMIT: u64 = 64 * 1024;
 const DEFAULT_OUTPUT_LIMIT: u64 =
     pet_kernel::tool_delivery::TOOL_PAGE_PAYLOAD_CONSERVATIVE_BYTES as u64;
@@ -154,28 +174,16 @@ const DEFAULT_READ_MAX_CHARS: u64 = DELIVERED_TOOL_TEXT_CHARS as u64;
 /// The estimate of tokens one `fs.read` answer may carry, unless the host declares otherwise.
 ///
 /// **An estimate, never a measurement**: the real tokenizer belongs to the endpoint and this
-/// build has never had one, so the number comes from the same bytes-over-four estimate the
-/// context layer charges ([`BYTES_PER_ESTIMATED_TOKEN`]) — which makes "~12 000 tokens" describe
-/// the same unit the window is budgeted in.
-///
-/// It is the ceiling that keeps a page of Chinese from spending three times the window a page of
-/// English does. At three bytes per character 12 000 estimated tokens is 16 000 characters, where
-/// the character ceiling alone would allow 24 000: the two ceilings therefore bind for different
-/// scripts — the character ceiling first for text averaging under two bytes per character, the
-/// token ceiling first for CJK and for emoji — and both are reachable, which a pair whose
-/// character ceiling is four times its token ceiling would not be.
+/// build has never had one, so the number comes from the shared
+/// [`pet_kernel::token_estimate::estimate_tokens`] arithmetic the context layer charges the
+/// window with: each ASCII character bills one byte, every other character bills
+/// [`pet_kernel::token_estimate::WIDE_CHAR_BYTES`] (five) bytes, and the sum is divided by
+/// [`BYTES_PER_TOKEN`] once. The declared ceiling and the window spend are therefore the same
+/// unit — an ASCII page hits the 24 000-character ceiling first (about 6 000 estimated tokens),
+/// while a Chinese page reaches 12 000 estimated tokens at about 9 600 characters (48 000 billed
+/// bytes). Both ceilings are reachable, which a pair whose character ceiling is four times its
+/// token ceiling would not be.
 const DEFAULT_READ_MAX_TOKENS: u64 = 12_000;
-
-/// Serialized bytes per estimated token, mirrored from `pet_context::BYTES_PER_TOKEN`.
-///
-/// This mirrors a **contract**: if it drifts, an answer's "~N tokens" stops
-/// describing the same unit the window is budgeted in.
-///
-/// So it is never changed here alone: `pet_context::BYTES_PER_TOKEN`'s own docstring names this
-/// constant back, `contracts/context.md` §7 states the estimate as serialized bytes ÷ 4, and
-/// `the_mirrored_token_estimate_is_pinned_and_documented` fails if either side's
-/// docstring stops naming the other.
-const BYTES_PER_ESTIMATED_TOKEN: u64 = 4;
 
 /// The narrowest ceilings a host may declare for `fs.read`.
 ///
@@ -224,18 +232,20 @@ impl ReadLimits {
     ///
     /// `max_chars` stops at the delivery page (a longer answer is cut above this tool, with no
     /// line cursor), and `max_tokens` stops where the byte backstop would take over
-    /// (`DEFAULT_READ_LIMIT` bytes is that many tokens).
+    /// (`DEFAULT_READ_LIMIT` bytes is that many billed bytes at four per token, and rendered
+    /// bytes never exceed billed bytes).
     pub const WIDEST: ReadLimits = ReadLimits {
         max_chars: DEFAULT_READ_MAX_CHARS,
-        max_tokens: DEFAULT_READ_LIMIT / BYTES_PER_ESTIMATED_TOKEN,
+        max_tokens: DEFAULT_READ_LIMIT / BYTES_PER_TOKEN,
     };
 }
 
 /// Registers the production tool set against one workspace root.
 ///
 /// This is the surface a model may name in a real turn, so it holds only tools that do
-/// work a user asked for. `test.sleep` — the probe that holds a turn open so a test can
-/// cancel or kill it — is not one of them; it lives behind [`test_registry`].
+/// work a user asked for. The test probes — `test.sleep`, which holds a turn open for a
+/// named duration, and `test.gate`, which holds it until a test endpoint says go — are not
+/// among them; they live behind [`test_registry`].
 ///
 /// The three capabilities that need something only the host has are absent here by
 /// construction: `recall` needs a log, `web.search` needs a backend, and `skill.update` needs
@@ -246,11 +256,11 @@ pub fn registry(workspace_root: &Path) -> ToolRegistry {
     registry_with_host(workspace_root, HostWiring::default())
 }
 
-/// The production set plus the probe the harness tests need, registered explicitly.
+/// The production set plus the probes the harness tests need, registered explicitly.
 ///
-/// A test that wants `test.sleep` says so by calling this instead of `registry()`; nothing
-/// in production can reach the probe by accident, and no environment variable switches a
-/// capability on behind the caller's back (B14/F15).
+/// A test that wants `test.sleep` or `test.gate` says so by calling this instead of
+/// `registry()`; nothing in production can reach the probes by accident, and no environment
+/// variable switches a capability on behind the caller's back (B14/F15).
 pub fn test_registry(workspace_root: &Path) -> ToolRegistry {
     registry_with_host(
         workspace_root,
@@ -340,8 +350,14 @@ pub fn registry_with_host(workspace_root: &Path, wiring: HostWiring) -> ToolRegi
         // the advanced setting says 0, and then there is no tool to talk to.
         crate::tasks::register_tools(&mut registry, control);
     }
+    if let Some(source) = wiring.async_inputs.clone() {
+        registry.register(Arc::new(wait::WaitTool::new(source)));
+    }
     if wiring.test_tools {
         registry.register(Arc::new(SlowProbe::new()));
+        // Two probes, two shapes of "hold the turn open": a duration the script names, and a
+        // handoff the test decides. A test with work to do mid-turn cannot name the duration.
+        registry.register(Arc::new(GateProbe::new()));
     }
     // The three skill tools are registered **last**, and that order is load-bearing: `skill.list`
     // and `skill.read` answer a skill's `requires-tools` declaration from the table they were
@@ -438,8 +454,7 @@ fn workspace_root_guard(_registry: &ToolRegistry, _root: &Path) {}
 /// (`evidence/45/d1-coding/FINDING-relative-paths.md`). The schema now states the rule
 /// up front in the same words the resolver uses, so one wording serves every tool.
 pub(crate) const PATH_PARAM_DESCRIPTION: &str =
-    "Path to the file. Absolute (D:/work/file.txt) or relative to the workspace root \
-     (report.docx, sub/note.txt). A path that climbs out of the workspace with `..` is refused.";
+    "Path: absolute (D:/work/file.txt) or workspace-relative; `..` escape refused.";
 
 fn absolute_argument(
     arguments: &Value,
@@ -787,21 +802,24 @@ impl LineRead {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct AnswerUsage {
     /// Characters of rendered answer, counted as characters and not bytes: a Chinese page of
-    /// 16 000 characters is 48 000 bytes, and a byte count would call it three times the page.
+    /// 9 600 characters is 28 800 bytes, and a byte count would call it three times the page.
     chars: u64,
-    /// The rendered answer's bytes, which is what the token estimate is taken over and what the
-    /// byte backstop measures.
+    /// The rendered answer's bytes, which is what the byte backstop measures.
     bytes: u64,
+    /// Billed bytes under the shared token estimate: one per ASCII character,
+    /// [`pet_kernel::token_estimate::WIDE_CHAR_BYTES`] per non-ASCII character. Tracked as the
+    /// answer grows so the token ceiling can be checked without re-scanning the rendered text.
+    billed: u64,
 }
 
 impl AnswerUsage {
-    /// Estimated tokens of the answer, over its rendered bytes.
+    /// Estimated tokens of the answer, in the context window's unit.
     ///
-    /// The same bytes-over-four estimate the context layer charges for a message of this text,
-    /// so the number in a truncation sentence and the number the window is charged cannot
-    /// disagree. It is not a tokenization: no tokenizer for any endpoint lives in this build.
+    /// The same arithmetic [`pet_kernel::token_estimate::estimate_tokens`] applies to a
+    /// prompt, so an English answer and a Chinese answer are both charged what the window
+    /// spends. It is not a tokenization: no tokenizer for any endpoint lives in this build.
     fn tokens(self) -> u64 {
-        self.bytes.div_ceil(BYTES_PER_ESTIMATED_TOKEN)
+        tokens_from_billed(self.billed)
     }
 }
 
@@ -877,6 +895,8 @@ struct LineCollector {
     /// Characters of `rendered`, tracked as lines are carried: the ceiling is stated in
     /// characters, and recounting the whole answer per line would make a long page quadratic.
     rendered_chars: u64,
+    /// Billed bytes of `rendered`, tracked beside `rendered_chars` for the same reason.
+    rendered_billed: u64,
     carried: u64,
     end: Option<u64>,
     cut_line: bool,
@@ -906,6 +926,7 @@ impl LineCollector {
             limits,
             rendered: String::new(),
             rendered_chars: 0,
+            rendered_billed: 0,
             carried: 0,
             end: None,
             cut_line: false,
@@ -925,6 +946,7 @@ impl LineCollector {
         AnswerUsage {
             chars: self.rendered_chars,
             bytes: self.rendered.len() as u64,
+            billed: self.rendered_billed,
         }
     }
 
@@ -988,10 +1010,12 @@ impl LineCollector {
         let overhead = AnswerUsage {
             chars: used.chars + (separator + prefix.chars().count()) as u64,
             bytes: used.bytes + (separator + prefix.len()) as u64,
+            billed: used.billed + separator as u64 + billed_bytes_of(&prefix),
         };
         let full = AnswerUsage {
             chars: overhead.chars + text.chars().count() as u64,
             bytes: overhead.bytes + text.len() as u64,
+            billed: overhead.billed + billed_bytes_of(&text),
         };
         let (text, usage) =
             if !self.line_overflowed && ReadCeiling::exceeded(full, self.limits).is_none() {
@@ -1007,6 +1031,7 @@ impl LineCollector {
                         let next = AnswerUsage {
                             chars: usage.chars + 1,
                             bytes: usage.bytes + ch.len_utf8() as u64,
+                            billed: usage.billed + billed_bytes(ch),
                         };
                         if let Some(ceiling) = ReadCeiling::exceeded(next, self.limits) {
                             return Some(ceiling);
@@ -1033,6 +1058,7 @@ impl LineCollector {
         self.rendered.push_str(&prefix);
         self.rendered.push_str(text);
         self.rendered_chars = usage.chars;
+        self.rendered_billed = usage.billed;
         self.carried += 1;
         self.end = Some(line);
     }
@@ -1078,7 +1104,7 @@ const LINE_PREFIX_ARROW: &str = "\u{2192}";
 /// boundary instead of stopping at a ceiling it could not land on.
 fn line_cap(limits: ReadLimits) -> usize {
     let by_chars = limits.max_chars.saturating_mul(UTF8_MAX_BYTES as u64);
-    let by_tokens = limits.max_tokens.saturating_mul(BYTES_PER_ESTIMATED_TOKEN);
+    let by_tokens = limits.max_tokens.saturating_mul(BYTES_PER_TOKEN);
     by_chars.min(by_tokens).min(DEFAULT_READ_LIMIT) as usize + UTF8_MAX_BYTES
 }
 
@@ -1754,41 +1780,23 @@ impl Tool for FsRead {
             max_output_bytes: DEFAULT_READ_LIMIT,
             approval_requirement: ApprovalRequirement::None,
             description: format!(
-                "Read a file from the workspace by lines: one window of it per call. \
-                 `startLine` (1-based, defaults to 1) and `lineCount` (defaults to as many lines \
-                 as the answer's ceilings hold, to the end of the file) name the window, and \
-                 every line the answer carries is prefixed with its own real number as \
-                 `{{line}}→{{text}}` (U+2192, not padded), so quoting a line needs no counting. \
-                 The prefix is **not** part of the file: the text after the arrow is the line's \
-                 own bytes, and that is what `fs.edit`'s `oldText` must match. One answer is \
-                 bounded by two ceilings — {max_chars} characters and ~{max_tokens} estimated \
-                 tokens — and whichever arrives first ends the answer; the token count is an \
-                 **estimate** over the answer's bytes (a real tokenizer belongs to the endpoint \
-                 and this build has none), so it is written as a `~` number and never as a \
-                 measurement. Two ceilings and not one because bytes per character differ by \
-                 script: an English character is about a quarter of an estimated token and a \
-                 Chinese one about three quarters, so the character ceiling is what bounds a \
-                 page of English while the token ceiling bounds a page of Chinese — the unit \
-                 the context window is actually spent in. The descriptor's \
-                 {backstop} byte ceiling is a **backstop**, not a limit: it exists so one very \
-                 long line cannot make the answer hold more memory than its bytes justify. The \
-                 text window states `startLine`, `endLine`, `linesReturned`, `totalLines`, `eof`, \
-                 `charsReturned`, `estimatedTokens`, the ceilings it was read under, which \
-                 ceiling ended it (`limitHit`), the real `nextStartLine` to continue from, and a \
-                 `continuation` naming the exact call for the next window. Truncation is never \
-                 silent: an answer that stops before the end says how many lines it carried, \
-                 which lines they were, how many the file has, which ceiling arrived first, and \
-                 which `startLine` continues. A single line longer than both ceilings is cut \
-                 inside itself, on a character boundary so no character arrives halved, and the \
-                 answer says so, because a line has no sub-line address. Repeating the same \
-                 request for an unchanged text file reports its revision, size, line count, \
-                 and read count instead of sending the text again. A byte offset is not an \
-                 argument (`offset`/`limit` are refused with the names to use instead). A file \
-                 whose bytes are a picture (PNG, JPEG, GIF or WebP) is answered with the picture \
-                 itself, whole: `startLine` and `lineCount` address text and are not applied to \
-                 it, so asking for a small window never turns a picture into binary text. A \
-                 picture too large to be sent is named as not sent, with the reason — never \
-                 dumped as bytes.",
+                "Read a workspace file by lines, one window/call. `startLine` (1-based, default \
+                 1) and `lineCount` (default: as ceilings hold, to EOF) choose it. Lines \
+                 prefixed `{{line}}→{{text}}` (U+2192, unpadded); prefix is **not** in file — \
+                 `fs.edit` `oldText` is text after arrow. One answer capped by {max_chars} \
+                 characters or ~{max_tokens} estimated tokens, whichever first. Tokens are an **estimate** \
+                 by character class (no real tokenizer): ASCII 1/4, others 1.25 — same as \
+                 context charges — written `~`, never measured. Chars bound English, tokens \
+                 Chinese. The {backstop}-byte descriptor ceiling is a **backstop**, not a limit \
+                 (long line can't hold excess memory). Window reports `startLine`, `endLine`, \
+                 `linesReturned`, `totalLines`, `eof`, `charsReturned`, `estimatedTokens`, \
+                 ceilings, `limitHit`, real `nextStartLine`, and `continuation` (next call). \
+                 Truncation never silent: stopped answers state lines carried, which, total, \
+                 ceiling hit, continuing `startLine`. A line over both ceilings is cut on a char \
+                 boundary (never halved) and said so. Repeating unchanged-file request returns \
+                 revision, size, line count, read count instead of text. `offset`/`limit` \
+                 refused with names to use. Pictures (PNG/JPEG/GIF/WebP) return whole ignoring \
+                 window; oversized pictures named not sent with reason, never bytes.",
                 max_chars = limits.max_chars,
                 max_tokens = limits.max_tokens,
                 backstop = DEFAULT_READ_LIMIT,
@@ -1801,20 +1809,16 @@ impl Tool for FsRead {
                     "startLine": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "The 1-based line the answer starts at. Defaults to 1; \
-                                        the `nextStartLine` of a previous answer continues \
-                                        exactly where that window ended."
+                        "description": "1-based first line; default 1. Previous `nextStartLine` \
+                                        continues where it ended."
                     },
                     "lineCount": {
                         "type": "integer",
                         "minimum": 1,
                         "description": format!(
-                            "How many lines this answer may carry. Defaults to as many as fit \
-                             the answer's ceilings ({} characters or ~{} estimated tokens), to \
-                             the end of the file — so a caller that wants a long file read whole \
-                             can simply follow `nextStartLine`. A single line longer than both \
-                             ceilings is cut inside itself, and the answer says so. A picture is \
-                             not windowed: it is answered whole whatever `lineCount` says.",
+                            "Max lines to return; default as many as fit ({} chars or ~{} \
+                             estimated tokens) to EOF; follow `nextStartLine` to read whole. \
+                             Over-long lines cut inside and said so. Pictures return whole.",
                             limits.max_chars, limits.max_tokens
                         )
                     }
@@ -2069,10 +2073,8 @@ impl Tool for FsList {
             timeout_ms: 5_000,
             max_output_bytes: DEFAULT_OUTPUT_LIMIT,
             approval_requirement: ApprovalRequirement::None,
-            description: "List the entries of a directory. The answer is capped at the \
-                          descriptor's max_output_bytes: past that it says how many entries were \
-                          left out, so a long directory is a stated truncation rather than a \
-                          file the context layer cuts."
+            description: "List a directory's entries. Past max_output_bytes the answer states \
+                          how many entries were omitted — a stated truncation."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -2260,7 +2262,7 @@ impl Tool for FsWrite {
             timeout_ms: 10_000,
             max_output_bytes: 1_024,
             approval_requirement: ApprovalRequirement::OnMutation,
-            description: "Create or replace a file with the given text content.".to_string(),
+            description: "Create or replace a file with text.".to_string(),
             parameters: json!({
                 "type": "object",
                 "required": ["path", "content"],
@@ -2367,12 +2369,14 @@ impl Tool for FsWrite {
                     ).with_details(json!({(pet_kernel::ports::REWIND_COMMITS_KEY): [
                         pet_kernel::ports::RewindCommit { path: observation.normalized.clone(), digest: Some(digest) }
                     ]}));
+                    // The bytes on disk are now this session's own, so the ledger is
+                    // rebound to them: a second write (or an edit) in the same turn
+                    // must compare against what this turn wrote, not against a read
+                    // that predates it. A successful write is itself an observation of
+                    // the current content, so it also establishes the record for a file
+                    // this session had not read before.
+                    read_ledger::rebind(&ctx, &observation.normalized, content.as_bytes());
                     if let Some(read) = read_revision {
-                        // The bytes on disk are now this session's own, so the ledger is
-                        // rebound to them: a second write (or an edit) in the same turn
-                        // must compare against what this turn wrote, not against the read
-                        // that predates it.
-                        read_ledger::rebind(&ctx, &observation.normalized, content.as_bytes());
                         if replaced_revision.as_deref() != Some(read.as_str()) {
                             let replaced = match replaced_revision.as_deref() {
                                 Some(revision) => short_digest(revision),
@@ -2439,6 +2443,46 @@ pub(crate) fn short_digest(digest: &str) -> String {
     digest.chars().take(19).collect()
 }
 
+/// Monotonic process-wide id for unique sibling staging/backup names.
+static UNIQUE_SIBLING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+fn next_sibling_sequence() -> u64 {
+    UNIQUE_SIBLING_SEQUENCE
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
+}
+
+fn sibling_name(target: &Path, suffix: &str) -> std::path::PathBuf {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "write".to_string());
+    parent.join(format!(
+        ".{name}.{}-{}.{}",
+        std::process::id(),
+        next_sibling_sequence(),
+        suffix
+    ))
+}
+
+/// One unique staging path next to `target`.
+///
+/// The name is `.{name}.{pid}-{sequence}.tmp-{pid}` (with the trailing pid kept so the dead
+/// staging sweep still recognizes it): the atomic sequence makes concurrent writers in this
+/// process — including a merge publisher and an ordinary `fs.write` to the same target —
+/// stage in different files and never truncate each other's bytes. Callers do not rely on
+/// any advisory path lock for uniqueness.
+pub fn unique_staging_path(target: &Path) -> std::path::PathBuf {
+    sibling_name(target, &format!("tmp-{}", std::process::id()))
+}
+
+/// One unique backup sibling name for a conditional publisher that must move an existing
+/// file aside before publishing a no-overwrite replacement.
+pub fn unique_sibling_path(target: &Path, tag: &str) -> std::path::PathBuf {
+    sibling_name(target, tag)
+}
+
 /// Publishes `bytes` to `path` so that any kill leaves either the old file or the new one.
 ///
 /// Public because it is the one publish primitive the write-side tools share: `fs.write`,
@@ -2446,48 +2490,168 @@ pub(crate) fn short_digest(digest: &str) -> String {
 /// (L2 §2), and four private copies of this function is four chances for one of them to
 /// write in place.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomically_with_stage(path, bytes, write_staged_bytes)
+}
+
+/// The default staging step shared by both publish shapes: write a prefix, pause at the
+/// W2 seam, write the rest, and make the staged bytes durable. A failure in any step leaves
+/// the caller's error intact and the [`StagedWrite`] guard removes the staging file.
+fn write_staged_bytes(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    // A kill between "staged" and "published" leaves `.{name}.tmp-{pid}` behind, and nothing
-    // else in the system knows what that file is. Reclaiming it the next time this tool writes
-    // into the same directory is what keeps a directory of documents from filling up with
-    // half-written ghosts that only a person who knows the naming rule dares delete (P1-5).
-    sweep_dead_staging_files(parent);
-    let temp = parent.join(format!(
-        ".{}.tmp-{}",
-        path.file_name()
-            .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "write".to_string()),
-        std::process::id()
-    ));
-    {
-        let mut file = std::fs::File::create(&temp)?;
-        // L2 §2 W2: a prefix of the new bytes is in the temporary file and the target has
-        // not been touched. A kill here has to leave the target exactly as it was; the
-        // leftover temporary file is removable *by name* because its name says what it is.
-        // The split is deliberate — a window that only exists after `write_all` cannot be
-        // reached by any test, and a seam nobody can reach proves nothing.
-        let half = bytes.len() / 2;
-        file.write_all(&bytes[..half])?;
-        pet_kernel::failpoint::hit(pet_kernel::failpoint::WRITE_TEMP_PREFIXED);
-        file.write_all(&bytes[half..])?;
-        file.sync_all()?;
-    }
+    // L2 §2 W2: a prefix of the new bytes is in the temporary file and the target has
+    // not been touched. A kill here has to leave the target exactly as it was; the
+    // leftover temporary file is removable *by name* because its name says what it is.
+    // The split is deliberate — a window that only exists after `write_all` cannot be
+    // reached by any test, and a seam nobody can reach proves nothing.
+    let half = bytes.len() / 2;
+    file.write_all(&bytes[..half])?;
+    pet_kernel::failpoint::hit(pet_kernel::failpoint::WRITE_TEMP_PREFIXED);
+    file.write_all(&bytes[half..])?;
+    file.sync_all()
+}
+
+fn write_atomically_with_stage(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let staged = stage_bytes_with(path, bytes, write)?;
     // L2 §2 W2/W3 boundary: staged and durable, nothing published. This is the last instant
     // at which "nothing was published" is still true, which is why it is its own seam.
     pet_kernel::failpoint::hit(pet_kernel::failpoint::WRITE_BEFORE_PUBLISH);
-    // A returned error is not a kill: this process is alive and knows the publish failed, so
-    // the staged bytes are garbage it can remove itself. Leaving them would put the model's
-    // bytes in the user's directory under a name only this build understands, waiting for a
-    // sweep that a read-only workspace never reaches (`tests/write_failure_cleanup.rs`).
-    if let Err(error) = std::fs::rename(&temp, path) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(error);
-    }
+    staged.publish(path)?;
     // L2 §2 W3: the target holds the new bytes and the rewind's `after` credential exists
     // only in this process's memory. A kill here is the case a reader must call uncertain,
     // never "nothing happened" — the bytes on disk already disagree with that.
+    pet_kernel::failpoint::hit(pet_kernel::failpoint::WRITE_AFTER_PUBLISH);
+    Ok(())
+}
+
+/// A uniquely named sibling holding the new bytes until it is renamed into place.
+///
+/// Dropping it before publication removes exactly that file: a write or sync error leaves
+/// no staging file behind, and another writer's staging file has a different name and is
+/// never touched.
+struct StagedWrite {
+    temp: PathBuf,
+    published: bool,
+}
+
+impl StagedWrite {
+    fn new(temp: PathBuf) -> StagedWrite {
+        StagedWrite {
+            temp,
+            published: false,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        &self.temp
+    }
+
+    fn publish(mut self, target: &Path) -> std::io::Result<()> {
+        std::fs::rename(self.path(), target)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Drop for StagedWrite {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = std::fs::remove_file(&self.temp);
+        }
+    }
+}
+
+fn stage_bytes_with(
+    path: &Path,
+    bytes: &[u8],
+    write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<StagedWrite> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    // A kill between "staged" and "published" leaves a uniquely named staging file behind,
+    // and nothing else in the system knows what that file is. Reclaiming dead writers' staging
+    // files the next time this tool writes into the same directory keeps the directory from
+    // filling with half-written ghosts (P1-5). Each live write has its own name from the
+    // atomic sequence, so no two writers share a staging file.
+    sweep_dead_staging_files(parent);
+    let temp = unique_staging_path(path);
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let staged = StagedWrite::new(temp);
+    let written = write(&mut file, bytes);
+    drop(file);
+    written?;
+    Ok(staged)
+}
+
+/// Why a conditional publication was refused.
+#[derive(Debug)]
+pub(crate) enum ConditionalWriteError {
+    Io(std::io::Error),
+    /// The target no longer matches the revision the caller approved. Nothing was published;
+    /// `actual` is the newer version's digest, or `None` when the target disappeared.
+    Conflict {
+        expected: String,
+        actual: Option<String>,
+    },
+}
+
+impl std::fmt::Display for ConditionalWriteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ConditionalWriteError::Io(error) => write!(formatter, "{error}"),
+            ConditionalWriteError::Conflict { expected, actual } => match actual {
+                Some(actual) => write!(
+                    formatter,
+                    "target changed before publish (approved {expected}, found {actual})"
+                ),
+                None => write!(
+                    formatter,
+                    "target disappeared before publish (approved {expected})"
+                ),
+            },
+        }
+    }
+}
+
+impl std::error::Error for ConditionalWriteError {}
+
+impl From<std::io::Error> for ConditionalWriteError {
+    fn from(error: std::io::Error) -> ConditionalWriteError {
+        ConditionalWriteError::Io(error)
+    }
+}
+
+/// Publishes `bytes` only if `path` still holds `expected_revision`.
+///
+/// The check happens after the bytes are staged and after the existing
+/// [`pet_kernel::failpoint::WRITE_BEFORE_PUBLISH`] seam, immediately before the rename. A
+/// mismatch removes the staged bytes and preserves whatever the target holds now; an
+/// unconditional write keeps using [`write_atomically`] and never produces this conflict.
+pub(crate) fn write_atomically_checked(
+    path: &Path,
+    bytes: &[u8],
+    expected_revision: &str,
+) -> Result<(), ConditionalWriteError> {
+    let staged = stage_bytes_with(path, bytes, write_staged_bytes)?;
+    pet_kernel::failpoint::hit(pet_kernel::failpoint::WRITE_BEFORE_PUBLISH);
+    let actual = match read_bounded(path) {
+        Ok(facts) => Some(facts.digest),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(ConditionalWriteError::Io(error)),
+    };
+    if actual.as_deref() != Some(expected_revision) {
+        return Err(ConditionalWriteError::Conflict {
+            expected: expected_revision.to_string(),
+            actual,
+        });
+    }
+    staged.publish(path)?;
     pet_kernel::failpoint::hit(pet_kernel::failpoint::WRITE_AFTER_PUBLISH);
     Ok(())
 }
@@ -2502,10 +2666,10 @@ const TEMP_SWEEP_MAX_ENTRIES: usize = 64;
 
 /// Deletes staging files this tool wrote that a **dead** process left behind.
 ///
-/// `write_atomically` stages the new bytes in `.{name}.tmp-{pid}` and renames it into place, so a
-/// kill between those two steps leaves the staging file behind. Reclaiming one takes both halves
-/// of the name: the name is exactly this tool's shape, and the pid in it names no running
-/// process.
+/// `write_atomically` stages the new bytes in a uniquely named sibling ending in `.tmp-{pid}`
+/// and renames it into place, so a kill between those two steps leaves the staging file behind.
+/// Reclaiming one takes both halves of the name: the name is exactly this tool's shape, and the
+/// pid in it names no running process.
 ///
 /// Every uncertainty resolves to "keep it". A process this process cannot interrogate (no
 /// rights, no such platform API) is not evidence of death, and a dead writer's number can be
@@ -2611,7 +2775,7 @@ impl Tool for ExecRun {
             risk_level: RiskLevel::High,
             read_only: false,
             concurrent_safe: false,
-            timeout_ms: 30_000,
+            timeout_ms: EXEC_IDLE_DEFAULT_MS,
             // The declared ceiling is what one call may *produce* (the recorded envelope);
             // what one *answer* may carry inline is `EXEC_INLINE_BUDGET_BYTES`, and the
             // preview block is fitted inside it so the two are not confused.
@@ -2630,38 +2794,26 @@ impl Tool for ExecRun {
             // without its exception told a model "impossible" inside a run where the policy
             // said "permitted" (B15); the switch is named here so the description and the
             // rule are one fact.
-            description: "Run one program with arguments (no shell composition). The answer is a \
-                          JSON envelope: a bounded `preview` (the first and last characters, with \
-                          the omitted span stated in characters and bytes) plus `stdout`/`stderr` \
-                          recorded as separate streams. The tool also reports, in its structured \
-                          details, which workspace files the program created or changed: it \
-                          compares the workspace before and after the run itself, so the model \
-                          does not have to say what it produced. A shell or an interpreter (cmd, \
-                          powershell, python, node, ...) needs a human approval; an unattended \
-                          run refuses it, because nobody can answer that approval — unless the \
-                          operator granted interpreters for this run with \
-                          `--allow-interpreters`, in which case this one ask is answered in \
-                          advance and the program runs without a prompt. Every other guard still \
-                          refuses on its own whatever that switch says: a sensitive path, an \
-                          opaque construct, and a program whose executable cannot be resolved \
-                          are still denied. The workspace fence covers the directory the command \
-                          runs in and the locations its arguments name: an argument that \
-                          resolves outside the workspace is refused before the process starts, \
-                          unless the operator's execution tier is the one that lets this machine \
-                          be reached (`host-auto`) — then it runs. That tier is still not an OS \
-                          sandbox: an approved program runs as your user, so a path the program \
-                          builds while it runs (concatenated, encoded, read out of a variable) \
-                          is outside this check in every tier. When the answer is not the whole \
-                          output, the complete output is also landed inside the workspace at \
-                          `.pet-scratch/tool-output/<digest>.log`: the result envelope carries a \
-                          `readBack` block naming the path and a continuation: `fs.read` for \
-                          ordinary lines, or `doc.read` by character offset if a remaining line \
-                          may exceed the line reader's limits. Reading back does not run the \
-                          original command again. The region is bounded: expired and \
-                          over-ceiling files are dropped, and the answer names what it dropped. \
-                          To read or change files, use the tools instead of a \
-                          script: fs.read and fs.edit for text, doc.read and doc.replace for \
-                          Word documents, fs.list, fs.search and fs.glob to find them."
+            description: "Run one program with arguments (no shell composition). Answer: JSON \
+                          envelope with bounded `preview` (first/last chars; omitted span \
+                          chars/bytes) and separate `stdout`/`stderr`; details list workspace \
+                          files created/changed (before/after). Shell/interpreter (cmd, \
+                          powershell, python, node…) needs human approval; unattended runs \
+                          refuse it — nobody can answer — unless operator granted \
+                          `--allow-interpreters`. Other guards still refuse: sensitive path, \
+                          opaque construct, unresolvable executable. Fence covers run dir and \
+                          locations arguments name: outside argument refused before start unless \
+                          tier is `host-auto`. That tier is still not an OS sandbox: approved \
+                          program runs as your user; runtime-built paths escape check in every \
+                          tier. Output not shown whole saved at \
+                          `.pet-scratch/tool-output/<digest>.log`; \
+                          `readBack` names it and continues via `fs.read`, or `doc.read` by char \
+                          offset if a line exceeds line-reader limits. Reading back never reruns \
+                          it. Expired/over-ceiling files dropped and named. `timeoutMs` is \
+                          absolute deadline; without it runs stop only after an inactivity \
+                          window with no output/process-tree activity. Prefer fs.read/fs.edit \
+                          (text), doc.read/doc.replace (Word), fs.list/fs.search/fs.glob over \
+                          scripts."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -2669,41 +2821,30 @@ impl Tool for ExecRun {
                 "properties": {
                     "program": {
                         "type": "string",
-                        "description": "The program to run. An interpreter needs a human \
-                                        approval and an unattended run refuses it, unless the \
-                                        operator granted interpreters for this run with \
-                                        `--allow-interpreters`; reach for fs.read/fs.edit/\
-                                        doc.read/doc.replace instead of writing a script when \
-                                        the switch is off."
+                        "description": "Program to run. Interpreter needs human approval; \
+                                        unattended runs refuse it unless `--allow-interpreters` \
+                                        granted; prefer file tools to scripts."
                     },
                     "args": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "One element per argument, verbatim: nothing is split, \
-                                        joined or dropped. An element that is not a string, or \
-                                        an `args` that is not an array, is refused with the \
-                                        element's index, because the program would otherwise run \
-                                        with a list the caller never wrote."
+                        "description": "One per argument, verbatim: nothing split/joined/dropped. \
+                                        Non-string element or non-array refused with index."
                     },
                     "timeoutMs": {
                         "type": "integer",
                         "minimum": EXEC_TIMEOUT_MIN_MS,
-                        "maximum": EXEC_TIMEOUT_MAX_MS,
                         "description": format!(
-                            "Deadline for the whole run, in milliseconds, between \
-                             {EXEC_TIMEOUT_MIN_MS} and {EXEC_TIMEOUT_MAX_MS}. Defaults to the \
-                             descriptor's timeout. A value outside the range is refused, not \
-                             replaced by the default."
+                            "Explicit absolute deadline ms. Omitted: stops only after \
+                             {EXEC_IDLE_DEFAULT_MS} ms without output or process-tree activity; \
+                             active runs continue. Below {EXEC_TIMEOUT_MIN_MS} refused."
                         )
                     },
                     "cwd": {
                         "type": "string",
-                        "description": "Absolute directory to run in. Defaults to the turn's \
-                                        workspace. A directory outside the workspace is refused, \
-                                        because a relative path in the command would then write \
-                                        outside the fence (permission.md P37) — unless the \
-                                        operator's execution tier is the one that lets this \
-                                        machine be reached, in which case it is accepted."
+                        "description": "Absolute directory; default turn workspace. Outside \
+                                        refused (relative paths escape fence) unless tier \
+                                        reaches machine."
                     }
                 }
             }),
@@ -2719,7 +2860,7 @@ impl Tool for ExecRun {
         // reads them through, so a value the schema accepts cannot reach the child as
         // something else. A refused shape never starts a process: this is `prepare`, and
         // the refusal is what the caller sees instead of a command that ran differently.
-        let (args, _timeout_ms) = exec_arguments(arguments, self.descriptor().timeout_ms)?;
+        let (args, _time_policy) = exec_arguments(arguments, self.descriptor().timeout_ms)?;
         // Resolved before authorization so an out-of-fence directory is refused here,
         // where nothing has run yet, rather than discovered by the child process.
         let cwd = resolve_cwd(arguments, ctx)?;
@@ -2737,8 +2878,9 @@ impl Tool for ExecRun {
             exec_scope::refuse_outside_names(&workspace_text(ctx), &cwd, &args)?;
         }
         // A search command aimed at a disk or at the user's home is refused here, before
-        // anything runs: one such call can spend the whole ten-minute ceiling, and the model
-        // that writes it does not know the ceiling exists.
+        // anything runs: one such call can run for a very long time while it scans (an active
+        // process is not stopped by the idle window), and the model that writes it does not
+        // know that.
         if let Err(reason) = crate::heavy_search::refuse(program, &args, ctx) {
             return Err(ToolError::invalid_input(reason));
         }
@@ -2837,7 +2979,7 @@ impl Tool for ExecRun {
             // Read back through the same validation `prepare` used: a `PreparedCall` that
             // somehow carries a shape this tool refuses is refused here too, instead of
             // being run with a silently repaired argument list.
-            let (args, timeout_ms) =
+            let (args, time_policy) =
                 match exec_arguments(&prepared.arguments, self.descriptor().timeout_ms) {
                     Ok(read) => read,
                     Err(error) => return ToolExecution::not_started(error.class, &error.message),
@@ -2879,7 +3021,7 @@ impl Tool for ExecRun {
                     &program,
                     &args,
                     &cwd,
-                    timeout_ms,
+                    time_policy,
                     budget,
                     &read_back_root,
                     &cancel_for_task,
@@ -2985,9 +3127,9 @@ async fn scan_workspace(root: &str, cancel: &CancelToken) -> Option<workspace_ch
 fn attribution_note(changes: &pet_kernel::artifacts::WorkspaceChanges) -> String {
     if !changes.complete {
         format!(
-            "; workspace: the scan was cut short ({} file(s) fingerprinted before a ceiling), \
-             so what changed is only partly known",
-            changes.after.files
+            "; workspace: the scan could not cover the whole workspace ({} file(s) \
+             fingerprinted, {} entr(y/ies) refused), so what changed is only partly known",
+            changes.after.files, changes.after.refused
         )
     } else if changes.changed() == 0 && changes.removed.is_empty() {
         "; workspace: no file was added or changed".to_string()
@@ -3023,10 +3165,13 @@ const EXEC_CAPTURE_LIMIT_BYTES: usize = 1024 * 1024;
 /// of a multiple of the capture, and the per-stream accounting states what that cost.
 const EXEC_RECORDED_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 
-/// The most one answer may carry inline: the metadata plus the preview block.
+/// The budget `exec.run` fits one answer's metadata-plus-preview prefix into, in bytes.
 ///
-/// It equals the default tool budget on purpose, but it is its own constant because it
-/// now means "what the *answer* may weigh", not "how much of the output is kept".
+/// `exec_envelope` fits the serialized metadata and preview against this byte budget
+/// and `DELIVERED_TOOL_TEXT_CHARS`. The full recording has a separate allowance;
+/// `readBack` is attached after fitting. Plain-text paging uses the kernel's
+/// `TOOL_PAGE_PAYLOAD_CHARS` in Unicode characters. `schedule.*` shares this byte
+/// budget for receipts.
 const EXEC_INLINE_BUDGET_BYTES: usize = 16 * 1024;
 
 /// What the descriptor declares one call may produce: the recorded ceiling plus room
@@ -3044,13 +3189,144 @@ const DELIVERED_TOOL_TEXT_CHARS: usize = pet_kernel::tool_delivery::TOOL_DELIVER
 /// How long the stream readers get to reach end of stream once the child is reaped.
 const EXEC_READER_GRACE: Duration = Duration::from_secs(2);
 
-/// The deadline range `exec.run` accepts, declared in its schema and enforced by
-/// [`exec_arguments`] — one rule read in two places.
+/// The lower bound `exec.run` accepts for an explicit `timeoutMs`, declared in its schema and
+/// enforced by [`exec_arguments`] — one rule read in two places.
 ///
-/// Zero is not a deadline (it would kill the child before it started), and past the
-/// ceiling the answer can no longer be produced inside the turn that asked for it.
+/// Zero is not a deadline: it would kill the child before it started. There is no upper bound
+/// on an explicit deadline; the value is an absolute deadline the caller chose.
 const EXEC_TIMEOUT_MIN_MS: u64 = 1;
-const EXEC_TIMEOUT_MAX_MS: u64 = 10 * 60 * 1000;
+
+/// What `exec.run` gives a call that declares no `timeoutMs`: an inactivity window, not a total
+/// duration.
+///
+/// The run is stopped only after this long with no output on either captured stream, no change
+/// in the process tree's membership, and no CPU time consumed by the tree. A silent compile or
+/// computation is still work; a process merely sleeping is not. A caller that needs an absolute
+/// bound declares it with `timeoutMs`.
+const EXEC_IDLE_DEFAULT_MS: u64 = 30_000;
+
+/// How `exec.run` decides to stop a child.
+///
+/// Either the caller declared an absolute deadline (`timeoutMs`), or the call uses the
+/// inactivity window (no `timeoutMs`). Keeping the two separate means a timeout summary can
+/// say which one fired: a run killed for spending time and a run killed for going silent are
+/// different facts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ExecTimePolicy {
+    explicit_deadline: Option<Duration>,
+    idle: Option<Duration>,
+}
+
+/// Which limit a run reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecStopReason {
+    Timeout,
+    IdleTimeout,
+}
+
+impl ExecTimePolicy {
+    /// The stop reason at this point, if any. `total` is the whole run's duration and
+    /// `idle_for` is how long it has been since the last observed progress.
+    fn stop_reason(&self, total: Duration, idle_for: Duration) -> Option<ExecStopReason> {
+        if let Some(deadline) = self.explicit_deadline {
+            if total >= deadline {
+                return Some(ExecStopReason::Timeout);
+            }
+        }
+        if let Some(idle) = self.idle {
+            if idle_for >= idle {
+                return Some(ExecStopReason::IdleTimeout);
+            }
+        }
+        None
+    }
+}
+
+/// One poll's view of a running child: bytes seen on both captured streams, how many processes
+/// the tree holds, and how much CPU time the tree has consumed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ExecActivitySample {
+    observed_bytes: u64,
+    active_processes: Option<u32>,
+    cpu_time: Option<Duration>,
+}
+
+impl ExecActivitySample {
+    /// Whether this sample shows work the previous one did not: more output, a different
+    /// process-tree membership, or more CPU time consumed by the tree. A process waiting on a
+    /// clock or a socket shows none of the three.
+    fn advanced_from(&self, previous: &Self) -> bool {
+        self.observed_bytes > previous.observed_bytes
+            || (self.active_processes.is_some()
+                && self.active_processes != previous.active_processes)
+            || matches!(
+                (previous.cpu_time, self.cpu_time),
+                (Some(before), Some(after)) if after > before
+            )
+    }
+}
+
+/// The inactivity clock for one `exec.run` child.
+///
+/// Time and activity are both fed in rather than read from the wall clock here, so the stop
+/// decision can be driven through any number of idle windows without sleeping.
+struct ExecIdleWatch {
+    policy: ExecTimePolicy,
+    started_at: Instant,
+    last_activity: Instant,
+    last_sample: ExecActivitySample,
+}
+
+impl ExecIdleWatch {
+    fn new(policy: ExecTimePolicy, now: Instant) -> Self {
+        ExecIdleWatch {
+            policy,
+            started_at: now,
+            last_activity: now,
+            last_sample: ExecActivitySample::default(),
+        }
+    }
+
+    /// Records the sample observed at `now` and answers whether a limit has been reached.
+    fn observe(&mut self, now: Instant, sample: ExecActivitySample) -> Option<ExecStopReason> {
+        if sample.advanced_from(&self.last_sample) {
+            self.last_activity = now;
+        }
+        self.last_sample = sample;
+        self.policy.stop_reason(
+            now.saturating_duration_since(self.started_at),
+            now.saturating_duration_since(self.last_activity),
+        )
+    }
+}
+
+/// Why a started child was stopped before it exited on its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExecInterruption {
+    Cancelled,
+    Timeout,
+    IdleTimeout { window_ms: u64 },
+}
+
+impl ExecInterruption {
+    fn label(self) -> &'static str {
+        match self {
+            ExecInterruption::Cancelled => "cancelled",
+            ExecInterruption::Timeout => "timeout",
+            ExecInterruption::IdleTimeout { .. } => "idle_timeout",
+        }
+    }
+
+    fn summary_prefix(self) -> String {
+        match self {
+            ExecInterruption::Cancelled => "cancelled".to_string(),
+            ExecInterruption::Timeout => "timeout".to_string(),
+            ExecInterruption::IdleTimeout { window_ms } => {
+                format!("idle timeout: no output or process activity for {window_ms} ms")
+            }
+        }
+    }
+}
 
 /// Where the answer states what the process tree did: whether the child was inside a job
 /// object, how many of its processes outlived the direct child, and whether the tree was
@@ -3580,6 +3856,7 @@ fn attach_read_back(recorded: Vec<u8>, workspace: &str) -> ReadBack {
                 let usage = AnswerUsage {
                     chars: (prefix.chars().count() + text.chars().count()) as u64,
                     bytes: (prefix.len() + text.len()) as u64,
+                    billed: billed_bytes_of(&prefix) + billed_bytes_of(text),
                 };
                 ReadCeiling::exceeded(
                     usage,
@@ -3734,7 +4011,7 @@ fn attach_read_back(recorded: Vec<u8>, workspace: &str) -> ReadBack {
     }
 }
 
-/// What a call asked to run: the program's argument list verbatim and the deadline.
+/// What a call asked to run: the program's argument list verbatim and how its time is bounded.
 ///
 /// This is the single place the two arguments are read. `prepare` and `execute` both go
 /// through it, so the schema's declared shape and the child's actual argument list are
@@ -3744,8 +4021,8 @@ fn attach_read_back(recorded: Vec<u8>, workspace: &str) -> ReadBack {
 /// command than the one that was approved.
 fn exec_arguments(
     arguments: &Value,
-    default_timeout_ms: u64,
-) -> Result<(Vec<String>, u64), ToolError> {
+    default_idle_ms: u64,
+) -> Result<(Vec<String>, ExecTimePolicy), ToolError> {
     if let Some(value) = arguments.get("args") {
         if !matches!(value, Value::Array(_) | Value::Null) {
             return Err(ToolError::invalid_input(format!(
@@ -3769,21 +4046,26 @@ fn exec_arguments(
             args.push(text.to_string());
         }
     }
-    let timeout_ms = match arguments.get("timeoutMs") {
-        None | Some(Value::Null) => default_timeout_ms,
+    let time_policy = match arguments.get("timeoutMs") {
+        None | Some(Value::Null) => ExecTimePolicy {
+            explicit_deadline: None,
+            idle: Some(Duration::from_millis(default_idle_ms)),
+        },
         Some(value) => match value.as_u64() {
-            Some(ms) if (EXEC_TIMEOUT_MIN_MS..=EXEC_TIMEOUT_MAX_MS).contains(&ms) => ms,
+            Some(ms) if ms >= EXEC_TIMEOUT_MIN_MS => ExecTimePolicy {
+                explicit_deadline: Some(Duration::from_millis(ms)),
+                idle: None,
+            },
             _ => {
                 return Err(ToolError::invalid_input(format!(
-                    "timeoutMs must be a whole number of milliseconds between \
-                     {EXEC_TIMEOUT_MIN_MS} and {EXEC_TIMEOUT_MAX_MS}; it is {value}. A value \
-                     outside that range is refused rather than replaced by the default, so the \
-                     deadline the answer reports is the deadline the call asked for."
+                    "timeoutMs must be a positive whole number of milliseconds; it is {value}. \
+                     A value outside that shape is refused rather than replaced by the default, \
+                     so the deadline the answer reports is the deadline the call asked for."
                 )))
             }
         },
     };
-    Ok((args, timeout_ms))
+    Ok((args, time_policy))
 }
 
 /// The command every process-starting tool builds, so there is one environment rule.
@@ -3816,11 +4098,39 @@ pub(crate) fn spawn_command(program: &str, args: &[String], cwd: &str) -> std::p
     command
 }
 
+#[cfg(test)]
+mod resume_failure_probe {
+    use std::sync::Mutex;
+
+    static TARGET_CWD: Mutex<Option<String>> = Mutex::new(None);
+
+    pub(crate) fn arm(cwd: &str) {
+        let display = pet_kernel::paths::display_path(std::path::Path::new(cwd));
+        *TARGET_CWD
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(display);
+    }
+
+    pub(crate) fn take(cwd: &str) -> Option<String> {
+        let display = pet_kernel::paths::display_path(std::path::Path::new(cwd));
+        let mut target = TARGET_CWD
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if target.as_deref() == Some(display.as_str()) {
+            target.take().map(|_| {
+                "the started process could not be resumed: injected resume failure".to_string()
+            })
+        } else {
+            None
+        }
+    }
+}
+
 fn run_child(
     program: &str,
     args: &[String],
     cwd: &str,
-    timeout_ms: u64,
+    time_policy: ExecTimePolicy,
     budget: usize,
     workspace: &str,
     cancel: &CancelToken,
@@ -3850,6 +4160,12 @@ fn run_child(
     // A child that cannot join the tree is not run under a weaker claim silently: the
     // reason travels into the answer. A child that cannot be *resumed* is refused, because a
     // process suspended for ever is worse than a refused call.
+    #[cfg(test)]
+    let attached = match resume_failure_probe::take(cwd) {
+        Some(error) => Err(error),
+        None => tree.attach(&child),
+    };
+    #[cfg(not(test))]
     let attached = tree.attach(&child);
     let tree_unavailable = match attached {
         Ok(process_tree::Attached::InJob) => tree_unavailable,
@@ -3866,7 +4182,9 @@ fn run_child(
                 error_class: Some(ErrorClass::InternalError),
                 truncated: false,
                 execution_quiescent: true,
-                side_effect_started: true,
+                // The OS process was created suspended, but the program was never
+                // resumed, so the user program did not execute any side effect.
+                side_effect_started: false,
                 details: None,
             };
         }
@@ -3884,8 +4202,8 @@ fn run_child(
             .map(|pipe| spawn_stream_reader(Box::new(pipe), EXEC_CAPTURE_LIMIT_BYTES)),
     );
     let started_at = Instant::now();
-    let deadline = Duration::from_millis(timeout_ms);
-    let mut interrupted_for: Option<&'static str> = None;
+    let mut watch = ExecIdleWatch::new(time_policy, started_at);
+    let mut interrupted_for: Option<ExecInterruption> = None;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -3908,12 +4226,40 @@ fn run_child(
                 };
             }
         }
+        let observed =
+            [&readers.0, &readers.1]
+                .into_iter()
+                .flatten()
+                .fold(0u64, |total, (stream, _)| {
+                    let observed = match stream.lock() {
+                        Ok(stream) => stream.observed,
+                        Err(poisoned) => poisoned.into_inner().observed,
+                    };
+                    total.saturating_add(observed)
+                });
+        let activity = tree.activity();
+        let sample = ExecActivitySample {
+            observed_bytes: observed,
+            active_processes: activity.active,
+            cpu_time: activity.cpu_time,
+        };
+        let stop_reason = watch.observe(Instant::now(), sample);
+        // Cancellation is checked before any time limit: a user stop wins over an idle window
+        // or deadline that happens to expire on the same poll.
         if cancel.is_cancelled() {
-            interrupted_for = Some("cancelled");
+            interrupted_for = Some(ExecInterruption::Cancelled);
             break;
         }
-        if started_at.elapsed() >= deadline {
-            interrupted_for = Some("timeout");
+        if let Some(reason) = stop_reason {
+            interrupted_for = Some(match reason {
+                ExecStopReason::Timeout => ExecInterruption::Timeout,
+                ExecStopReason::IdleTimeout => ExecInterruption::IdleTimeout {
+                    window_ms: time_policy
+                        .idle
+                        .map(|idle| idle.as_millis() as u64)
+                        .unwrap_or_default(),
+                },
+            });
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -4000,7 +4346,7 @@ fn run_child(
         program,
         exit_code,
         outcome,
-        interrupted: interrupted_for,
+        interrupted: interrupted_for.map(ExecInterruption::label),
         duration_ms,
         stdout,
         stderr,
@@ -4078,8 +4424,8 @@ fn run_child(
     if let Some(reason) = &facts.unavailable {
         summary.push_str(&format!("; {reason}"));
     }
-    if let Some(reason) = interrupted_for {
-        summary = format!("{reason}: {summary}");
+    if let Some(interruption) = interrupted_for {
+        summary = format!("{}: {summary}", interruption.summary_prefix());
     }
     if !read_back_note.is_empty() {
         summary.push_str(&read_back_note);
@@ -4100,8 +4446,10 @@ fn run_child(
         output_digest: Some(digest),
         exit_code,
         error_class: match interrupted_for {
-            Some("timeout") => Some(ErrorClass::Timeout),
-            Some(_) => Some(ErrorClass::Cancelled),
+            Some(ExecInterruption::Timeout | ExecInterruption::IdleTimeout { .. }) => {
+                Some(ErrorClass::Timeout)
+            }
+            Some(ExecInterruption::Cancelled) => Some(ErrorClass::Cancelled),
             None if outcome == Outcome::Succeeded => None,
             None => Some(ErrorClass::ExternalError),
         },
@@ -4370,6 +4718,190 @@ impl Tool for SlowProbe {
             }
             ToolExecution::succeeded("slept", format!("slept {ms}ms").into_bytes())
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// gate probe (test-only surface, still a real tool)
+// ---------------------------------------------------------------------------
+
+/// The deadline `test.gate` declares, and therefore how long it waits for its release.
+const GATE_PROBE_MAX_MS: u64 = 120_000;
+
+/// Holds a turn open until the loopback endpoint the test named lets it go.
+///
+/// [`SlowProbe`] holds a turn for a duration the *script* chose, so a test that has work to
+/// do while the turn is open has to guess that duration before it starts — long enough for
+/// the slowest machine. That guess is what once made one test file take minutes, and on a
+/// slow runner it is still a guess. This probe hands both edges to the test instead: it
+/// dials `127.0.0.1:<port>`, writes `armed` (the turn is now provably held), and blocks
+/// until the endpoint sends one byte back (the test has finished what needed the turn
+/// alive). No duration is named anywhere, so nothing here depends on how fast the machine is.
+///
+/// Only a port is accepted, never a host: a test tool must not be pointable at anything but
+/// this machine.
+pub struct GateProbe;
+
+impl Default for GateProbe {
+    fn default() -> Self {
+        GateProbe
+    }
+}
+
+impl GateProbe {
+    pub fn new() -> GateProbe {
+        GateProbe
+    }
+}
+
+/// What the gate learned while it waited.
+enum GateWait {
+    /// The endpoint wrote; the turn may continue.
+    Released,
+    /// The turn was cancelled while the gate held it.
+    Cancelled,
+    /// Nobody released the gate before the declared deadline.
+    TimedOut,
+    /// The endpoint went away, or could not be reached.
+    Lost(String),
+}
+
+impl GateWait {
+    fn into_execution(self, address: &str) -> ToolExecution {
+        match self {
+            GateWait::Released => ToolExecution::succeeded("released", b"released".to_vec()),
+            GateWait::Cancelled => ToolExecution {
+                outcome: Outcome::CancelledQuiescent,
+                summary: "cancelled while holding the gate".to_string(),
+                output: None,
+                output_digest: None,
+                exit_code: None,
+                error_class: Some(ErrorClass::Cancelled),
+                truncated: false,
+                execution_quiescent: true,
+                side_effect_started: false,
+                details: None,
+            },
+            GateWait::TimedOut => ToolExecution::not_started(
+                ErrorClass::Timeout,
+                format!("nobody released the gate on {address} within {GATE_PROBE_MAX_MS} ms"),
+            ),
+            GateWait::Lost(message) => ToolExecution::not_started(
+                ErrorClass::ExternalError,
+                format!("test.gate lost {address}: {message}"),
+            ),
+        }
+    }
+}
+
+impl Tool for GateProbe {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: "test.gate".to_string(),
+            implementation_version: "1".to_string(),
+            effect_class: EffectClass::Read,
+            risk_level: RiskLevel::Low,
+            read_only: true,
+            concurrent_safe: true,
+            timeout_ms: GATE_PROBE_MAX_MS,
+            max_output_bytes: 1_024,
+            approval_requirement: ApprovalRequirement::None,
+            description: "Hold the turn open until the test endpoint on this loopback port \
+                          releases it (test surface)."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "required": ["port"],
+                "properties": {"port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "description": "The loopback port a test is listening on. The tool \
+                                    connects to it, writes `armed`, and waits for one byte \
+                                    back — the descriptor's deadline is the most it waits."
+                }}
+            }),
+        }
+    }
+
+    fn prepare(&self, arguments: &Value, ctx: &ToolContext) -> Result<PreparedCall, ToolError> {
+        let port = arguments
+            .get("port")
+            .and_then(|value| value.as_u64())
+            .ok_or_else(|| ToolError::invalid_input("port must be an integer"))?;
+        if !(1..=65_535).contains(&port) {
+            return Err(ToolError::invalid_input(format!(
+                "port must be between 1 and 65535 (got {port}): the gate dials loopback only"
+            )));
+        }
+        let observation = TargetObservation {
+            normalized: format!("gate:{port}"),
+            target_kind: TargetKind::Unknown,
+            version_state: VersionState::Unknown,
+            version: None,
+            object_identity: Some(format!("gate:{port}")),
+        };
+        build_prepared(
+            &self.descriptor(),
+            operation_id(ctx)?,
+            arguments,
+            observation,
+            None,
+        )
+    }
+
+    fn recheck(
+        &self,
+        _prepared: &PreparedCall,
+        _ctx: &ToolContext,
+    ) -> Result<RecheckOutcome, ToolError> {
+        Ok(RecheckOutcome::proceed())
+    }
+
+    fn execute<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        _ctx: ToolContext,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, ToolExecution> {
+        Box::pin(async move {
+            let port = prepared
+                .arguments
+                .get("port")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            let address = format!("127.0.0.1:{port}");
+            match tokio::net::TcpStream::connect(address.as_str()).await {
+                Ok(stream) => wait_for_release(stream, cancel)
+                    .await
+                    .into_execution(&address),
+                Err(error) => {
+                    GateWait::Lost(format!("could not reach it: {error}")).into_execution(&address)
+                }
+            }
+        })
+    }
+}
+
+/// Announces the gate and waits for its release, or for the turn to be cancelled.
+async fn wait_for_release(mut stream: tokio::net::TcpStream, cancel: CancelToken) -> GateWait {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    if let Err(error) = stream.write_all(b"armed\n").await {
+        return GateWait::Lost(format!("could not announce `armed`: {error}"));
+    }
+    // One byte, not a duration: the endpoint says go or it does not.
+    let mut release = [0u8; 1];
+    let read = stream.read(&mut release);
+    let waited = tokio::select! {
+        _ = cancel.cancelled() => return GateWait::Cancelled,
+        result = tokio::time::timeout(Duration::from_millis(GATE_PROBE_MAX_MS), read) => result,
+    };
+    match waited {
+        Err(_) => GateWait::TimedOut,
+        Ok(Err(error)) => GateWait::Lost(format!("could not read the release: {error}")),
+        Ok(Ok(0)) => GateWait::Lost("the endpoint closed without releasing the gate".to_string()),
+        Ok(Ok(_)) => GateWait::Released,
     }
 }
 
@@ -4740,10 +5272,11 @@ mod tests {
     // fs.list / fs.search: the declared byte ceiling is the answer's ceiling
     // -----------------------------------------------------------------------
 
-    /// `fs.list` declares `max_output_bytes` (16 KiB) and then joined every entry
-    /// regardless: a directory of three thousand files answered with ninety kilobytes,
-    /// so the descriptor's own promise was met only by the context layer cutting the
-    /// answer afterwards.
+    /// Before the fix `fs.list` declared `max_output_bytes` (16 KiB then) and still joined every
+    /// entry regardless: a directory of three thousand files answered with ninety kilobytes, so
+    /// the descriptor's own promise was met only by the context layer cutting the answer
+    /// afterwards. The declaration is now one delivery page's conservative bytes
+    /// ([`DEFAULT_OUTPUT_LIMIT`]), and this test holds the answer to whatever it says.
     #[tokio::test]
     async fn fs_list_keeps_its_answer_inside_the_declared_budget() {
         let dir = temp_dir("list-budget");
@@ -4933,6 +5466,42 @@ mod tests {
         assert_eq!(execution.outcome, Outcome::NotStarted);
         assert_eq!(execution.error_class, Some(ErrorClass::NotFound));
         assert!(!execution.side_effect_started);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A real child is spawned suspended; the resume step fails. The process existed, but
+    /// the user program never ran, so the result must not claim a started side effect and
+    /// the child's would-be marker file must not exist.
+    #[tokio::test]
+    async fn a_child_created_suspended_but_never_resumed_is_not_a_started_execution() {
+        let dir = temp_dir("exec-resume-failure");
+        let marker = dir.join("ran.txt");
+        let ctx = context(&dir, "operation:o1");
+        let tool = ExecRun;
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/c", "echo ran>ran.txt"])
+        } else {
+            ("sh", vec!["-c", "echo ran > ran.txt"])
+        };
+        let prepared = tool
+            .prepare(&json!({"program": program, "args": args}), &ctx)
+            .expect("prepare");
+        resume_failure_probe::arm(&pet_kernel::paths::display_path(&dir));
+        let execution = tool.execute(&prepared, ctx, CancelToken::new()).await;
+        assert_eq!(execution.outcome, Outcome::Failed, "{execution:?}");
+        assert_eq!(execution.error_class, Some(ErrorClass::InternalError));
+        assert!(execution.exit_code.is_none());
+        assert!(execution.output.is_none());
+        assert!(execution.execution_quiescent);
+        assert!(
+            !execution.side_effect_started,
+            "a process created suspended and never resumed did not run the user program: {execution:?}"
+        );
+        assert!(
+            !marker.exists(),
+            "the suspended program must never have run: {}",
+            marker.display()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5555,8 +6124,462 @@ mod tests {
             "a reaped child after a deadline is a quiescent stop: {execution:?}"
         );
         assert_eq!(execution.error_class, Some(ErrorClass::Timeout));
+        assert!(
+            execution.summary.starts_with("timeout:"),
+            "an explicit deadline must be named as a timeout: {}",
+            execution.summary
+        );
+        assert!(
+            !execution.summary.contains("idle timeout"),
+            "an explicit deadline is not an idle timeout: {}",
+            execution.summary
+        );
         assert!(execution.execution_quiescent);
         assert!(execution.side_effect_started);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `timeoutMs` is an explicit deadline, not a range with a ten-minute ceiling: any positive
+    /// whole number of milliseconds is accepted, and its value becomes the policy's absolute
+    /// deadline rather than an idle window.
+    #[test]
+    fn exec_accepts_an_explicit_deadline_past_ten_minutes() {
+        let dir = temp_dir("exec-long-deadline");
+        let ctx = context(&dir, "operation:o1");
+        let tool = ExecRun;
+        let long = 10 * 60 * 1000 + 1;
+        let prepared = tool
+            .prepare(&json!({"program": "probe", "timeoutMs": long}), &ctx)
+            .expect("a timeoutMs above ten minutes is a positive deadline, not a refusal");
+        let (_, policy) = exec_arguments(&prepared.arguments, EXEC_IDLE_DEFAULT_MS)
+            .expect("the prepared arguments still parse");
+        assert_eq!(
+            policy.explicit_deadline,
+            Some(Duration::from_millis(long)),
+            "timeoutMs is an absolute deadline at the value the caller asked for"
+        );
+        assert_eq!(
+            policy.idle, None,
+            "an explicit deadline replaces the inactivity window"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The pure policy: activity keeps an idle-governed run alive past many windows, silence
+    /// trips the idle stop, and an explicit deadline trips the timeout stop regardless.
+    #[test]
+    fn exec_time_policy_distinguishes_deadlines_from_inactivity() {
+        let idle = ExecTimePolicy {
+            explicit_deadline: None,
+            idle: Some(Duration::from_secs(30)),
+        };
+        assert_eq!(
+            idle.stop_reason(Duration::from_secs(600), Duration::from_secs(29)),
+            None,
+            "a run active for ten minutes is not stopped by an idle window it keeps resetting"
+        );
+        assert_eq!(
+            idle.stop_reason(Duration::from_secs(29), Duration::from_secs(30)),
+            Some(ExecStopReason::IdleTimeout)
+        );
+        assert_eq!(
+            idle.stop_reason(Duration::from_secs(600), Duration::from_secs(30)),
+            Some(ExecStopReason::IdleTimeout),
+            "after ten minutes of total runtime, only silence trips the limit"
+        );
+
+        let deadline = ExecTimePolicy {
+            explicit_deadline: Some(Duration::from_secs(60)),
+            idle: None,
+        };
+        assert_eq!(
+            deadline.stop_reason(Duration::from_secs(59), Duration::from_secs(59)),
+            None
+        );
+        assert_eq!(
+            deadline.stop_reason(Duration::from_secs(60), Duration::from_millis(1)),
+            Some(ExecStopReason::Timeout),
+            "an explicit deadline stops the run even while it is active"
+        );
+    }
+
+    /// The idle clock with injected time and activity: a silent process whose CPU time keeps
+    /// advancing survives many idle windows, while a sleeping one with the same wall clock is
+    /// stopped; output growth and membership changes reset the window the same way, and an
+    /// explicit deadline still fires while the run is active.
+    #[test]
+    fn exec_idle_watch_distinguishes_cpu_progress_from_silence() {
+        let window = Duration::from_secs(10);
+        let policy = ExecTimePolicy {
+            explicit_deadline: None,
+            idle: Some(window),
+        };
+        let t0 = Instant::now();
+        let quiet_base = ExecActivitySample {
+            observed_bytes: 0,
+            active_processes: Some(1),
+            cpu_time: Some(Duration::from_millis(500)),
+        };
+
+        // Silent, same member count, CPU time climbing: every tick is progress.
+        let mut busy = ExecIdleWatch::new(policy, t0);
+        assert_eq!(busy.observe(t0, quiet_base), None);
+        for step in 1..=12u64 {
+            let at = t0 + window * step as u32;
+            let sample = ExecActivitySample {
+                cpu_time: Some(quiet_base.cpu_time.unwrap() + Duration::from_secs(step)),
+                ..quiet_base
+            };
+            assert_eq!(
+                busy.observe(at, sample),
+                None,
+                "CPU progress at {} s must reset the idle window",
+                step * 10
+            );
+        }
+
+        // Same silence with unchanged CPU time: the window trips when it elapses.
+        let mut sleeping = ExecIdleWatch::new(policy, t0);
+        assert_eq!(sleeping.observe(t0, quiet_base), None);
+        assert_eq!(
+            sleeping.observe(t0 + Duration::from_secs(9), quiet_base),
+            None
+        );
+        assert_eq!(
+            sleeping.observe(t0 + window, quiet_base),
+            Some(ExecStopReason::IdleTimeout)
+        );
+
+        // Output growth resets the window.
+        let mut output = ExecIdleWatch::new(policy, t0);
+        assert_eq!(output.observe(t0, quiet_base), None);
+        let more_output = ExecActivitySample {
+            observed_bytes: 5,
+            ..quiet_base
+        };
+        assert_eq!(
+            output.observe(t0 + Duration::from_secs(9), more_output),
+            None
+        );
+        assert_eq!(
+            output.observe(t0 + Duration::from_secs(15), more_output),
+            None
+        );
+        assert_eq!(
+            output.observe(t0 + Duration::from_secs(19), more_output),
+            Some(ExecStopReason::IdleTimeout)
+        );
+
+        // A changed process count resets the window too.
+        let mut spawned = ExecIdleWatch::new(policy, t0);
+        assert_eq!(spawned.observe(t0, quiet_base), None);
+        let two_processes = ExecActivitySample {
+            active_processes: Some(2),
+            ..quiet_base
+        };
+        assert_eq!(
+            spawned.observe(t0 + Duration::from_secs(9), two_processes),
+            None
+        );
+        assert_eq!(
+            spawned.observe(t0 + Duration::from_secs(18), two_processes),
+            None
+        );
+        assert_eq!(
+            spawned.observe(t0 + Duration::from_secs(19), two_processes),
+            Some(ExecStopReason::IdleTimeout)
+        );
+
+        // An explicit deadline is absolute: advancing CPU does not postpone it.
+        let deadline = ExecTimePolicy {
+            explicit_deadline: Some(Duration::from_secs(30)),
+            idle: None,
+        };
+        let mut bounded = ExecIdleWatch::new(deadline, t0);
+        for step in 1..=5u64 {
+            let at = t0 + Duration::from_secs(step * 5);
+            let sample = ExecActivitySample {
+                cpu_time: Some(Duration::from_secs(step)),
+                ..quiet_base
+            };
+            assert_eq!(bounded.observe(at, sample), None);
+        }
+        assert_eq!(
+            bounded.observe(
+                t0 + Duration::from_secs(30),
+                ExecActivitySample {
+                    cpu_time: Some(Duration::from_secs(6)),
+                    ..quiet_base
+                }
+            ),
+            Some(ExecStopReason::Timeout)
+        );
+    }
+
+    /// On Windows the idle window is reset by CPU time sampled from the job object: a silent
+    /// process that keeps computing survives several idle windows that the old rule killed.
+    #[cfg(windows)]
+    #[test]
+    fn exec_idle_window_is_reset_by_cpu_activity_without_output() {
+        let dir = temp_dir("exec-idle-cpu");
+        let workspace = normalized(&dir);
+        let cancel = CancelToken::new();
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let program = format!("{system_root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+        let script = "$e=(Get-Date).AddSeconds(3); while((Get-Date) -lt $e){ $null = 1+1 }";
+        let began = Instant::now();
+        let execution = run_child(
+            &program,
+            &[
+                "-NoProfile".to_string(),
+                "-NonInteractive".to_string(),
+                "-Command".to_string(),
+                script.to_string(),
+            ],
+            &workspace,
+            ExecTimePolicy {
+                explicit_deadline: None,
+                idle: Some(Duration::from_millis(800)),
+            },
+            16 * 1024,
+            &workspace,
+            &cancel,
+        );
+        assert!(
+            began.elapsed() >= Duration::from_secs(2),
+            "the helper must really run across several idle windows, took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(
+            execution.outcome,
+            Outcome::Succeeded,
+            "silent CPU work must not be stopped as idle: {}",
+            execution.summary
+        );
+        assert_eq!(execution.exit_code, Some(0), "{}", execution.summary);
+        let report: Value = serde_json::from_slice(execution.output.as_deref().expect("envelope"))
+            .expect("json envelope");
+        assert_eq!(report["interrupted"], Value::Null, "{report}");
+        assert_eq!(
+            report["stdout"]["bytes"], 0,
+            "the CPU-busy helper stays silent: {report}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Cancellation wins over an elapsed limit and reaps the tree: the same silent child is
+    /// reported as cancelled, never as the deadline that also came due.
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn exec_cancellation_wins_over_an_elapsed_limit() {
+        let dir = temp_dir("exec-cancel");
+        let workspace = normalized(&dir);
+        let cancel = CancelToken::new();
+        cancel.cancel("user_stop", "2026-01-01T00:00:00.000Z");
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd",
+                vec![
+                    "/c".to_string(),
+                    "ping".to_string(),
+                    "-n".to_string(),
+                    "10".to_string(),
+                    "127.0.0.1".to_string(),
+                ],
+            )
+        } else {
+            ("sh", vec!["-c".to_string(), "sleep 10".to_string()])
+        };
+        let began = Instant::now();
+        let execution = run_child(
+            program,
+            &args,
+            &workspace,
+            ExecTimePolicy {
+                explicit_deadline: Some(Duration::from_millis(1)),
+                idle: None,
+            },
+            16 * 1024,
+            &workspace,
+            &cancel,
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "a cancelled child must be stopped promptly, took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(
+            execution.outcome,
+            Outcome::CancelledQuiescent,
+            "{}",
+            execution.summary
+        );
+        assert!(
+            execution.summary.starts_with("cancelled:"),
+            "cancellation wins over the deadline that also elapsed: {}",
+            execution.summary
+        );
+        let report: Value = serde_json::from_slice(execution.output.as_deref().expect("envelope"))
+            .expect("json envelope");
+        assert_eq!(report["interrupted"], json!("cancelled"), "{report}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An integration check with small windows: a process that keeps printing survives several
+    /// idle windows, while the same window stops a silent process with an explicit idle reason.
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn exec_idle_window_is_reset_by_real_output_and_reports_silence() {
+        let dir = temp_dir("exec-idle");
+        let workspace = normalized(&dir);
+        let cancel = CancelToken::new();
+        let (active_program, args) = if cfg!(windows) {
+            let helper = dir.join("tick.cmd");
+            std::fs::write(
+                &helper,
+                "@echo off\r\nfor /L %%i in (1,1,5) do (\r\n  echo tick %%i\r\n  ping -n 2 127.0.0.1 >nul\r\n)\r\n",
+            )
+            .expect("write helper");
+            ("cmd", vec!["/c".to_string(), normalized(&helper)])
+        } else {
+            (
+                "sh",
+                vec![
+                    "-c".to_string(),
+                    "i=0; while [ $i -lt 25 ]; do echo tick $i; sleep 0.1; i=$((i+1)); done"
+                        .to_string(),
+                ],
+            )
+        };
+
+        // The active run takes roughly four seconds and prints about once a second. A 1.5 s idle
+        // window spans it more than twice, so a wall-clock stop would have killed it.
+        let active = run_child(
+            active_program,
+            &args,
+            &workspace,
+            ExecTimePolicy {
+                explicit_deadline: None,
+                idle: Some(Duration::from_millis(1_500)),
+            },
+            16 * 1024,
+            &workspace,
+            &cancel,
+        );
+        assert_eq!(
+            active.outcome,
+            Outcome::Succeeded,
+            "an active process must not be stopped by idle time it keeps resetting: {}",
+            active.summary
+        );
+        assert_eq!(active.exit_code, Some(0), "{}", active.summary);
+        let report: Value = serde_json::from_slice(active.output.as_deref().expect("envelope"))
+            .expect("json envelope");
+        assert_eq!(report["interrupted"], Value::Null, "{report}");
+        assert!(
+            report["stdout"]["bytes"].as_u64().unwrap_or_default() >= 25,
+            "the active run's output was captured: {report}"
+        );
+
+        let (silent_program, silent_args) = if cfg!(windows) {
+            (
+                "cmd",
+                vec![
+                    "/c".to_string(),
+                    "ping".to_string(),
+                    "-n".to_string(),
+                    "10".to_string(),
+                    "127.0.0.1".to_string(),
+                ],
+            )
+        } else {
+            ("sh", vec!["-c".to_string(), "sleep 10".to_string()])
+        };
+        let began = Instant::now();
+        let silent = run_child(
+            silent_program,
+            &silent_args,
+            &workspace,
+            ExecTimePolicy {
+                explicit_deadline: None,
+                idle: Some(Duration::from_millis(600)),
+            },
+            16 * 1024,
+            &workspace,
+            &cancel,
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(5),
+            "a silent process must be stopped at its idle window, took {:?}",
+            began.elapsed()
+        );
+        assert_eq!(
+            silent.outcome,
+            Outcome::CancelledQuiescent,
+            "{}",
+            silent.summary
+        );
+        assert_eq!(silent.error_class, Some(ErrorClass::Timeout));
+        assert!(
+            silent
+                .summary
+                .starts_with("idle timeout: no output or process activity for 600 ms"),
+            "the idle stop must name its cause and window: {}",
+            silent.summary
+        );
+        let report: Value = serde_json::from_slice(silent.output.as_deref().expect("envelope"))
+            .expect("json envelope");
+        assert_eq!(report["interrupted"], json!("idle_timeout"), "{report}");
+        assert!(
+            silent.execution_quiescent,
+            "the tree is reaped before the idle stop is reported"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An explicit deadline is a different stop from an idle window, including a silent
+    /// process: the same helper is reported as a timeout, not as idle.
+    #[cfg(any(windows, unix))]
+    #[test]
+    fn exec_explicit_deadline_stops_a_silent_process_as_timeout() {
+        let dir = temp_dir("exec-deadline-vs-idle");
+        let workspace = normalized(&dir);
+        let cancel = CancelToken::new();
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd",
+                vec![
+                    "/c".to_string(),
+                    "ping".to_string(),
+                    "-n".to_string(),
+                    "10".to_string(),
+                    "127.0.0.1".to_string(),
+                ],
+            )
+        } else {
+            ("sh", vec!["-c".to_string(), "sleep 10".to_string()])
+        };
+        let execution = run_child(
+            program,
+            &args,
+            &workspace,
+            ExecTimePolicy {
+                explicit_deadline: Some(Duration::from_millis(400)),
+                idle: None,
+            },
+            16 * 1024,
+            &workspace,
+            &cancel,
+        );
+        assert_eq!(execution.error_class, Some(ErrorClass::Timeout));
+        assert!(
+            execution.summary.starts_with("timeout:"),
+            "an explicit deadline must report timeout: {}",
+            execution.summary
+        );
+        let report: Value = serde_json::from_slice(execution.output.as_deref().expect("envelope"))
+            .expect("json envelope");
+        assert_eq!(report["interrupted"], json!("timeout"), "{report}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5597,12 +6620,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The deadline is one rule: the schema declares the range and the execution reads
-    /// the value back through the same function. A negative number, a float, a string
-    /// and an out-of-range integer were all silently replaced by the 30 s default, so
-    /// the answer claimed a deadline the call never asked for.
+    /// The timeout shape is one rule: the schema declares the positive lower bound and the
+    /// execution reads the value back through the same function. There is no upper bound on an
+    /// explicit deadline; a negative number, zero, a float, a string and a boolean are refused
+    /// rather than silently replaced by a default, so the answer never claims a deadline the
+    /// call did not ask for.
     #[test]
-    fn exec_declares_and_enforces_one_timeout_range() {
+    fn exec_declares_and_enforces_one_timeout_shape() {
         let descriptor = ExecRun.descriptor();
         let declared = &descriptor.parameters["properties"]["timeoutMs"];
         assert_eq!(
@@ -5610,22 +6634,14 @@ mod tests {
             json!(EXEC_TIMEOUT_MIN_MS),
             "the schema must declare the lower bound the execution enforces: {declared}"
         );
-        assert_eq!(
-            declared["maximum"],
-            json!(EXEC_TIMEOUT_MAX_MS),
-            "the schema must declare the upper bound the execution enforces: {declared}"
+        assert!(
+            declared.get("maximum").is_none(),
+            "an explicit deadline has no ten-minute ceiling: {declared}"
         );
         let dir = temp_dir("exec-timeout-range");
         let ctx = context(&dir, "operation:o1");
         let tool = ExecRun;
-        for bad in [
-            json!(-5),
-            json!(0),
-            json!(1.5),
-            json!("500"),
-            json!(EXEC_TIMEOUT_MAX_MS + 1),
-            json!(true),
-        ] {
+        for bad in [json!(-5), json!(0), json!(1.5), json!("500"), json!(true)] {
             let error = match tool.prepare(
                 &json!({"program": "cmd", "args": ["/c", "echo", "x"], "timeoutMs": bad}),
                 &ctx,
@@ -5640,12 +6656,53 @@ mod tests {
                 error.message
             );
             assert!(
-                error.message.contains(&EXEC_TIMEOUT_MAX_MS.to_string()),
-                "{bad}: the refusal must state the accepted range: {}",
+                error.message.contains("positive whole number"),
+                "{bad}: the refusal must state the accepted shape: {}",
                 error.message
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call that names no `timeoutMs` gets the declared inactivity window, and that window
+    /// is still 30 s: naming the literal made the default explainable, not different.
+    ///
+    /// The number is asserted as a number on purpose. A silent run is stopped only after this
+    /// window; an active run keeps resetting it and is never stopped for wall-clock duration.
+    /// The caller keeps the choice: an explicit `timeoutMs` replaces the window with an
+    /// absolute deadline.
+    #[test]
+    fn exec_gives_a_call_that_names_no_deadline_the_declared_idle_window() {
+        let descriptor = ExecRun.descriptor();
+        assert_eq!(
+            descriptor.timeout_ms, EXEC_IDLE_DEFAULT_MS,
+            "the descriptor's timeout is the default inactivity window a silent call gets"
+        );
+        assert_eq!(
+            EXEC_IDLE_DEFAULT_MS, 30_000,
+            "30 s is the inactivity window this build ships; moving it is a product change"
+        );
+        let silent = json!({"program": "probe"});
+        let (_, policy) = exec_arguments(&silent, descriptor.timeout_ms).expect("no deadline");
+        assert_eq!(
+            policy,
+            ExecTimePolicy {
+                explicit_deadline: None,
+                idle: Some(Duration::from_millis(EXEC_IDLE_DEFAULT_MS)),
+            }
+        );
+        for deadline in [500, 600_001] {
+            let asked = json!({"program": "probe", "timeoutMs": deadline});
+            let (_, policy) = exec_arguments(&asked, descriptor.timeout_ms).expect("a deadline");
+            assert_eq!(
+                policy,
+                ExecTimePolicy {
+                    explicit_deadline: Some(Duration::from_millis(deadline)),
+                    idle: None,
+                },
+                "the caller's deadline replaces the default inactivity window"
+            );
+        }
     }
 
     /// The deadline a call asks for is the deadline the run uses: 250 ms must end a
@@ -6070,6 +7127,9 @@ mod tests {
         let ctx = context(&dir, "operation:o1");
         let tool = ExecRun;
         let budget = EXEC_INLINE_BUDGET_BYTES;
+        assert_eq!(budget, 16 * 1024, "serialized preview budget in bytes");
+        assert_eq!(pet_kernel::tool_delivery::TOOL_PAGE_PAYLOAD_CHARS, 6_000);
+        assert_eq!(DELIVERED_TOOL_TEXT_CHARS, 24_000);
 
         // A small call: nothing is left out, and both streams keep their own identity.
         let helper = dir.join("both.cmd");
@@ -6153,7 +7213,7 @@ echo err-line 1>&2
         );
         assert_eq!(report["captureOmittedBytes"], json!(0), "{report}");
 
-        // The answer itself is bounded: the descriptor's byte budget and the delivery
+        // The answer itself is bounded: the inline byte budget and the delivery
         // layer's character ceiling both apply to the part that must arrive whole —
         // the metadata up to the end of the preview block.
         let output = execution.output.clone().expect("output");
@@ -6170,7 +7230,7 @@ echo err-line 1>&2
             + preview_json.len();
         assert!(
             prefix_end <= budget,
-            "the metadata and the preview block must fit maxOutputBytes: {prefix_end} bytes of {budget}"
+            "the metadata and preview must fit the inline budget: {prefix_end} bytes of {budget}"
         );
 
         // And the preview says, in numbers, what it is not showing.
@@ -6951,6 +8011,99 @@ echo err-line 1>&2
     }
 
     // -----------------------------------------------------------------------
+    // the gate probe: a handoff, not a guessed duration
+    // -----------------------------------------------------------------------
+
+    /// The gate is a test tool like `test.sleep`, and it dials loopback only: the argument is
+    /// a port, so a gate cannot be pointed at another machine, and a missing or impossible
+    /// port is refused before anything is dialled.
+    #[test]
+    fn the_gate_probe_is_a_test_tool_that_needs_a_loopback_port() {
+        let dir = temp_dir("gate-prepare");
+        assert!(
+            crate::registry(&dir).get("test.gate").is_none(),
+            "test.gate is a test tool, not a production one"
+        );
+        let registry = crate::test_registry(&dir);
+        let tool = registry
+            .get("test.gate")
+            .expect("the gate is opt-in, not gone");
+        let ctx = context(&dir, "operation:gate");
+        for refused in [
+            json!({}),
+            json!({"port": 0}),
+            json!({"port": 65_536}),
+            json!({"port": "8080"}),
+        ] {
+            let error = tool
+                .prepare(&refused, &ctx)
+                .expect_err("a gate without a loopback port is refused, not dialled");
+            assert_eq!(
+                error.class,
+                ErrorClass::InvalidInput,
+                "{refused} => {error:?}"
+            );
+        }
+        tool.prepare(&json!({"port": 8080}), &ctx)
+            .expect("a real port is usable");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The gate is an event handoff, not a sleep: the endpoint sees `armed` before the tool
+    /// can return, the tool stays running while the endpoint holds the call, and it returns
+    /// as soon as the endpoint writes. The `execution` arm of the first `select!` is the
+    /// negative control — a gate that "waited" by returning immediately fails there.
+    #[tokio::test]
+    async fn the_gate_probe_returns_only_after_the_endpoint_releases_it() {
+        use std::io::{BufRead, BufReader, Write};
+
+        let dir = temp_dir("gate-release");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+        let port = listener.local_addr().expect("addr").port();
+        let (armed_tx, armed_rx) = std::sync::mpsc::channel::<String>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let endpoint = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accepted");
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().expect("clone"))
+                .read_line(&mut line)
+                .expect("armed line");
+            armed_tx
+                .send(line.trim().to_string())
+                .expect("report armed");
+            release_rx.recv().expect("release");
+            stream.write_all(b"go\n").expect("release write");
+        });
+        let armed = tokio::task::spawn_blocking(move || armed_rx.recv().expect("reported"));
+
+        let tool = GateProbe::new();
+        let ctx = context(&dir, "operation:gate-run");
+        let prepared = tool
+            .prepare(&json!({"port": port}), &ctx)
+            .expect("prepared");
+        // `BoxFut` is already pinned; `&mut` to it is a future, which is what the select
+        // below polls beside the endpoint's `armed` report.
+        let mut execution = tool.execute(&prepared, ctx, CancelToken::new());
+
+        let announced = tokio::select! {
+            armed = armed => armed.expect("joined the endpoint report"),
+            finished = &mut execution => {
+                panic!("the gate returned before its endpoint released it: {finished:?}")
+            }
+        };
+        assert_eq!(
+            announced, "armed",
+            "the tool announces itself before it waits"
+        );
+
+        release_tx.send(()).expect("release the endpoint");
+        let finished = execution.await;
+        assert_eq!(finished.outcome, Outcome::Succeeded, "{finished:?}");
+        endpoint.join().expect("endpoint thread");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
     // B15: the exec description and the interpreter opt-in are one fact
     // -----------------------------------------------------------------------
 
@@ -7121,9 +8274,9 @@ echo err-line 1>&2
     async fn a_cut_inside_a_long_line_ends_on_a_character_boundary() {
         let dir = temp_dir("read-boundary");
         let file = dir.join("hanzi.txt");
-        // One line, all CJK: 30 000 characters of three bytes each is 90 000 bytes, ~22 500
-        // estimated tokens — over the token ceiling (12 000), which for three-byte characters is
-        // the one that arrives first — and every character boundary is three bytes apart.
+        // One line, all CJK: 30 000 characters bill 150 006 bytes under the shared estimate,
+        // ~37 502 estimated tokens — over the token ceiling (12 000), which is the one that
+        // arrives first — and every character boundary is three bytes apart.
         std::fs::write(&file, "中".repeat(30_000)).expect("fixture");
         let ctx = context(&dir, "operation:o1");
         let tool = FsRead::default();
@@ -7250,38 +8403,64 @@ echo err-line 1>&2
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The token estimate is still mirrored from the context layer.
+    /// The token estimate has one source: the shared `pet_kernel::token_estimate` arithmetic
+    /// the context window charges, with neither crate keeping a private copy of the rate.
     #[test]
-    fn the_mirrored_token_estimate_is_pinned_and_documented() {
-        // Pinned, not derived: this is the number the contract states, so a change here is a
-        // change there, and a test is the only thing that says so at the moment it happens.
+    fn the_token_estimate_is_shared_with_the_context_layer() {
+        use pet_kernel::token_estimate;
+
         assert_eq!(
-            BYTES_PER_ESTIMATED_TOKEN, 4,
-            "contracts/context.md §7 states the estimate as serialized bytes ÷ 4; another \
-             number here charges an answer in a unit the window is not budgeted in"
+            BYTES_PER_TOKEN, 4,
+            "the shared estimate bills ASCII at four bytes per token"
+        );
+        assert_eq!(
+            token_estimate::WIDE_CHAR_BYTES,
+            5,
+            "the shared estimate bills every non-ASCII character at five bytes' worth of a token"
         );
         assert_eq!(
             DELIVERED_TOOL_TEXT_CHARS, 24_000,
             "contracts/context.md §7.4 states 24 000 characters of one delivered tool result"
         );
+        assert_eq!(
+            token_estimate::estimate_tokens("中"),
+            2,
+            "one three-byte CJK character bills five bytes, which rounds up to two tokens"
+        );
+        assert_eq!(
+            estimate_tokens_of_answer_usage("中"),
+            token_estimate::estimate_tokens("中"),
+            "the answer's tokens and the context layer's estimate are the same function"
+        );
 
-        // The token estimate still has a mirror. Check the declarations, so the
-        // string literals in this test cannot satisfy their own assertions.
+        // The declarations must depend on the shared layer, not carry a third copy of the rate.
         let own = crate_file("pet-tools", "src/lib.rs");
         let declarations = &own[..own
             .find("\nmod tests")
             .expect("this file has a declaration half and a test module")];
         assert!(
-            declarations.contains("BYTES_PER_TOKEN"),
-            "this crate's docstrings must name the copied constants, or the mirror is \
-             undocumented"
+            declarations.contains("pet_kernel::token_estimate"),
+            "pet-tools must name the shared estimator it uses"
+        );
+        assert!(
+            !declarations.contains("const BYTES_PER_ESTIMATED_TOKEN")
+                && !declarations.contains("fn estimate_tokens("),
+            "pet-tools must not keep a private copy of the token rate or estimator"
         );
         let context = crate_file("pet-context", "src/lib.rs");
         assert!(
-            context.contains("BYTES_PER_ESTIMATED_TOKEN"),
-            "the context layer's docstrings must name the copies in this crate, or a change \
-             there is made without knowing it has to be made here too"
+            context.contains("pet_kernel::token_estimate"),
+            "pet-context must re-export the shared estimator rather than define its own"
         );
+    }
+
+    fn estimate_tokens_of_answer_usage(text: &str) -> u64 {
+        AnswerUsage {
+            chars: text.chars().count() as u64,
+            bytes: text.len() as u64,
+            billed: billed_bytes_of(text),
+        }
+        .tokens()
     }
 
     fn crate_file(crate_dir: &str, relative: &str) -> String {
@@ -8499,6 +9678,23 @@ echo err-line 1>&2
     }
 
     #[test]
+    fn a_legacy_plan_starts_at_zero_and_server_update_writes_v1() {
+        let legacy =
+            Plan::parse(r#"{"items":[{"id":"a","text":"old","status":"pending"}]}"#).unwrap();
+        assert_eq!(legacy.revision(), 0);
+        let next =
+            Plan::parse(r#"{"items":[{"id":"a","text":"new","status":"pending"}]}"#).unwrap();
+        let revision = PlanRevision::between("plan:session:one/branch:main", &legacy, &next);
+        assert_eq!(revision.revision, 1);
+        assert_eq!(revision.base_revision, 0);
+        let mut persisted = next;
+        persisted.revision = Some(revision.revision);
+        let reloaded = Plan::parse(&persisted.to_value().to_string()).unwrap();
+        assert_eq!(reloaded.revision(), 1);
+        assert_eq!(revision.replaced_ids, ["a"]);
+    }
+
+    #[test]
     fn plan_revision_diff_is_server_derived_and_ignores_append_for_existing_items() {
         let base =
             Plan::parse(r#"{"items":[{"id":"a","text":"keep","status":"pending"}]}"#).unwrap();
@@ -8520,6 +9716,58 @@ echo err-line 1>&2
         let revision = PlanRevision::between("plan:session-branch", &base, &deleted);
         assert_eq!(revision.removed_ids, ["a"]);
         assert!(revision.replaced_ids.is_empty());
+    }
+
+    /// The live block a plan writes is its canonical rendering under the server's own snapshot
+    /// digest, and two updates that say the same thing produce the same text — that equality is
+    /// the writer's "do not rewrite the cached head" rule. A cleared plan has no block text, so
+    /// the caller retires the key instead of rendering "the plan is empty" as a standing fact.
+    #[test]
+    fn a_plan_live_block_is_the_server_snapshot_and_the_same_plan_is_the_same_text() {
+        let base = Plan::parse(r#"{"items":[]}"#).expect("an empty base");
+        let plan = Plan::parse(
+            r#"{"items":[{"id":"a","text":"read the log","status":"pending"},{"id":"b","text":"write the report","status":"in_progress"}]}"#,
+        )
+        .expect("a plan");
+        let first = PlanRevision::between("plan:s/b", &base, &plan);
+        let value = plan
+            .live_block_value(&first)
+            .expect("a plan with items has a block");
+        assert!(
+            value.contains(&first.snapshot_digest),
+            "the block names the server's snapshot: {value}"
+        );
+        assert!(
+            value.contains("1. [pending] read the log")
+                && value.contains("2. [in_progress] write the report"),
+            "the block is the plan as the server renders it: {value}"
+        );
+
+        // The same items recorded again are a new revision number but the same statement.
+        let repeated = PlanRevision::between("plan:s/b", &plan, &plan);
+        assert_eq!(
+            plan.live_block_value(&repeated).as_deref(),
+            Some(value.as_str()),
+            "a repeated plan must not read as a new fact"
+        );
+
+        let moved = Plan::parse(
+            r#"{"items":[{"id":"a","text":"read the log","status":"completed"},{"id":"b","text":"write the report","status":"in_progress"}]}"#,
+        )
+        .expect("a progressed plan");
+        let moved_revision = PlanRevision::between("plan:s/b", &plan, &moved);
+        assert_ne!(
+            moved.live_block_value(&moved_revision).as_deref(),
+            Some(value.as_str()),
+            "a status change is a new statement"
+        );
+
+        let cleared = Plan::parse(r#"{"items":[]}"#).expect("a cleared plan");
+        assert_eq!(
+            cleared.live_block_value(&moved_revision),
+            None,
+            "an empty plan is retired, not rendered as a standing step"
+        );
     }
 
     #[test]
@@ -8618,5 +9866,609 @@ echo err-line 1>&2
         assert!(!descriptor.concurrent_safe);
         assert_eq!(descriptor.approval_requirement, ApprovalRequirement::None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Delivery checks travel beside the steps through the same tool answer, the same snapshot
+    /// bytes and the same parse: the engine never carries them in a second place.
+    #[tokio::test]
+    async fn plan_delivery_checks_round_trip_through_tool_snapshot_and_parse() {
+        let dir = temp_dir("plan-delivery-checks");
+        let ctx = context(&dir, "operation:o1");
+        let arguments = json!({
+            "items": [
+                {"id": "build", "text": "build the report", "status": "completed"},
+            ],
+            "deliveryChecks": [
+                {
+                    "id": "artifact",
+                    "requirement": "the report file exists with all sections",
+                    "required": true,
+                    "status": "addressed",
+                    "evidence": "opened report.md and re-read section 3",
+                },
+                {
+                    "id": "api-shape",
+                    "requirement": "existing callers keep their arguments",
+                    "status": "pending",
+                },
+                {
+                    "id": "polish",
+                    "requirement": "extra glossary",
+                    "required": false,
+                    "status": "blocked",
+                    "evidence": "waiting on user glossary",
+                },
+            ],
+        });
+        let prepared = PlanUpdate.prepare(&arguments, &ctx).expect("prepare");
+        let execution = PlanUpdate
+            .execute(&prepared, ctx.clone(), CancelToken::new())
+            .await;
+        assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+        let body = String::from_utf8(execution.output.clone().expect("snapshot")).expect("utf8");
+        let plan = Plan::parse(&body).expect("snapshot parses");
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.delivery_checks.len(), 3);
+
+        let first = &plan.delivery_checks[0];
+        assert_eq!(first.id, "artifact");
+        assert_eq!(
+            first.requirement,
+            "the report file exists with all sections"
+        );
+        assert!(first.required);
+        assert_eq!(first.status, DeliveryCheckStatus::Addressed);
+        assert_eq!(
+            first.evidence.as_deref(),
+            Some("opened report.md and re-read section 3")
+        );
+        let second = &plan.delivery_checks[1];
+        assert!(second.required, "required defaults to true");
+        assert_eq!(second.status, DeliveryCheckStatus::Pending);
+        assert_eq!(second.evidence, None);
+        let third = &plan.delivery_checks[2];
+        assert!(!third.required, "false marks an optional enhancement");
+        assert_eq!(third.status, DeliveryCheckStatus::Blocked);
+        assert_eq!(third.evidence.as_deref(), Some("waiting on user glossary"));
+
+        assert_eq!(
+            plan.to_value(),
+            serde_json::from_str::<Value>(&body).expect("json"),
+            "reading and writing the snapshot back is the same value"
+        );
+        let snapshot = plan.to_value();
+        assert_eq!(snapshot["deliveryChecks"][0]["status"], json!("addressed"));
+        assert_eq!(snapshot["deliveryChecks"][1]["required"], json!(true));
+        assert!(
+            snapshot["deliveryChecks"][1].get("evidence").is_none(),
+            "no evidence was given, so none is invented: {snapshot}"
+        );
+        assert_eq!(
+            snapshot["deliveryChecks"][0]["evidence"],
+            json!("opened report.md and re-read section 3")
+        );
+
+        // The details the loop derives its revision from carry the same checks.
+        let details = execution.details.clone().expect("details");
+        assert_eq!(
+            details["plan"]["deliveryChecks"], snapshot["deliveryChecks"],
+            "the revision/projection path reads the same snapshot bytes: {details}"
+        );
+        // A check status is only ever the model's statement.
+        assert_eq!(details["verificationEvidence"], json!(false));
+        assert_eq!(details["completionBasis"], PLAN_COMPLETION_BASIS);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Old snapshots carry no `deliveryChecks` and old calls pass none: both keep working
+    /// without growing an empty field into the stored bytes.
+    #[test]
+    fn a_legacy_plan_without_delivery_checks_round_trips_unchanged() {
+        let legacy = r#"{"items":[{"id":"old","text":"legacy","status":"pending"}],"limits":{"maxItems":7,"maxItemChars":33,"maxIdChars":9},"revision":3}"#;
+        let plan = Plan::parse(legacy).expect("legacy snapshot parses");
+        assert!(plan.delivery_checks.is_empty());
+        let value = plan.to_value();
+        assert!(
+            value.get("deliveryChecks").is_none(),
+            "an old snapshot does not gain an empty checks array: {value}"
+        );
+        assert_eq!(
+            value,
+            serde_json::from_str::<Value>(legacy).expect("legacy json"),
+            "writing back an old snapshot keeps its shape"
+        );
+        let round_trip = Plan::parse(&value.to_string()).expect("round trip parses");
+        assert_eq!(round_trip, plan);
+
+        let dir = temp_dir("plan-legacy-call");
+        let ctx = context(&dir, "operation:o1");
+        PlanUpdate
+            .prepare(
+                &json!({"items": [{"text": "one", "status": "pending"}]}),
+                &ctx,
+            )
+            .expect("a call without deliveryChecks still prepares");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `required` is omitted-or-true; evidence is optional; a blank evidence string is read as
+    /// no evidence, while a non-string evidence is refused.
+    #[test]
+    fn plan_refuses_malformed_delivery_checks_and_normalizes_empty_evidence() {
+        let dir = temp_dir("plan-check-refuse");
+        let ctx = context(&dir, "operation:o1");
+        let too_many: Vec<Value> = (0..PLAN_MAX_ITEMS + 1)
+            .map(|index| json!({"requirement": format!("check {index}"), "status": "pending"}))
+            .collect();
+        let cases = vec![
+            json!({"items": [], "deliveryChecks": "check one"}),
+            json!({"items": [], "deliveryChecks": ["check one"]}),
+            json!({"items": [], "deliveryChecks": [{"status": "pending"}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "  ", "status": "pending"}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "x".repeat(PLAN_ITEM_MAX_CHARS + 1), "status": "pending"}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "done"}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "pending", "evidence": "x".repeat(PLAN_ITEM_MAX_CHARS + 1)}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "pending", "evidence": 7}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "pending", "required": "yes"}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "pending", "id": "1"}, {"requirement": "s", "status": "pending", "id": "1"}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "pending", "owner": "me"}]}),
+            json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "pending", "id": "   "}]}),
+            json!({"items": [], "deliveryChecks": too_many}),
+        ];
+        for arguments in cases {
+            let error = PlanUpdate
+                .prepare(&arguments, &ctx)
+                .expect_err(&format!("{arguments} must be refused"));
+            assert_eq!(error.class, ErrorClass::InvalidInput, "{error:?}");
+            assert!(
+                error.message.starts_with("plan.update:"),
+                "the refusal names the tool: {}",
+                error.message
+            );
+        }
+        // An empty check list is legal and stays absent from the canonical snapshot.
+        let prepared = PlanUpdate
+            .prepare(&json!({"items": [], "deliveryChecks": []}), &ctx)
+            .expect("an empty check list is legal");
+        let plan = plan_from_arguments(&prepared.arguments).expect("valid plan");
+        assert!(plan.delivery_checks.is_empty());
+        assert!(plan.to_value().get("deliveryChecks").is_none());
+        // A blank evidence string is the same as no evidence, not an invented reference.
+        for blank in [json!(""), json!("   "), json!(null)] {
+            let prepared = PlanUpdate
+                .prepare(
+                    &json!({"items": [], "deliveryChecks": [{"requirement": "r", "status": "pending", "evidence": blank}]}),
+                    &ctx,
+                )
+                .expect("blank evidence is optional");
+            let plan = plan_from_arguments(&prepared.arguments).expect("valid plan");
+            assert_eq!(plan.delivery_checks[0].evidence, None);
+            assert!(plan.to_value()["deliveryChecks"][0]
+                .get("evidence")
+                .is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plan_snapshot_parse_refuses_malformed_delivery_checks() {
+        for snapshot in [
+            r#"{"items":[],"deliveryChecks":"nope"}"#,
+            r#"{"items":[],"deliveryChecks":[{"requirement":"r","status":"verified"}]}"#,
+            r#"{"items":[],"deliveryChecks":[{"requirement":"r","status":"pending","required":"yes"}]}"#,
+            r#"{"items":[],"deliveryChecks":[{"requirement":"r","status":"pending","id":"a"},{"requirement":"s","status":"pending","id":"a"}]}"#,
+            r#"{"items":[],"deliveryChecks":[{"status":"pending"}]}"#,
+        ] {
+            let error = Plan::parse(snapshot)
+                .expect_err(&format!("{snapshot} must be an unreadable snapshot"));
+            assert!(!error.0.is_empty());
+        }
+        // Defaults on read: position id, required true, evidence absent; blank evidence is
+        // normalized the same way.
+        let plan = Plan::parse(
+            r#"{"items":[],"deliveryChecks":[{"requirement":"r","status":"pending"},{"requirement":"s","status":"pending","evidence":""}]}"#,
+        )
+        .expect("a minimal check reads");
+        assert_eq!(plan.delivery_checks[0].id, "1");
+        assert_eq!(plan.delivery_checks[1].id, "2");
+        assert!(plan.delivery_checks[0].required);
+        assert_eq!(plan.delivery_checks[0].evidence, None);
+        assert_eq!(plan.delivery_checks[1].evidence, None);
+    }
+
+    /// Delivery checks are part of the snapshot the revision hashes and compares: adding or
+    /// moving one changes the digest and `changed`, while repeating it does not.
+    #[test]
+    fn delivery_check_changes_move_the_digest_and_mark_the_revision_changed() {
+        let base = Plan::parse(r#"{"items":[{"id":"a","text":"work","status":"pending"}]}"#)
+            .expect("base");
+        let mut checked = Plan::parse(
+            r#"{"items":[{"id":"a","text":"work","status":"pending"}],"deliveryChecks":[{"id":"result","requirement":"the artifact exists","status":"pending"}]}"#,
+        )
+        .expect("checked");
+        let added = PlanRevision::between("plan:s/b", &base, &checked);
+        checked.revision = Some(added.revision);
+        assert_eq!(added.revision, 1);
+        assert!(added.changed, "adding a delivery check is a changed plan");
+        assert_ne!(
+            added.snapshot_digest,
+            PlanRevision::between("plan:s/b", &base, &base).snapshot_digest,
+            "the digest covers deliveryChecks"
+        );
+        assert!(added.removed_ids.is_empty());
+        assert!(added.replaced_ids.is_empty());
+
+        let progressed = Plan::parse(
+            r#"{"items":[{"id":"a","text":"work","status":"pending"}],"deliveryChecks":[{"id":"result","requirement":"the artifact exists","status":"addressed","evidence":"ran cargo test"}]}"#,
+        )
+        .expect("progressed");
+        let moved = PlanRevision::between("plan:s/b", &checked, &progressed);
+        assert!(
+            moved.changed,
+            "a check status or evidence change is a changed plan"
+        );
+        assert_ne!(moved.snapshot_digest, added.snapshot_digest);
+        assert_eq!(moved.revision, 2);
+
+        let repeated = PlanRevision::between("plan:s/b", &progressed, &progressed);
+        assert!(!repeated.changed, "the same checks are not a changed plan");
+        assert_eq!(repeated.snapshot_digest, moved.snapshot_digest);
+    }
+
+    /// The snapshot bytes a compacted/recovered branch reads through `latest` keep their
+    /// checks, and the live block carries them so context assembly does not drop the list.
+    #[tokio::test]
+    async fn delivery_checks_survive_log_fold_and_snapshot_rewrite() {
+        let dir = temp_dir("plan-check-recovery");
+        let ctx = context(&dir, "operation:o1");
+        let arguments = json!({
+            "items": [{"id": "step", "text": "produce the file", "status": "in_progress"}],
+            "deliveryChecks": [
+                {"id": "result", "requirement": "file has section one", "status": "pending"},
+                {"id": "relation", "requirement": "part two matches part one", "status": "pending"},
+            ],
+        });
+        let prepared = PlanUpdate.prepare(&arguments, &ctx).expect("prepare");
+        let execution = PlanUpdate
+            .execute(&prepared, ctx.clone(), CancelToken::new())
+            .await;
+        let body = String::from_utf8(execution.output.expect("snapshot")).expect("utf8");
+
+        // The loop attaches revision and planRevision to the stored bytes after this answer.
+        let mut stored: Value = serde_json::from_str(&body).expect("json");
+        stored["revision"] = json!(4);
+        stored["planRevision"] = json!({"revision": 4});
+        let stored = stored.to_string();
+
+        let recovered = Plan::latest([body.as_str(), stored.as_str()])
+            .expect("the log fold reads")
+            .expect("two snapshots are a plan");
+        assert_eq!(recovered.revision(), 4);
+        assert_eq!(recovered.delivery_checks.len(), 2);
+        assert_eq!(recovered.delivery_checks[0].id, "result");
+        assert_eq!(
+            recovered.delivery_checks[1].requirement,
+            "part two matches part one"
+        );
+        assert_eq!(
+            recovered.to_value()["deliveryChecks"],
+            serde_json::from_str::<Value>(&body).expect("json")["deliveryChecks"]
+        );
+
+        let revision = PlanRevision::between("plan:s/b", &Plan::default(), &recovered);
+        let block = recovered
+            .live_block_value(&revision)
+            .expect("a plan with checks has a block");
+        assert!(
+            block.contains("file has section one") && block.contains("part two matches part one"),
+            "the live block carries the delivery checks: {block}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A checks-only plan is not an empty plan: the summary and completion say there are
+    /// delivery requirements, while a required open check is still only a model claim.
+    #[tokio::test]
+    async fn a_plan_with_only_delivery_checks_is_not_reported_empty() {
+        let dir = temp_dir("plan-checks-only");
+        let ctx = context(&dir, "operation:o1");
+
+        let arguments = json!({"items": [], "deliveryChecks": [
+            {"id": "result", "requirement": "the artifact exists", "status": "pending"},
+            {"id": "polish", "requirement": "extra glossary", "required": false, "status": "blocked"},
+        ]});
+        let prepared = PlanUpdate.prepare(&arguments, &ctx).expect("prepare");
+        let execution = PlanUpdate
+            .execute(&prepared, ctx.clone(), CancelToken::new())
+            .await;
+        assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+        assert!(
+            !execution.summary.contains("the plan is empty"),
+            "a checks-only plan is not empty: {}",
+            execution.summary
+        );
+        assert!(
+            execution.summary.contains("no execution steps")
+                && execution.summary.contains("delivery check"),
+            "the summary names the missing steps and the delivery requirement: {}",
+            execution.summary
+        );
+        assert!(
+            !execution.summary.contains("verified"),
+            "a check status is not verification: {}",
+            execution.summary
+        );
+        let details = execution.details.clone().expect("details");
+        assert_eq!(details["completion"], json!("remaining"));
+        assert_eq!(details["completionBasis"], json!(PLAN_COMPLETION_BASIS));
+        assert_eq!(details["verificationEvidence"], json!(false));
+        let plan = Plan::parse(
+            &String::from_utf8(execution.output.clone().expect("snapshot")).expect("utf8"),
+        )
+        .expect("snapshot");
+        assert_eq!(plan.completion(), PlanCompletion::Remaining { open: 1 });
+
+        // Optional enhancements must not keep the plan open; addressed is still a model claim.
+        let addressed = json!({"items": [], "deliveryChecks": [
+            {"id": "result", "requirement": "the artifact exists", "status": "addressed", "evidence": "ls out.txt"},
+            {"id": "polish", "requirement": "extra glossary", "required": false, "status": "pending"},
+        ]});
+        let prepared = PlanUpdate.prepare(&addressed, &ctx).expect("prepare");
+        let execution = PlanUpdate
+            .execute(&prepared, ctx.clone(), CancelToken::new())
+            .await;
+        assert_eq!(execution.outcome, Outcome::Succeeded, "{execution:?}");
+        assert!(
+            !execution.summary.contains("the plan is empty")
+                && execution.summary.contains("delivery check"),
+            "{}",
+            execution.summary
+        );
+        assert!(
+            !execution.summary.contains("verified"),
+            "{}",
+            execution.summary
+        );
+        let details = execution.details.clone().expect("details");
+        assert_eq!(
+            details["completion"],
+            json!("required_checks_addressed_by_model")
+        );
+        assert_eq!(details["completionBasis"], json!(PLAN_COMPLETION_BASIS));
+        assert_eq!(details["verificationEvidence"], json!(false));
+        let plan = Plan::parse(
+            &String::from_utf8(execution.output.clone().expect("snapshot")).expect("utf8"),
+        )
+        .expect("snapshot");
+        assert_eq!(
+            plan.completion(),
+            PlanCompletion::RequiredChecksAddressedByModel
+        );
+        assert_eq!(plan.completion().basis(), PLAN_COMPLETION_BASIS);
+
+        // Both lists empty is still the one thing that reads as an empty plan.
+        let empty = json!({"items": [], "deliveryChecks": []});
+        let prepared = PlanUpdate.prepare(&empty, &ctx).expect("prepare");
+        let execution = PlanUpdate
+            .execute(&prepared, ctx.clone(), CancelToken::new())
+            .await;
+        assert_eq!(execution.summary, "the plan is empty");
+        let details = execution.details.clone().expect("details");
+        assert_eq!(details["completion"], json!("empty"));
+        let plan = Plan::parse(
+            &String::from_utf8(execution.output.clone().expect("snapshot")).expect("utf8"),
+        )
+        .expect("snapshot");
+        assert_eq!(plan.completion(), PlanCompletion::Empty);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Omitting `deliveryChecks` keeps the checks already on record, `[]` clears them, and a
+    /// full array replaces them; `items` keeps its whole-list replacement semantics.
+    #[test]
+    fn plan_update_preserves_checks_when_the_argument_is_omitted() {
+        let prior = Plan::parse(
+            &json!({
+                "items": [{"id": "a", "text": "work", "status": "pending"}],
+                "deliveryChecks": [
+                    {"id": "result", "requirement": "artifact exists", "required": true, "status": "addressed", "evidence": "ls out.txt"},
+                    {"id": "polish", "requirement": "extra glossary", "required": false, "status": "pending"},
+                ],
+                "limits": {
+                    "maxItems": PLAN_MAX_ITEMS,
+                    "maxItemChars": PLAN_ITEM_MAX_CHARS,
+                    "maxIdChars": PLAN_ID_MAX_CHARS,
+                },
+            })
+            .to_string(),
+        )
+        .expect("prior plan");
+        let omitted = apply_plan_update(
+            &json!({"items": [{"id": "a", "text": "work", "status": "completed"}]}),
+            &prior,
+        )
+        .expect("items-only update");
+        assert_eq!(
+            omitted.delivery_checks, prior.delivery_checks,
+            "omitting deliveryChecks keeps the existing checks"
+        );
+        assert_eq!(omitted.items[0].status, PlanStatus::Completed);
+        assert_eq!(
+            omitted.to_value()["deliveryChecks"],
+            prior.to_value()["deliveryChecks"],
+            "the canonical snapshot carries the preserved checks"
+        );
+
+        let same = apply_plan_update(
+            &json!({"items": [{"id": "a", "text": "work", "status": "pending"}]}),
+            &prior,
+        )
+        .expect("same update");
+        let same_revision = PlanRevision::between("plan:s/b", &prior, &same);
+        assert!(
+            !same_revision.changed,
+            "an items-only call that repeats the plan is not a changed plan"
+        );
+
+        let cleared = apply_plan_update(
+            &json!({"items": [{"id": "a", "text": "work", "status": "pending"}], "deliveryChecks": []}),
+            &prior,
+        )
+        .expect("explicit clear");
+        assert!(cleared.delivery_checks.is_empty(), "[] clears the checks");
+        assert!(
+            cleared.to_value().get("deliveryChecks").is_none(),
+            "a cleared list is absent from the canonical snapshot"
+        );
+        assert!(
+            PlanRevision::between("plan:s/b", &prior, &cleared).changed,
+            "clearing the checks changes the plan"
+        );
+
+        let replaced = apply_plan_update(
+            &json!({"items": [{"id": "a", "text": "work", "status": "pending"}], "deliveryChecks": [{"id": "new", "requirement": "new result", "status": "pending"}]}),
+            &prior,
+        )
+        .expect("full replacement");
+        assert_eq!(replaced.delivery_checks.len(), 1);
+        assert_eq!(replaced.delivery_checks[0].id, "new");
+        let replaced_revision = PlanRevision::between("plan:s/b", &prior, &replaced);
+        assert!(replaced_revision.changed);
+        assert_ne!(
+            replaced_revision.snapshot_digest,
+            PlanRevision::between("plan:s/b", &prior, &prior).snapshot_digest
+        );
+    }
+
+    /// The read-only API returns the stored checks themselves, split by whether they gate the
+    /// result; evidence and status arrive intact and optional checks stay separate.
+    #[test]
+    fn effective_delivery_checks_split_required_and_optional_references() {
+        let plan = Plan::parse(
+            r#"{"items":[],"deliveryChecks":[
+                {"id":"req-done","requirement":"artifact exists","status":"addressed","evidence":"re-read out.txt"},
+                {"id":"req-open","requirement":"tests pass","status":"blocked","evidence":"cargo test failed"},
+                {"id":"opt","requirement":"extra glossary","required":false,"status":"pending"}
+            ]}"#,
+        )
+        .expect("plan");
+        let (required, optional) = plan.effective_delivery_checks();
+        assert_eq!(required.len(), 2);
+        assert_eq!(optional.len(), 1);
+        assert!(required.iter().all(|check| check.required));
+        assert!(optional.iter().all(|check| !check.required));
+        assert_eq!(required[0].id, "req-done");
+        assert_eq!(required[0].status, DeliveryCheckStatus::Addressed);
+        assert_eq!(required[0].evidence.as_deref(), Some("re-read out.txt"));
+        assert_eq!(required[1].status, DeliveryCheckStatus::Blocked);
+        assert_eq!(optional[0].id, "opt");
+        assert!(
+            std::ptr::eq(required[0], &plan.delivery_checks[0])
+                && std::ptr::eq(optional[0], &plan.delivery_checks[2]),
+            "the API returns references to the stored checks, not a copied projection"
+        );
+    }
+
+    #[test]
+    fn unique_staging_paths_are_distinct_and_keep_the_dead_staging_shape() {
+        let dir = std::env::temp_dir().join(format!(
+            "pet-tools-staging-names-{}-{}",
+            std::process::id(),
+            pet_kernel::time::now_epoch_millis()
+        ));
+        let target = dir.join("note.txt");
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..64 {
+            let staged = unique_staging_path(&target);
+            assert!(
+                seen.insert(staged.clone()),
+                "duplicate staging path {staged:?}"
+            );
+            let name = staged
+                .file_name()
+                .expect("staging name")
+                .to_string_lossy()
+                .to_string();
+            assert_eq!(
+                staging_pid_of(&name),
+                Some(std::process::id()),
+                "unique staging name must keep the sweep's dead-pid suffix: {name}"
+            );
+        }
+        let first = unique_sibling_path(&target, "merge-old");
+        let second = unique_sibling_path(&target, "merge-old");
+        assert_ne!(first, second);
+    }
+
+    fn staging_siblings(dir: &Path, target_name: &str) -> Vec<String> {
+        let prefix = format!(".{target_name}.");
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("list")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(&prefix) && name.contains(".tmp-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn failing_stage_test(label: &str, fail_sync: bool) {
+        let dir = temp_dir(label);
+        let target = dir.join("note.txt");
+        std::fs::write(&target, b"original bytes").expect("original");
+        let sentinel_unique = unique_staging_path(&target);
+        std::fs::write(&sentinel_unique, b"another writer's staging").expect("sentinel");
+        let sentinel_named = dir.join(format!(".note.txt.tmp-{}", std::process::id()));
+        std::fs::write(&sentinel_named, b"another writer's older staging").expect("sentinel name");
+        let mut expected = vec![
+            sentinel_unique
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned(),
+            sentinel_named
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned(),
+        ];
+        expected.sort();
+
+        let error = write_atomically_with_stage(&target, b"new bytes", |file, bytes| {
+            use std::io::Write;
+            if fail_sync {
+                file.write_all(bytes)?;
+                Err(std::io::Error::other("simulated sync failure"))
+            } else {
+                file.write_all(&bytes[..3])?;
+                Err(std::io::Error::other("simulated write failure"))
+            }
+        })
+        .expect_err("the stage step failed");
+        assert!(
+            error.to_string().contains("simulated"),
+            "the injected failure is kept: {error}"
+        );
+        assert_eq!(
+            std::fs::read(&target).expect("target"),
+            b"original bytes",
+            "a failed stage must not touch the target"
+        );
+        assert_eq!(
+            staging_siblings(&dir, "note.txt"),
+            expected,
+            "only the failed write's own staging file is removed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_staging_write_error_removes_only_its_own_staging_file() {
+        failing_stage_test("stage-write-failure", false);
+    }
+
+    #[test]
+    fn a_staging_sync_error_removes_only_its_own_staging_file() {
+        failing_stage_test("stage-sync-failure", true);
     }
 }

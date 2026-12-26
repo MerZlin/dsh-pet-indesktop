@@ -9,7 +9,7 @@
 //!
 //! Three properties are the whole design:
 //!
-//! * **The address is the bytes.** Landing goes through [`Store::put_blob`], which names
+//! * **The address is the bytes.** Landing goes through [`Store::put_blob_owned`], which names
 //!   content by its sha256, so the same text submitted twice is the same address — a
 //!   repeat is a verified duplicate, not a second copy — and `rubricSha` is not a second
 //!   input a caller could get wrong: it *is* `rubricRef`, which is the value
@@ -135,10 +135,14 @@ fn printable(character: char) -> bool {
 ///
 /// Returns `Ok(None)` when the evidence pins a reference already — the shape an older
 /// client sends, which this path must leave exactly as it was.
+///
+/// The landed bytes come back as the caller's [`pet_store::BlobPut`], not just as a digest:
+/// the goal record that will name `rubricRef` is written by the caller, so only the caller
+/// knows when the reference is durable and the put's claim can end.
 pub fn materialize(
     store: &Store,
     evidence: &mut Value,
-) -> Result<Option<String>, RubricTextRefusal> {
+) -> Result<Option<pet_store::BlobPut>, RubricTextRefusal> {
     let Some(offered) = evidence.get(RUBRIC_TEXT_FIELD) else {
         return Ok(None);
     };
@@ -161,17 +165,23 @@ pub fn materialize(
         return Err(RubricTextRefusal::NotPrintable { offset, character });
     }
     let landed = store
-        .put_blob(text.as_bytes())
+        .put_blob_owned(text.as_bytes())
         .map_err(|error| RubricTextRefusal::Storage(error.to_string()))?;
     let Some(row) = evidence.as_object_mut() else {
         return Err(RubricTextRefusal::NotText);
     };
     row.remove(RUBRIC_TEXT_FIELD);
-    row.insert("rubricRef".into(), Value::String(landed.digest.clone()));
+    row.insert(
+        "rubricRef".into(),
+        Value::String(landed.digest().to_string()),
+    );
     // The value `service.rs` recomputes from the stored bytes before judging. Derived here
     // from the same landing, so the two cannot disagree.
-    row.insert("rubricSha".into(), Value::String(landed.digest.clone()));
-    Ok(Some(landed.digest))
+    row.insert(
+        "rubricSha".into(),
+        Value::String(landed.digest().to_string()),
+    );
+    Ok(Some(landed))
 }
 
 #[cfg(test)]
@@ -212,7 +222,7 @@ mod tests {
             "judgeRef":"judge:one","rubricRef":"sha256:aa","rubricSha":"sha256:aa"
         });
         let before = evidence.clone();
-        assert_eq!(materialize(&store, &mut evidence), Ok(None));
+        assert!(matches!(materialize(&store, &mut evidence), Ok(None)));
         assert_eq!(evidence, before);
     }
 }

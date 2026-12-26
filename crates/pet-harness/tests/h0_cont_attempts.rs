@@ -235,7 +235,7 @@ async fn run_turn_with(
         ui_available: true,
         ..LoopConfig::default()
     };
-    config.budget.max_model_requests = max_requests;
+    config.budget.max_model_requests = Some(max_requests);
     config.budget.max_wall_clock_ms = 60_000;
     config.wall_clock_explicit = true;
     let runner = TurnRunner::new(

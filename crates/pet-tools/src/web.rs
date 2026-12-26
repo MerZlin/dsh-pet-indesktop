@@ -1767,23 +1767,18 @@ impl Tool for WebFetch {
             timeout_ms: WEB_FETCH_TIMEOUT_MS,
             max_output_bytes: WEB_FETCH_ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
-            description: "Read a page from the public web: pass `url`, or up to \
-                          WEB_FETCH_MAX_URLS addresses as `urls` to compare several sources at \
-                          once. The address is sent to a third party (that is what fetching \
-                          means), so never put a secret in a URL. Each answer names the URL it \
-                          asked for and where the bytes came from after redirects where space \
-                          allows; long URLs and other metadata may be shortened. A page \
-                          longer than one answer arrives **cut at its budget, with the front of \
-                          the page in hand** plus the offset to continue from: pass \
-                          `offset` to read the next window of the same page instead of guessing \
-                          at the rest. If the HTTP response itself exceeded the read limit, the \
-                          answer says how many response bytes were read; offset cannot retrieve \
-                          any text beyond that prefix. Sources are reported side by side with their own ids and \
-                          are **not** reconciled: if two pages disagree, both are shown and you \
-                          say which one you trust and why. A page that was cut, redirected, \
-                          refused or unreachable says so by name — an empty answer never means \
-                          \"the page was empty\". This tool reads HTML/JSON/text only: no \
-                          JavaScript, no browser session, no local files (use fs.read for those)."
+            description: "Read a public web page: pass `url`, or up to \
+                          WEB_FETCH_MAX_URLS addresses as `urls` to compare. Address goes to a \
+                          third party; never put secrets in URLs. Answer names URL and \
+                          post-redirect source where space allows; long URLs/metadata may \
+                          shorten. A page over one answer arrives **cut at budget, front in \
+                          hand**, plus `offset` to continue. If HTTP response exceeded read \
+                          limit, answer states response bytes read; offset cannot pass that \
+                          prefix. Sources show side by side with ids, **not** reconciled: if \
+                          pages disagree both show and you say which you trust why. Cut, \
+                          redirected, refused or unreachable pages are named — never an empty \
+                          answer for failure. HTML/JSON/text only: no JavaScript, browser \
+                          session or local files (use fs.read)."
                 .replace("WEB_FETCH_MAX_URLS", &WEB_FETCH_MAX_URLS.to_string()),
             parameters: json!({
                 "type": "object",
@@ -1797,18 +1792,16 @@ impl Tool for WebFetch {
                         "maxItems": WEB_FETCH_MAX_URLS,
                         "items": {"type": "string"},
                         "description": format!(
-                            "Up to {WEB_FETCH_MAX_URLS} absolute http(s) addresses, read and \
-                             reported independently (for cross-checking sources)."
+                            "Up to {WEB_FETCH_MAX_URLS} absolute http(s) URLs, reported \
+                             independently."
                         )
                     },
                     WEB_FETCH_OFFSET_ARG: {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Byte offset into the page text to start this answer at. \
-                                        Leave it out for the first read. Use the offset shown in \
-                                        the answer's `continue with web.fetch` instruction. Offset \
-                                        pages extracted text only; it cannot go past the HTTP \
-                                        response read limit."
+                        "description": "Byte offset in page text; omit for first read or use \
+                                        answer's `continue with web.fetch`. Extracted text \
+                                        only; stops at HTTP read limit."
                     }
                 }
             }),
@@ -2799,14 +2792,13 @@ impl Tool for WebSearch {
     fn descriptor(&self) -> ToolDescriptor {
         let label = self.label();
         let sentence = match &self.source {
-            SearchSource::Api(_) => format!(
-                "It calls the search backend the user configured ({label}) — the query leaves \
-                 this machine."
-            ),
+            SearchSource::Api(_) => {
+                format!("It calls configured backend ({label}) — the query leaves this machine.")
+            }
             SearchSource::Host(_) => format!(
-                "It searches with the engine the user configured ({label}), which is a results \
-                 page read by the product's own implementation of it on this machine's behalf — \
-                 the query leaves this machine, to that engine, and to nothing else."
+                "It searches with configured engine ({label}), a results page read by the \
+                 product's own implementation on this machine's behalf — the query leaves this \
+                 machine, to that engine, and to nothing else."
             ),
         };
         ToolDescriptor {
@@ -2820,12 +2812,10 @@ impl Tool for WebSearch {
             max_output_bytes: WEB_SEARCH_ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
             description: format!(
-                "Look up pages on the web. {sentence} Every result carries a `sourceId` (s1, s2, \
-                 …), its title, its URL and the snippet the engine returned; nothing is added and \
-                 nothing is rewritten. Results from one host are marked as not independent, so \
-                 two links to the same site are not mistaken for two confirmations. Use \
-                 web.fetch on the URLs you want to read: the snippet is the engine's summary, \
-                 not the page."
+                "Look up web pages. {sentence} Each result has `sourceId` (s1, s2, …), title, \
+                 URL and engine snippet; nothing added or rewritten. Results from one host are \
+                 marked not independent, so two links to one site aren't two confirmations. \
+                 Read URLs with web.fetch; the snippet is the engine's summary, not the page."
             ),
             parameters: json!({
                 "type": "object",

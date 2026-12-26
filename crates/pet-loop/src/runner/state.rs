@@ -1,6 +1,6 @@
 use super::{TurnRunner, TurnSession};
 use pet_context::ContextBudget;
-use pet_kernel::ports::{ModelLimits, ToolDeclaration};
+use pet_kernel::ports::ToolDeclaration;
 use pet_kernel::time::now_epoch_millis;
 use pet_kernel::Identity;
 use pet_permission::PolicyConfig;
@@ -344,6 +344,10 @@ impl<'a> TurnSession<'a> {
             connection_id: self.runner.config.connection_id.clone(),
             endpoint: self.runner.config.endpoint.clone(),
             endpoint_digest: self.runner.config.endpoint_digest.clone(),
+            // The physical workspace the tools resolve against; the context assembler normalizes
+            // its per-run `workspace-g<N>` suffix out of the system-prompt digest so a resume
+            // keeps its first run's cache epoch (the prompt still shows the real directory).
+            workspace_root: self.runner.policy.workspace_root.clone(),
         }
     }
 
@@ -380,6 +384,35 @@ impl<'a> TurnSession<'a> {
         }
     }
 
+    /// Whether this request's prompt is at or over the model's declared window **by the
+    /// endpoint's own count**, and the assembly that produced it also reported that no cut
+    /// was legal.
+    ///
+    /// The measured half is the one this guard owns: an estimate at or over the window is
+    /// already refused where the answer ceiling is decided (with the declaration numbers the
+    /// caller can act on), while an estimate *below* the window can be wrong by 9–15 %
+    /// (measured on `CTX-01`: 41,818 estimated against 47,808 counted for the same request)
+    /// and had nothing standing behind it. Both halves are required — a decline with the
+    /// prompt in bounds is a history that could not be folded further, which the turn may
+    /// still send. A measured count at or over the window stays at the window through
+    /// `MeasuredRound::floor_for_window`, so an estimator-side shrink cannot bypass this
+    /// guard.
+    pub(super) fn prompt_is_over_window(
+        &self,
+        context: &pet_context::ContextState,
+        prompt_tokens: u64,
+        window: u64,
+    ) -> bool {
+        let declined = context
+            .fold_declined
+            .as_ref()
+            .is_some_and(|decline| decline.over_budget);
+        declined
+            && self
+                .measured_round
+                .is_some_and(|measured| measured.floor_for_window(prompt_tokens, window) >= window)
+    }
+
     /// The context budget this turn is assembled against: the model's window,
     /// narrowed by the caller's own cap when it set one.
     pub(super) fn context_budget(&self, limits: pet_kernel::ports::ModelLimits) -> ContextBudget {
@@ -388,7 +421,10 @@ impl<'a> TurnSession<'a> {
             0 => declared,
             percent => declared.narrowed_to(percent),
         };
-        budget.force_fold = self.force_fold_next;
+        let permille = self.runner.config.context_threshold_permille;
+        if permille != 0 {
+            budget.threshold_permille = permille.clamp(budget.retain_permille + 1, 1000);
+        }
         budget
     }
 
@@ -422,76 +458,92 @@ impl<'a> TurnSession<'a> {
     /// budget terminal (which may still ask the verifier), while a turn that has just
     /// been through the verifier reads the same facts without asking it again.
     ///
-    /// The token gate is the turn's own — its request ceiling times the model's declared
-    /// window — unless the caller stated one. It comes from the declaration `drive`
-    /// resolved once for this turn, so the gate a trigger reports is the gate this turn
-    /// ran against.
-    pub(super) fn spent_ceiling(&self, limits: ModelLimits) -> Option<(&'static str, String)> {
-        let ceiling = self.runner.config.budget.token_ceiling(limits);
+    /// The token gate exists only when the caller stated one (`--budget-tokens` /
+    /// `max_tokens`); there is no implicit whole-turn token ceiling derived from the
+    /// model's window or the request count.
+    /// The full reading in the inline order: token → request → wall clock.
+    pub(super) fn spent_ceiling(&self) -> Option<(&'static str, String)> {
+        self.token_ceiling_spent()
+            .or_else(|| self.request_ceiling_spent())
+            .or_else(|| self.wall_clock_spent())
+    }
+
+    /// The token gate alone (first in the inline order).
+    ///
+    /// The model-reply check asks each gate in this same order; with the builtin step
+    /// ceiling installed the request gate is delegated to the next `StepStarting`, but the
+    /// token gate still decides first and the wall-clock gate still decides only when the
+    /// request ceiling was not reached.
+    pub(super) fn token_ceiling_spent(&self) -> Option<(&'static str, String)> {
         let spent = self.tokens_spent();
-        if spent > ceiling {
-            // The three parts are named in the detail: a gate that stops a turn on numbers
-            // it never received has to say which kind of number it was, and neither an
-            // estimate nor a reservation may be reported as a measurement. W8-BUDGET ①
-            // split the old "estimated" figure into "served without a usage report" and
-            // "never answered at all", because they are different facts about the turn.
-            return Some((
-                "budget_tokens",
-                format!(
-                    "{} tokens used ({} measured + {} estimated for requests the provider \
-                     answered without usage + {} reserved for requests it never answered) \
-                     against a {} token budget",
-                    spent,
-                    self.tokens_measured,
-                    self.tokens_estimated,
-                    self.tokens_reserved,
-                    ceiling
-                ),
-            ));
-        }
-        // The request ceiling is checked before the next call, so no further *work* is
-        // started once it is reached. Reaching it is a *failure* terminal with its own code:
-        // a turn that ran out of requests has not answered, and a silent stop would look
-        // like one.
-        //
-        // X15: the ceiling bounds work requests, and a triggered turn is still allowed
-        // exactly one further request with the tools withheld, so the number the user reads
-        // here and the number they are billed are not the same one. Both are stated — a
-        // sentence naming only the ceiling calls a three-request turn a two-request turn two
-        // lines above `modelCalls: 3`.
-        if let Some(limit) = self
-            .runner
-            .request_limit()
-            .filter(|limit| self.model_calls >= *limit)
-        {
-            return Some((
-                "budget_user_limit",
-                format!(
-                    "{} model requests used against a {} request budget; the budget counts \
-                     work requests, and a turn that reaches it may make exactly one further \
-                     request without tools to hand back what it has, so this turn can spend \
-                     up to {}",
-                    self.model_calls,
-                    limit,
-                    limit.saturating_add(1)
-                ),
-            ));
-        }
-        if let Some(limit) = self
-            .runner
-            .config
-            .wall_clock_limit_ms()
-            .filter(|limit| self.elapsed_without_approvals() >= Duration::from_millis(*limit))
-        {
-            return Some((
-                "budget_wall_clock",
-                format!(
-                    "{} ms of wall clock (approval wait excluded) against a {} ms budget",
-                    self.elapsed_without_approvals().as_millis(),
-                    limit
-                ),
-            ));
+        if let Some(ceiling) = self.runner.config.budget.token_ceiling() {
+            if spent >= ceiling {
+                // The three parts are named in the detail: a gate that stops a turn on numbers
+                // it never received has to say which kind of number it was, and neither an
+                // estimate nor a reservation may be reported as a measurement. W8-BUDGET ①
+                // split the old "estimated" figure into "served without a usage report" and
+                // "never answered at all", because they are different facts about the turn.
+                return Some((
+                    "budget_tokens",
+                    format!(
+                        "{} tokens used ({} measured + {} estimated for requests the provider \
+                         answered without usage + {} reserved for requests it never answered) \
+                         against a {} token budget",
+                        spent,
+                        self.tokens_measured,
+                        self.tokens_estimated,
+                        self.tokens_reserved,
+                        ceiling
+                    ),
+                ));
+            }
         }
         None
+    }
+
+    /// The request gate alone (second in the inline order).
+    ///
+    /// The ceiling is checked before the next call, so no further *work* is started once it
+    /// is reached. Reaching it is a *failure* terminal with its own code: a turn that ran
+    /// out of requests has not answered, and a silent stop would look like one.
+    ///
+    /// X15: the ceiling bounds work requests, and a triggered turn is still allowed
+    /// exactly one further request with the tools withheld, so the number the user reads
+    /// here and the number they are billed are not the same one. Both are stated — a
+    /// sentence naming only the ceiling calls a three-request turn a two-request turn two
+    /// lines above `modelCalls: 3`.
+    pub(super) fn request_ceiling_spent(&self) -> Option<(&'static str, String)> {
+        let limit = self
+            .runner
+            .request_limit()
+            .filter(|limit| crate::hooks::step_ceiling_reached(self.model_calls, Some(*limit)))?;
+        Some((
+            "budget_user_limit",
+            format!(
+                "{} model requests used against a {} request budget; the budget counts \
+                 work requests, and a turn that reaches it may make exactly one further \
+                 request without tools to hand back what it has, so this turn can spend \
+                 up to {}",
+                self.model_calls,
+                limit,
+                limit.saturating_add(1)
+            ),
+        ))
+    }
+
+    /// The wall-clock gate alone (last in the inline order).
+    pub(super) fn wall_clock_spent(&self) -> Option<(&'static str, String)> {
+        let limit =
+            self.runner.config.wall_clock_limit_ms().filter(|limit| {
+                self.elapsed_without_approvals() >= Duration::from_millis(*limit)
+            })?;
+        Some((
+            "budget_wall_clock",
+            format!(
+                "{} ms of wall clock (approval wait excluded) against a {} ms budget",
+                self.elapsed_without_approvals().as_millis(),
+                limit
+            ),
+        ))
     }
 }

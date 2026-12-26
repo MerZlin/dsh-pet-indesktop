@@ -341,7 +341,7 @@ async fn a_turn_whose_verification_failed_hands_over_the_work_it_committed() {
     let facts = partial_facts(&fixture.store, reference);
     let expected = format!("{operation_id}:succeeded:{result_digest}");
     assert!(
-        facts.iter().any(|fact| fact.contains(&expected)),
+        facts.iter().any(|fact| fact == &expected),
         "the partial result names this turn's own operation and its result digest \
          ({expected}): {facts:?}"
     );
@@ -440,7 +440,7 @@ async fn a_cancelled_turn_points_at_the_work_it_committed_not_at_a_memory_note()
     let facts = partial_facts(&fixture.store, reference);
     let expected = format!("{operation_id}:succeeded:{result_digest}");
     assert!(
-        facts.iter().any(|fact| fact.contains(&expected)),
+        facts.iter().any(|fact| fact == &expected),
         "the partial result names this turn's own operation and its result digest \
          ({expected}): {facts:?}"
     );
@@ -527,7 +527,7 @@ async fn a_turn_whose_request_broke_still_hands_over_the_work_it_committed() {
     let facts = partial_facts(&fixture.store, reference);
     let expected = format!("{operation_id}:succeeded:{result_digest}");
     assert!(
-        facts.iter().any(|fact| fact.contains(&expected)),
+        facts.iter().any(|fact| fact == &expected),
         "the partial result names this turn's own operation and its result digest \
          ({expected}): {facts:?}"
     );
@@ -597,6 +597,8 @@ fn seed_committed_write(store: &Store, workspace: &Path) -> String {
         operation_id: CRASH_OPERATION.to_string(),
         outcome: Outcome::Succeeded,
         pair_state: PairState::Paired,
+        tool_name: None,
+        target: None,
         output_ref: None,
         output_digest: Some(pet_kernel::canonical::sha256_digest(WRITTEN.as_bytes())),
         summary: Some("wrote note.md".to_string()),
@@ -607,6 +609,7 @@ fn seed_committed_write(store: &Store, workspace: &Path) -> String {
         late_notice: None,
         media: None,
         artifacts: None,
+        plan_revision: None,
     })
     .expect("result payload");
     let result_digest = payload_digest(&result).expect("the result's own digest");
@@ -706,7 +709,7 @@ fn a_restart_hands_over_the_work_the_dead_turn_committed() {
     );
     let facts = partial_facts(&store, reference);
     assert!(
-        facts.iter().any(|fact| fact.contains(&expected)),
+        facts.iter().any(|fact| fact == &expected),
         "the fact names the operation the store holds a result for and that result's own \
          digest ({expected}): {facts:?}"
     );

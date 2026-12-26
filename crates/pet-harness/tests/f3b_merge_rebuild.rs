@@ -15,13 +15,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use pet_harness::rewind_service::RewindService;
+use pet_harness::tasks::merge::plan_digest;
 use pet_harness::tasks::{
     ChangedPath, ChildRunContext, ChildRunOutcome, ChildRunner, ParentScope, ResultKind,
-    SpawnRequest, TaskBudget, TaskConfig, TaskService, VerificationState, WorkspaceMode,
+    SpawnRequest, TaskBudget, TaskConfig, TaskControlBridge, TaskResult, TaskService, TaskWiring,
+    VerificationState, WorkspaceMode,
 };
-use pet_kernel::ports::BoxFut;
+use pet_kernel::ports::{BoxFut, RewindPort, Tool, ToolContext};
 use pet_kernel::{CancelToken, Identity};
+use pet_store::tasks::SettleOutcome;
 use pet_store::{Store, StoreOptions};
+use pet_tools::task_merge::TaskMerge;
 
 // ---------------------------------------------------------------------------
 // fixture
@@ -155,6 +160,7 @@ async fn spawn_and_settle(service: &Arc<TaskService>, turn: &str, workspace: &Pa
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -198,6 +204,48 @@ fn seed_result_row(store: &Store, turn: &str, task_id: &str, revision: u64, path
             merge_claim_at: None,
         })
         .expect("result recorded");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rebuild_never_falls_back_to_an_earlier_generation() {
+    let root = temp_root("resume");
+    let workspace = root.join("workspace");
+    let store = open_store(&root);
+    let (service, _) = service_with(&root, &store, &workspace, &[("note.txt", "old")]);
+    let turn = "turn:resume";
+    let identity = identity_for(turn);
+    spawn_and_settle(&service, turn, &workspace).await;
+    let old = service.prepare_merge(&identity).await.unwrap().unwrap();
+    let mut result = store.task_results(turn).unwrap().remove(0);
+    let id = result.task_id.clone();
+    assert!(!service.end_turn(turn).kept);
+    let at = pet_kernel::time::now_rfc3339_millis();
+    assert_eq!(store.task_begin_run(&id, 1, &at).unwrap(), Some(2));
+    assert!(
+        service.merge_proposal(&identity, &old.digest).is_err(),
+        "run 2 has no result yet"
+    );
+    result.result_revision = 2;
+    result.result_ref = format!("task-result://{id}/2");
+    result.kind = "failed".into();
+    result.changed_paths = "[]".into();
+    assert_eq!(
+        store
+            .task_settle_run(&id, 2, "settled", result, &at)
+            .unwrap(),
+        pet_store::tasks::SettleOutcome::Written
+    );
+    assert!(service.recheck_merge(&identity, &old.digest).is_err());
+    assert_ne!(
+        service.commit_merge(&identity, &old.digest).outcome,
+        pet_kernel::Outcome::Succeeded
+    );
+    assert!(!workspace.join("note.txt").exists());
+    assert!(store
+        .task_results(turn)
+        .unwrap()
+        .iter()
+        .all(|row| row.consumed_at.is_none()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -767,6 +815,12 @@ async fn a_residual_claim_without_the_success_credential_forges_no_merge_line() 
 }
 
 /// A commit that cannot record the success credential is not a success.
+///
+/// The refusal is a targeted SQLite trigger on the success-credential UPDATE, so the rebuild
+/// SELECT, the file publish, the claim transaction and the rewind credential all ran first. The
+/// outcome must then prove the target stage was reached (rollback evidence + claim returned), the
+/// file must be back at its pre-merge bytes, and the same commit must succeed once the trigger is
+/// removed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_commit_that_cannot_record_its_success_is_not_reported_as_one() {
     let root = temp_root("credential-missing");
@@ -782,15 +836,22 @@ async fn a_commit_that_cannot_record_its_success_is_not_reported_as_one() {
         .expect("prepare runs")
         .expect("work to merge");
     let _ = service.end_turn("turn:nocred");
-    // The store cannot record the credential: the column the commit writes is gone. This is a
-    // store fault, not a merge, and the tool must say so instead of succeeding.
-    {
+    // Refuse only the success-credential UPDATE. A dropped column could make the rebuild's
+    // SELECT fail before anything was written, which would let the assertions below pass
+    // without ever reaching the stage under test.
+    let raw = {
         let database = root.join("store").join("harness.sqlite3");
         let connection = rusqlite::Connection::open(&database).expect("open store");
         connection
-            .execute_batch("ALTER TABLE task_results DROP COLUMN merge_committed_at")
-            .expect("drop the credential column");
-    }
+            .execute_batch(
+                "CREATE TRIGGER refuse_merge_credential \
+                 BEFORE UPDATE OF merge_committed_at ON task_results \
+                 WHEN NEW.merge_committed_at IS NOT NULL \
+                 BEGIN SELECT RAISE(ABORT, 'merge success credential refused for this test'); END;",
+            )
+            .expect("trigger installed");
+        connection
+    };
     let outcome = service.commit_merge(&identity, &plan.digest);
     assert_ne!(
         outcome.outcome,
@@ -798,14 +859,280 @@ async fn a_commit_that_cannot_record_its_success_is_not_reported_as_one() {
         "a merge whose success could not be recorded is not a merge: {:#?}",
         outcome.details
     );
+    assert!(
+        outcome.summary.contains("the merge could not be recorded"),
+        "the failure must be the success-credential write, not the rebuild SELECT: {}",
+        outcome.summary
+    );
+    let details = outcome.details.clone().expect("failure details");
+    assert_eq!(
+        details["rollback"]["restoredCount"],
+        serde_json::json!(1),
+        "the file that was published before the refusal must have been rolled back: {details}"
+    );
+    assert_eq!(
+        details["rollback"]["failedCount"],
+        serde_json::json!(0),
+        "the rollback must complete cleanly: {details}"
+    );
+    assert_eq!(
+        details["claims"]["released"].as_array().map(Vec::len),
+        Some(1),
+        "the claim taken before the credential write must be given back: {details}"
+    );
     assert_eq!(
         std::fs::read_to_string(workspace.join("same.txt")).unwrap(),
         "base",
         "the rolled-back commit must not leave the merged bytes behind"
     );
+    let rows = store.task_results("turn:nocred").expect("result rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].consumed_at.is_none()
+            && rows[0].merge_claim_at.is_none()
+            && rows[0].merge_committed_at.is_none(),
+        "the failed batch must leave no claim or credential behind: {rows:?}"
+    );
     assert!(
         merged_events(&service, "turn:nocred").is_empty(),
         "nothing was recorded, so nothing may be reported"
+    );
+
+    // Remove the refusal and retry the same commit: it must now finish and record everything.
+    raw.execute_batch("DROP TRIGGER refuse_merge_credential")
+        .expect("trigger removed");
+    let retried = service.commit_merge(&identity, &plan.digest);
+    assert_eq!(
+        retried.outcome,
+        pet_kernel::Outcome::Succeeded,
+        "{:?} {:#?}",
+        retried.summary,
+        retried.details
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("same.txt")).unwrap(),
+        "agreed"
+    );
+    let rows = store.task_results("turn:nocred").expect("result rows");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(
+        rows[0].consumed_at.is_some()
+            && rows[0].merge_claim_at.is_some()
+            && rows[0].merge_committed_at.is_some(),
+        "the retry records both the claim and the success credential: {rows:?}"
+    );
+}
+
+/// A rollback must not overwrite a third version that appeared after the merge published its
+/// own bytes. The commit's own `after` is what it may undo; anything else is preserved and
+/// reported as an incomplete rollback (`OutcomeUnknown`), never as a clean rollback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rollback_preserves_a_third_party_version_written_after_the_merge_file() {
+    let root = temp_root("rollback-third-party");
+    let workspace = root.join("workspace");
+    std::fs::write(workspace.join("a.txt"), "a base").unwrap();
+    std::fs::write(workspace.join("b.txt"), "b base").unwrap();
+    let store = open_store(&root);
+    let (service, _writer) = service_with(
+        &root,
+        &store,
+        &workspace,
+        &[("a.txt", "a agreed"), ("b.txt", "b agreed")],
+    );
+    spawn_and_settle(&service, "turn:third", &workspace).await;
+    let identity = identity_for("turn:third");
+    let plan = service
+        .prepare_merge(&identity)
+        .await
+        .expect("prepare runs")
+        .expect("work to merge");
+    let _ = service.end_turn("turn:third");
+    // The second file refuses the publish, so the first file is already written and the commit
+    // enters rollback.
+    let second = workspace.join("b.txt");
+    let mut permissions = std::fs::metadata(&second).expect("metadata").permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&second, permissions).expect("read-only");
+
+    let first_display = pet_kernel::paths::display_path(&workspace.join("a.txt"));
+    let seam_name = format!("tasks.merge.rollback.before_restore.{first_display}");
+    let seam = pet_kernel::failpoint::arm(&seam_name);
+    let commit_service = Arc::clone(&service);
+    let commit_identity = identity.clone();
+    let commit_digest = plan.digest.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        commit_service.commit_merge(&commit_identity, &commit_digest)
+    });
+    let hit = seam.wait_hit(std::time::Duration::from_secs(10));
+    if !hit {
+        seam.release();
+    }
+    assert!(hit, "the rollback reached its before-restore seam");
+    // A third party writes a newer version after the merge published its own bytes.
+    std::fs::write(workspace.join("a.txt"), "third party version").expect("third party write");
+    let third_digest = pet_kernel::canonical::sha256_digest(b"third party version");
+    seam.release();
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        .await
+        .expect("commit finishes")
+        .expect("commit joins");
+
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        let mut restore = std::fs::metadata(&second).expect("metadata").permissions();
+        restore.set_readonly(false);
+        std::fs::set_permissions(&second, restore).expect("writable again");
+    }
+
+    assert_eq!(
+        outcome.outcome,
+        pet_kernel::Outcome::OutcomeUnknown,
+        "preserving a third version is an unknown tree state, not a complete rollback: {:?}",
+        outcome.summary
+    );
+    assert!(
+        !outcome
+            .summary
+            .contains("the merge failed and was rolled back"),
+        "the message must not claim a complete rollback: {}",
+        outcome.summary
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("a.txt")).unwrap(),
+        "third party version",
+        "the third version must be preserved"
+    );
+    let details = outcome.details.clone().expect("failure details");
+    assert_eq!(
+        details["rollback"]["conflictCount"],
+        serde_json::json!(1),
+        "{details}"
+    );
+    assert_eq!(
+        details["rollback"]["failedCount"],
+        serde_json::json!(1),
+        "{details}"
+    );
+    let failed = &details["rollback"]["failed"][0];
+    assert_eq!(failed["path"], serde_json::json!("a.txt"), "{failed}");
+    assert_eq!(failed["conflict"], serde_json::json!(true), "{failed}");
+    assert_eq!(
+        failed["observed"],
+        serde_json::json!(third_digest),
+        "the observed digest names what is really on disk: {failed}"
+    );
+    assert_eq!(
+        details["claims"]["released"].as_array().map(Vec::len),
+        Some(0)
+    );
+}
+
+/// The rebuilt merge must publish the same rewind credentials as the frozen path through the
+/// real prepare -> execute -> settle -> restore seam. Otherwise `RewindService::settle` writes
+/// the prepared document back over the per-file `after` facts and marks them `unverified`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rebuilt_merge_settles_rewind_credential_and_restores_through_the_real_seam() {
+    let root = temp_root("rebuilt-rewind-seam");
+    let workspace = root.join("workspace");
+    std::fs::write(workspace.join("same.txt"), "base").unwrap();
+    let store = open_store(&root);
+    let (service, _writer) = service_with(&root, &store, &workspace, &[("same.txt", "agreed")]);
+    spawn_and_settle(&service, "turn:rewind", &workspace).await;
+    let identity = identity_for("turn:rewind").with_operation("operation:merge-rewind");
+    let plan = service
+        .prepare_merge(&identity)
+        .await
+        .expect("prepare runs")
+        .expect("work to merge");
+    let bridge = Arc::new(TaskControlBridge::new(
+        Arc::clone(&service),
+        TaskWiring::default(),
+    ));
+    let tool = TaskMerge(bridge);
+    let ctx = ToolContext {
+        identity: identity.clone(),
+        workspace_root: workspace.clone(),
+        permission_revision: 1,
+        non_interactive: true,
+        outside_workspace: false,
+    };
+    let prepared = tool
+        .prepare(&serde_json::json!({"planDigest": plan.digest}), &ctx)
+        .expect("merge prepare");
+    let targets = tool
+        .rewind_targets(&prepared, &ctx)
+        .expect("rewind targets");
+    let rewind = RewindService(store.clone());
+    let document = rewind.prepare(&identity, &targets).expect("rewind prepare");
+    // Drop the parent state so the execution must take the rebuilt commit path.
+    let _ = service.end_turn("turn:rewind");
+    let execution = tool
+        .execute(&prepared, ctx.clone(), CancelToken::new())
+        .await;
+    assert_eq!(
+        execution.outcome,
+        pet_kernel::Outcome::Succeeded,
+        "{:?} {:#?}",
+        execution.summary,
+        execution.details
+    );
+    let details = execution.details.clone().expect("execution details");
+    assert_eq!(details["rebuilt"], serde_json::json!(true), "{details}");
+    let commits = details[pet_kernel::ports::REWIND_COMMITS_KEY]
+        .as_array()
+        .expect("rewindCommits array on the rebuilt success path");
+    assert_eq!(commits.len(), 1, "{details}");
+    let display = pet_kernel::paths::display_path(&workspace.join("same.txt"));
+    assert_eq!(
+        commits[0]["path"],
+        serde_json::json!(display),
+        "{commits:?}"
+    );
+    assert_eq!(
+        commits[0]["digest"],
+        serde_json::json!(pet_kernel::canonical::sha256_digest(b"agreed")),
+        "{commits:?}"
+    );
+
+    rewind
+        .settle(&identity, document, &execution)
+        .expect("rewind settle");
+    let entries = rewind.entries(&identity, "turn:rewind").expect("entries");
+    let entry = entries
+        .iter()
+        .find(|entry| entry["target"]["normalized"] == serde_json::json!(display))
+        .expect("the prepared merge path has an entry");
+    assert_eq!(
+        entry["status"],
+        serde_json::json!("committed"),
+        "the settle must keep the per-file credential committed, not unverified: {entry}"
+    );
+    assert_eq!(
+        entry["after"]["digest"],
+        serde_json::json!(pet_kernel::canonical::sha256_digest(b"agreed")),
+        "{entry}"
+    );
+
+    let restore = rewind
+        .restore_tool(&identity, "turn:rewind", None)
+        .expect("the settled merge is restorable");
+    assert!(restore.0.contains_key(&display), "{:?}", restore.0.keys());
+    let restore_prepared = restore
+        .prepare(&serde_json::json!({"path": display}), &ctx)
+        .expect("restore prepare");
+    let restored = restore
+        .execute(&restore_prepared, ctx.clone(), CancelToken::new())
+        .await;
+    assert_eq!(
+        restored.outcome,
+        pet_kernel::Outcome::Succeeded,
+        "{:?}",
+        restored.summary
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("same.txt")).unwrap(),
+        "base",
+        "the real restore seam puts the pre-merge bytes back"
     );
 }
 
@@ -1162,4 +1489,169 @@ async fn a_new_claim_records_its_generation_and_a_residual_one_is_still_retryabl
     let row = &store.task_results("turn:new").expect("results")[0];
     assert!(row.merge_committed_at.is_some(), "{row:?}");
     assert_eq!(merged_events(&service, "turn:new").len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// ⑩ 跨版本升级：旧版把每一代都留在历史 `workspace`，新版用 `workspace-gN`
+// ---------------------------------------------------------------------------
+
+/// A generation-two result committed-but-unmerged **before** the upgrade has its bytes in the
+/// historical `workspace` directory: the old build kept every generation there, so no
+/// `workspace-g2` was ever written. A rebuild after the upgrade must still find those bytes
+/// instead of losing the path — but only after proving they are exactly what the result row says.
+async fn seed_pre_upgrade_generation_two(
+    root: &Path,
+    store: &Store,
+    turn: &str,
+    identity: &Identity,
+    legacy_bytes: &str,
+    recorded_after: &str,
+) -> (String, String) {
+    let workspace = root.join("workspace");
+    std::fs::write(workspace.join("same.txt"), "base").unwrap();
+    // Run generation one through the real service so a genuine child row (and generation) exists.
+    let (service, _writer) = service_with(root, store, &workspace, &[("same.txt", "gen1 interim")]);
+    spawn_and_settle(&service, turn, &workspace).await;
+    let mut row = store.task_results(turn).unwrap().remove(0);
+    let id = row.task_id.clone();
+    assert!(!service.end_turn(turn).kept);
+
+    // A resume advanced the row to generation two, but the old build reused the one `workspace`
+    // directory, so the historical path — not a `workspace-g2` — holds this generation's bytes.
+    let at = pet_kernel::time::now_rfc3339_millis();
+    assert_eq!(store.task_begin_run(&id, 1, &at).unwrap(), Some(2));
+    let task_dir = root.join("tasks").join(id.replace(':', "_"));
+    let legacy = task_dir.join("workspace");
+    assert!(
+        !task_dir.join("workspace-g2").exists(),
+        "the upgrade leaves no generation-scoped workspace behind"
+    );
+    std::fs::write(legacy.join("same.txt"), legacy_bytes).unwrap();
+
+    let before_sha = pet_kernel::canonical::sha256_digest(b"base");
+    let after_sha = pet_kernel::canonical::sha256_digest(recorded_after.as_bytes());
+    let changed = vec![ChangedPath::modified(
+        "same.txt",
+        before_sha,
+        after_sha.clone(),
+    )];
+    row.result_revision = 2;
+    row.result_ref = format!("task-result://{id}/2");
+    row.kind = "committed".into();
+    row.changed_paths = serde_json::to_string(&changed).unwrap();
+    row.consumed_at = None;
+    row.merge_committed_at = None;
+    row.merge_claim_at = None;
+    assert_eq!(
+        store
+            .task_settle_run(&id, 2, "settled", row.clone(), &at)
+            .unwrap(),
+        SettleOutcome::Written
+    );
+
+    // The digest is a pure function of the durable result row. The recorded `after_sha` is the
+    // identity the rebuild will hash against, so the proposal it recomputes is provably this one.
+    let rebuilt_input = TaskResult {
+        task_id: id.clone(),
+        parent_turn_id: turn.to_string(),
+        child_session_id: format!("session:child:{id}"),
+        result_revision: 2,
+        kind: ResultKind::Committed,
+        summary: row.summary.clone(),
+        result_ref: row.result_ref.clone(),
+        artifact_refs: Vec::new(),
+        verification_state: VerificationState::Unverified,
+        base_digest: row.base_digest.clone(),
+        changed_paths: changed,
+        requests_used: row.requests_used,
+    };
+    let digest = plan_digest(identity, &[rebuilt_input], &[]).expect("plan digest");
+    (id, digest)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pre_upgrade_generation_two_bytes_are_read_through_the_verified_legacy_workspace() {
+    let root = temp_root("legacy-gen2");
+    let store = open_store(&root);
+    let turn = "turn:legacy-gen2";
+    let identity = identity_for(turn);
+    let (id, digest) = seed_pre_upgrade_generation_two(
+        &root,
+        &store,
+        turn,
+        &identity,
+        "gen2 agreed",
+        "gen2 agreed",
+    )
+    .await;
+    let _ = id;
+
+    // A fresh process: same store, same workspace, nothing of the old plan in memory.
+    let workspace = root.join("workspace");
+    let (restarted, _writer) =
+        service_with(&root, &store, &workspace, &[("same.txt", "gen2 agreed")]);
+    restarted.reconcile_after_restart();
+    let proposal = restarted
+        .merge_proposal(&identity, &digest)
+        .expect("the rebuild must read the verified legacy workspace instead of losing the path");
+    assert_eq!(proposal.digest, digest);
+    let outcome = restarted.commit_merge(&identity, &digest);
+    assert_eq!(
+        outcome.outcome,
+        pet_kernel::Outcome::Succeeded,
+        "{:?} {:#?}",
+        outcome.summary,
+        outcome.details
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("same.txt")).unwrap(),
+        "gen2 agreed",
+        "the pre-upgrade committed result reached the parent tree"
+    );
+}
+
+/// The fallback is not a blind one: when the historical `workspace` does **not** hold the bytes
+/// the result revision says it produced (another generation's content, or a partial copy), the
+/// rebuild must refuse rather than merge the wrong bytes into the parent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_workspace_that_does_not_match_the_revision_is_refused() {
+    let root = temp_root("legacy-gen2-mismatch");
+    let store = open_store(&root);
+    let turn = "turn:legacy-gen2-mismatch";
+    let identity = identity_for(turn);
+    // The row records "gen2 agreed", but the historical workspace still holds generation one's
+    // bytes — exactly the stale content a blind fallback would wrongly merge.
+    let (_id, digest) = seed_pre_upgrade_generation_two(
+        &root,
+        &store,
+        turn,
+        &identity,
+        "gen1 interim",
+        "gen2 agreed",
+    )
+    .await;
+
+    let workspace = root.join("workspace");
+    let (restarted, _writer) =
+        service_with(&root, &store, &workspace, &[("same.txt", "gen1 interim")]);
+    restarted.reconcile_after_restart();
+    let error = restarted
+        .merge_proposal(&identity, &digest)
+        .expect_err("mismatched legacy bytes must not be adopted");
+    assert!(
+        error.contains("unreadable") || error.contains("differs"),
+        "the refusal names the unreadable child source: {error}"
+    );
+    let outcome = restarted.commit_merge(&identity, &digest);
+    assert_ne!(
+        outcome.outcome,
+        pet_kernel::Outcome::Succeeded,
+        "a mismatched legacy workspace must not merge: {:?}",
+        outcome.summary
+    );
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("same.txt")).unwrap(),
+        "base",
+        "the parent tree is untouched"
+    );
 }

@@ -17,6 +17,7 @@ fn observation() -> TurnObservation {
         turn_id: "turn:one".into(),
         attempt: 1,
         workspace_digest: "sha256:one".into(),
+        content_digest: "sha256:one".into(),
         action_digest: "action:one".into(),
         artifact_digest: "artifact:one".into(),
         new_facts_digest: "facts:one".into(),
@@ -116,6 +117,10 @@ fn old_or_failed_evidence_never_covers_required_criteria() {
         evidence_ref: "blob:proof".into(),
         independence: Independence::Machine,
         passed: true,
+        proof_source: Some(pet_harness::goals::ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            pet_loop::verify::VERIFIER_VERSION,
+        )),
     };
     assert!(goal
         .acceptance
@@ -131,6 +136,249 @@ fn old_or_failed_evidence_never_covers_required_criteria() {
         .covered(&[proof.clone()], 1, "sha256:one", 3));
     proof.passed = false;
     assert!(!goal.acceptance.covered(&[proof], 1, "sha256:one", 2));
+}
+
+/// The command verifier's v6 environment contract is not what v5 evidence was produced
+/// under: a passed v5 result cannot complete the goal in v6, while a current v6 pass is
+/// reusable without another run.
+#[test]
+fn old_v5_command_evidence_does_not_cover_under_v6_while_v6_does() {
+    use pet_harness::goals::{Evidence, GoalStatus, Independence, ProofSource};
+    let goal = goal();
+    let digest = "sha256:one";
+    let proof = |source: Option<ProofSource>| Evidence {
+        criterion_id: "check:output".into(),
+        goal_revision: 1,
+        workspace_digest: digest.into(),
+        attempt: 2,
+        evidence_ref: "blob:proof".into(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: source,
+    };
+    let v5 = proof(Some(ProofSource::verifier(
+        pet_loop::verify::VERIFIER_ID,
+        "5",
+    )));
+    assert!(
+        !goal
+            .acceptance
+            .covered(std::slice::from_ref(&v5), 1, digest, 2),
+        "v5 evidence was produced under the old inherited environment contract"
+    );
+    assert!(!goal
+        .acceptance
+        .covered_on_resume(std::slice::from_ref(&v5), 1, digest));
+    assert_eq!(
+        goal.acceptance.uncovered(std::slice::from_ref(&v5), 1),
+        vec!["check:output"],
+        "the stale criterion must be re-run, not counted as covered"
+    );
+    let mut stale = goal.clone();
+    let mut turn = observation();
+    turn.evidence = vec![v5];
+    stale.finish_turn(turn).unwrap();
+    assert_ne!(
+        stale.status,
+        GoalStatus::Completed,
+        "old environment evidence must not auto-complete under v6"
+    );
+    assert!(
+        stale.next_action.contains("check:output"),
+        "{}",
+        stale.next_action
+    );
+
+    let v6 = proof(Some(ProofSource::verifier(
+        pet_loop::verify::VERIFIER_ID,
+        pet_loop::verify::VERIFIER_VERSION,
+    )));
+    assert!(goal
+        .acceptance
+        .covered(std::slice::from_ref(&v6), 1, digest, 2));
+    assert!(goal
+        .acceptance
+        .covered_on_resume(std::slice::from_ref(&v6), 1, digest));
+    assert!(goal
+        .acceptance
+        .uncovered(std::slice::from_ref(&v6), 1)
+        .is_empty());
+    let mut current = goal;
+    let mut turn = observation();
+    turn.attempt = 2;
+    turn.evidence = vec![v6];
+    current.finish_turn(turn).unwrap();
+    assert_eq!(
+        current.status,
+        GoalStatus::Completed,
+        "{}",
+        current.next_action
+    );
+}
+
+/// Missing or unrecognised verifier identity/version cannot be read as compatible: the
+/// proof stays uncovered and the criterion is re-run.
+#[test]
+fn missing_or_unknown_verifier_identity_never_fakes_compatibility() {
+    use pet_harness::goals::{Evidence, Independence, ProofSource};
+    let goal = goal();
+    let digest = "sha256:one";
+    let proof = |source: Option<ProofSource>| Evidence {
+        criterion_id: "check:output".into(),
+        goal_revision: 1,
+        workspace_digest: digest.into(),
+        attempt: 2,
+        evidence_ref: "blob:proof".into(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: source,
+    };
+    for source in [
+        None,
+        Some(ProofSource::verifier("", "6")),
+        Some(ProofSource::verifier(pet_loop::verify::VERIFIER_ID, "")),
+        Some(ProofSource::verifier(
+            "pet-harness/some-other-verifier",
+            pet_loop::verify::VERIFIER_VERSION,
+        )),
+        Some(ProofSource::Evaluator),
+    ] {
+        let proof = proof(source.clone());
+        assert!(
+            !goal
+                .acceptance
+                .covered(std::slice::from_ref(&proof), 1, digest, 2),
+            "unidentified proof must not cover: {source:?}"
+        );
+        assert!(!goal
+            .acceptance
+            .covered_on_resume(std::slice::from_ref(&proof), 1, digest));
+        assert_eq!(goal.acceptance.uncovered(&[proof], 1), vec!["check:output"]);
+    }
+}
+
+/// Artifacts v1→v2 kept the same checker (existence, digest, structural readability); v2
+/// only moved it to the shared environment and added diagnostics, so an old v1 pass remains
+/// reusable. An unknown version or a pass from another verifier does not.
+#[test]
+fn artifact_v1_pass_stays_compatible_under_v2_while_unknown_versions_do_not() {
+    use pet_harness::goals::{AcceptanceSpec, Evidence, Independence, ProofSource};
+    let acceptance: AcceptanceSpec = serde_json::from_value(json!({
+        "mode": "all",
+        "criteria": [{
+            "id": "artifact",
+            "statement": "the report is on disk",
+            "required": true,
+            "kind": "artifact",
+            "evidence": {"path": "report.txt", "expect": {"exists": true}},
+            "independence": "machine"
+        }]
+    }))
+    .unwrap();
+    let digest = "sha256:one";
+    let proof = |source: Option<ProofSource>| Evidence {
+        criterion_id: "artifact".into(),
+        goal_revision: 1,
+        workspace_digest: digest.into(),
+        attempt: 1,
+        evidence_ref: "blob:proof".into(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: source,
+    };
+    let v1 = proof(Some(ProofSource::verifier(
+        pet_loop::verify::ARTIFACT_VERIFIER_ID,
+        "1",
+    )));
+    assert!(
+        acceptance.covered(std::slice::from_ref(&v1), 1, digest, 1),
+        "artifacts v1 established the same facts v2 checks"
+    );
+    assert!(acceptance.covered_on_resume(&[v1], 1, digest));
+    let v2 = proof(Some(ProofSource::verifier(
+        pet_loop::verify::ARTIFACT_VERIFIER_ID,
+        pet_loop::verify::ARTIFACT_VERIFIER_VERSION,
+    )));
+    assert!(acceptance.covered(&[v2], 1, digest, 1));
+    for source in [
+        None,
+        Some(ProofSource::verifier(
+            pet_loop::verify::ARTIFACT_VERIFIER_ID,
+            "3",
+        )),
+        Some(ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            pet_loop::verify::VERIFIER_VERSION,
+        )),
+        Some(ProofSource::verifier(
+            pet_loop::verify::ARTIFACT_VERIFIER_ID,
+            "",
+        )),
+    ] {
+        let proof = proof(source.clone());
+        assert!(
+            !acceptance.covered(std::slice::from_ref(&proof), 1, digest, 1),
+            "unknown artifact verifier/version must not cover: {source:?}"
+        );
+        assert_eq!(acceptance.uncovered(&[proof], 1), vec!["artifact"]);
+    }
+}
+
+/// A rubric judged by the independent evaluator is not a process-verifier result and keeps
+/// its meaning; a rubric judged by the in-harness process verifier follows that verifier's
+/// version contract.
+#[test]
+fn rubric_evaluator_verdict_is_unaffected_but_old_process_verdict_is_not() {
+    use pet_harness::goals::{AcceptanceSpec, Evidence, Independence, ProofSource};
+    let acceptance: AcceptanceSpec = serde_json::from_value(json!({
+        "mode": "all",
+        "criteria": [{
+            "id": "quality",
+            "statement": "the report follows the rubric",
+            "required": true,
+            "kind": "rubric",
+            "evidence": {
+                "rubricRef": "blob:rubric",
+                "judgeRef": "judge:test",
+                "rubricSha": "sha256:00"
+            },
+            "independence": "machine"
+        }]
+    }))
+    .unwrap();
+    let digest = "sha256:one";
+    let proof = |source: Option<ProofSource>| Evidence {
+        criterion_id: "quality".into(),
+        goal_revision: 1,
+        workspace_digest: digest.into(),
+        attempt: 1,
+        evidence_ref: "blob:proof".into(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: source,
+    };
+    assert!(acceptance.covered(&[proof(Some(ProofSource::Evaluator))], 1, digest, 1));
+    assert!(acceptance.covered(
+        &[proof(Some(ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            pet_loop::verify::VERIFIER_VERSION,
+        )))],
+        1,
+        digest,
+        1
+    ));
+    for source in [
+        None,
+        Some(ProofSource::verifier(pet_loop::verify::VERIFIER_ID, "5")),
+        Some(ProofSource::verifier("pet-harness/unknown-judge", "1")),
+    ] {
+        let proof = proof(source.clone());
+        assert!(
+            !acceptance.covered(std::slice::from_ref(&proof), 1, digest, 1),
+            "rubric proof not compatible: {source:?}"
+        );
+        assert_eq!(acceptance.uncovered(&[proof], 1), vec!["quality"]);
+    }
 }
 
 fn temp_store(label: &str) -> (std::path::PathBuf, pet_store::Store) {
@@ -171,6 +419,7 @@ async fn a_forged_pass_cannot_skip_the_real_process_verifier() {
         evidence_ref: "forged".into(),
         independence: Independence::Machine,
         passed: true,
+        proof_source: None,
     });
     let identity = pet_kernel::Identity::new(
         "profile:test",
@@ -519,7 +768,10 @@ async fn cancellation_does_not_run_acceptance_or_complete_a_goal() {
     assert_eq!(
         events
             .iter()
-            .filter(|event| event.payload["submissionId"] == "submission:goal-correction")
+            .filter(
+                |event| event.category == pet_kernel::event::Category::UserIntent
+                    && event.payload["submissionId"] == "submission:goal-correction"
+            )
             .count(),
         1
     );
@@ -684,6 +936,447 @@ async fn a_goal_that_needs_a_person_parks_instead_of_guessing_with_the_default()
 }
 
 #[tokio::test]
+async fn resuming_a_goal_with_only_v5_command_evidence_reruns_instead_of_completing() {
+    use pet_harness::goals::{Evidence, GoalService, Independence};
+    use pet_harness::{Harness, HarnessConfig};
+    use pet_providers::{Script, ScriptedProvider, ScriptedTurn};
+    use std::sync::Arc;
+    let (root, store) = temp_store("resume-v5");
+    drop(store);
+    let mut config = HarnessConfig::new(root.join("harness"), root.join("workspace"));
+    config.workspace_id = "workspace:test".into();
+    let provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::text("DONE"),
+    ])));
+    let harness = Harness::open(config)
+        .unwrap()
+        .with_provider(provider.clone());
+    let service = GoalService::new(harness.store().clone());
+    let digest = service
+        .workspace_state(&root.join("workspace"))
+        .unwrap()
+        .digest;
+    let v5_blob = harness
+        .store()
+        .put_blob(
+            br#"{"independence":"separate_process","passed":true,"result":{"schemaVersion":"g1-verification-v1","verdict":"verified","verifier":{"kind":"process_probe","verifierId":"pet-harness/process-verifier","independence":"separate_process","implementationVersion":"5"}}}"#,
+        )
+        .unwrap()
+        .digest;
+    let mut record = goal();
+    record.acceptance.criteria[0].evidence["command"] = if cfg!(windows) {
+        json!(["C:/Windows/System32/cmd.exe", "/D", "/C", "exit 0"])
+    } else {
+        json!(["/bin/sh", "-c", "exit 0"])
+    };
+    record.evidence = vec![Evidence {
+        criterion_id: "check:output".into(),
+        goal_revision: 1,
+        workspace_digest: digest.clone(),
+        attempt: 1,
+        evidence_ref: v5_blob.clone(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: None,
+    }];
+    service.save(record, None, "mutation:create").unwrap();
+    let (_, loaded) = service.read("goal:test").unwrap().unwrap();
+    assert_eq!(
+        loaded.evidence[0].proof_source,
+        Some(pet_harness::goals::ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            "5"
+        )),
+        "the v5 verifier identity/version is recovered from the stored result blob"
+    );
+    assert!(
+        !loaded.covered_on_resume(&root.join("workspace"), &digest),
+        "the recovered v5 evidence must not cover under v6"
+    );
+    assert_eq!(
+        loaded.uncovered,
+        vec!["check:output".to_string()],
+        "the legacy proof is named uncovered so the card explains the rerun"
+    );
+    let resumed = harness
+        .run_goal(
+            "goal:test",
+            harness.instance_identity(),
+            pet_kernel::CancelToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        provider.call_count(),
+        1,
+        "a v5 command pass cannot complete under the v6 environment contract; the check must run again"
+    );
+    assert_eq!(resumed.status, GoalStatus::Completed);
+    assert_ne!(
+        resumed.evidence[0].evidence_ref, v5_blob,
+        "the stale v5 evidence must be replaced by a fresh v6 result"
+    );
+    assert_eq!(
+        resumed.evidence[0].proof_source,
+        Some(pet_harness::goals::ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            pet_loop::verify::VERIFIER_VERSION
+        )),
+        "the re-run records the current verifier's identity and version"
+    );
+    drop(service);
+    drop(harness);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn legacy_artifact_v1_evaluator_and_current_v6_evidence_stay_reusable_after_blob_hydration() {
+    use pet_harness::goals::{Evidence, GoalService, Independence, ProofSource};
+    let (root, store) = temp_store("legacy-hydrate");
+    let service = GoalService::new(store.clone());
+    let artifact_blob = store
+        .put_blob(
+            br#"{"independence":"separate_process","passed":true,"status":"artifact_checked","result":{"schemaVersion":"g1-verification-v1","verdict":"verified","verifier":{"kind":"process_probe","verifierId":"pet-harness/artifact-verifier","independence":"separate_process","implementationVersion":"1"}}}"#,
+        )
+        .unwrap();
+    let evaluator_blob = store
+        .put_blob(br#"{"passed":true,"status":"independent_evaluator","verdict":"pass"}"#)
+        .unwrap();
+    let v6_blob = store
+        .put_blob(
+            br#"{"independence":"separate_process","passed":true,"result":{"schemaVersion":"g1-verification-v1","verdict":"verified","verifier":{"kind":"process_probe","verifierId":"pet-harness/process-verifier","independence":"separate_process","implementationVersion":"6"}}}"#,
+        )
+        .unwrap();
+    let rubric_sha = pet_kernel::canonical::sha256_digest(b"rubric");
+    let cases = [
+        (
+            "goal:legacy-artifact",
+            "artifact",
+            json!({"path":"report.txt","expect":{"exists":true}}),
+            artifact_blob.digest,
+            ProofSource::verifier(pet_loop::verify::ARTIFACT_VERIFIER_ID, "1"),
+        ),
+        (
+            "goal:legacy-evaluator",
+            "rubric",
+            json!({"rubricRef":"rubric:one","judgeRef":"judge:independent","rubricSha":rubric_sha}),
+            evaluator_blob.digest,
+            ProofSource::Evaluator,
+        ),
+        (
+            "goal:legacy-v6",
+            "check",
+            json!({
+                "command": ["checker"],
+                "cwd": ".",
+                "timeoutMs": 1000,
+                "maxOutputBytes": 4096,
+                "expectedExit": 0
+            }),
+            v6_blob.digest,
+            ProofSource::verifier(
+                pet_loop::verify::VERIFIER_ID,
+                pet_loop::verify::VERIFIER_VERSION,
+            ),
+        ),
+    ];
+    for (id, kind, evidence, blob_digest, expected) in cases {
+        let acceptance: AcceptanceSpec = serde_json::from_value(json!({
+            "mode": "all",
+            "criteria": [{
+                "id": kind,
+                "statement": "legacy criterion",
+                "required": true,
+                "kind": kind,
+                "evidence": evidence,
+                "independence": "machine"
+            }]
+        }))
+        .unwrap();
+        let mut record = GoalRecord::create(
+            id,
+            "deliver the report",
+            "workspace:test",
+            "config:test",
+            acceptance,
+            GoalBudget::default(),
+            true,
+        )
+        .unwrap();
+        record.evidence = vec![Evidence {
+            criterion_id: kind.into(),
+            goal_revision: 1,
+            workspace_digest: "workspace".into(),
+            attempt: 1,
+            evidence_ref: blob_digest,
+            independence: Independence::Machine,
+            passed: true,
+            proof_source: None,
+        }];
+        service
+            .save(record, None, &format!("mutation:create-{id}"))
+            .unwrap();
+        let stored = store.goal_read(id).unwrap().unwrap();
+        assert!(
+            stored.document["evidence"][0].get("proofSource").is_none(),
+            "the stored document is the legacy shape without a proofSource field"
+        );
+        let (_, loaded) = service.read(id).unwrap().unwrap();
+        assert_eq!(
+            loaded.evidence[0].proof_source,
+            Some(expected),
+            "the verifier identity is read from the stored result blob"
+        );
+        assert!(
+            loaded.covered_on_resume(std::path::Path::new("workspace"), "workspace"),
+            "{id}: unaffected legacy evidence remains reusable"
+        );
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn completed_legacy_goals_list_twice_without_reading_evidence_blobs() {
+    use pet_harness::goals::{Evidence, GoalService, Independence};
+    let (root, store) = temp_store("completed-list-reads");
+    let service = GoalService::new(store.clone());
+    let blob = store
+        .put_blob(
+            br#"{"independence":"separate_process","passed":true,"result":{"schemaVersion":"g1-verification-v1","verdict":"verified","verifier":{"kind":"process_probe","verifierId":"pet-harness/process-verifier","independence":"separate_process","implementationVersion":"5"}}}"#,
+        )
+        .unwrap();
+    for index in 0..3 {
+        let mut record = goal();
+        record.goal_id = format!("goal:completed-{index}");
+        record.status = GoalStatus::Completed;
+        record.evidence = vec![Evidence {
+            criterion_id: "check:output".into(),
+            goal_revision: 1,
+            workspace_digest: "workspace".into(),
+            attempt: 1,
+            evidence_ref: blob.digest.clone(),
+            independence: Independence::Machine,
+            passed: true,
+            proof_source: None,
+        }];
+        service
+            .save(record, None, &format!("mutation:completed-{index}"))
+            .unwrap();
+    }
+    store.reset_read_counts();
+    let first = service.list(10).unwrap();
+    assert_eq!(first.len(), 3);
+    assert_eq!(
+        store.read_counts().blob_reads,
+        0,
+        "completed goals do not recompute coverage; list must not hydrate their evidence"
+    );
+    store.reset_read_counts();
+    let second = service.list_for_workspace("workspace:test", 10).unwrap();
+    assert_eq!(second.len(), 3);
+    assert_eq!(
+        store.read_counts().blob_reads,
+        0,
+        "a repeated list must not repeat full blob I/O for records needing no version judgement"
+    );
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn failed_and_non_machine_evidence_do_not_read_legacy_blobs() {
+    use pet_harness::goals::{Evidence, GoalService, Independence, ProofSource};
+    let (root, store) = temp_store("no-needless-reads");
+    let service = GoalService::new(store.clone());
+    let blob = store
+        .put_blob(
+            br#"{"independence":"separate_process","passed":true,"result":{"schemaVersion":"g1-verification-v1","verdict":"verified","verifier":{"kind":"process_probe","verifierId":"pet-harness/process-verifier","independence":"separate_process","implementationVersion":"5"}}}"#,
+        )
+        .unwrap();
+    let mut failed = goal();
+    failed.goal_id = "goal:failed".into();
+    failed.evidence = vec![Evidence {
+        criterion_id: "check:output".into(),
+        goal_revision: 1,
+        workspace_digest: "workspace".into(),
+        attempt: 1,
+        evidence_ref: blob.digest.clone(),
+        independence: Independence::Machine,
+        passed: false,
+        proof_source: None,
+    }];
+    service.save(failed, None, "mutation:failed").unwrap();
+
+    let manual_acceptance: AcceptanceSpec = serde_json::from_value(json!({
+        "mode": "all",
+        "criteria": [{
+            "id": "manual",
+            "statement": "a person signed the report off",
+            "required": true,
+            "kind": "manual",
+            "evidence": {},
+            "independence": "user_attested"
+        }]
+    }))
+    .unwrap();
+    let mut manual = GoalRecord::create(
+        "goal:manual",
+        "deliver the report",
+        "workspace:test",
+        "config:test",
+        manual_acceptance,
+        GoalBudget::default(),
+        true,
+    )
+    .unwrap();
+    manual.evidence = vec![Evidence {
+        criterion_id: "manual".into(),
+        goal_revision: 1,
+        workspace_digest: "workspace".into(),
+        attempt: 1,
+        evidence_ref: blob.digest.clone(),
+        independence: Independence::UserAttested,
+        passed: true,
+        proof_source: None,
+    }];
+    service.save(manual, None, "mutation:manual").unwrap();
+
+    let rubric_sha = pet_kernel::canonical::sha256_digest(b"rubric");
+    let evaluator_acceptance: AcceptanceSpec = serde_json::from_value(json!({
+        "mode": "all",
+        "criteria": [{
+            "id": "quality",
+            "statement": "the report follows the rubric",
+            "required": true,
+            "kind": "rubric",
+            "evidence": {
+                "rubricRef": "rubric:one",
+                "judgeRef": "judge:independent",
+                "rubricSha": rubric_sha
+            },
+            "independence": "machine"
+        }]
+    }))
+    .unwrap();
+    let mut evaluated = GoalRecord::create(
+        "goal:evaluated",
+        "deliver the report",
+        "workspace:test",
+        "config:test",
+        evaluator_acceptance,
+        GoalBudget::default(),
+        true,
+    )
+    .unwrap();
+    evaluated.evidence = vec![Evidence {
+        criterion_id: "quality".into(),
+        goal_revision: 1,
+        workspace_digest: "workspace".into(),
+        attempt: 1,
+        evidence_ref: blob.digest.clone(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: Some(ProofSource::Evaluator),
+    }];
+    service.save(evaluated, None, "mutation:evaluated").unwrap();
+
+    store.reset_read_counts();
+    let (_, failed) = service.read("goal:failed").unwrap().unwrap();
+    let (_, manual) = service.read("goal:manual").unwrap().unwrap();
+    let (_, evaluated) = service.read("goal:evaluated").unwrap().unwrap();
+    assert_eq!(
+        store.read_counts().blob_reads,
+        0,
+        "failed evidence, user attestation and an already recorded evaluator proof need no blob read"
+    );
+    assert!(!failed.evidence[0].passed);
+    assert_eq!(failed.uncovered, vec!["check:output".to_string()]);
+    assert_eq!(manual.evidence[0].proof_source, None);
+    assert_eq!(
+        evaluated.evidence[0].proof_source,
+        Some(ProofSource::Evaluator)
+    );
+    assert!(evaluated.uncovered.is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn legacy_v5_passed_evidence_reads_once_and_stays_uncovered_while_current_v6_proof_source_reads_nothing(
+) {
+    use pet_harness::goals::{Evidence, GoalService, Independence, ProofSource};
+    let (root, store) = temp_store("v5-v6-read-counts");
+    let service = GoalService::new(store.clone());
+    let v5_blob = store
+        .put_blob(
+            br#"{"independence":"separate_process","passed":true,"result":{"schemaVersion":"g1-verification-v1","verdict":"verified","verifier":{"kind":"process_probe","verifierId":"pet-harness/process-verifier","independence":"separate_process","implementationVersion":"5"}}}"#,
+        )
+        .unwrap();
+    let mut v5_goal = goal();
+    v5_goal.goal_id = "goal:v5-count".into();
+    v5_goal.evidence = vec![Evidence {
+        criterion_id: "check:output".into(),
+        goal_revision: 1,
+        workspace_digest: "workspace".into(),
+        attempt: 1,
+        evidence_ref: v5_blob.digest.clone(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: None,
+    }];
+    service.save(v5_goal, None, "mutation:v5-count").unwrap();
+    let v6_blob = store
+        .put_blob(
+            br#"{"independence":"separate_process","passed":true,"result":{"schemaVersion":"g1-verification-v1","verdict":"verified","verifier":{"kind":"process_probe","verifierId":"pet-harness/process-verifier","independence":"separate_process","implementationVersion":"6"}}}"#,
+        )
+        .unwrap();
+    let mut v6_goal = goal();
+    v6_goal.goal_id = "goal:v6-count".into();
+    v6_goal.evidence = vec![Evidence {
+        criterion_id: "check:output".into(),
+        goal_revision: 1,
+        workspace_digest: "workspace".into(),
+        attempt: 1,
+        evidence_ref: v6_blob.digest.clone(),
+        independence: Independence::Machine,
+        passed: true,
+        proof_source: Some(ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            pet_loop::verify::VERIFIER_VERSION,
+        )),
+    }];
+    service.save(v6_goal, None, "mutation:v6-count").unwrap();
+
+    store.reset_read_counts();
+    let (_, v6_loaded) = service.read("goal:v6-count").unwrap().unwrap();
+    assert_eq!(
+        store.read_counts().blob_reads,
+        0,
+        "current v6 proof_source already records the verifier; no blob fallback is needed"
+    );
+    assert!(v6_loaded.uncovered.is_empty());
+    assert_eq!(
+        v6_loaded.evidence[0].proof_source,
+        Some(ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            pet_loop::verify::VERIFIER_VERSION
+        ))
+    );
+
+    store.reset_read_counts();
+    let (_, v5_loaded) = service.read("goal:v5-count").unwrap().unwrap();
+    assert_eq!(
+        store.read_counts().blob_reads,
+        1,
+        "one non-terminal legacy passed machine proof needs one blob read to decide v5 compatibility"
+    );
+    assert_eq!(
+        v5_loaded.evidence[0].proof_source,
+        Some(ProofSource::verifier(pet_loop::verify::VERIFIER_ID, "5"))
+    );
+    assert_eq!(v5_loaded.uncovered, vec!["check:output".to_string()]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
 async fn resuming_a_goal_whose_evidence_already_covers_does_not_spend_another_turn() {
     use pet_harness::goals::GoalService;
     use pet_harness::{Harness, HarnessConfig};
@@ -718,6 +1411,14 @@ async fn resuming_a_goal_whose_evidence_already_covers_does_not_spend_another_tu
         .await
         .unwrap();
     assert_eq!(done.status, GoalStatus::Completed);
+    assert_eq!(
+        done.evidence[0].proof_source,
+        Some(pet_harness::goals::ProofSource::verifier(
+            pet_loop::verify::VERIFIER_ID,
+            pet_loop::verify::VERIFIER_VERSION
+        )),
+        "the passing command check records the current verifier version"
+    );
     // A process that died after the evidence landed but before the status was read back
     // leaves exactly this state: active on disk, already proven on disk.
     let (revision, mut record) = service.read("goal:test").unwrap().unwrap();
@@ -737,7 +1438,7 @@ async fn resuming_a_goal_whose_evidence_already_covers_does_not_spend_another_tu
     assert_eq!(
         provider.call_count(),
         0,
-        "already-proven work must not be bought twice"
+        "already-proven work under the current verifier must not be bought twice"
     );
     drop(service);
     drop(harness);

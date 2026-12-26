@@ -5,9 +5,10 @@
 //!
 //! * **A budgeted provider.** Each model dispatch claims one request from the shared pool under
 //!   the child owner. Retries, redirects and summary requests use the same authority.
-//! * **A tool table with no `task.*` in it.** Depth one is structural: a child's registry is built
-//!   by the same factory the parent used, with no task control attached, so a child has no tool
-//!   for spawning even if the prompt asked for one. (The service refuses depth ≥ 1 as well; two
+//! * **A tool table with no parent scheduling tools.** Depth one is structural: a child's registry
+//!   is built by the same factory the parent used, with no task control attached, so a child has
+//!   no tool for spawning or steering siblings even if the prompt asked for one; the runner injects
+//!   only `task.respond` for the child's own run. (The service refuses depth ≥ 1 as well; two
 //!   independent reasons are cheaper than one promise.)
 //!
 //! What is deliberately **not** here: an approval path of its own. The child inherits the parent's
@@ -21,22 +22,26 @@
 //! `Deny / parent_approval_unavailable`. There is still no second place where approvals can be
 //! granted — the child never answers itself.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 use pet_kernel::event::{TerminalState, Verdict};
 use pet_kernel::ports::Tool;
 use pet_kernel::ports::Verifier;
 use pet_kernel::ports::{
-    BoxFut, Provider, ProviderError, ProviderErrorClass, ProviderOutcome, ProviderRequest,
-    ProviderSink, ToolRegistry,
+    BoxFut, PreparedCall, Provider, ProviderError, ProviderErrorClass, ProviderOutcome,
+    ProviderRequest, ProviderSink, RecheckOutcome, TargetObservation, ToolContext, ToolDescriptor,
+    ToolError, ToolExecution, ToolRegistry,
 };
 use pet_kernel::{CancelToken, DedupKey, Identity, IntentKind};
 use pet_loop::{ApprovalBroker, LoopConfig, TurnControl, TurnRequest, TurnRunner};
-use pet_permission::PolicyConfig;
+use pet_permission::{ExecTier, PolicyConfig};
 use pet_store::Store;
 
+use crate::async_inputs::ChildAsyncInputs;
+use crate::task_messages::{ChildRespondPort, ChildResponseBinding};
 use crate::tasks::budget::BudgetPool;
 use crate::tasks::model::{
     ArtifactRef, ChildLimits, ResultKind, ToolClock, VerificationState, CANCEL_REASON_TOOL_TIME,
@@ -103,6 +108,24 @@ impl Tool for BudgetedTool {
         self.inner.on_turn_end(identity)
     }
 
+    fn auxiliary_targets(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        ctx: &pet_kernel::ports::ToolContext,
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, pet_kernel::ports::ToolError> {
+        self.inner.auxiliary_targets(prepared, ctx)
+    }
+
+    fn observe_auxiliary_targets(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        ctx: &pet_kernel::ports::ToolContext,
+        expected: &[pet_kernel::ports::TargetObservation],
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, pet_kernel::ports::ToolError> {
+        self.inner
+            .observe_auxiliary_targets(prepared, ctx, expected)
+    }
+
     fn prepare(
         &self,
         arguments: &serde_json::Value,
@@ -125,6 +148,28 @@ impl Tool for BudgetedTool {
         ctx: pet_kernel::ports::ToolContext,
         cancel: CancelToken,
     ) -> BoxFut<'a, pet_kernel::ports::ToolExecution> {
+        self.run(prepared, ctx, cancel, None)
+    }
+
+    fn execute_auxiliary_anchored<'a>(
+        &'a self,
+        prepared: &'a pet_kernel::ports::PreparedCall,
+        ctx: pet_kernel::ports::ToolContext,
+        cancel: CancelToken,
+        authorized_auxiliary: &'a [pet_kernel::ports::TargetObservation],
+    ) -> BoxFut<'a, pet_kernel::ports::ToolExecution> {
+        self.run(prepared, ctx, cancel, Some(authorized_auxiliary))
+    }
+}
+
+impl BudgetedTool {
+    fn run<'a>(
+        &'a self,
+        prepared: &'a pet_kernel::ports::PreparedCall,
+        ctx: pet_kernel::ports::ToolContext,
+        cancel: CancelToken,
+        authorized_auxiliary: Option<&'a [pet_kernel::ports::TargetObservation]>,
+    ) -> BoxFut<'a, pet_kernel::ports::ToolExecution> {
         Box::pin(async move {
             let name = self.inner.descriptor().name;
             let remaining = self.clock.remaining();
@@ -135,9 +180,14 @@ impl Tool for BudgetedTool {
                 return execution;
             }
             let started = Instant::now();
-            let bounded =
-                tokio::time::timeout(remaining, self.inner.execute(prepared, ctx, cancel.clone()))
-                    .await;
+            let running = match authorized_auxiliary {
+                Some(authorized) => {
+                    self.inner
+                        .execute_auxiliary_anchored(prepared, ctx, cancel.clone(), authorized)
+                }
+                None => self.inner.execute(prepared, ctx, cancel.clone()),
+            };
+            let bounded = tokio::time::timeout(remaining, running).await;
             let elapsed = started.elapsed();
             self.clock.charge(elapsed);
             let execution = match bounded {
@@ -153,9 +203,7 @@ impl Tool for BudgetedTool {
             execution
         })
     }
-}
 
-impl BudgetedTool {
     /// Writes one line into the child's own tool log.
     ///
     /// Four facts, taken from what the kernel already established: the tool's name, the
@@ -237,6 +285,8 @@ pub struct TaskRunnerParts {
     /// a resumed child is compared against the request its own previous run made. `None` = a
     /// child runner built without a harness, which is the same as a fresh process.
     pub context_memory: Option<Arc<pet_loop::ContextMemory>>,
+    /// Copies each main round's cache-safe prefix for `/btw`, including RPC-driven turns.
+    pub request_observer: Option<Arc<dyn pet_loop::RequestObserver>>,
 }
 
 impl std::fmt::Debug for TaskRunnerParts {
@@ -308,52 +358,323 @@ impl Provider for BudgetedProvider {
     }
 }
 
-/// Everything a `read_only` child must not be offered: the direct file writers and the shell.
-///
-/// A `read_only` child shares the parent's files, so the promise "sharing the tree is safe" has to
-/// be structural: it is a tool table with no writer in it, not a sentence asking the child to
-/// behave. `exec.run` is in this list for the same reason a shell is in every such list — it can
-/// write anything the file tools could — and a child that genuinely needs to run a command belongs
-/// in `isolated_write`, where it runs inside its own copy.
-///
-/// `plan.update`, `skill.list`, `recall`, `web.*`, the read/search tools and any declared MCP tool
-/// stay: none of them can change the user's tree.
+/// Tools a child never gets in either workspace mode (parent interaction, plan, and scheduling).
+/// Writers and executors are withheld separately from `read_only` child tables by effect class.
+const CHILD_WITHHELD: &[&str] = &[
+    "user.ask",
+    "plan.update",
+    "task.spawn",
+    "task.list",
+    "task.read",
+    "task.cancel",
+    "task.resume",
+    "task.send",
+    "task.merge",
+];
+
+/// Extra names withheld from `read_only` child tables beyond effect-class metadata, applied in
+/// full by [`child_tool_table`]. `skill.update` is declared `EffectClass::Read` despite writing
+/// skill settings. `recall` resolves its scope to `ctx.identity` (`RecallScope::of`), so in a
+/// child session it can only search the child's own branch, never the parent's history: on a
+/// first-run child branch without compaction it only pages back tool results already in
+/// context. `child_tool_table` enforces this list for `read_only` mode only, so `isolated_write`
+/// children are unchanged.
 pub const READ_ONLY_WITHHELD: &[&str] = &[
     "fs.write",
     "fs.edit",
     "exec.run",
     "doc.replace",
-    "skill.update",
+    pet_tools::SKILL_UPDATE_TOOL,
     "task.spawn",
     "task.cancel",
+    "recall",
 ];
 
-/// Strips the writers from a table. Idempotent: applying it twice is the same table.
-pub fn read_only_table(table: ToolRegistry) -> ToolRegistry {
+/// The tools an **evaluator** child is offered: the filesystem reader and nothing else.
+///
+/// This list is applied only when the service marks the child as an evaluator (the flag
+/// `spawn_evaluator` sets), never because of a role id: `reviewer` is also a user-defined fish
+/// role, and an ordinary task that uses it keeps the table its workspace mode allows.
+pub const REVIEWER_TOOL_ALLOWLIST: &[&str] = &["fs.read"];
+
+pub fn reviewer_table(table: ToolRegistry) -> ToolRegistry {
     let mut kept = ToolRegistry::new();
     for name in table.names() {
-        if READ_ONLY_WITHHELD.contains(&name.as_str()) {
-            continue;
+        if REVIEWER_TOOL_ALLOWLIST.contains(&name.as_str()) {
+            if let Some(tool) = table.get(&name) {
+                kept.register(tool);
+            }
         }
+    }
+    kept
+}
+
+/// One evaluator turn's `fs.read`: the same reader, fenced to the material files **this**
+/// evaluation was given.
+///
+/// The workspace fence (`fs.read`'s own check) says "inside the tree"; a review needs the
+/// narrower promise the review path makes — "read only the provided material". The check lives
+/// in `prepare`, next to the workspace one, so the refusal is diagnosable before anything is
+/// observed and `execute` cannot be reached with a path the fence never saw.
+///
+/// `allowed` is resolved once, with the same rules `fs.read` uses for its own argument
+/// (absolute stays absolute, relative resolves against the workspace root). An empty set is a
+/// real set: no file is provided, so no read is allowed.
+struct MaterialScopedRead {
+    inner: Arc<dyn Tool>,
+    allowed: Vec<String>,
+}
+
+impl MaterialScopedRead {
+    fn new(
+        inner: Arc<dyn Tool>,
+        workspace_root: &Path,
+        materials: &[String],
+    ) -> MaterialScopedRead {
+        let root = pet_kernel::paths::display_path(workspace_root);
+        let allowed = materials
+            .iter()
+            .map(|material| {
+                let resolved = pet_kernel::paths::resolve_against_workspace(&root, material)
+                    .unwrap_or_else(|_| material.clone());
+                pet_kernel::paths::display_path(Path::new(&resolved))
+            })
+            .collect();
+        MaterialScopedRead { inner, allowed }
+    }
+
+    fn refuse(&self, observed: &str) -> pet_kernel::ports::ToolError {
+        let what = if self.allowed.is_empty() {
+            "no material files were provided to this evaluation".to_string()
+        } else {
+            format!("the material files are: {}", self.allowed.join(", "))
+        };
+        pet_kernel::ports::ToolError::invalid_input(format!(
+            "{observed} is not one of the material files this evaluation was given ({what}); a \
+             reviewer may read only what was provided to it"
+        ))
+    }
+
+    fn covers(&self, observed: &str) -> bool {
+        self.allowed
+            .iter()
+            .any(|allowed| same_path(allowed, observed))
+    }
+}
+
+/// Path equality as the filesystem sees it: case-insensitive where the platform is.
+fn same_path(left: &str, right: &str) -> bool {
+    if cfg!(windows) {
+        left.to_lowercase() == right.to_lowercase()
+    } else {
+        left == right
+    }
+}
+
+impl Tool for MaterialScopedRead {
+    fn descriptor(&self) -> pet_kernel::ports::ToolDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn rewind_targets(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        ctx: &pet_kernel::ports::ToolContext,
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, pet_kernel::ports::ToolError> {
+        self.inner.rewind_targets(prepared, ctx)
+    }
+
+    fn before_delivery<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> BoxFut<'a, Result<Option<pet_kernel::ports::ToolCallDraft>, String>> {
+        self.inner.before_delivery(identity)
+    }
+
+    fn on_turn_end<'a>(&'a self, identity: &'a Identity) -> BoxFut<'a, Vec<String>> {
+        self.inner.on_turn_end(identity)
+    }
+
+    fn output_schema(&self) -> Option<serde_json::Value> {
+        self.inner.output_schema()
+    }
+
+    fn full_result_hint(&self) -> Option<pet_kernel::ports::FullResultHint> {
+        self.inner.full_result_hint()
+    }
+
+    fn without_ui(&self) -> pet_kernel::ports::WithoutUi {
+        self.inner.without_ui()
+    }
+
+    fn auxiliary_targets(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        ctx: &pet_kernel::ports::ToolContext,
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, pet_kernel::ports::ToolError> {
+        self.inner.auxiliary_targets(prepared, ctx)
+    }
+
+    fn observe_auxiliary_targets(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        ctx: &pet_kernel::ports::ToolContext,
+        expected: &[pet_kernel::ports::TargetObservation],
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, pet_kernel::ports::ToolError> {
+        self.inner
+            .observe_auxiliary_targets(prepared, ctx, expected)
+    }
+
+    fn prepare(
+        &self,
+        arguments: &serde_json::Value,
+        ctx: &pet_kernel::ports::ToolContext,
+    ) -> Result<pet_kernel::ports::PreparedCall, pet_kernel::ports::ToolError> {
+        let prepared = self.inner.prepare(arguments, ctx)?;
+        let observed = prepared
+            .observation
+            .as_ref()
+            .map(|observation| observation.normalized.as_str());
+        match observed {
+            Some(path) if self.covers(path) => Ok(prepared),
+            Some(path) => Err(self.refuse(path)),
+            None => Err(pet_kernel::ports::ToolError::invalid_input(
+                "this read has no resolved target, so it cannot be checked against the \
+                 evaluation's material files",
+            )),
+        }
+    }
+
+    fn recheck(
+        &self,
+        prepared: &pet_kernel::ports::PreparedCall,
+        ctx: &pet_kernel::ports::ToolContext,
+    ) -> Result<pet_kernel::ports::RecheckOutcome, pet_kernel::ports::ToolError> {
+        self.inner.recheck(prepared, ctx)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        prepared: &'a pet_kernel::ports::PreparedCall,
+        ctx: pet_kernel::ports::ToolContext,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, pet_kernel::ports::ToolExecution> {
+        self.inner.execute(prepared, ctx, cancel)
+    }
+
+    fn execute_auxiliary_anchored<'a>(
+        &'a self,
+        prepared: &'a pet_kernel::ports::PreparedCall,
+        ctx: pet_kernel::ports::ToolContext,
+        cancel: CancelToken,
+        authorized_auxiliary: &'a [pet_kernel::ports::TargetObservation],
+    ) -> BoxFut<'a, pet_kernel::ports::ToolExecution> {
+        self.inner
+            .execute_auxiliary_anchored(prepared, ctx, cancel, authorized_auxiliary)
+    }
+}
+
+/// The table one **evaluator** child is offered: the allowlist (the filesystem reader and
+/// nothing that can change the tree), with the reader fenced to `materials`.
+///
+/// This is selected by the evaluator flag the service sets at `spawn_evaluator` — never by a
+/// role id, because `reviewer` is also a user-defined fish role and an ordinary task that uses
+/// it must keep its own policy.
+pub fn evaluator_table(
+    table: ToolRegistry,
+    workspace_root: &Path,
+    materials: &[String],
+) -> ToolRegistry {
+    let kept = reviewer_table(table);
+    let mut scoped = ToolRegistry::new();
+    for name in kept.names() {
+        if let Some(tool) = kept.get(&name) {
+            if name == "fs.read" {
+                scoped.register(Arc::new(MaterialScopedRead::new(
+                    tool,
+                    workspace_root,
+                    materials,
+                )));
+            } else {
+                scoped.register(tool);
+            }
+        }
+    }
+    scoped
+}
+
+/// The table a child is actually offered: an evaluator's material reader when the child carries
+/// the evaluator flag, and the mode's own table otherwise. Role names are not consulted.
+pub fn child_tool_table_for(
+    table: ToolRegistry,
+    workspace_root: &Path,
+    evaluator_materials: Option<&[String]>,
+) -> ToolRegistry {
+    match evaluator_materials {
+        Some(materials) => evaluator_table(table, workspace_root, materials),
+        None => table,
+    }
+}
+
+/// Strips every workspace-writing or process-starting path from a table by effect metadata.
+///
+/// The gate is the tool descriptor's effect class: `Write`, `Delete` and `Execute` are the
+/// effects that can change the shared parent workspace or start a process there (including
+/// `exec.start`/`exec.stop`, editors, MCP tools that write even when the server claims
+/// `readOnlyHint`, and any future tool). A token without those effects — `fs.read`, `web.*`,
+/// `memory.remember`, `exec.list` — does not touch the shared tree or start a
+/// process and stays. `skill.update` (declared `EffectClass::Read` but mutating skill settings)
+/// stays withheld here. Child-only exclusions from [`READ_ONLY_WITHHELD`] such as `recall` are
+/// applied by [`child_tool_table`], not here: `/btw` side conversations also use this function
+/// on a branch whose lineage inherits the parent branch, where `recall` can read inherited
+/// history. Idempotent: applying it twice is the same table.
+pub fn read_only_table(table: ToolRegistry) -> ToolRegistry {
+    read_only_table_with(table, &[pet_tools::SKILL_UPDATE_TOOL])
+}
+
+fn read_only_table_with(table: ToolRegistry, extra_withheld: &[&str]) -> ToolRegistry {
+    let mut kept = ToolRegistry::new();
+    for name in table.names() {
         if let Some(tool) = table.get(&name) {
+            let descriptor = tool.descriptor();
+            if descriptor.effect_class.can_change_workspace()
+                || descriptor.effect_class.is_mutating()
+                || matches!(
+                    descriptor.effect_class,
+                    pet_kernel::event::EffectClass::Desktop
+                )
+                || extra_withheld.contains(&name.as_str())
+            {
+                continue;
+            }
             kept.register(tool);
         }
     }
     kept
 }
 
-/// The table one child is offered: the deployment's own table, minus the writers when the child
-/// shares the parent's files.
+/// The table one child is offered: no parent-interaction or parent-plan tools, and no writers
+/// (or [`READ_ONLY_WITHHELD`]) when the child shares the parent's files. A missing question
+/// never falls back to a default answer the user did not give; a child reports that gap in its
+/// result instead.
 pub fn child_tool_table(
     factory: &Arc<dyn Fn(&Path) -> ToolRegistry + Send + Sync>,
     workspace: &Path,
     mode: crate::tasks::model::WorkspaceMode,
 ) -> ToolRegistry {
     let table = factory(workspace);
+    let mut child_table = ToolRegistry::new();
+    for name in table.names() {
+        if !CHILD_WITHHELD.contains(&name.as_str()) {
+            if let Some(tool) = table.get(&name) {
+                child_table.register(tool);
+            }
+        }
+    }
     if mode.may_write() {
-        table
+        child_table
     } else {
-        read_only_table(table)
+        read_only_table_with(child_table, READ_ONLY_WITHHELD)
     }
 }
 
@@ -431,8 +752,9 @@ impl TurnChildRunner {
     ///
     /// Same construction as [`TurnChildRunner::role_plan`] (one provider per target, the loop
     /// config's model/capabilities from the resolved target); the only difference is where the
-    /// target comes from. The parent's parts are still used for the *budget* — the pool is shared
-    /// and the reservation is what bounds a child — but never for the model.
+    /// target comes from. The parent's parts are still used for the *budget*: the shared pool is
+    /// the actual bound, while a reservation only preallocates headroom and is not a hard child
+    /// limit. The model is never inherited.
     fn snapshot_plan(
         &self,
         snapshot: &crate::tasks::model::ExecSnapshot,
@@ -476,8 +798,8 @@ impl TurnChildRunner {
         }))
     }
 
-    /// The plan for a spawn that named a role: a provider built from **this spawn's** directory
-    /// entry, and a loop config that names that model.
+    /// The plan for a fish-school child role: a provider built from the model the automatic
+    /// selector chose in **this spawn's** directory, and a loop config that names that model.
     ///
     /// Every piece comes from one resolution (`provider_factory::target_from_document`): protocol
     /// and endpoint from the connection, model id from the reference, window/output and the three
@@ -513,9 +835,10 @@ impl TurnChildRunner {
                 reason: error.to_string(),
             }
         })?;
-        // The child's loop config keeps the parent's *budget* (the pool is shared, and the
-        // reservation is what bounds it) but takes the model, window and capabilities from the
-        // resolved target — one resolution, so the request body and the runtime facts agree.
+        // The child's loop config keeps the parent's *budget* settings, but the shared pool is
+        // the actual dispatch bound and a reservation is only a soft preallocation. Model,
+        // window and capabilities come from the resolved target — one resolution, so the
+        // request body and the runtime facts agree.
         let mut loop_config = parent.loop_config.clone();
         loop_config.provider_id = provider.provider_id().to_string();
         loop_config.model_id = target.model_id.clone();
@@ -588,6 +911,603 @@ impl ChildRunner for TurnChildRunner {
     }
 }
 
+/// The parent's live policy, rebased to the child workspace and re-confined to the child's
+/// hard scope on every read.
+///
+/// The live source is consulted every time, so a revocation or narrowing reaches a running
+/// child; the child's own workspace and scope are applied afterwards and can only narrow, so
+/// no parent `host-auto`/`yolo` and no later live read can widen an isolated child back to the
+/// parent or outside its `allowedPaths`.
+struct ChildPolicy {
+    parent: Option<Arc<dyn pet_loop::LivePolicy>>,
+    frozen: PolicyConfig,
+    workspace_root: String,
+    scope_roots: Option<Vec<String>>,
+    /// The policy snapshot most recently read by the outer turn (for example the dispatch read
+    /// before `tool.prepare`). `ScopedTool::prepare` anchors its admission to this snapshot, so
+    /// an outer `host-auto` decision cannot be recorded as a later `workspace` live read.
+    last: Mutex<Option<PolicyConfig>>,
+    /// The tier ceiling of this child's own turn, taken from the first policy read (the base
+    /// policy the child runner starts under). A transient widening in the live parent policy
+    /// cannot raise it: every effective read is clamped the same way the outer turn's dispatch
+    /// clamps a live widening to its snapshot tier.
+    initial_tier: OnceLock<Option<ExecTier>>,
+}
+
+impl ChildPolicy {
+    fn derived(&self, remember: bool) -> PolicyConfig {
+        let base = match &self.parent {
+            Some(source) => source.policy_now(),
+            None => self.frozen.clone(),
+        };
+        let mut policy = base.with_workspace_root(&self.workspace_root);
+        if let Some(roots) = &self.scope_roots {
+            policy = policy.with_child_scope_roots(roots.clone());
+        }
+        let cap = *self.initial_tier.get_or_init(|| policy.exec_tier_now());
+        if policy.exec_tier_rank() > cap.map(ExecTier::rank).unwrap_or(1) {
+            policy.exec_tier = cap;
+            policy.allow_interpreters = false;
+        }
+        if remember {
+            *self.last.lock().expect("child policy snapshot") = Some(policy.clone());
+        }
+        policy
+    }
+
+    /// A live read for recheck/execute; it must not overwrite the outer snapshot that
+    /// `ScopedTool::prepare` anchors against.
+    fn derived_now(&self) -> PolicyConfig {
+        self.derived(false)
+    }
+
+    fn prepare_snapshot(&self) -> PolicyConfig {
+        if let Some(policy) = self.last.lock().expect("child policy snapshot").clone() {
+            return policy;
+        }
+        self.derived(true)
+    }
+}
+
+impl pet_loop::LivePolicy for ChildPolicy {
+    fn policy_now(&self) -> PolicyConfig {
+        self.derived(true)
+    }
+}
+
+/// The hard roots this child may touch.
+///
+/// An isolated-write child always gets a hard root: its `allowedPaths` when stated (resolved
+/// against its isolated copy, paths outside it dropped), otherwise the isolated copy itself.
+/// A read-only child shares the parent's tree, so `allowedPaths` narrows it when stated; when
+/// absent the parent's own reach stands.
+fn child_scope_roots(
+    workspace_root: &Path,
+    mode: crate::tasks::model::WorkspaceMode,
+    allowed_paths: &[String],
+) -> Option<Vec<String>> {
+    let root = pet_kernel::paths::display_path(workspace_root);
+    if allowed_paths.is_empty() {
+        return mode.may_write().then(|| vec![root]);
+    }
+    let roots = allowed_paths
+        .iter()
+        .filter_map(|requested| {
+            let resolved = pet_kernel::paths::resolve_against_workspace(&root, requested).ok()?;
+            let display = pet_kernel::paths::display_path(Path::new(&resolved));
+            path_within_root(&display, &root).then_some(display)
+        })
+        .collect();
+    Some(roots)
+}
+
+fn path_within_root(candidate: &str, root: &str) -> bool {
+    let fold = |text: &str| {
+        let trimmed = text.trim_end_matches(['/', '\\']);
+        if cfg!(windows) {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let candidate = fold(candidate);
+    let root = fold(root);
+    candidate == root
+        || candidate
+            .strip_prefix(&root)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// What one admitted child call was checked against at `prepare`.
+#[derive(Clone)]
+struct CallAdmission {
+    tier: Option<ExecTier>,
+    auxiliary: Vec<TargetObservation>,
+    observed_auxiliary: Option<Vec<TargetObservation>>,
+}
+
+/// One child tool wrapped with the child policy's hard scope.
+///
+/// The permission decision at dispatch already uses this policy; this wrapper asks the same
+/// shared `PolicyConfig::scope_refusal` at `prepare`, `recheck`, and `execute`, and re-reads
+/// the live policy each time, so a call that was admitted before a live narrowing cannot
+/// still execute outside the scope, after its tool was revoked, or after its execution tier
+/// narrowed.
+struct ScopedTool {
+    inner: Arc<dyn Tool>,
+    policy: Arc<ChildPolicy>,
+    admissions: Arc<Mutex<HashMap<String, CallAdmission>>>,
+}
+
+impl ScopedTool {
+    fn check_live(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+        policy: &PolicyConfig,
+        auxiliary: Option<&[TargetObservation]>,
+    ) -> Result<Option<String>, ToolError> {
+        let descriptor = self.inner.descriptor();
+        if let Some(reason) = policy.withhold_reason(&descriptor) {
+            return Ok(Some(format!(
+                "{} is not allowed by the child policy now in force: {reason}",
+                descriptor.name
+            )));
+        }
+        if let Some(refusal) = policy.scope_refusal(&descriptor, prepared) {
+            return Ok(Some(refusal.message));
+        }
+        let targets = match auxiliary {
+            Some(targets) => targets.to_vec(),
+            None => self.inner.auxiliary_targets(prepared, ctx)?,
+        };
+        for target in &targets {
+            if let Some(refusal) = policy.auxiliary_scope_refusal(&descriptor, prepared, target) {
+                return Ok(Some(refusal.message));
+            }
+        }
+        Ok(None)
+    }
+
+    fn tier_narrowed(
+        &self,
+        prepared: &PreparedCall,
+        policy: &PolicyConfig,
+        admitted: Option<ExecTier>,
+    ) -> Option<String> {
+        let descriptor = self.inner.descriptor();
+        policy
+            .exec_tier_narrowed_refusal(&descriptor, prepared, admitted)
+            .map(|refusal| refusal.message)
+    }
+}
+
+fn auxiliary_changed_refusal(
+    admitted: &[TargetObservation],
+    current: &[TargetObservation],
+) -> Option<String> {
+    if admitted.len() != current.len() {
+        return Some(
+            "the call's auxiliary inputs changed after it was prepared; a fresh decision is \
+             required"
+                .to_string(),
+        );
+    }
+    for (prepared, observed) in admitted.iter().zip(current) {
+        if prepared != observed {
+            return Some(format!(
+                "auxiliary input {} changed after the call was prepared; refusing before \
+                 execution",
+                observed.normalized
+            ));
+        }
+    }
+    None
+}
+
+fn auxiliary_observation_mismatch(
+    auxiliary: &[TargetObservation],
+    observed: &[TargetObservation],
+) -> Option<String> {
+    if auxiliary.len() != observed.len() {
+        return Some(
+            "the call's auxiliary inputs changed while they were being observed; refusing \
+             before execution"
+                .to_string(),
+        );
+    }
+    for (expected, actual) in auxiliary.iter().zip(observed) {
+        if expected.normalized != actual.normalized || expected.target_kind != actual.target_kind {
+            return Some(format!(
+                "auxiliary input {} moved while it was being observed; refusing before execution",
+                actual.normalized
+            ));
+        }
+    }
+    None
+}
+
+fn auxiliary_version_refusal(
+    anchored: &[TargetObservation],
+    observed: &[TargetObservation],
+) -> Option<String> {
+    if anchored.len() != observed.len() {
+        return Some(
+            "the call's auxiliary inputs changed after they were observed; a fresh decision is \
+             required"
+                .to_string(),
+        );
+    }
+    for (expected, actual) in anchored.iter().zip(observed) {
+        if expected != actual {
+            return Some(format!(
+                "auxiliary input {} changed after it was authorized (version {} -> {}); a fresh \
+                 decision is required",
+                actual.normalized,
+                expected.version.as_deref().unwrap_or("unstated"),
+                actual.version.as_deref().unwrap_or("unstated")
+            ));
+        }
+    }
+    None
+}
+
+impl Tool for ScopedTool {
+    fn descriptor(&self) -> ToolDescriptor {
+        self.inner.descriptor()
+    }
+
+    fn rewind_targets(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, ToolError> {
+        self.inner.rewind_targets(prepared, ctx)
+    }
+
+    fn before_delivery<'a>(
+        &'a self,
+        identity: &'a Identity,
+    ) -> BoxFut<'a, Result<Option<pet_kernel::ports::ToolCallDraft>, String>> {
+        self.inner.before_delivery(identity)
+    }
+
+    fn on_turn_end<'a>(&'a self, identity: &'a Identity) -> BoxFut<'a, Vec<String>> {
+        self.inner.on_turn_end(identity)
+    }
+
+    fn output_schema(&self) -> Option<serde_json::Value> {
+        self.inner.output_schema()
+    }
+
+    fn full_result_hint(&self) -> Option<pet_kernel::ports::FullResultHint> {
+        self.inner.full_result_hint()
+    }
+
+    fn without_ui(&self) -> pet_kernel::ports::WithoutUi {
+        self.inner.without_ui()
+    }
+
+    fn auxiliary_targets(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+    ) -> Result<Vec<TargetObservation>, ToolError> {
+        self.inner.auxiliary_targets(prepared, ctx)
+    }
+
+    fn observe_auxiliary_targets(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+        expected: &[TargetObservation],
+    ) -> Result<Vec<TargetObservation>, ToolError> {
+        // Compare the freshly resolved physical paths against the outer authorized path set
+        // and this admission's prepared path set before the inner tool reads any bytes.
+        let auxiliary = self.inner.auxiliary_targets(prepared, ctx)?;
+        if let Some(message) = auxiliary_observation_mismatch(expected, &auxiliary) {
+            return Err(ToolError::invalid_input(message));
+        }
+        let anchored_auxiliary = self
+            .admissions
+            .lock()
+            .expect("child tool admissions")
+            .get(&prepared.operation_id)
+            .map(|admission| admission.auxiliary.clone());
+        if let Some(anchored) = &anchored_auxiliary {
+            if let Some(message) = auxiliary_observation_mismatch(anchored, &auxiliary) {
+                return Err(ToolError::invalid_input(message));
+            }
+        }
+        let expected_for_inner = anchored_auxiliary.as_deref().unwrap_or(expected);
+        let observed = self
+            .inner
+            .observe_auxiliary_targets(prepared, ctx, expected_for_inner)?;
+        if observed.is_empty() {
+            return Ok(observed);
+        }
+        let mut admissions = self.admissions.lock().expect("child tool admissions");
+        if let Some(admission) = admissions.get_mut(&prepared.operation_id) {
+            if let Some(message) = auxiliary_observation_mismatch(&admission.auxiliary, &observed) {
+                return Err(ToolError::invalid_input(message));
+            }
+            match admission.observed_auxiliary.clone() {
+                Some(anchored) => {
+                    if let Some(message) = auxiliary_version_refusal(&anchored, &observed) {
+                        return Err(ToolError::invalid_input(message));
+                    }
+                }
+                None => admission.observed_auxiliary = Some(observed.clone()),
+            }
+        }
+        Ok(observed)
+    }
+
+    fn prepare(
+        &self,
+        arguments: &serde_json::Value,
+        ctx: &ToolContext,
+    ) -> Result<PreparedCall, ToolError> {
+        // Anchor the admission to the outer policy snapshot the dispatch is using; any live
+        // narrowing after this point is caught by recheck/execute, never recorded as if the
+        // call had been admitted under the narrower tier.
+        let admitted_policy = self.policy.prepare_snapshot();
+        let prepared = self.inner.prepare(arguments, ctx)?;
+        let auxiliary = self.inner.auxiliary_targets(&prepared, ctx)?;
+        let admission = CallAdmission {
+            tier: admitted_policy.exec_tier_now(),
+            auxiliary: auxiliary.clone(),
+            observed_auxiliary: None,
+        };
+        if let Some(message) = self.tier_narrowed(&prepared, &admitted_policy, admission.tier) {
+            return Err(ToolError::invalid_input(message));
+        }
+        if let Some(message) =
+            self.check_live(&prepared, ctx, &admitted_policy, Some(&auxiliary))?
+        {
+            return Err(ToolError::invalid_input(message));
+        }
+        self.admissions
+            .lock()
+            .expect("child tool admissions")
+            .insert(prepared.operation_id.clone(), admission);
+        Ok(prepared)
+    }
+
+    fn recheck(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+    ) -> Result<RecheckOutcome, ToolError> {
+        let live_policy = self.policy.derived_now();
+        let admission = self
+            .admissions
+            .lock()
+            .expect("child tool admissions")
+            .get(&prepared.operation_id)
+            .cloned();
+        if let Some(admission) = &admission {
+            if let Some(message) = self.tier_narrowed(prepared, &live_policy, admission.tier) {
+                return Err(ToolError::invalid_input(message));
+            }
+        }
+        let auxiliary = self.inner.auxiliary_targets(prepared, ctx)?;
+        if let Some(admission) = &admission {
+            if let Some(message) = auxiliary_changed_refusal(&admission.auxiliary, &auxiliary) {
+                return Err(ToolError::invalid_input(message));
+            }
+        }
+        if let Some(message) = self.check_live(prepared, ctx, &live_policy, Some(&auxiliary))? {
+            return Err(ToolError::invalid_input(message));
+        }
+        if !auxiliary.is_empty() {
+            // Only after the scope/live checks and path comparison admitted the call: observe
+            // what the bytes are now and anchor the version for this admission, or refuse a
+            // moved/changed input. The expected paths travel into the tool so it can reject a
+            // move before reading any content.
+            let expected: &[TargetObservation] = admission
+                .as_ref()
+                .map(|adm| adm.auxiliary.as_slice())
+                .unwrap_or(auxiliary.as_slice());
+            let observed = self
+                .inner
+                .observe_auxiliary_targets(prepared, ctx, expected)?;
+            if let Some(message) = auxiliary_observation_mismatch(&auxiliary, &observed) {
+                return Err(ToolError::invalid_input(message));
+            }
+            match admission
+                .as_ref()
+                .and_then(|adm| adm.observed_auxiliary.as_deref())
+            {
+                Some(anchored) => {
+                    if let Some(message) = auxiliary_version_refusal(anchored, &observed) {
+                        return Err(ToolError::invalid_input(message));
+                    }
+                }
+                None => {
+                    if let Some(entry) = self
+                        .admissions
+                        .lock()
+                        .expect("child tool admissions")
+                        .get_mut(&prepared.operation_id)
+                    {
+                        entry.observed_auxiliary = Some(observed);
+                    }
+                }
+            }
+        }
+        self.inner.recheck(prepared, ctx)
+    }
+
+    fn execute<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        ctx: ToolContext,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, ToolExecution> {
+        self.execute_with_anchor(prepared, ctx, cancel, None)
+    }
+
+    fn execute_auxiliary_anchored<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        ctx: ToolContext,
+        cancel: CancelToken,
+        authorized_auxiliary: &'a [TargetObservation],
+    ) -> BoxFut<'a, ToolExecution> {
+        self.execute_with_anchor(prepared, ctx, cancel, Some(authorized_auxiliary))
+    }
+}
+
+impl ScopedTool {
+    fn execute_with_anchor<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        mut ctx: ToolContext,
+        cancel: CancelToken,
+        authorized_auxiliary: Option<&'a [TargetObservation]>,
+    ) -> BoxFut<'a, ToolExecution> {
+        Box::pin(async move {
+            let admission = self
+                .admissions
+                .lock()
+                .expect("child tool admissions")
+                .get(&prepared.operation_id)
+                .cloned();
+            let live_policy = self.policy.derived_now();
+            if ctx.outside_workspace && !live_policy.reach_outside_workspace() {
+                ctx.outside_workspace = false;
+            }
+            ctx.permission_revision = live_policy.permission_revision;
+            if let Some(admission) = &admission {
+                if let Some(message) = self.tier_narrowed(prepared, &live_policy, admission.tier) {
+                    return ToolExecution::not_started(
+                        pet_kernel::ErrorClass::PermissionDenied,
+                        message,
+                    );
+                }
+            }
+            let auxiliary = match self.inner.auxiliary_targets(prepared, &ctx) {
+                Ok(auxiliary) => auxiliary,
+                Err(error) => {
+                    return ToolExecution::not_started(error.class, error.message);
+                }
+            };
+            if let Some(admission) = &admission {
+                if let Some(message) = auxiliary_changed_refusal(&admission.auxiliary, &auxiliary) {
+                    return ToolExecution::not_started(
+                        pet_kernel::ErrorClass::PermissionDenied,
+                        message,
+                    );
+                }
+            }
+            match self.check_live(prepared, &ctx, &live_policy, Some(&auxiliary)) {
+                Ok(Some(message)) => {
+                    return ToolExecution::not_started(
+                        pet_kernel::ErrorClass::PermissionDenied,
+                        message,
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => return ToolExecution::not_started(error.class, error.message),
+            }
+            if !auxiliary.is_empty() {
+                let expected: &[TargetObservation] = admission
+                    .as_ref()
+                    .map(|adm| adm.auxiliary.as_slice())
+                    .unwrap_or(auxiliary.as_slice());
+                let observed = match self
+                    .inner
+                    .observe_auxiliary_targets(prepared, &ctx, expected)
+                {
+                    Ok(observed) => observed,
+                    Err(error) => return ToolExecution::not_started(error.class, error.message),
+                };
+                if let Some(message) = auxiliary_observation_mismatch(&auxiliary, &observed) {
+                    return ToolExecution::not_started(
+                        pet_kernel::ErrorClass::PermissionDenied,
+                        message,
+                    );
+                }
+                match admission
+                    .as_ref()
+                    .and_then(|adm| adm.observed_auxiliary.as_deref())
+                {
+                    Some(anchored) => {
+                        if let Some(message) = auxiliary_version_refusal(anchored, &observed) {
+                            return ToolExecution::not_started(
+                                pet_kernel::ErrorClass::PermissionDenied,
+                                message,
+                            );
+                        }
+                    }
+                    None => {
+                        return ToolExecution::not_started(
+                            pet_kernel::ErrorClass::PermissionDenied,
+                            format!(
+                                "auxiliary input {} was not observed before execution; a fresh \
+                                 decision is required",
+                                auxiliary[0].normalized
+                            ),
+                        );
+                    }
+                }
+            }
+            let execution = match authorized_auxiliary {
+                Some(authorized) => {
+                    self.inner
+                        .execute_auxiliary_anchored(prepared, ctx, cancel, authorized)
+                        .await
+                }
+                None => self.inner.execute(prepared, ctx, cancel).await,
+            };
+            self.admissions
+                .lock()
+                .expect("child tool admissions")
+                .remove(&prepared.operation_id);
+            execution
+        })
+    }
+}
+
+fn scoped_table(table: ToolRegistry, policy: Arc<ChildPolicy>) -> ToolRegistry {
+    let mut kept = ToolRegistry::new();
+    for name in table.names() {
+        if let Some(tool) = table.get(&name) {
+            kept.register(Arc::new(ScopedTool {
+                inner: tool,
+                policy: Arc::clone(&policy),
+                admissions: Arc::new(Mutex::new(HashMap::new())),
+            }));
+        }
+    }
+    kept
+}
+
+/// Rewrites the caller's workspace-root sentence to the child's real workspace.
+fn child_caller_prompt(
+    parent_prompt: &str,
+    parent_workspace: &str,
+    child_workspace: &str,
+) -> String {
+    let child_root = child_workspace.trim_end_matches(['/', '\\']).to_string();
+    let mut prompt = parent_prompt.to_string();
+    for form in [
+        parent_workspace.trim_end_matches(['/', '\\']).to_string(),
+        pet_kernel::paths::strip_verbatim(parent_workspace)
+            .trim_end_matches(['/', '\\'])
+            .to_string(),
+        pet_kernel::paths::native_path(parent_workspace)
+            .trim_end_matches(['/', '\\'])
+            .to_string(),
+    ] {
+        if !form.is_empty() && prompt.contains(&form) {
+            prompt = prompt.replace(&form, &child_root);
+        }
+    }
+    prompt
+}
+
 /// The body of a child turn, over the parts it was pinned with.
 async fn run_child_parts(
     parts: TaskRunnerParts,
@@ -602,27 +1522,80 @@ async fn run_child_parts(
         pool: Arc::clone(&ctx.pool),
         task_id: ctx.task_id.clone(),
     });
-    let tools = with_tool_clock(
-        child_tool_table(&parts.tools, &ctx.workspace_root, ctx.workspace_mode),
-        Arc::clone(&ctx.limits.tool),
+    // The child's tools and the child's policy must name the same workspace: relative paths
+    // resolve against `ToolContext::workspace_root`, which the loop reads from the policy.
+    let child_workspace = pet_kernel::paths::display_path(&ctx.workspace_root);
+    let scope_roots =
+        child_scope_roots(&ctx.workspace_root, ctx.workspace_mode, &ctx.allowed_paths);
+    let policy_source = Arc::new(ChildPolicy {
+        parent: parts.live_policy.clone(),
+        frozen: parts.policy.clone(),
+        workspace_root: child_workspace.clone(),
+        scope_roots,
+        last: Mutex::new(None),
+        initial_tier: OnceLock::new(),
+    });
+    let child_policy = policy_source.derived_now();
+    let child_tools = child_tool_table(&parts.tools, &ctx.workspace_root, ctx.workspace_mode);
+    let mut child_tools = child_tool_table_for(
+        child_tools,
+        &ctx.workspace_root,
+        ctx.evaluator_materials.as_deref(),
     );
+    if ctx.evaluator_materials.is_none() {
+        // The one task tool a child is offered: report findings/blockers/progress to the
+        // coordinator. The parent's scheduling tools stay absent, so recursion stays structural.
+        let binding = ChildResponseBinding::of(&ctx);
+        let port: Arc<dyn pet_tools::tasks::TaskRespondControl> =
+            Arc::new(ChildRespondPort::new(ctx.task_service.clone(), binding));
+        child_tools.register(Arc::new(pet_tools::tasks::TaskRespond::new(port)));
+    }
+    let child_tools = scoped_table(child_tools, Arc::clone(&policy_source));
+    let tools = with_tool_clock(child_tools, Arc::clone(&ctx.limits.tool));
+    let mut child_config = child_loop_config(&parts.loop_config, &ctx.limits);
+    child_config.system_prompt = child_caller_prompt(
+        &child_config.system_prompt,
+        &parts.policy.workspace_root,
+        &child_workspace,
+    );
+    let live_policy: Arc<dyn pet_loop::LivePolicy> = policy_source;
     let runner = TurnRunner::new(
         parts.store.clone(),
         provider,
         tools,
-        parts.policy.clone(),
+        child_policy,
         Arc::clone(&parts.verifier),
-        child_loop_config(&parts.loop_config, &ctx.limits),
-    );
-    let runner = match parts.live_policy.as_ref() {
-        Some(source) => runner.with_live_policy(Arc::clone(source)),
-        None => runner,
-    };
+        child_config,
+    )
+    .with_live_policy(live_policy);
     // A child's session is its own key in the shared memory, so a resumed child's first request
     // is compared against the request its previous run made — the pair a hit is measured across.
+    let runner = match parts.request_observer.as_ref() {
+        Some(observer) => runner.with_request_observer(Arc::clone(observer)),
+        None => runner,
+    };
     let runner = match parts.context_memory.as_ref() {
         Some(memory) => runner.with_context_memory(Arc::clone(memory)),
         None => runner,
+    };
+    let runner = if ctx.evaluator_materials.is_none() {
+        let published = ctx
+            .task_service
+            .as_ref()
+            .and_then(|service| service.upgrade())
+            .and_then(|service| service.published_notifier());
+        // The child's next request carries coordinator guidance for its own run **and** the
+        // exec terminals of its own branch, through the same receipt/acceptance path the
+        // parent uses. Installing only the guidance half left every `exec:` receipt
+        // unaccepted, so `wait(any)` in the child repeated the same finished process.
+        runner.with_child_results(Arc::new(ChildAsyncInputs::new(
+            parts.store.clone(),
+            ctx.task_id.clone(),
+            ctx.run_generation,
+            published,
+        )))
+    } else {
+        runner
     };
 
     // A child's ids are namespaced by its **run**, not only by its task (F3 Task 4): a resume
@@ -631,11 +1604,7 @@ async fn run_child_parts(
     // a different payload, which the dedup table refuses as a conflict — so a resumed child
     // could never take a new prompt through the real runner. Run 0 keeps the ids it always had
     // (`namespaced_child_id` on the task alone), so nothing durable moves for a first run.
-    let run_leaf = if ctx.run_index == 0 {
-        ctx.task_id.clone()
-    } else {
-        format!("{}--run{}", ctx.task_id, ctx.run_index)
-    };
+    let run_leaf = super::model::run_leaf(&ctx.task_id, ctx.run_index);
     let identity = Identity::new(
         parts.store.profile_id(),
         &format!("instance:{}", parts.store.instance_epoch()),
@@ -691,7 +1660,11 @@ async fn run_child_parts(
         receipt,
         payload_digest,
         intent_kind: IntentKind::UserMessage,
-        source_kind: None,
+        // A child task's instruction is model-authored task text (`tasks/service.rs`
+        // `request.task`), not a person's submission. Record the machine-authored transport
+        // so provenance and memory never treat it as user authorization; real CLI/UI turns
+        // keep their own source kind.
+        source_kind: Some(pet_kernel::SourceKind::Integration),
         host_system: Some(child_system_section(&ctx)),
         content: ctx.instruction.clone(),
         verification: None,
@@ -913,6 +1886,9 @@ pub fn child_loop_config(parent: &LoopConfig, limits: &ChildLimits) -> LoopConfi
             }
         }
     }
+    // The fish-school reminder is the main turn's: a child is already a delegated unit
+    // and does not get the "spawn a subtask" reminder on its own writes.
+    config.fish_school_enabled = false;
     // Every child turn runs behind `BudgetedProvider`, which charges the pool before the
     // request leaves: a refusal from it is not a request the endpoint saw.
     config.provider_refuses_before_dispatch = true;
@@ -922,11 +1898,18 @@ pub fn child_loop_config(parent: &LoopConfig, limits: &ChildLimits) -> LoopConfi
 /// The system section a child gets. Short on purpose: the child is told what it is and what it
 /// may not do, and nothing about the parent's private reasoning.
 pub fn child_system_section(ctx: &ChildRunContext) -> String {
+    let workspace_root = pet_kernel::paths::display_path(&ctx.workspace_root);
     let mut text = String::from(
         "You are a child task of a larger turn. Do the one job you were given and stop. \
          Your result is reported back as a summary plus references; the parent re-reads files \
          itself, so say plainly what you changed and what you could not do.",
     );
+    if let Some(role_id) = ctx.role_id.as_deref() {
+        if let Some(template) = crate::tasks::roles::builtin_role(role_id) {
+            text.push_str(&crate::tasks::roles::role_section(template));
+        }
+    }
+    text.push_str(&format!(" Your workspace root is {workspace_root}."));
     match ctx.workspace_mode {
         crate::tasks::model::WorkspaceMode::ReadOnly => text.push_str(
             " You are in read-only mode: your workspace is shared with the parent, and your tool table has no writer in it at all — no file write, no edit, no shell. Do not \
@@ -1010,6 +1993,276 @@ mod tests {
     use super::*;
     use crate::tasks::model::ExecSnapshot;
 
+    /// A tool that does nothing. It exists so a table can hold the writers the evaluator policy
+    /// has to remove; only its name is ever read.
+    struct StubTool(&'static str);
+
+    impl Tool for StubTool {
+        fn descriptor(&self) -> pet_kernel::ports::ToolDescriptor {
+            pet_kernel::ports::ToolDescriptor {
+                name: self.0.to_string(),
+                implementation_version: "test".to_string(),
+                effect_class: pet_kernel::event::EffectClass::Write,
+                risk_level: pet_kernel::event::RiskLevel::Low,
+                read_only: false,
+                concurrent_safe: false,
+                timeout_ms: 1_000,
+                max_output_bytes: 4_096,
+                approval_requirement: pet_kernel::ports::ApprovalRequirement::None,
+                description: "a stub".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+            }
+        }
+
+        fn prepare(
+            &self,
+            _arguments: &serde_json::Value,
+            _ctx: &pet_kernel::ports::ToolContext,
+        ) -> Result<pet_kernel::ports::PreparedCall, pet_kernel::ports::ToolError> {
+            Err(pet_kernel::ports::ToolError::internal(
+                "a stub is not called",
+            ))
+        }
+
+        fn recheck(
+            &self,
+            _prepared: &pet_kernel::ports::PreparedCall,
+            _ctx: &pet_kernel::ports::ToolContext,
+        ) -> Result<pet_kernel::ports::RecheckOutcome, pet_kernel::ports::ToolError> {
+            Ok(pet_kernel::ports::RecheckOutcome::proceed())
+        }
+
+        fn execute<'a>(
+            &'a self,
+            _prepared: &'a pet_kernel::ports::PreparedCall,
+            _ctx: pet_kernel::ports::ToolContext,
+            _cancel: CancelToken,
+        ) -> BoxFut<'a, pet_kernel::ports::ToolExecution> {
+            Box::pin(async {
+                pet_kernel::ports::ToolExecution::not_started(
+                    pet_kernel::ErrorClass::InternalError,
+                    "a stub is not called",
+                )
+            })
+        }
+    }
+
+    fn table_with_fs_read_and_writers() -> ToolRegistry {
+        let mut table = ToolRegistry::new();
+        table.register(Arc::new(pet_tools::FsRead::default()));
+        table.register(Arc::new(StubTool("fs.write")));
+        table.register(Arc::new(StubTool("exec.run")));
+        table
+    }
+
+    fn evaluator_workspace(label: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "pet-task-runner-{label}-{}-{}",
+            std::process::id(),
+            pet_kernel::time::now_epoch_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("workspace");
+        std::fs::write(root.join("report.md"), b"the delivered report").expect("material");
+        std::fs::write(root.join("private.txt"), b"not provided").expect("private file");
+        root
+    }
+
+    fn tool_context(root: &Path) -> pet_kernel::ports::ToolContext {
+        pet_kernel::ports::ToolContext {
+            identity: Identity::new(
+                "profile:p",
+                "instance:i",
+                1,
+                "backend:b",
+                "session:s",
+                "branch:br",
+            )
+            .with_turn("turn:t")
+            .with_operation("operation:o1"),
+            workspace_root: root.to_path_buf(),
+            permission_revision: 1,
+            non_interactive: false,
+            outside_workspace: false,
+        }
+    }
+
+    /// Astra P2-6: the restricted table is selected by the **evaluator flag**, never by a role
+    /// name. An ordinary child — including one whose role happens to be called `reviewer` — keeps
+    /// the table its workspace mode allows; this function has no role parameter at all, which is
+    /// the structural part of that promise.
+    #[test]
+    fn an_ordinary_child_keeps_the_table_its_mode_allows_whatever_its_role_is_called() {
+        let root = evaluator_workspace("ordinary");
+        let kept = child_tool_table_for(table_with_fs_read_and_writers(), &root, None);
+        assert_eq!(
+            kept.names(),
+            ["exec.run", "fs.read", "fs.write"],
+            "no evaluator flag means no restriction"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_child_lacks_parent_interaction_and_plan_tools_in_both_workspace_modes() {
+        let root = evaluator_workspace("child-interaction-tools");
+        for mode in [
+            crate::tasks::WorkspaceMode::ReadOnly,
+            crate::tasks::WorkspaceMode::IsolatedWrite,
+        ] {
+            let factory: Arc<dyn Fn(&Path) -> ToolRegistry + Send + Sync> = Arc::new(|_| {
+                let mut table = table_with_fs_read_and_writers();
+                table.register(Arc::new(pet_tools::Ask::new()));
+                table.register(Arc::new(pet_tools::PlanUpdate));
+                table
+            });
+            let kept = child_tool_table(&factory, &root, mode);
+            assert!(!kept.names().contains(&"user.ask".to_string()));
+            assert!(!kept.names().contains(&"plan.update".to_string()));
+            assert!(kept.names().contains(&"fs.read".to_string()));
+            assert_eq!(
+                kept.names().contains(&"fs.write".to_string()),
+                mode.may_write()
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    struct UnreadRecallSource;
+
+    impl pet_tools::RecallSource for UnreadRecallSource {
+        fn recall(
+            &self,
+            _scope: &pet_tools::RecallScope,
+            _query: &pet_tools::RecallQuery,
+        ) -> Result<pet_tools::RecallAnswer, pet_tools::RecallFault> {
+            unimplemented!("tool-table tests never execute recall")
+        }
+    }
+
+    fn recall_wired_factory() -> Arc<dyn Fn(&Path) -> ToolRegistry + Send + Sync> {
+        Arc::new(|workspace: &Path| {
+            pet_tools::registry_with_host(
+                workspace,
+                pet_tools::HostWiring {
+                    recall: Some(Arc::new(UnreadRecallSource)),
+                    skill_state: Some(Arc::new(crate::skills_source::NoSkillState)),
+                    tasks: None,
+                    ..pet_tools::HostWiring::default()
+                },
+            )
+        })
+    }
+
+    #[test]
+    fn read_only_child_tables_withhold_recall_but_parent_and_isolated_keep_it() {
+        let root = evaluator_workspace("child-recall-withheld");
+        let factory = recall_wired_factory();
+        let parent = factory(&root);
+        assert!(
+            parent.get(pet_tools::RECALL_TOOL).is_some(),
+            "the fixture must wire a real recall descriptor"
+        );
+        assert!(parent.get(pet_tools::SKILL_UPDATE_TOOL).is_some());
+
+        for role_id in ["reviewer", "planner"] {
+            let mode = crate::tasks::roles::builtin_role(role_id)
+                .expect("builtin role")
+                .workspace_mode;
+            let child = child_tool_table(&factory, &root, mode);
+            assert!(
+                !child
+                    .names()
+                    .iter()
+                    .any(|name| name == pet_tools::RECALL_TOOL),
+                "read-only {role_id} child must not be offered recall: {:?}",
+                child.names()
+            );
+            for kept in ["fs.read", "fs.list", "fs.search", "fs.glob"] {
+                assert!(child.get(kept).is_some(), "{kept} must stay available");
+            }
+        }
+
+        let isolated =
+            child_tool_table(&factory, &root, crate::tasks::WorkspaceMode::IsolatedWrite);
+        assert!(
+            isolated.get(pet_tools::RECALL_TOOL).is_some(),
+            "isolated_write children keep their previous tool set"
+        );
+        assert!(isolated.get("fs.write").is_some());
+
+        let shared_read_only = read_only_table(factory(&root));
+        assert!(
+            shared_read_only.get(pet_tools::RECALL_TOOL).is_some(),
+            "generic read_only_table shared with side conversations must not drop recall"
+        );
+        assert!(
+            shared_read_only.get(pet_tools::SKILL_UPDATE_TOOL).is_none(),
+            "generic read_only_table must still withhold skill.update"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_only_withheld_constant_covers_every_read_only_child_exclusion() {
+        assert!(READ_ONLY_WITHHELD.contains(&"recall"));
+        let root = evaluator_workspace("read-only-withheld-list");
+        let factory = recall_wired_factory();
+        let child = child_tool_table(&factory, &root, crate::tasks::WorkspaceMode::ReadOnly);
+        for withheld in READ_ONLY_WITHHELD {
+            assert!(
+                child.get(withheld).is_none(),
+                "{withheld} must be withheld from read-only children"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The evaluator's `fs.read` is the material reader: the file set it was given, and nothing
+    /// else — the workspace root is not a permission.
+    #[test]
+    fn an_evaluator_reads_only_the_material_files_it_was_given() {
+        let root = evaluator_workspace("materials");
+        let ctx = tool_context(&root);
+        let materials = vec!["report.md".to_string()];
+        let scoped = evaluator_table(table_with_fs_read_and_writers(), &root, &materials);
+        assert_eq!(scoped.names(), ["fs.read"], "only the material reader");
+        let read = scoped.get("fs.read").expect("fs.read is registered");
+
+        let allowed = read
+            .prepare(&serde_json::json!({"path": "report.md"}), &ctx)
+            .expect("the provided material is readable");
+        assert_eq!(allowed.tool_name, "fs.read");
+
+        let refused = read
+            .prepare(&serde_json::json!({"path": "private.txt"}), &ctx)
+            .expect_err("a file that was not provided is not readable");
+        assert!(
+            refused.message.contains("material"),
+            "the refusal names the rule: {}",
+            refused.message
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An evaluator with no materials is not an evaluator with the whole tree: it reads nothing.
+    #[test]
+    fn an_evaluator_with_no_material_reads_nothing() {
+        let root = evaluator_workspace("empty-materials");
+        let ctx = tool_context(&root);
+        let scoped = evaluator_table(table_with_fs_read_and_writers(), &root, &[]);
+        let read = scoped.get("fs.read").expect("fs.read is registered");
+        let refused = read
+            .prepare(&serde_json::json!({"path": "report.md"}), &ctx)
+            .expect_err("an empty material set denies every read");
+        assert!(
+            refused.message.contains("no material"),
+            "the refusal says the set was empty: {}",
+            refused.message
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn snapshot(role_id: Option<&str>) -> ExecSnapshot {
         ExecSnapshot {
             provider: "openai-compat".to_string(),
@@ -1023,6 +2276,8 @@ mod tests {
             output_derived: false,
             auth_mode: None,
             facts: serde_json::Value::Null,
+            selection_reason: None,
+            excluded_candidates: Vec::new(),
         }
     }
 
@@ -1030,6 +2285,11 @@ mod tests {
     /// the role the first run ran as. The snapshot is what the child **ran as** and the task row
     /// is what the row still knows; the first wins, the second answers for a row older than the
     /// snapshot field, and neither present means "no role", which is the pre-school behaviour.
+    #[test]
+    fn reviewer_allowlist_is_exactly_the_filesystem_reader() {
+        assert_eq!(REVIEWER_TOOL_ALLOWLIST, ["fs.read"]);
+    }
+
     #[test]
     fn a_resumed_child_runs_as_the_role_it_ran_as() {
         assert_eq!(
@@ -1072,5 +2332,205 @@ mod tests {
         let read: ExecSnapshot = serde_json::from_value(older).expect("an older row reads");
         assert_eq!(read.role_id, None);
         assert!(read.is_executable(), "it is still a runnable snapshot");
+    }
+
+    struct SwitchLivePolicy {
+        policy: Mutex<PolicyConfig>,
+    }
+
+    impl pet_loop::LivePolicy for SwitchLivePolicy {
+        fn policy_now(&self) -> PolicyConfig {
+            self.policy.lock().expect("live policy").clone()
+        }
+    }
+
+    /// A real `exec.run` prepared under `host-auto`, then narrowed to `workspace` with no
+    /// approval record or decision of any kind in between: recheck and execute must both refuse
+    /// and the process must never start.
+    #[tokio::test]
+    async fn scoped_tool_refuses_exec_after_live_tier_narrowing_without_approval() {
+        let root = evaluator_workspace("tier-narrow");
+        let workspace = pet_kernel::paths::display_path(&root);
+        let mut host_auto = PolicyConfig::for_workspace(&workspace, 1);
+        host_auto.exec_tier = Some(ExecTier::HostAuto);
+        let live = Arc::new(SwitchLivePolicy {
+            policy: Mutex::new(host_auto.clone()),
+        });
+        let parent: Arc<dyn pet_loop::LivePolicy> = live.clone();
+        let child_policy: Arc<ChildPolicy> = Arc::new(ChildPolicy {
+            parent: Some(parent),
+            frozen: host_auto.clone(),
+            workspace_root: workspace,
+            scope_roots: None,
+            last: Mutex::new(None),
+            initial_tier: OnceLock::new(),
+        });
+        let tool = ScopedTool {
+            inner: Arc::new(pet_tools::ExecRun) as Arc<dyn Tool>,
+            policy: child_policy,
+            admissions: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let ctx = tool_context(&root);
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/c", "echo narrowed > tier-marker.txt"])
+        } else {
+            ("sh", vec!["-c", "echo narrowed > tier-marker.txt"])
+        };
+        let prepared = tool
+            .prepare(&serde_json::json!({"program": program, "args": args}), &ctx)
+            .expect("host-auto admits the call");
+        let mut narrowed = host_auto;
+        narrowed.exec_tier = Some(ExecTier::Workspace);
+        *live.policy.lock().expect("live policy") = narrowed;
+
+        let refused = tool
+            .recheck(&prepared, &ctx)
+            .expect_err("tier narrowing must invalidate the implicit answer");
+        assert!(
+            refused.message.contains("execution tier")
+                && refused.message.contains("fresh decision"),
+            "{}",
+            refused.message
+        );
+        let execution = tool.execute(&prepared, ctx, CancelToken::new()).await;
+        assert_ne!(
+            execution.outcome,
+            pet_kernel::event::Outcome::Succeeded,
+            "execute must refuse the narrowed exec: {execution:?}"
+        );
+        assert!(
+            !root.join("tier-marker.txt").exists(),
+            "the refused process must never start"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The outer turn read `host-auto` before the tool call; the live source narrows before
+    /// `ScopedTool::prepare` runs. Admission must stay anchored to the outer snapshot
+    /// (`host-auto`), not be re-read as `workspace`, and recheck/execute must then catch the
+    /// live narrowing and refuse before the process starts.
+    #[tokio::test]
+    async fn prepare_admission_anchors_outer_policy_snapshot_not_later_live_narrowing() {
+        let root = evaluator_workspace("tier-anchor");
+        let workspace = pet_kernel::paths::display_path(&root);
+        let mut host_auto = PolicyConfig::for_workspace(&workspace, 1);
+        host_auto.exec_tier = Some(ExecTier::HostAuto);
+        let live = Arc::new(SwitchLivePolicy {
+            policy: Mutex::new(host_auto.clone()),
+        });
+        let parent: Arc<dyn pet_loop::LivePolicy> = live.clone();
+        let child_policy: Arc<ChildPolicy> = Arc::new(ChildPolicy {
+            parent: Some(parent),
+            frozen: host_auto.clone(),
+            workspace_root: workspace,
+            scope_roots: None,
+            last: Mutex::new(None),
+            initial_tier: OnceLock::new(),
+        });
+        let tool = ScopedTool {
+            inner: Arc::new(pet_tools::ExecRun) as Arc<dyn Tool>,
+            policy: child_policy.clone(),
+            admissions: Arc::new(Mutex::new(HashMap::new())),
+        };
+        // This is the outer dispatch's policy read; it snapshots host-auto for prepare.
+        let outer = <ChildPolicy as pet_loop::LivePolicy>::policy_now(&child_policy);
+        assert_eq!(outer.exec_tier_now(), Some(ExecTier::HostAuto));
+
+        let mut narrowed = host_auto;
+        narrowed.exec_tier = Some(ExecTier::Workspace);
+        *live.policy.lock().expect("live policy") = narrowed;
+
+        let ctx = tool_context(&root);
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/c", "echo anchored > tier-marker.txt"])
+        } else {
+            ("sh", vec!["-c", "echo anchored > tier-marker.txt"])
+        };
+        let prepared = tool
+            .prepare(&serde_json::json!({"program": program, "args": args}), &ctx)
+            .expect("prepare is anchored to the outer host-auto snapshot");
+        let refused = tool
+            .recheck(&prepared, &ctx)
+            .expect_err("live narrowing after prepare must require a fresh decision");
+        assert!(
+            refused.message.contains("host-auto")
+                && refused.message.contains("workspace")
+                && refused.message.contains("fresh decision"),
+            "{}",
+            refused.message
+        );
+        let execution = tool.execute(&prepared, ctx, CancelToken::new()).await;
+        assert_ne!(
+            execution.outcome,
+            pet_kernel::event::Outcome::Succeeded,
+            "execute must refuse the mixed admission state: {execution:?}"
+        );
+        assert!(
+            !root.join("tier-marker.txt").exists(),
+            "a process admitted as host-auto must not run after narrowing to workspace"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The child's outer snapshot states `workspace`, and the live parent policy transiently
+    /// widens to `host-auto` between reads. Every effective read is clamped to the child's
+    /// initial tier ceiling, so prepare anchors `workspace` and a legitimate workspace call is
+    /// not falsely refused as a tier narrowing.
+    #[tokio::test]
+    async fn transient_live_widening_is_clamped_to_child_snapshot_tier() {
+        let root = evaluator_workspace("tier-clamp");
+        let workspace = pet_kernel::paths::display_path(&root);
+        let mut workspace_policy = PolicyConfig::for_workspace(&workspace, 1);
+        workspace_policy.exec_tier = Some(ExecTier::Workspace);
+        let live = Arc::new(SwitchLivePolicy {
+            policy: Mutex::new(workspace_policy.clone()),
+        });
+        let parent: Arc<dyn pet_loop::LivePolicy> = live.clone();
+        let child_policy: Arc<ChildPolicy> = Arc::new(ChildPolicy {
+            parent: Some(parent),
+            frozen: workspace_policy.clone(),
+            workspace_root: workspace.clone(),
+            scope_roots: None,
+            last: Mutex::new(None),
+            initial_tier: OnceLock::new(),
+        });
+        // The outer turn's snapshot/start read fixes the child's tier ceiling at `workspace`.
+        let outer = <ChildPolicy as pet_loop::LivePolicy>::policy_now(&child_policy);
+        assert_eq!(outer.exec_tier_now(), Some(ExecTier::Workspace));
+        let mut widened = workspace_policy.clone();
+        widened.exec_tier = Some(ExecTier::HostAuto);
+        *live.policy.lock().expect("live policy") = widened;
+        // The transient widening an outer read sees is clamped back to the snapshot tier.
+        let transient = <ChildPolicy as pet_loop::LivePolicy>::policy_now(&child_policy);
+        assert_eq!(transient.exec_tier_now(), Some(ExecTier::Workspace));
+        // The live policy returns to the snapshot tier before the tool is prepared.
+        *live.policy.lock().expect("live policy") = workspace_policy;
+        let tool = ScopedTool {
+            inner: Arc::new(pet_tools::ExecRun) as Arc<dyn Tool>,
+            policy: child_policy,
+            admissions: Arc::new(Mutex::new(HashMap::new())),
+        };
+        let ctx = tool_context(&root);
+        let (program, args) = if cfg!(windows) {
+            ("cmd", vec!["/c", "echo clamped > tier-marker.txt"])
+        } else {
+            ("sh", vec!["-c", "echo clamped > tier-marker.txt"])
+        };
+        let prepared = tool
+            .prepare(&serde_json::json!({"program": program, "args": args}), &ctx)
+            .expect("a workspace call is admitted under the anchored snapshot");
+        tool.recheck(&prepared, &ctx)
+            .expect("live workspace matches the anchored snapshot");
+        let execution = tool.execute(&prepared, ctx, CancelToken::new()).await;
+        assert_eq!(
+            execution.outcome,
+            pet_kernel::event::Outcome::Succeeded,
+            "the legitimate workspace process must run: {execution:?}"
+        );
+        assert!(
+            root.join("tier-marker.txt").exists(),
+            "the legitimate workspace process must write its marker"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

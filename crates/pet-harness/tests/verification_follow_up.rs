@@ -508,11 +508,16 @@ async fn the_finding_reaches_the_model_and_the_second_answer_completes() {
         "the feedback must carry the expected digest: {prompt}"
     );
 
-    // Exactly one follow-up, admitted like any other submission.
+    // Exactly one follow-up: Category stays UserIntent, marked as machine steering not human input.
     let intents = fixture.user_intents();
     assert_eq!(intents.len(), 2, "the task plus one follow-up: {intents:?}");
     let follow_up = &intents[1];
-    assert_eq!(follow_up.payload["intentKind"], "user_message");
+    assert_eq!(follow_up.payload["intentKind"], "steering");
+    assert_eq!(follow_up.payload["sourceKind"], "integration");
+    assert_eq!(
+        follow_up.payload["applicationSource"]["machine"]["subtype"],
+        json!("verification-followup")
+    );
     assert_eq!(
         follow_up.payload["submissionId"],
         "submission:t1-verification-followup-1"
@@ -770,6 +775,203 @@ async fn a_cancelled_turn_is_never_continued() {
         fixture.user_intents().len(),
         1,
         "a cancelled turn writes no follow-up"
+    );
+    fixture.cleanup();
+}
+
+#[cfg(windows)]
+fn pid_running(pid: u32) -> bool {
+    let filter = format!("PID eq {pid}");
+    let out = std::process::Command::new("tasklist")
+        .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
+        .output()
+        .expect("tasklist runs");
+    String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\","))
+}
+
+#[cfg(unix)]
+fn pid_running(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// External Stop while a verification parent and its child are both running (and the
+/// child holds stdout): the turn must settle cancelled within a wide bound far below
+/// the verifier's own deadline, after killing and reaping the tree, with no verification
+/// evidence and no further model call.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_external_stop_interrupts_a_running_verification_process_tree() {
+    const VERIFIER_TIMEOUT_MS: u64 = 12_000;
+    let layout = Layout::new("external-stop-tree");
+    let script = Script::new(vec![
+        ScriptedTurn::tool_use(vec![write_call(&layout.file, "a draft")]),
+        ScriptedTurn::text("the report is written"),
+    ]);
+    let mut fixture = Fixture::new(layout, script);
+    fixture.verifier = Arc::new(RecordingVerifier {
+        inner: ProcessVerifier::with_timeout_ms(VERIFIER_TIMEOUT_MS),
+        runs: AtomicU64::new(0),
+        attempts: Mutex::new(Vec::new()),
+        cancel_on_run: Mutex::new(None),
+    });
+
+    let marker = fixture.layout.workspace.join("tree-pids.txt");
+    let script_path = fixture.layout.workspace.join("tree_sleep.py");
+    std::fs::write(
+        &script_path,
+        "import os, subprocess, sys, time\n\
+         child = subprocess.Popen([sys.executable, '-B', '-c', 'import time; time.sleep(60)'])\n\
+         with open(sys.argv[1], 'w', encoding='utf-8') as f:\n\
+         \x20   f.write(f'{os.getpid()},{child.pid}\\n')\n\
+         time.sleep(60)\n",
+    )
+    .expect("tree script");
+    let verification = json!({
+        "command": ["python", "-B", display(&script_path), display(&marker)],
+        "cwd": display(&fixture.layout.workspace),
+        "expectExitCode": 0,
+    });
+    let request = fixture.request_with("write the report", Some(verification));
+    let cancel = CancelToken::new();
+    let control = fixture.control(cancel.clone(), ApprovalDecision::Allow);
+    let runner = fixture.runner(|_| {});
+
+    let stopper_marker = marker.clone();
+    let stopper = tokio::spawn(async move {
+        let mut pids = None;
+        for _ in 0..500 {
+            if let Ok(text) = std::fs::read_to_string(&stopper_marker) {
+                let parts: Vec<&str> = text.trim().split(',').collect();
+                if parts.len() == 2 {
+                    if let (Ok(parent), Ok(child)) =
+                        (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+                    {
+                        pids = Some((parent, child));
+                        break;
+                    }
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (parent_pid, child_pid) = pids.expect("the verification tree wrote its pid marker");
+        assert!(
+            pid_running(parent_pid),
+            "parent pid {parent_pid} is running"
+        );
+        assert!(pid_running(child_pid), "child pid {child_pid} is running");
+        let stop_at = tokio::time::Instant::now();
+        cancel.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+        (stop_at, parent_pid, child_pid)
+    });
+
+    let run = runner.run_turn(request, control);
+    let (turn_result, stopper_result) =
+        tokio::time::timeout(std::time::Duration::from_secs(25), async {
+            tokio::join!(run, stopper)
+        })
+        .await
+        .expect("the turn must not hang past its verifier deadline after external Stop");
+    let report = turn_result.expect("the turn settles");
+    let (stop_at, parent_pid, child_pid) = stopper_result.expect("the stopper task joins");
+
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::Cancelled,
+        "{:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.reason_codes[0].code, "user_cancelled");
+    assert_eq!(report.exit_code, 4);
+    assert!(
+        report.execution_quiescent,
+        "quiescent is declared only after the verification tree was reaped: {report:?}"
+    );
+    assert_eq!(report.model_calls, 2, "no model request after Stop");
+    assert_eq!(
+        fixture.provider.requests().len(),
+        2,
+        "no extra provider request"
+    );
+    assert_eq!(fixture.verifier.runs(), 1, "no verification rework");
+    assert_eq!(
+        fixture.user_intents().len(),
+        1,
+        "a cancelled verification writes no rework follow-up"
+    );
+    assert!(
+        fixture.evidence_events().is_empty(),
+        "no pass/fail/inconclusive verification_evidence from the aborted run {:?}: {:?}",
+        fixture.verifier.attempts(),
+        fixture.evidence_events()
+    );
+
+    let elapsed_after_stop = stop_at.elapsed();
+    assert!(
+        elapsed_after_stop < std::time::Duration::from_secs(5),
+        "Stop took {}ms to finish verification (limit 5000ms, verifier timeout {VERIFIER_TIMEOUT_MS}ms)",
+        elapsed_after_stop.as_millis()
+    );
+    assert!(
+        !pid_running(parent_pid),
+        "verification parent pid {parent_pid} still running after cancel settled"
+    );
+    assert!(
+        !pid_running(child_pid),
+        "verification child pid {child_pid} still running after cancel settled"
+    );
+
+    fixture.cleanup();
+}
+
+/// Cancellation signalled on the turn token before the verifier's child is spawned
+/// (here from inside the verifier wrapper, past `verify_and_record`'s early checks)
+/// must not spawn the command or write a verdict.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_verification_cancelled_at_start_spawns_nothing_and_writes_no_evidence() {
+    let layout = Layout::new("cancelled-before-spawn");
+    let script = Script::new(vec![
+        ScriptedTurn::tool_use(vec![write_call(&layout.file, "a draft")]),
+        ScriptedTurn::text("the report is written"),
+    ]);
+    let fixture = Fixture::new(layout, script);
+    let marker = fixture.layout.workspace.join("spawned.txt");
+    let verification = json!({
+        "command": [
+            "python",
+            "-B",
+            "-c",
+            "import sys; open(sys.argv[1], 'w', encoding='utf-8').write('ran')",
+            display(&marker),
+        ],
+        "cwd": display(&fixture.layout.workspace),
+        "expectExitCode": 0,
+    });
+    let request = fixture.request_with("write the report", Some(verification));
+    let cancel = CancelToken::new();
+    fixture.verifier.cancel_on_every_run(cancel.clone());
+
+    let report = fixture
+        .runner(|_| {})
+        .run_turn(request, fixture.control(cancel, ApprovalDecision::Allow))
+        .await
+        .expect("the turn settles");
+
+    assert_eq!(report.terminal_state, TerminalState::Cancelled);
+    assert_eq!(report.reason_codes[0].code, "user_cancelled");
+    assert_eq!(report.model_calls, 2, "no model request after the cancel");
+    assert!(
+        !marker.exists(),
+        "an already-cancelled verification must not spawn its command"
+    );
+    assert!(
+        fixture.evidence_events().is_empty(),
+        "an already-cancelled verification must write no evidence: {:?}",
+        fixture.evidence_events()
     );
     fixture.cleanup();
 }
@@ -1427,7 +1629,8 @@ async fn the_failing_documents_survive_a_capture_longer_than_its_head() {
 /// providers' keys, and whatever the operator named (`--api-key-env MY_OWN_SECRET` is a
 /// supported choice) — so a check that prints them finds nothing, and the finding that
 /// comes back says so, in the record and in the prompt, instead of carrying a value into
-/// the next turn. A name that is not a credential by shape is still inherited.
+/// the next turn. A name outside the shared `exec.run` allow-list is dropped too, just as
+/// the tool child drops it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_check_cannot_read_a_product_or_provider_key() {
     // No credential prefix in any value: what is being tested is the hand-over, not the
@@ -1501,18 +1704,35 @@ async fn a_check_cannot_read_a_product_or_provider_key() {
         prompt.contains("check ran"),
         "the command's own output must still reach the model: {prompt}"
     );
+    let prompt_tokens: Vec<String> = prompt
+        .split_whitespace()
+        .map(|token| token.trim_end_matches([';', ',', '.']).to_string())
+        .collect();
     for (variable, _) in secrets {
         assert!(
-            prompt.contains(&format!("UNSEEN:{variable}")),
+            prompt_tokens
+                .iter()
+                .any(|token| token == &format!("UNSEEN:{variable}")),
             "the model was told {variable} was visible to the check: {prompt}"
         );
     }
     assert!(
-        prompt.contains(&format!("SEEN:{allowed}")),
-        "a non-secret name is not dropped for containing a word: {prompt}"
+        prompt_tokens
+            .iter()
+            .any(|token| token == &format!("UNSEEN:{allowed}")),
+        "a name outside the shared allow-list must be dropped, not inherited: {prompt}"
+    );
+    assert!(
+        !prompt_tokens
+            .iter()
+            .any(|token| token == &format!("SEEN:{allowed}")),
+        "a name outside the shared allow-list was reported seen: {prompt}"
     );
     // Nothing the turn wrote carries any of the values.
-    for (variable, value) in secrets {
+    for (variable, value) in secrets
+        .iter()
+        .chain(std::iter::once(&(allowed, allowed_value)))
+    {
         for (label, text) in [
             ("the model prompt", &prompt),
             ("the verification record", &record_text),

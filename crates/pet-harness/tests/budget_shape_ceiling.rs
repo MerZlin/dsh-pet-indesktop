@@ -18,16 +18,17 @@
 //!   `contracts/turn-lifecycle.schema.json`.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
 use pet_kernel::event::{Category, EventEnvelope, TerminalState};
 use pet_kernel::ports::PermissionMode;
 use pet_kernel::{AcceptOutcome, CancelToken, DedupKey, Identity};
+use pet_loop::progress::ProgressLimits;
 use pet_loop::{
-    ApprovalDecision, LoopConfig, NullDisplay, ProcessVerifier, ScriptedBroker, SharedSteering,
-    TurnControl, TurnRequest, TurnRunner,
+    ApprovalDecision, DisplaySink, DisplayUpdate, LoopConfig, NullDisplay, ProcessVerifier,
+    ScriptedBroker, SharedSteering, TurnControl, TurnRequest, TurnRunner,
 };
 use pet_permission::PolicyConfig;
 use pet_providers::{Script, ScriptedProvider, ScriptedToolCall, ScriptedTurn};
@@ -90,6 +91,15 @@ impl Fixture {
     }
 
     fn runner_with_wall(&self, checkpoints: bool, wall_clock_explicit: bool) -> TurnRunner {
+        self.runner_with_progress(checkpoints, wall_clock_explicit, ProgressLimits::default())
+    }
+
+    fn runner_with_progress(
+        &self,
+        checkpoints: bool,
+        wall_clock_explicit: bool,
+        progress: ProgressLimits,
+    ) -> TurnRunner {
         let mut config = LoopConfig {
             provider_id: self.provider.script().provider_id.clone(),
             model_id: self.provider.script().model_id.clone(),
@@ -98,13 +108,14 @@ impl Fixture {
             ui_available: true,
             turn_checkpoints: checkpoints,
             wall_clock_explicit,
+            progress,
             ..LoopConfig::default()
         };
         // Neither spend ceiling may fire first: the dimension under test has to be the one
         // that stops this turn, or the assertions below would pass for the wrong reason.
         config.budget.max_tokens = None;
         config.budget.max_wall_clock_ms = 30 * 60 * 1000;
-        config.budget.max_model_requests = 32;
+        config.budget.max_model_requests = Some(32);
         TurnRunner::new(
             self.store.clone(),
             self.provider.clone(),
@@ -148,13 +159,6 @@ impl Fixture {
             verification: None,
             attachments: Vec::new(),
         }
-    }
-
-    async fn run(&self, text: &str) -> pet_loop::TurnReport {
-        self.runner(false)
-            .run_turn(self.request(text), self.control())
-            .await
-            .expect("the turn runs")
     }
 
     fn events(&self) -> Vec<EventEnvelope> {
@@ -214,25 +218,38 @@ fn validate_budget_record(snapshot: &Value) {
     );
 }
 
-/// The first read carries text; three identical short answers then hit the fingerprint ceiling.
+/// The first read carries text; twelve identical unchanged reads then hit the explicitly
+/// configured doom-loop ceiling after the 3/5/8 warnings did not stop the turn.
 #[tokio::test]
-async fn the_third_unchanged_read_result_stops_the_turn_and_the_snapshot_names_it() {
+async fn the_repeat_hard_ceiling_stops_the_turn_and_the_snapshot_names_it() {
     let fixture = Fixture::new("repeat", |workspace| {
         let file = workspace.join("input.txt");
         std::fs::write(&file, "the same answer, every time\n").expect("input file");
-        vec![
-            read_again(&file),
-            read_again(&file),
-            read_again(&file),
-            read_again(&file),
-            // The wrap-up request: one bounded finalization round, no tools.
-            ScriptedTurn::text("the file says the same thing it said the first time"),
-        ]
+        let mut steps: Vec<ScriptedTurn> = (0..13).map(|_| read_again(&file)).collect();
+        // The wrap-up request: one bounded finalization round, no tools.
+        steps.push(ScriptedTurn::text(
+            "the file says the same thing it said the first time",
+        ));
+        steps
     });
 
     let report = fixture
-        .run("read input.txt until it says something new")
-        .await;
+        .runner_with_progress(
+            false,
+            false,
+            ProgressLimits {
+                max_repeats: 12,
+                max_stall_steps: 36,
+                max_consecutive_failures: 12,
+                ..ProgressLimits::default()
+            },
+        )
+        .run_turn(
+            fixture.request("read input.txt until it says something new"),
+            fixture.control(),
+        )
+        .await
+        .expect("the turn runs");
     assert_eq!(
         report.terminal_state,
         TerminalState::BudgetExhausted,
@@ -245,7 +262,11 @@ async fn the_third_unchanged_read_result_stops_the_turn_and_the_snapshot_names_i
         .filter(|event| event.category == Category::ToolResult)
         .map(|event| event.payload)
         .collect();
-    assert_eq!(results.len(), 4, "one full read and three unchanged reads");
+    assert_eq!(
+        results.len(),
+        13,
+        "one full read and twelve unchanged reads"
+    );
     assert!(results[0]["outputRef"].is_object(), "{:?}", results[0]);
     for (index, result) in results.iter().enumerate().skip(1) {
         assert!(result["outputRef"].is_null(), "{result}");
@@ -285,10 +306,10 @@ async fn the_third_unchanged_read_result_stops_the_turn_and_the_snapshot_names_i
     let reading = &measurement["measured"]["repeatFingerprint"];
     assert_eq!(
         reading["maxRepeats"],
-        json!(3),
-        "three identical read-only triples is three repetitions: {reading}"
+        json!(12),
+        "twelve identical read-only triples is twelve repetitions: {reading}"
     );
-    assert_eq!(reading["budget"], json!(3));
+    assert_eq!(reading["budget"], json!(12));
     assert_eq!(
         measurement["trigger"]["observed"], reading["maxRepeats"],
         "trigger.observed must equal the dimension's own reading (`contracts/budget.md` §8.1)"
@@ -300,10 +321,17 @@ async fn the_third_unchanged_read_result_stops_the_turn_and_the_snapshot_names_i
     let progress = &measurement["measured"]["effectiveProgress"];
     assert_eq!(
         progress["stallSteps"],
-        json!(2),
-        "two steps without new evidence, not three: {progress}"
+        json!(11),
+        "the first unchanged response opened a new triple (progress); the eleven after it did not: {progress}"
     );
-    assert_eq!(progress["budget"], json!(12));
+    assert_eq!(progress["budget"], json!(36));
+    assert!(
+        measurement["trigger"]["detail"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("history:"),
+        "the trigger detail keeps the warning/fingerprint history: {measurement}"
+    );
     assert!(
         progress["lastProgressAt"].is_string(),
         "the first read was progress, so the turn has a timestamp for it: {progress}"
@@ -325,7 +353,7 @@ async fn the_third_unchanged_read_result_stops_the_turn_and_the_snapshot_names_i
 /// list shrank. Leaving them in would let an auditor read a snapshot that measures a
 /// dimension and denies measuring it in the same object.
 #[tokio::test]
-async fn checkpoint_changes_route_and_finishes_more_than_the_old_request_limit_in_one_turn() {
+async fn checkpoint_routing_stays_bounded_by_the_request_ceiling() {
     let fixture = Fixture::new("checkpoint-long", |workspace| {
         let repeated = workspace.join("input.txt");
         std::fs::write(&repeated, "unchanged").expect("first file");
@@ -351,7 +379,15 @@ async fn checkpoint_changes_route_and_finishes_more_than_the_old_request_limit_i
         steps
     });
     let report = fixture
-        .runner(true)
+        .runner_with_progress(
+            true,
+            false,
+            ProgressLimits {
+                max_repeats: 3,
+                repeat_warning_thresholds: Vec::new(),
+                ..ProgressLimits::default()
+            },
+        )
         .run_turn(
             fixture.request("Inspect all the files in the workspace."),
             fixture.control(),
@@ -359,12 +395,38 @@ async fn checkpoint_changes_route_and_finishes_more_than_the_old_request_limit_i
         .await
         .expect("turn runs");
     let events = fixture.events();
+    let results = events
+        .iter()
+        .filter(|e| e.category == Category::ToolResult)
+        .count();
+    let requests = fixture.provider.requests();
     assert_eq!(
-        events
-            .iter()
-            .filter(|e| e.category == Category::ToolResult)
-            .count(),
-        44
+        report.terminal_state,
+        TerminalState::BudgetExhausted,
+        "turn_checkpoints no longer disables the request ceiling: {:?}",
+        report.reason_codes
+    );
+    assert_eq!(
+        report.reason_codes[0].code, "budget_user_limit",
+        "{:?}",
+        report.reason_codes
+    );
+    assert_eq!(
+        report.model_calls, 33,
+        "32 work requests plus the single budget wrap-up"
+    );
+    assert_eq!(
+        requests.len(),
+        33,
+        "the work ceiling is 32; only the one contracted no-tools wrap-up may exceed it"
+    );
+    assert!(
+        requests[32].tools.is_empty(),
+        "the only request past the work ceiling is the no-tools wrap-up"
+    );
+    assert_eq!(
+        results, 28,
+        "opening text, checkpoint decisions and the wrap-up do not execute tools"
     );
     assert_eq!(
         events
@@ -373,9 +435,7 @@ async fn checkpoint_changes_route_and_finishes_more_than_the_old_request_limit_i
             .count(),
         1
     );
-    let requests = fixture.provider.requests();
-    assert_eq!(requests.len(), 49);
-    for index in [1, 6, 48] {
+    for index in [1, 6] {
         assert!(
             requests[index].tools.is_empty(),
             "checkpoint {index} must not execute tools"
@@ -389,7 +449,6 @@ async fn checkpoint_changes_route_and_finishes_more_than_the_old_request_limit_i
         .messages
         .iter()
         .any(|message| message.text.contains("Next step: inspect the other files")));
-    assert_eq!(report.terminal_state, TerminalState::DeliveredUnverified);
     fixture.cleanup();
 }
 
@@ -407,7 +466,15 @@ async fn unchanged_work_after_a_recovery_checkpoint_stops_as_repetition() {
         steps
     });
     let report = fixture
-        .runner(true)
+        .runner_with_progress(
+            true,
+            false,
+            ProgressLimits {
+                max_repeats: 3,
+                repeat_warning_thresholds: Vec::new(),
+                ..ProgressLimits::default()
+            },
+        )
         .run_turn(fixture.request("Read a changing input."), fixture.control())
         .await
         .expect("turn runs");
@@ -439,7 +506,19 @@ async fn the_dimensions_that_are_metered_are_not_also_declared_unmetered() {
         ]
     });
 
-    fixture.run("read input.txt").await;
+    fixture
+        .runner_with_progress(
+            false,
+            false,
+            ProgressLimits {
+                max_repeats: 3,
+                repeat_warning_thresholds: Vec::new(),
+                ..ProgressLimits::default()
+            },
+        )
+        .run_turn(fixture.request("read input.txt"), fixture.control())
+        .await
+        .expect("the turn runs");
     let terminal = fixture.terminal();
     let snapshot = fixture.blob(
         terminal
@@ -482,6 +561,312 @@ async fn the_dimensions_that_are_metered_are_not_also_declared_unmetered() {
         );
     }
 
+    fixture.cleanup();
+}
+
+/// The high-risk warning still lets a goal-mode stop checkpoint ask the model to converge.
+#[tokio::test]
+async fn a_high_risk_warning_asks_the_checkpoint_to_converge_without_stopping() {
+    let fixture = Fixture::new("warn-checkpoint", |workspace| {
+        let repeated = workspace.join("input.txt");
+        let other = workspace.join("other.txt");
+        std::fs::write(&repeated, "unchanged input\n").expect("input");
+        std::fs::write(&other, "fresh evidence\n").expect("other");
+        let mut steps: Vec<ScriptedTurn> = (0..4).map(|_| read_again(&repeated)).collect();
+        steps.push(ScriptedTurn::text(
+            r#"{"status":"continue","reason":"the same bytes keep coming back","next_step":"read other.txt"}"#,
+        ));
+        steps.push(read_again(&other));
+        steps.push(ScriptedTurn::text(
+            "read the other file after the checkpoint",
+        ));
+        steps.push(ScriptedTurn::text(
+            r#"{"status":"done","reason":"checked both files"}"#,
+        ));
+        steps
+    });
+    let report = fixture
+        .runner_with_progress(
+            true,
+            false,
+            ProgressLimits {
+                repeat_warning_thresholds: vec![3],
+                ..ProgressLimits::default()
+            },
+        )
+        .run_turn(fixture.request("Inspect the files."), fixture.control())
+        .await
+        .expect("the turn runs");
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "the checkpoint asked for convergence but did not stop the turn: {:?}",
+        report.reason_codes
+    );
+    let requests = fixture.provider.requests();
+    let checkpoint = requests
+        .iter()
+        .find(|request| {
+            request.tools.is_empty()
+                && request.messages.iter().any(|message| {
+                    message
+                        .text
+                        .contains("Checkpoint trigger: progress warning")
+                })
+        })
+        .expect("the high-risk warning asked the stop checkpoint");
+    assert!(
+        checkpoint.messages.iter().any(|message| message
+            .text
+            .contains("Repeated tool call warning: `fs.read` was called with the same arguments")),
+        "the model saw the warning before the checkpoint asked it to converge"
+    );
+    assert!(
+        requests.iter().any(|request| request
+            .messages
+            .iter()
+            .any(|message| message.text.contains("Next step: read other.txt"))),
+        "the checkpoint's next step reached the next request"
+    );
+    assert_eq!(
+        fixture
+            .events()
+            .iter()
+            .filter(|event| event.category == Category::ToolResult)
+            .count(),
+        5,
+        "four repeated reads plus the other file"
+    );
+    fixture.cleanup();
+}
+
+#[derive(Default)]
+struct Diagnostics(Mutex<Vec<(String, String)>>);
+
+impl DisplaySink for Diagnostics {
+    fn display(&self, _: DisplayUpdate<'_>) {}
+    fn diagnostic(&self, _: &Identity, kind: &str, note: &str) {
+        self.0
+            .lock()
+            .expect("diagnostics")
+            .push((kind.to_string(), note.to_string()));
+    }
+    fn durable(&self, _: &EventEnvelope) {}
+}
+
+/// Three / five / eight repeats of the same unchanged read warn the model and never stop
+/// the turn; the model still finishes normally afterwards.
+#[tokio::test]
+async fn repeated_reads_warn_at_three_five_eight_without_stopping_the_turn() {
+    let fixture = Fixture::new("warn-repeats", |workspace| {
+        let file = workspace.join("input.txt");
+        std::fs::write(&file, "unchanged input\n").expect("input file");
+        // The first unchanged response opens a new triple; reads 2..=9 are the repeat streak.
+        let mut steps: Vec<ScriptedTurn> = (0..9).map(|_| read_again(&file)).collect();
+        steps.push(ScriptedTurn::text("the input never changed"));
+        steps
+    });
+    let display = Arc::new(Diagnostics::default());
+    let report = fixture
+        .runner(false)
+        .run_turn(
+            fixture.request("read input.txt"),
+            TurnControl {
+                display: display.clone(),
+                ..fixture.control()
+            },
+        )
+        .await
+        .expect("the turn runs");
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "warnings must not stop the turn: {:?}",
+        report.reason_codes
+    );
+    assert_eq!(
+        fixture
+            .events()
+            .iter()
+            .filter(|event| event.category == Category::ToolResult)
+            .count(),
+        9,
+        "all nine reads ran"
+    );
+    let warning_lines: Vec<String> = fixture
+        .provider
+        .requests()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .filter(|message| message.text.contains("Repeated tool call warning"))
+        .map(|message| message.text.clone())
+        .collect();
+    let joined = warning_lines.join("\n");
+    for count in ["3 times", "5 times", "8 times"] {
+        assert!(
+            joined.contains(count),
+            "the model sees the {count} warning: {warning_lines:?}"
+        );
+    }
+    assert!(joined.contains("fs.read"), "{joined}");
+    for line in &warning_lines {
+        assert!(
+            !line.contains("input.txt"),
+            "the warning must not echo the raw arguments: {line}"
+        );
+    }
+    let diagnostics = display.0.lock().expect("diagnostics").clone();
+    let progress_warnings = diagnostics
+        .iter()
+        .filter(|(kind, note)| kind == "progress" && note.contains("Repeated tool call warning"))
+        .count();
+    assert_eq!(progress_warnings, 3, "{diagnostics:?}");
+    fixture.cleanup();
+}
+
+/// Configured shape thresholds reach both the warning texts and the closing snapshot:
+/// `trigger.limit` and each measured dimension's `budget` state the values actually used.
+#[tokio::test]
+async fn configured_progress_thresholds_are_used_in_warnings_and_the_snapshot() {
+    let fixture = Fixture::new("configured", |workspace| {
+        let file = workspace.join("input.txt");
+        std::fs::write(&file, "unchanged input\n").expect("input file");
+        let mut steps: Vec<ScriptedTurn> = (0..6).map(|_| read_again(&file)).collect();
+        steps.push(ScriptedTurn::text("the input never changed"));
+        steps
+    });
+    let report = fixture
+        .runner_with_progress(
+            false,
+            false,
+            ProgressLimits {
+                max_repeats: 5,
+                cumulative_repeat_warning_thresholds: Vec::new(),
+                repeat_warning_thresholds: vec![2, 4],
+                max_stall_steps: 40,
+                stall_warning_thresholds: vec![20],
+                max_consecutive_failures: 15,
+                failure_warning_thresholds: vec![5],
+            },
+        )
+        .run_turn(
+            fixture.request("read input.txt until it changes"),
+            fixture.control(),
+        )
+        .await
+        .expect("the turn runs");
+    assert_eq!(report.terminal_state, TerminalState::BudgetExhausted);
+    assert_eq!(report.reason_codes[0].code, "budget_repeat_fingerprint");
+    let terminal = fixture.terminal();
+    let snapshot = fixture.blob(
+        terminal
+            .get("budgetSnapshotRef")
+            .filter(|value| !value.is_null())
+            .expect("a shape stop names its snapshot"),
+    );
+    validate_budget_record(&snapshot);
+    let measurement = &snapshot["budgetMeasurement"];
+    assert_eq!(measurement["trigger"]["limit"], json!(5));
+    assert_eq!(measurement["trigger"]["observed"], json!(5));
+    assert_eq!(
+        measurement["measured"]["repeatFingerprint"]["budget"],
+        json!(5)
+    );
+    assert_eq!(
+        measurement["measured"]["effectiveProgress"]["budget"],
+        json!(40)
+    );
+    assert_eq!(
+        measurement["measured"]["consecutiveFailures"]["budget"],
+        json!(15)
+    );
+    let detail = measurement["trigger"]["detail"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        detail.contains("warnings [repeat:fs.read@2, repeat:fs.read@4]"),
+        "the configured warning steps are the ones that fired: {detail}"
+    );
+    let warning_lines: Vec<String> = fixture
+        .provider
+        .requests()
+        .iter()
+        .flat_map(|request| request.messages.iter())
+        .filter(|message| message.text.contains("Repeated tool call warning"))
+        .map(|message| message.text.clone())
+        .collect();
+    let joined = warning_lines.join("\n");
+    assert!(
+        joined.contains("2 times") && joined.contains("4 times"),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("only after 5 consecutive repeats"),
+        "the configured stop is stated in the warning: {joined}"
+    );
+    fixture.cleanup();
+}
+
+struct CancelOnToolResult {
+    cancel: CancelToken,
+    after: usize,
+    seen: Mutex<usize>,
+}
+
+impl DisplaySink for CancelOnToolResult {
+    fn display(&self, _: DisplayUpdate<'_>) {}
+    fn diagnostic(&self, _: &Identity, _: &str, _: &str) {}
+    fn durable(&self, event: &EventEnvelope) {
+        if event.category == Category::ToolResult {
+            let mut seen = self.seen.lock().expect("seen");
+            *seen += 1;
+            if *seen == self.after {
+                self.cancel
+                    .cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+            }
+        }
+    }
+}
+
+/// A user Stop still wins immediately while the repeat guard is only warning.
+#[tokio::test]
+async fn a_user_stop_during_warned_repeats_still_ends_as_cancelled() {
+    let fixture = Fixture::new("warn-cancel", |workspace| {
+        let file = workspace.join("input.txt");
+        std::fs::write(&file, "unchanged input\n").expect("input file");
+        let mut steps: Vec<ScriptedTurn> = (0..8).map(|_| read_again(&file)).collect();
+        steps.push(ScriptedTurn::text("never reached"));
+        steps
+    });
+    let cancel = CancelToken::new();
+    let report = fixture
+        .runner(false)
+        .run_turn(
+            fixture.request("read input.txt until stopped"),
+            TurnControl {
+                cancel: cancel.clone(),
+                display: Arc::new(CancelOnToolResult {
+                    cancel: cancel.clone(),
+                    after: 3,
+                    seen: Mutex::new(0),
+                }),
+                approvals: Arc::new(ScriptedBroker::new(ApprovalDecision::Allow)),
+                steering: Arc::new(SharedSteering::new()),
+            },
+        )
+        .await
+        .expect("the turn settles");
+    assert_eq!(report.terminal_state, TerminalState::Cancelled);
+    assert_eq!(report.reason_codes[0].code, "user_cancelled");
+    assert_eq!(
+        fixture
+            .events()
+            .iter()
+            .filter(|event| event.category == Category::ToolResult)
+            .count(),
+        3,
+        "the fourth request never ran after Stop"
+    );
     fixture.cleanup();
 }
 

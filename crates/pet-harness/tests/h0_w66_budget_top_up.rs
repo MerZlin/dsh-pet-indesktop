@@ -81,9 +81,9 @@ impl Fixture {
         config.loop_config.mode = PermissionMode::Interactive;
         config.loop_config.interactive = true;
         config.loop_config.ui_available = true;
-        config.loop_config.budget.max_model_requests = ROUND_REQUESTS;
-        // The token gate stays derived, which is the default deployment: a grant then moves
-        // it through the request count instead of rewriting a number nobody stated.
+        config.loop_config.budget.max_model_requests = Some(ROUND_REQUESTS);
+        // No implicit whole-turn token gate: the round is bounded by its explicit request
+        // ceiling and by what the grant adds.
         config.loop_config.budget.max_tokens = None;
         let harness = Harness::open(config)
             .expect("the harness opens")
@@ -273,19 +273,15 @@ async fn the_grant_is_written_down_before_it_is_spent_and_says_what_changed() {
     assert_eq!(grant.requested_by, "user");
     assert!(!grant.granted_at.trim().is_empty(), "when it was granted");
     assert_eq!((grant.requests, grant.wall_clock_ms), TOP_UP);
-    assert_eq!(grant.max_model_requests_before, ROUND_REQUESTS);
+    assert_eq!(grant.max_model_requests_before, Some(ROUND_REQUESTS));
     assert_eq!(
         grant.max_model_requests_after,
-        ROUND_REQUESTS + TOP_UP.0,
+        Some(ROUND_REQUESTS + TOP_UP.0),
         "the record says what the ceiling became"
     );
     assert_eq!(
         grant.max_wall_clock_ms_after,
         grant.max_wall_clock_ms_before + TOP_UP.1
-    );
-    assert!(
-        grant.token_ceiling_derived,
-        "a derived token gate moves with the request count; the row says which case it was"
     );
 
     // The row is on disk as a JSON line, and it is the same object the accessor returns.

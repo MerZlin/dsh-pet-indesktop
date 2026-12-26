@@ -125,7 +125,11 @@ impl Provider for RoutingProvider {
                 } else {
                     FinishReason::ToolUse
                 },
-                usage: Usage::reported(10, 5),
+                usage: Usage {
+                    cached_input_tokens: Some(4),
+                    reasoning_tokens: Some(2),
+                    ..Usage::reported(10, 5)
+                },
                 text,
                 reasoning: String::new(),
                 tool_calls: calls,
@@ -276,7 +280,7 @@ impl Fixture {
         config.instance_epoch = 1;
         config.loop_config.model_id = "scripted-model".to_string();
         config.loop_config.max_output_tokens = Some(512);
-        config.loop_config.budget.max_model_requests = 6;
+        config.loop_config.budget.max_model_requests = Some(6);
         // `test.sleep` is the probe that holds a child open; it exists only for tests.
         config.test_tools = true;
         let harness = Arc::new(
@@ -407,6 +411,25 @@ async fn the_task_list_answers_with_the_real_phases_even_when_the_model_never_as
         json!(7),
         "the pool's ceiling, stated apart from the work limit: {answer}"
     );
+    assert_eq!(
+        result["pendingChildren"],
+        json!(1),
+        "one child is still non-terminal; the settled one no longer counts: {answer}"
+    );
+    assert_eq!(
+        result["queuedChildren"],
+        json!(0),
+        "no child is waiting for a slot: {answer}"
+    );
+    let reserved_sum: u64 = result["ledger"]["reservedByChild"]
+        .as_object()
+        .map(|map| map.values().filter_map(Value::as_u64).sum())
+        .unwrap_or(0);
+    assert_eq!(
+        result["reservedRequestsTotal"],
+        json!(reserved_sum),
+        "the total reservation is the ledger's per-child sum, not a second accounting: {answer}"
+    );
 
     let children = result["children"].as_array().expect("children");
     assert_eq!(children.len(), 2, "both children are listed: {answer}");
@@ -447,6 +470,25 @@ async fn the_task_list_answers_with_the_real_phases_even_when_the_model_never_as
                 .unwrap_or(0),
         "a settled child's revision is the one to read, in this order"
     );
+
+    let expected =
+        json!({"inputTokens":10,"cachedInputTokens":4,"outputTokens":5,"reasoningTokens":2});
+    assert_eq!(quick["usage"], expected);
+    assert_eq!(waiting.get("usage"), Some(&Value::Null));
+    assert_eq!(waiting["usageUnavailableReason"], "not_settled");
+    assert_eq!(result.get("childrenUsage"), Some(&Value::Null));
+    for child in [quick, waiting] {
+        let read = fixture
+            .client
+            .call(
+                "task.read",
+                json!({
+                    "identity":identity(SESSION).to_value(), "taskId":child["taskId"]
+                }),
+            )
+            .await;
+        assert_eq!(read["result"].get("usage"), child.get("usage"), "{read}");
+    }
 
     // Stop the sleeping child so the fixture leaves nothing running, and let the parent turn
     // deliver: a parent whose child is still working waits a bounded moment before its answer.

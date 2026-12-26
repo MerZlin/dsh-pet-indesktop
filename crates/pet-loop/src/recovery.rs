@@ -30,11 +30,41 @@ use pet_store::{NewEvent, Store, StoreError};
 
 #[path = "recovery_operations.rs"]
 mod operations;
-use crate::{DisplaySink, LoopError, NullDisplay, SteeringQueue, TurnReport};
+use crate::brokers::SteeringStatus;
+pub use crate::brokers::{MachineSteeringKind, SteeringOrigin};
+use crate::{
+    suffix, DisplaySink, LoopError, NullDisplay, SteeringInput, SteeringQueue, TurnReport,
+};
 pub(crate) use operations::settle_open_operations;
 use operations::{
     evidence_closure_batch, inspect_started, unclosed_operation_events, unknown_projections,
 };
+
+/// The window between a recovery producer's append and its publish, while that producer
+/// holds the branch's publication gate.
+///
+/// `publish_through` runs as a watermark, so the first writer to publish after an append makes
+/// the appended row visible on someone else's behalf. A producer that lets that happen its own
+/// display comes out empty. A test arms this seam to hold the window open and ask the store
+/// whether another writer can reach the branch there.
+pub const SETTLEMENT_AFTER_APPEND: &str = "loop.settlement.after_append";
+
+/// The window between persisting a steering submission and offering it to the running turn's
+/// in-memory queue.
+pub const STEERING_AFTER_PENDING_SAVE: &str = "loop.steering.after_pending_save";
+
+/// The window between registering a turn's steering observer and applying the observer's
+/// initial pending-user snapshot.
+pub const STEERING_AFTER_OBSERVER_REGISTRATION: &str = "loop.steering.after_observer_registration";
+
+/// The window before a steering flush takes the branch publication gate.
+pub const STEERING_FLUSH_BEFORE_GATE: &str = "loop.steering.flush_before_gate";
+
+/// The window while a steering flush holds the branch publication gate.
+pub const STEERING_FLUSH_AT_GATE: &str = "loop.steering.flush_at_gate";
+
+/// The window before a late steering refusal takes the branch publication gate.
+pub const STEERING_REJECT_BEFORE_GATE: &str = "loop.steering.reject_before_gate";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,15 +89,18 @@ pub struct RecoveryOutcome {
     pub tool_reruns: u64,
 }
 
+/// Captured by the outer timer before process cleanup or any storage retries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChildDeadline {
+    pub wall_clock_ms: u64,
+    pub elapsed_ms: u64,
+    pub fired_at_ms: u128,
+}
+
 /// Why a turn is being settled without the loop that ran it.
 ///
-/// The terminal this module writes is the same shape either way — a turn that never
-/// reached a terminal is `failed`, and the settlement record says what is owed. What
-/// changes is the **reason code**, because a reader has to be able to tell "the
-/// process ended" from "the store refused the terminal write until every attempt ran
-/// out". Those are different facts with different next actions, and D4.5/H0-VERIFY
-/// recorded the cost of conflating them: a `database is locked` that fell through to
-/// nothing left the turn open forever.
+/// An observed child deadline is a budget stop once the evidence pass clears
+/// all effects. Unresolved effects and other interruptions settle as failures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementCause {
     /// The process that owned the turn is gone (startup recovery).
@@ -75,7 +108,7 @@ pub enum SettlementCause {
     /// The turn's own process is alive and tried to settle it; the store held the
     /// write lock past every attempt, so the settlement is being finished late.
     StoreBusy,
-    ChildDeadline,
+    ChildDeadline(ChildDeadline),
     RunnerPanicked,
     /// The connection this turn was running on ended, and the process leaves with it
     /// (`serve --stdio`).
@@ -106,7 +139,7 @@ impl SettlementCause {
                 "internal_error",
                 Some("the turn runner panicked before settlement"),
             ),
-            SettlementCause::ChildDeadline => ReasonCode::new(
+            SettlementCause::ChildDeadline(_) => ReasonCode::new(
                 "budget_wall_clock",
                 Some("the child service reached its hard deadline"),
             ),
@@ -137,7 +170,7 @@ impl SettlementCause {
                      nothing it left behind",
                 ),
             ),
-            SettlementCause::RunnerPanicked | SettlementCause::ChildDeadline => self.code(),
+            SettlementCause::RunnerPanicked | SettlementCause::ChildDeadline(_) => self.code(),
             SettlementCause::StoreBusy => ReasonCode::new(
                 "storage_busy",
                 Some(
@@ -172,6 +205,20 @@ pub fn recover(store: &Store, instance_identity: &Identity) -> Result<RecoveryOu
         )? {
             settled.push(settlement);
         }
+    }
+    // A pending steering accepted for a turn whose terminal was already repaired (or whose
+    // row vanished) has no open settlement left to materialize it. Fold those rows here so
+    // the accepted text is still part of the branch for the next turn.
+    for record in store.all_pending_steering()? {
+        let identity = Identity {
+            profile_id: record.profile_id.clone(),
+            backend_id: record.backend_id.clone(),
+            session_id: record.session_id.clone(),
+            branch_id: record.branch_id.clone(),
+            turn_id: Some(record.target_turn_id.clone()),
+            ..instance_identity.clone()
+        };
+        materialize_pending_steering(store, &identity, &NullDisplay)?;
     }
     Ok(RecoveryOutcome {
         settled,
@@ -282,6 +329,7 @@ pub fn settle_child_deadline(
     store: &Store,
     identity: &Identity,
     usage: &TurnUsage,
+    deadline: ChildDeadline,
 ) -> Result<(), LoopError> {
     let turn_id = identity
         .turn_id
@@ -323,7 +371,7 @@ pub fn settle_child_deadline(
             store,
             identity,
             turn_id,
-            cause: SettlementCause::ChildDeadline,
+            cause: SettlementCause::ChildDeadline(deadline),
             display: &NullDisplay,
             steering: None,
             cancelled_batch: None,
@@ -382,11 +430,21 @@ fn settle_live_with_usage(
         return Ok(None);
     }
     if let Some(batch) = cancelled_batch {
-        store.append_events(batch.to_vec())?;
+        append_published(
+            store,
+            &turn.session_id,
+            &turn.branch_id,
+            display,
+            move |gate| {
+                let written = gate.append_events(batch.to_vec())?;
+                let through = written.iter().map(|event| event.sequence).max();
+                Ok(((), through))
+            },
+        )?;
         repair_durable_terminal(store, &turn, display)?;
         return Ok(Some(true));
     }
-    let identity = settlement_identity(instance_identity, &turn);
+    let identity = settlement_identity(store, instance_identity, &turn)?;
     // With no queue to ask — the process that held it is gone — the caller passes `None`
     // and the list is rebuilt from the log where the terminal is written.
     let deferred = match steering {
@@ -454,7 +512,7 @@ fn settle_accepted_cancel(
                     .ok_or_else(|| LoopError::Internal("tool call has no name".into()))?;
                 let effect = serde_json::from_value(event.payload["effectClass"].clone())
                     .map_err(|err| LoopError::Internal(err.to_string()))?;
-                ledger.dispatch(id, name, effect);
+                ledger.dispatch(id, name, effect, None);
             }
             Category::OperationTransition if event.payload["toState"] == "started" => {
                 ledger.crossed_execute_barrier(id);
@@ -490,6 +548,14 @@ fn settle_accepted_cancel(
         }
     }
     settle_open_operations(store, identity, display)?;
+    // Materialize steering accepted for this turn before any receipt convergence or
+    // terminal write: a kill between accept and the first flush leaves only the pending
+    // fact, and this is where the accepted text enters the branch without a client resend.
+    materialize_pending_steering(store, identity, display)?;
+    // Whatever the queue still held was flushed before this call, or — on a restart —
+    // is rebuilt from the log below. A receipt an earlier pass left at `accepted` is
+    // finished here, before the cancel record states what was pending.
+    converge_steering_receipts(store, identity, turn, display)?;
     // The record below is written *after* that pass, so it has to state what the journal
     // holds now: an operation the read-only evidence closed left nothing behind, and one
     // a person closed is decided too. Building the record from the pre-closure ledger was
@@ -524,7 +590,11 @@ fn settle_accepted_cancel(
     let execution_quiescent = owner_can_attest && ledger.execution_quiescent();
     let quiescent_at = execution_quiescent.then(now_rfc3339_millis);
     let facts = ledger.facts();
-    let (partial, digest) = crate::partial_results_record(store, &turn.turn_id, &facts)?;
+    // Owned until the terminal and the cancel record that name the digest are committed below:
+    // the facts are this pass's, so a collection that removed the bytes between the put and that
+    // commit would leave both records pointing at nothing.
+    let (partial_put, digest) = crate::partial_results_record_owned(store, &turn.turn_id, &facts)?;
+    let partial = partial_put.as_ref().map(|put| put.reference().clone());
     let code = match cancel_reason {
         "owner_destroy" => "owner_destroyed",
         "parent_cancel" => "parent_cancelled",
@@ -576,20 +646,35 @@ fn settle_accepted_cancel(
         "event:recovery-cancel-{}",
         pet_kernel::canonical::sha256_hex(turn.turn_id.as_bytes())
     );
-    store.append_events(vec![
-        NewEvent::new(
-            format!("{stem}-terminal"),
-            Category::TurnTerminal,
-            identity,
-            terminal,
-        ),
-        NewEvent::new(
-            format!("{stem}-resolution"),
-            Category::CancelResolution,
-            identity,
-            resolution,
-        ),
-    ])?;
+    let identity = identity.clone();
+    append_published(
+        store,
+        &turn.session_id,
+        &turn.branch_id,
+        display,
+        move |gate| {
+            let written = gate.append_events(vec![
+                NewEvent::new(
+                    format!("{stem}-terminal"),
+                    Category::TurnTerminal,
+                    &identity,
+                    terminal,
+                ),
+                NewEvent::new(
+                    format!("{stem}-resolution"),
+                    Category::CancelResolution,
+                    &identity,
+                    resolution,
+                ),
+            ])?;
+            let through = written.iter().map(|event| event.sequence).max();
+            Ok(((), through))
+        },
+    )?;
+    // The terminal and the cancel record are durable, so they are the references now.
+    if let Some(put) = partial_put {
+        put.adopt();
+    }
     repair_durable_terminal(store, turn, display)?;
     Ok(())
 }
@@ -653,11 +738,13 @@ fn repair_durable_terminal(
     } else {
         event.sequence
     };
-    if event.watermark.published_at.is_none() || sequence > event.sequence {
-        for event in store.publish_through(&turn.session_id, &turn.branch_id, sequence)? {
-            display.durable(&event);
-        }
-    }
+    // Publishing is asked for unconditionally, under the gate, instead of being decided from
+    // the row this function read a moment ago: the read and the publish are separate steps, and
+    // a producer that published this terminal in between would leave this call announcing
+    // nothing. `publish_through` answers with what it actually made visible, which is empty
+    // when there is nothing left — so the same call repairs an unpublished terminal and
+    // announces a published-but-never-displayed one without duplicating either.
+    publish_through_displayed(store, &turn.session_id, &turn.branch_id, sequence, display)?;
     if turn.terminal_event_id.as_deref() != Some(event.event_id.as_str()) {
         store.record_turn_terminal(&turn.turn_id, state, &event.event_id)?;
     }
@@ -666,6 +753,228 @@ fn repair_durable_terminal(
 
 pub(crate) fn deferred_steering_note(id: String) -> String {
     format!("Steering {id} was saved in this branch for the next turn.")
+}
+
+/// The stable global event id of one steering receipt transition.
+///
+/// The dedup key carries the full scope (profile, backend, session, branch, submission),
+/// and the transition is part of the seed, so two scopes naming the same submission get
+/// two distinct event ids while a retry or restart of one scope names the same id again.
+pub fn steering_receipt_event_id(
+    identity: &Identity,
+    submission_id: &str,
+    transition: &str,
+) -> String {
+    let dedup = DedupKey::from_identity(identity, submission_id);
+    let seed = format!(
+        "steering-receipt\u{1f}{}\u{1f}{transition}",
+        dedup.storage_key()
+    );
+    format!(
+        "event:steering-{transition}-{}",
+        pet_kernel::canonical::sha256_hex(seed.as_bytes())
+    )
+}
+
+fn steering_intent_event_id(identity: &Identity, submission_id: &str) -> String {
+    let dedup = DedupKey::from_identity(identity, submission_id);
+    let seed = format!("steering-intent\u{1f}{}", dedup.storage_key());
+    format!(
+        "event:steering-intent-{}",
+        pet_kernel::canonical::sha256_hex(seed.as_bytes())
+    )
+}
+
+/// Classifies a steering submission for callers outside this crate (the RPC acceptance
+/// path), returning the source kind and the machine subtype when it is machine-authored.
+pub fn classify_steering_source(
+    submission_id: &str,
+    payload: &Value,
+) -> (&'static str, Option<&'static str>) {
+    let origin = SteeringOrigin::classify(submission_id, Some(payload));
+    (origin.source_kind(), origin.machine_subtype())
+}
+
+#[derive(Clone, Debug)]
+struct SteeringSource {
+    source_kind: String,
+    machine_subtype: Option<String>,
+}
+
+impl SteeringSource {
+    fn from_pending(record: &pet_store::PendingSteeringRecord) -> SteeringSource {
+        let origin = SteeringOrigin::from_persisted(
+            &record.submission_id,
+            &record.source_kind,
+            record.machine_subtype.as_deref(),
+        );
+        if origin.is_machine() {
+            SteeringSource {
+                source_kind: origin.source_kind().to_string(),
+                machine_subtype: origin
+                    .machine_subtype()
+                    .map(str::to_string)
+                    .or_else(|| record.machine_subtype.clone()),
+            }
+        } else {
+            SteeringSource {
+                source_kind: if record.source_kind.is_empty() {
+                    "ui".to_string()
+                } else {
+                    record.source_kind.clone()
+                },
+                machine_subtype: None,
+            }
+        }
+    }
+
+    fn from_queue(
+        queue: &dyn SteeringQueue,
+        input: &SteeringInput,
+        pending: Option<&pet_store::PendingSteeringRecord>,
+    ) -> SteeringSource {
+        if let Some(record) = pending {
+            return SteeringSource::from_pending(record);
+        }
+        let origin = queue.steering_origin(&input.submission_id);
+        let origin = if origin.is_machine() {
+            origin
+        } else {
+            SteeringOrigin::classify(&input.submission_id, None)
+        };
+        if origin.is_machine() {
+            SteeringSource {
+                source_kind: origin.source_kind().to_string(),
+                machine_subtype: origin.machine_subtype().map(str::to_string),
+            }
+        } else {
+            SteeringSource {
+                source_kind: "ui".to_string(),
+                machine_subtype: None,
+            }
+        }
+    }
+
+    fn origin(&self, submission_id: &str) -> SteeringOrigin {
+        SteeringOrigin::from_persisted(
+            submission_id,
+            &self.source_kind,
+            self.machine_subtype.as_deref(),
+        )
+    }
+}
+
+fn pending_steering_input(
+    store: &Store,
+    record: &pet_store::PendingSteeringRecord,
+) -> Result<(SteeringInput, SteeringSource), LoopError> {
+    let dedup = DedupKey {
+        profile_id: record.profile_id.clone(),
+        backend_id: record.backend_id.clone(),
+        session_id: record.session_id.clone(),
+        branch_id: record.branch_id.clone(),
+        submission_id: record.submission_id.clone(),
+    };
+    let admission = store.admission(&dedup)?.ok_or_else(|| {
+        LoopError::Internal(format!(
+            "pending steering {} has no acceptance record",
+            record.submission_id
+        ))
+    })?;
+    let bytes = store.get_blob(&record.content_ref.digest)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let receipt = admission.receipt();
+    let source = SteeringSource::from_pending(record);
+    let steering_receipt = crate::SteeringReceipt {
+        submission_id: record.submission_id.clone(),
+        accepted_at: record.accepted_at.clone(),
+        target_turn_id: Some(record.target_turn_id.clone()),
+        status: SteeringStatus::Accepted,
+        reason: None,
+    };
+    Ok((
+        SteeringInput {
+            submission_id: record.submission_id.clone(),
+            receipt,
+            text,
+            steering_receipt,
+        },
+        source,
+    ))
+}
+
+/// Turns pending steering rows accepted for this turn into durable intents and terminal
+/// receipts.
+///
+/// Consumption is read from the log, not assumed: an intent already admitted and followed
+/// by a model message is `drained`; anything else belongs to the next turn and is
+/// `deferred`.
+fn materialize_pending_steering(
+    store: &Store,
+    identity: &Identity,
+    display: &dyn DisplaySink,
+) -> Result<(), LoopError> {
+    let Some(turn_id) = identity.turn_id.as_deref() else {
+        return Ok(());
+    };
+    let rows =
+        store.pending_steering_for_turn(&identity.session_id, &identity.branch_id, turn_id)?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let events = store.read_all_events(&identity.session_id, &identity.branch_id)?;
+    let last_answer = events
+        .iter()
+        .filter(|event| event.category == Category::ModelMessage)
+        .map(|event| event.sequence)
+        .max();
+    for record in rows {
+        let (input, source) = pending_steering_input(store, &record)?;
+        let dedup = DedupKey::from_identity(identity, &record.submission_id);
+        let admitted_event = store
+            .admission(&dedup)?
+            .and_then(|entry| entry.admitted_event_id);
+        let delivered = admitted_event
+            .as_deref()
+            .and_then(|event_id| events.iter().find(|event| event.event_id == event_id))
+            .map(|intent| intent.sequence)
+            .is_some_and(|sequence| last_answer.is_some_and(|answer| answer > sequence));
+        let step = SteeringStep::prepare(
+            &input,
+            identity,
+            !delivered,
+            source.source_kind.clone(),
+            source.machine_subtype.clone(),
+        )?;
+        let (status, _, _) = step.apply(store, identity, display)?;
+        let status = SteeringStatus::parse(&status).ok_or_else(|| {
+            LoopError::Internal(format!(
+                "steering {} has an unknown receipt status {status:?}",
+                record.submission_id
+            ))
+        })?;
+        let resolved = match status {
+            SteeringStatus::Deferred => pet_store::PENDING_STEERING_DEFERRED,
+            SteeringStatus::Drained => pet_store::PENDING_STEERING_DRAINED,
+            SteeringStatus::Accepted => {
+                return Err(LoopError::Internal(format!(
+                    "pending steering {} did not leave the accepted state",
+                    record.submission_id
+                )));
+            }
+            SteeringStatus::Undelivered => {
+                return Err(LoopError::Internal(format!(
+                    "pending steering {} is undelivered despite an admission",
+                    record.submission_id
+                )));
+            }
+        };
+        let admitted_event = store
+            .admission(&dedup)?
+            .and_then(|entry| entry.admitted_event_id);
+        store.resolve_pending_steering(&dedup, resolved, admitted_event.as_deref())?;
+    }
+    Ok(())
 }
 
 /// The caller's list when it has one — the live queue — or the log's when it does not.
@@ -713,11 +1022,244 @@ fn deferred_steering_from_log(
         let Some(id) = event.payload["submissionId"].as_str() else {
             continue;
         };
+        if SteeringOrigin::classify(id, Some(&event.payload)).is_machine() {
+            continue;
+        }
         if !deferred.iter().any(|known| known == id) {
             deferred.push(id.to_owned());
         }
     }
     Ok(deferred)
+}
+
+/// One steering submission's durable steps, prepared before the branch gate is taken and
+/// applied under it.
+///
+/// The payloads depend on the submission, not on what the log says, so building them first
+/// keeps the gated section down to the store calls that really have to be ordered against
+/// other producers.
+struct SteeringStep {
+    dedup: DedupKey,
+    submission_id: String,
+    text: String,
+    intent_id: String,
+    receipt_ref: String,
+    payload_digest: String,
+    source_kind: String,
+    machine_subtype: Option<String>,
+    accepted_event: NewEvent,
+    state_event: NewEvent,
+}
+
+impl SteeringStep {
+    fn prepare(
+        input: &SteeringInput,
+        identity: &Identity,
+        close: bool,
+        source_kind: String,
+        machine_subtype: Option<String>,
+    ) -> Result<SteeringStep, LoopError> {
+        let mut accepted = input.steering_receipt.clone();
+        accepted.status = SteeringStatus::Accepted;
+        accepted.reason = None;
+        let accepted_event = NewEvent::new(
+            steering_receipt_event_id(identity, &input.submission_id, "accepted"),
+            Category::SteeringReceipt,
+            identity,
+            serde_json::to_value(&accepted)
+                .map_err(|error| LoopError::Internal(error.to_string()))?,
+        );
+        let mut state = input.steering_receipt.clone();
+        state.status = if close {
+            SteeringStatus::Deferred
+        } else {
+            SteeringStatus::Drained
+        };
+        state.reason = close.then(|| deferred_steering_reason().to_string());
+        let state_event = NewEvent::new(
+            steering_receipt_event_id(identity, &input.submission_id, state.status.as_str()),
+            Category::SteeringReceipt,
+            identity,
+            serde_json::to_value(&state).map_err(|error| LoopError::Internal(error.to_string()))?,
+        );
+        Ok(SteeringStep {
+            dedup: DedupKey::from_identity(identity, &input.submission_id),
+            submission_id: input.submission_id.clone(),
+            text: input.text.clone(),
+            intent_id: steering_intent_event_id(identity, &input.submission_id),
+            receipt_ref: input.receipt.receipt_id.clone(),
+            payload_digest: input.receipt.payload_digest.clone(),
+            source_kind,
+            machine_subtype,
+            accepted_event,
+            state_event,
+        })
+    }
+
+    /// Admission, the accepted receipt and the terminal transition, with each step's append,
+    /// publish and display inside one hold of the branch capture gate.
+    ///
+    /// Returns the receipt status this pass leaves behind, whether this pass wrote the
+    /// transition, and how many rows its publishes made visible.
+    fn apply(
+        &self,
+        store: &Store,
+        identity: &Identity,
+        display: &dyn DisplaySink,
+    ) -> Result<(String, bool, u64), LoopError> {
+        let session_id = identity.session_id.clone();
+        let branch_id = identity.branch_id.clone();
+        pet_kernel::failpoint::hit(STEERING_FLUSH_BEFORE_GATE);
+        let step = store.with_branch_publish_lock(&session_id, &branch_id, |gate| {
+            pet_kernel::failpoint::hit(STEERING_FLUSH_AT_GATE);
+            let (status, already_terminal, mut published) =
+                self.admit_under_lock(store, identity, gate, &session_id, &branch_id, display)?;
+            if already_terminal {
+                return Ok((status, false, published));
+            }
+            let (record, took_it) = match store.append_steering_receipt(
+                self.state_event.clone(),
+                Some(crate::SteeringStatus::Accepted.as_str()),
+            )? {
+                pet_store::SteeringReceiptAppend::Appended(record) => (record, true),
+                pet_store::SteeringReceiptAppend::Unchanged(record) => (record, false),
+            };
+            published += publish_locked(gate, &session_id, &branch_id, record.sequence, display)?
+                .len() as u64;
+            Ok((record.status, took_it, published))
+        })?;
+        Ok(step)
+    }
+
+    /// Writes the admission intent, the `accepted` receipt and their publish, and reports the
+    /// receipt status the log now holds — **without** choosing `drained`/`deferred`.
+    ///
+    /// A provisional caller uses this to put the correction into the branch (so the very next
+    /// request carries it) and settles its terminal state later, once it knows whether a request
+    /// that carries the correction was really answered. `already_terminal` is true when another
+    /// pass has already settled this submission, so the caller must not settle it again.
+    fn admit_only(
+        &self,
+        store: &Store,
+        identity: &Identity,
+        display: &dyn DisplaySink,
+    ) -> Result<(String, bool, u64), LoopError> {
+        let session_id = identity.session_id.clone();
+        let branch_id = identity.branch_id.clone();
+        pet_kernel::failpoint::hit(STEERING_FLUSH_BEFORE_GATE);
+        let out = store.with_branch_publish_lock(&session_id, &branch_id, |gate| {
+            pet_kernel::failpoint::hit(STEERING_FLUSH_AT_GATE);
+            self.admit_under_lock(store, identity, gate, &session_id, &branch_id, display)
+        })?;
+        Ok(out)
+    }
+
+    /// The shared admission half of [`SteeringStep::apply`]: the intent row, the `accepted`
+    /// receipt and the publish that makes the pair visible. Returns
+    /// `(current receipt status, already terminal, rows published)`.
+    fn admit_under_lock(
+        &self,
+        store: &Store,
+        identity: &Identity,
+        gate: &pet_store::BranchPublish<'_>,
+        session_id: &str,
+        branch_id: &str,
+        display: &dyn DisplaySink,
+    ) -> Result<(String, bool, u64), pet_store::StoreError> {
+        let mut published = 0u64;
+        if store
+            .admission(&self.dedup)?
+            .and_then(|entry| entry.admitted_event_id)
+            .is_none()
+        {
+            // The put owns the text bytes until the intent row that names them commits. The
+            // admission below is the adopt point: another pass that admitted this
+            // submission first wrote a row naming the same text, so the digest has a
+            // reference either way.
+            let content = store.put_blob_owned(self.text.as_bytes())?;
+            let mut payload = json!({
+                "submissionId": self.submission_id,
+                "acceptanceReceiptRef": self.receipt_ref,
+                "intentKind": "steering",
+                "sourceKind": self.source_kind,
+                "payloadDigest": self.payload_digest,
+                "canonicalizationVersion": "g1-cjson-v1",
+                "contentRef": content.reference().clone(),
+            });
+            if let Some(subtype) = &self.machine_subtype {
+                payload["applicationSource"] = json!({
+                    "machine": {
+                        "subtype": subtype,
+                        "source": "harness",
+                    }
+                });
+            }
+            let intent = NewEvent::new(
+                self.intent_id.clone(),
+                Category::UserIntent,
+                identity,
+                payload,
+            );
+            if let Err(error) =
+                store.append_admitted_intent_with_events(intent, vec![self.accepted_event.clone()])
+            {
+                // A concurrent pass for the same submission may have admitted it first. Its
+                // transaction wrote the intent and the accepted receipt together, so a
+                // re-read that sees the admission is authoritative and this pass continues
+                // from it; anything else is the real error.
+                if store
+                    .admission(&self.dedup)?
+                    .and_then(|entry| entry.admitted_event_id)
+                    .is_none()
+                {
+                    return Err(error);
+                }
+            }
+            content.adopt();
+        }
+        // The admission names its own intent row. Publishing through that row makes the
+        // pair visible whether this pass wrote it or found it, and repairs an admission a
+        // crash left durable and unpublished.
+        let admitted = store
+            .admission(&self.dedup)?
+            .and_then(|entry| entry.admitted_event_id)
+            .ok_or_else(|| {
+                pet_store::StoreError::IllegalState(format!(
+                    "steering {} was neither admitted by this pass nor by another",
+                    self.submission_id
+                ))
+            })?;
+        let intent = gate.event_by_id(&admitted)?.ok_or_else(|| {
+            pet_store::StoreError::IllegalState(format!(
+                "steering admission {admitted} has no intent"
+            ))
+        })?;
+        published +=
+            publish_locked(gate, session_id, branch_id, intent.sequence, display)?.len() as u64;
+        let mut current = store.steering_receipt(session_id, branch_id, &self.submission_id)?;
+        if current.is_none() {
+            // An admission with no receipt event: an older build embedded the receipt in
+            // the intent payload, and a crash between the admission and the receipt's own
+            // append leaves the same shape. Writing it here — conditionally on "none" —
+            // completes the pair before the terminal transition is attempted, instead of
+            // stranding the submission at an admission no receipt explains.
+            current = Some(
+                match store.append_steering_receipt(self.accepted_event.clone(), None)? {
+                    pet_store::SteeringReceiptAppend::Appended(record) => {
+                        published +=
+                            publish_locked(gate, session_id, branch_id, record.sequence, display)?
+                                .len() as u64;
+                        record
+                    }
+                    pet_store::SteeringReceiptAppend::Unchanged(record) => record,
+                },
+            );
+        }
+        let current = current.expect("the receipt exists after the repair");
+        let already_terminal =
+            crate::SteeringStatus::parse(&current.status) != Some(crate::SteeringStatus::Accepted);
+        Ok((current.status, already_terminal, published))
+    }
 }
 
 /// Admits the queue's steering into the branch's history and returns the submissions
@@ -728,7 +1270,12 @@ fn deferred_steering_from_log(
 /// closing step finds the queue empty, and the terminal it writes is the only place
 /// that can still say a correction is waiting — so the queue's own record of what it
 /// took at close is what the list is built from.
-pub(crate) fn flush_steering(
+///
+/// The receipt state is read from the log (one fold per submission) and the terminal
+/// transition is written with `expected_prev = accepted`. A retry — or a second pass
+/// racing this one — therefore answers with the receipt that exists instead of
+/// appending a second one under the same event id.
+pub fn flush_steering(
     store: &Store,
     identity: &Identity,
     queue: &dyn SteeringQueue,
@@ -736,63 +1283,352 @@ pub(crate) fn flush_steering(
     close: bool,
 ) -> Result<(Vec<String>, u64), LoopError> {
     let mut admitted = Vec::new();
-    let mut events_written = 0;
-    for input in queue.queued(close) {
-        let id = input.submission_id;
-        let dedup = DedupKey::from_identity(identity, &id);
-        let existing = store
-            .admission(&dedup)?
-            .and_then(|entry| entry.admitted_event_id);
-        let sequence = if let Some(event) = existing {
-            store
-                .event_by_id(&event)?
-                .ok_or_else(|| {
-                    LoopError::Internal(format!("steering admission {event} has no intent"))
-                })?
-                .sequence
-        } else {
-            let content_ref = store.put_blob(input.text.as_bytes())?;
-            let event_id = format!(
-                "event:steering-{}",
-                pet_kernel::canonical::sha256_hex(input.receipt.receipt_id.as_bytes())
-            );
-            let written = store.append_admitted_intent(NewEvent::new(
-                event_id,
-                Category::UserIntent,
-                identity,
-                json!({
-                    "submissionId": id,
-                    "acceptanceReceiptRef": input.receipt.receipt_id,
-                    "intentKind": "steering",
-                    "sourceKind": "ui",
-                    "payloadDigest": input.receipt.payload_digest,
-                    "canonicalizationVersion": "g1-cjson-v1",
-                    "contentRef": content_ref,
-                    "steeringReceipt": input.steering_receipt,
-                }),
-            ))?;
-            written[0].sequence
-        };
-        let published =
-            store.publish_through(&identity.session_id, &identity.branch_id, sequence)?;
-        events_written += published.len() as u64;
-        for event in &published {
-            display.durable(event);
+    let mut events_written = 0u64;
+    let mut handled = std::collections::BTreeSet::new();
+    // Closing stops new admissions and waits for in-flight ones first; only then does the
+    // durable pending read below see every row that can still belong to this turn.
+    let queued_inputs = queue.queued(close);
+    let pending_rows = match identity.turn_id.as_deref() {
+        Some(turn_id) => {
+            store.pending_steering_for_turn(&identity.session_id, &identity.branch_id, turn_id)?
         }
-        queue.admitted(&id);
-        admitted.push(id);
+        None => Vec::new(),
+    };
+    let mut work: Vec<(
+        SteeringInput,
+        Option<pet_store::PendingSteeringRecord>,
+        SteeringSource,
+    )> = Vec::new();
+    for input in queued_inputs {
+        let dedup = DedupKey::from_identity(identity, &input.submission_id);
+        let pending = store.pending_steering(&dedup)?;
+        let source = SteeringSource::from_queue(queue, &input, pending.as_ref());
+        handled.insert(input.submission_id.clone());
+        work.push((input, pending, source));
+    }
+    // The durable pending fact is the source of truth; an entry that never reached the
+    // in-memory queue (a closed queue, or a retry after the projection was lost) is still
+    // delivered from here.
+    for record in pending_rows {
+        if handled.contains(&record.submission_id) {
+            continue;
+        }
+        let (input, source) = pending_steering_input(store, &record)?;
+        work.push((input, Some(record), source));
+    }
+    for (input, pending, source) in work {
+        let step = SteeringStep::prepare(
+            &input,
+            identity,
+            close,
+            source.source_kind.clone(),
+            source.machine_subtype.clone(),
+        )?;
+        let id = step.submission_id.clone();
+        let dedup = step.dedup.clone();
+        let (status, took_it, published) = step.apply(store, identity, display)?;
+        events_written += published;
+        let status = SteeringStatus::parse(&status).ok_or_else(|| {
+            LoopError::Internal(format!(
+                "steering {id} has an unknown receipt status {status:?}"
+            ))
+        })?;
+        let settled = match status {
+            SteeringStatus::Accepted => {
+                return Err(LoopError::Internal(format!(
+                    "steering {id} did not accept its terminal transition"
+                )));
+            }
+            observed => observed,
+        };
+        if pending
+            .as_ref()
+            .is_some_and(|record| record.state == pet_store::PENDING_STEERING_PENDING)
+        {
+            let resolved = match settled {
+                SteeringStatus::Deferred => pet_store::PENDING_STEERING_DEFERRED,
+                SteeringStatus::Drained => pet_store::PENDING_STEERING_DRAINED,
+                _ => {
+                    return Err(LoopError::Internal(format!(
+                        "pending steering {id} stayed in an unsettled state"
+                    )));
+                }
+            };
+            let admitted_event = store
+                .admission(&dedup)?
+                .and_then(|entry| entry.admitted_event_id);
+            store.resolve_pending_steering(&dedup, resolved, admitted_event.as_deref())?;
+        }
+        let origin = source.origin(&id);
+        let generation = pending.as_ref().map(|record| record.generation);
+        match settled {
+            SteeringStatus::Deferred => {
+                queue.adopt(&id, generation, origin, true);
+                if origin.is_user() {
+                    admitted.push(id);
+                }
+            }
+            SteeringStatus::Drained if took_it => {
+                queue.adopt(&id, generation, origin, false);
+                admitted.push(id);
+            }
+            SteeringStatus::Drained => {
+                // Already delivered in an earlier round: drop it from the queue without
+                // recording it as the next turn's. A close that lost a race to that
+                // drain must not name a correction the log says the model replayed.
+                queue.adopt(&id, generation, origin, false);
+            }
+            SteeringStatus::Undelivered => {
+                return Err(LoopError::Internal(format!(
+                    "steering {id} is undelivered but its submission was admitted"
+                )));
+            }
+            SteeringStatus::Accepted => unreachable!("refused above"),
+        }
     }
     if close {
         // A retry of this pass sees an empty queue: the entries it took are already
         // admitted. The queue keeps what it admitted at close, so the terminal that is
         // written after a failed closing step still names them — exactly once each.
         for id in queue.deferred_at_close() {
-            if !admitted.contains(&id) {
+            if !admitted.contains(&id) && queue.steering_origin(&id).is_user() {
                 admitted.push(id);
             }
         }
     }
     Ok((admitted, events_written))
+}
+
+/// One steering admission held between its branch intent and its terminal receipt state.
+///
+/// [`flush_steering_provisional`] writes the intent and the `accepted` receipt — so the
+/// correction is in the branch and the next request carries it — but leaves the durable row
+/// `pending` and the receipt at `accepted`. The caller later calls
+/// [`settle_provisional_steering`] with the truth of what happened: a request that carried the
+/// correction was answered (`drained`), or none was sent at all (`deferred`). Until then the
+/// correction is never reported as processed by the model.
+pub(crate) struct ProvisionalSteering {
+    dedup: DedupKey,
+    submission_id: String,
+    accepted_at: String,
+    target_turn_id: Option<String>,
+}
+
+/// Admits the queue's steering into the branch's history **without** settling its terminal
+/// receipt state.
+///
+/// This is the admission half of [`flush_steering`], split out for the budget wrap-up: the
+/// correction must be in the branch before the wrap-up request is assembled, but whether it is
+/// `drained` (a request carrying it was sent) or `deferred` (no such request left the harness)
+/// is decided only after the build. Returns the submissions taken, the handles needed to settle
+/// them, and how many rows its publishes made visible.
+pub(crate) fn flush_steering_provisional(
+    store: &Store,
+    identity: &Identity,
+    queue: &dyn SteeringQueue,
+    display: &dyn DisplaySink,
+) -> Result<(Vec<String>, Vec<ProvisionalSteering>, u64), LoopError> {
+    let mut admitted = Vec::new();
+    let mut settlements = Vec::new();
+    let mut events_written = 0u64;
+    let mut handled = std::collections::BTreeSet::new();
+    let queued_inputs = queue.queued(false);
+    let pending_rows = match identity.turn_id.as_deref() {
+        Some(turn_id) => {
+            store.pending_steering_for_turn(&identity.session_id, &identity.branch_id, turn_id)?
+        }
+        None => Vec::new(),
+    };
+    let mut work: Vec<(
+        SteeringInput,
+        Option<pet_store::PendingSteeringRecord>,
+        SteeringSource,
+    )> = Vec::new();
+    for input in queued_inputs {
+        let dedup = DedupKey::from_identity(identity, &input.submission_id);
+        let pending = store.pending_steering(&dedup)?;
+        let source = SteeringSource::from_queue(queue, &input, pending.as_ref());
+        handled.insert(input.submission_id.clone());
+        work.push((input, pending, source));
+    }
+    for record in pending_rows {
+        if handled.contains(&record.submission_id) {
+            continue;
+        }
+        let (input, source) = pending_steering_input(store, &record)?;
+        work.push((input, Some(record), source));
+    }
+    for (input, pending, source) in work {
+        // `close` is irrelevant here: `admit_only` never writes the terminal `state_event`, so
+        // the prepared deferred/drained split is unused.
+        let step = SteeringStep::prepare(
+            &input,
+            identity,
+            false,
+            source.source_kind.clone(),
+            source.machine_subtype.clone(),
+        )?;
+        let id = step.submission_id.clone();
+        let (status, already_terminal, published) = step.admit_only(store, identity, display)?;
+        events_written += published;
+        let origin = source.origin(&id);
+        let generation = pending.as_ref().map(|record| record.generation);
+        if already_terminal {
+            // Another pass already settled this submission. Reflect its verdict on the queue and
+            // the pending row, and do not hold it for this caller to settle a second time.
+            match SteeringStatus::parse(&status) {
+                Some(SteeringStatus::Drained) => {
+                    queue.adopt(&id, generation, origin, false);
+                    resolve_pending_row(store, &step.dedup, pet_store::PENDING_STEERING_DRAINED)?;
+                }
+                Some(SteeringStatus::Deferred) => {
+                    queue.adopt(&id, generation, origin, true);
+                    resolve_pending_row(store, &step.dedup, pet_store::PENDING_STEERING_DEFERRED)?;
+                    if origin.is_user() {
+                        admitted.push(id);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        // Accepted but not terminal: take it from the queue (so it is not offered again) and
+        // hold it for the caller to settle once the request outcome is known. The durable row
+        // stays `pending` until then.
+        queue.adopt(&id, generation, origin, false);
+        settlements.push(ProvisionalSteering {
+            dedup: step.dedup.clone(),
+            submission_id: id.clone(),
+            accepted_at: input.steering_receipt.accepted_at.clone(),
+            target_turn_id: input.steering_receipt.target_turn_id.clone(),
+        });
+        admitted.push(id);
+    }
+    Ok((admitted, settlements, events_written))
+}
+
+/// Settles provisional admissions `drained`, once a request that carried them has been sent.
+///
+/// The admission withheld its terminal verdict; `drained` here is the truth that request proved —
+/// the correction reached the model. The pending row is resolved `drained` too, so the closing
+/// pass does not also name it deferred. A provisional admission whose request never left the
+/// harness is simply not passed here: its row stays `pending` and the closing pass defers it.
+pub(crate) fn settle_provisional_steering(
+    store: &Store,
+    identity: &Identity,
+    settlements: Vec<ProvisionalSteering>,
+) -> Result<(), LoopError> {
+    for item in settlements {
+        let receipt = crate::SteeringReceipt {
+            submission_id: item.submission_id.clone(),
+            accepted_at: item.accepted_at.clone(),
+            target_turn_id: item.target_turn_id.clone(),
+            status: SteeringStatus::Drained,
+            reason: None,
+        };
+        let event = NewEvent::new(
+            steering_receipt_event_id(
+                identity,
+                &item.submission_id,
+                SteeringStatus::Drained.as_str(),
+            ),
+            Category::SteeringReceipt,
+            identity,
+            serde_json::to_value(&receipt)
+                .map_err(|error| LoopError::Internal(error.to_string()))?,
+        );
+        // Conditional on `accepted`: a concurrent pass that already moved the receipt is left
+        // untouched, and the pending row is resolved to match the receipt it actually wrote.
+        store.append_steering_receipt_published(event, Some(SteeringStatus::Accepted.as_str()))?;
+        resolve_pending_row(store, &item.dedup, pet_store::PENDING_STEERING_DRAINED)?;
+    }
+    Ok(())
+}
+
+/// Resolves a pending steering row to its terminal state, naming the admission it settled under.
+fn resolve_pending_row(store: &Store, dedup: &DedupKey, state: &str) -> Result<(), LoopError> {
+    let admitted_event = store
+        .admission(dedup)?
+        .and_then(|entry| entry.admitted_event_id);
+    store.resolve_pending_steering(dedup, state, admitted_event.as_deref())?;
+    Ok(())
+}
+
+/// The one reason a closing turn gives for not replaying a correction.
+pub fn deferred_steering_reason() -> &'static str {
+    "the turn closed before this steering was replayed"
+}
+
+/// A receipt must not rest at `accepted`.
+///
+/// `accepted` is written by the admission transaction; `drained`/`deferred` is a later
+/// append. A process that dies between them leaves a receipt no event will move again.
+/// Recovery is that mover, and it does not guess: the branch already says whether the
+/// model answered after the admission. An answer after it means the correction was
+/// replayed (`drained`); no answer means the branch still owes it to the next turn
+/// (`deferred`), which is also what the terminal's pending list will say.
+///
+/// The transition is conditional on `accepted`, so a pass that got there first leaves
+/// the log untouched and this function counts nothing.
+fn converge_steering_receipts(
+    store: &Store,
+    identity: &Identity,
+    turn: &pet_store::TurnRow,
+    display: &dyn DisplaySink,
+) -> Result<u64, LoopError> {
+    let events = store.read_all_events(&turn.session_id, &turn.branch_id)?;
+    let last_answer = events
+        .iter()
+        .filter(|event| event.category == Category::ModelMessage)
+        .map(|event| event.sequence)
+        .max();
+    let mut written = 0;
+    for record in
+        store.steering_receipts_for_turn(&turn.session_id, &turn.branch_id, &turn.turn_id)?
+    {
+        if crate::SteeringStatus::parse(&record.status) != Some(crate::SteeringStatus::Accepted) {
+            continue;
+        }
+        let mut state = crate::SteeringReceipt::from_durable(&record).ok_or_else(|| {
+            LoopError::Internal(format!(
+                "steering {} has a receipt that does not decode",
+                record.submission_id
+            ))
+        })?;
+        let delivered = last_answer.is_some_and(|sequence| sequence > record.sequence);
+        state.status = if delivered {
+            crate::SteeringStatus::Drained
+        } else {
+            crate::SteeringStatus::Deferred
+        };
+        state.reason = (!delivered).then(|| deferred_steering_reason().to_string());
+        let event = NewEvent::new(
+            steering_receipt_event_id(identity, &record.submission_id, state.status.as_str()),
+            Category::SteeringReceipt,
+            identity,
+            serde_json::to_value(&state).map_err(|error| LoopError::Internal(error.to_string()))?,
+        );
+        if append_published(store, &turn.session_id, &turn.branch_id, display, |_gate| {
+            match store
+                .append_steering_receipt(event, Some(crate::SteeringStatus::Accepted.as_str()))?
+            {
+                pet_store::SteeringReceiptAppend::Appended(record) => {
+                    let through = record.sequence;
+                    Ok((true, Some(through)))
+                }
+                // A concurrent pass already moved the receipt; publishing through its
+                // sequence still makes visible whatever that pass left durable and
+                // unpublished, and the batch is displayed here.
+                pet_store::SteeringReceiptAppend::Unchanged(record) => {
+                    let through = record.sequence;
+                    Ok((false, Some(through)))
+                }
+            }
+        })? {
+            written += 1;
+        }
+    }
+    Ok(written)
 }
 
 /// The work the dead turn had already committed, as the facts a terminal may name.
@@ -844,30 +1680,165 @@ fn committed_result_facts(
     Ok(crate::canonical_facts(facts))
 }
 
-fn publish_settlement(
+/// Appends one batch and publishes it as a single step while the branch's publication gate is
+/// held, handing every newly published envelope to `display` in sequence order before the gate
+/// is released.
+///
+/// The gate is what keeps the three statements one step. `publish_through` runs as a watermark,
+/// so a producer that published between another producer's append and its publish would make
+/// that producer's rows visible on its own behalf — the appending producer's display would then
+/// come out empty, and its rows would reach the live stream through a sink that is not the one
+/// carrying its claim/quiescence callbacks. Holding the gate across append, publish and display
+/// is the ordered mechanism: no participant is skipped, and nothing is announced out of order.
+///
+/// `append` answers with the value this call returns and the watermark to publish through;
+/// `None` means it wrote nothing, so there is nothing to make visible.
+fn append_published<T>(
     store: &Store,
-    identity: &Identity,
-    written: &[pet_kernel::event::EventEnvelope],
+    session_id: &str,
+    branch_id: &str,
     display: &dyn DisplaySink,
-) -> Result<(), LoopError> {
-    if let Some(last) = written.last() {
-        for event in
-            store.publish_through(&identity.session_id, &identity.branch_id, last.sequence)?
-        {
-            display.durable(&event);
-        }
-    }
-    Ok(())
+    append: impl FnOnce(&pet_store::BranchPublish<'_>) -> Result<(T, Option<u64>), StoreError>,
+) -> Result<T, LoopError> {
+    let value = store.with_branch_publish_lock(session_id, branch_id, |gate| {
+        let (value, through) = append(gate)?;
+        let Some(through) = through else {
+            return Ok(value);
+        };
+        pet_kernel::failpoint::hit(SETTLEMENT_AFTER_APPEND);
+        publish_locked(gate, session_id, branch_id, through, display)?;
+        Ok(value)
+    })?;
+    Ok(value)
 }
 
-fn settlement_identity(instance_identity: &Identity, turn: &pet_store::TurnRow) -> Identity {
-    Identity {
+/// Publishes everything durable up to `through` and displays the batch, under the gate.
+fn publish_through_displayed(
+    store: &Store,
+    session_id: &str,
+    branch_id: &str,
+    through: u64,
+    display: &dyn DisplaySink,
+) -> Result<Vec<pet_kernel::event::EventEnvelope>, LoopError> {
+    let published = store.with_branch_publish_lock(session_id, branch_id, |gate| {
+        publish_locked(gate, session_id, branch_id, through, display)
+    })?;
+    Ok(published)
+}
+
+/// Publishes up to `through` from inside a gate the caller already holds, and displays every
+/// envelope the publish makes visible, in log order.
+///
+/// One implementation of "publish and announce" for every recovery producer: the batch that
+/// has to be announced is exactly the batch `publish_through` returns, so a producer never has
+/// to read a row back to learn what it made visible.
+fn publish_locked(
+    gate: &pet_store::BranchPublish<'_>,
+    session_id: &str,
+    branch_id: &str,
+    through: u64,
+    display: &dyn DisplaySink,
+) -> Result<Vec<pet_kernel::event::EventEnvelope>, StoreError> {
+    let published = gate.publish_through(session_id, branch_id, through)?;
+    for event in &published {
+        display.durable(event);
+    }
+    Ok(published)
+}
+
+fn settlement_identity(
+    store: &Store,
+    instance_identity: &Identity,
+    turn: &pet_store::TurnRow,
+) -> Result<Identity, LoopError> {
+    let owns_target_scope = instance_identity.session_id == turn.session_id
+        && instance_identity.branch_id == turn.branch_id
+        && instance_identity.turn_id.as_deref() == Some(turn.turn_id.as_str());
+    let backend_id = if owns_target_scope {
+        instance_identity.backend_id.clone()
+    } else {
+        pet_store::tasks::branch_history_backend_of(store, &turn.session_id, &turn.branch_id)?
+    };
+    Ok(Identity {
+        backend_id,
         session_id: turn.session_id.clone(),
         branch_id: turn.branch_id.clone(),
         turn_id: Some(turn.turn_id.clone()),
         request_id: None,
         operation_id: None,
         ..instance_identity.clone()
+    })
+}
+
+impl ChildDeadline {
+    fn snapshot(
+        self,
+        store: &Store,
+        identity: &Identity,
+        turn: &pet_store::TurnRow,
+        usage: &TurnUsage,
+        tool_executions: usize,
+        reason: &ReasonCode,
+    ) -> Result<pet_store::BlobPut, LoopError> {
+        let fired_at = pet_kernel::time::format_rfc3339_millis(self.fired_at_ms);
+        let mut measured = 0u64;
+        let mut estimated = 0u64;
+        let mut rounds = std::collections::BTreeSet::new();
+        for row in &usage.requests {
+            measured = measured.saturating_add(row["totalTokens"].as_u64().unwrap_or_default());
+            for field in ["inputTokens", "outputTokens"] {
+                estimated =
+                    estimated.saturating_add(row["estimated"][field].as_u64().unwrap_or_default());
+            }
+            if matches!(row["requestKind"].as_str(), Some("planner" | "answer")) {
+                if let Some(id) = row["requestId"].as_str() {
+                    rounds.insert(id);
+                }
+            }
+        }
+        // The outer timer witnesses the threshold crossing. The live progress
+        // ledger is gone, so label the required shape fields as lower bounds.
+        let snapshot = json!({
+            "recordKind": "budget_snapshot",
+            "schemaVersion": "g1-turn-lifecycle-v1",
+            "recordId": format!("budget:{}", suffix(&turn.turn_id)),
+            "turnId": turn.turn_id,
+            "recordedAt": fired_at,
+            "identity": identity,
+            "budgetMeasurement": {
+                "turnId": turn.turn_id,
+                "scope": {"meteringSince": turn.started_at, "source": "durable_event_projection"},
+                "trigger": {
+                    "code": reason.code, "dimension": "wall_clock",
+                    "observed": self.elapsed_ms, "limit": self.wall_clock_ms,
+                    "firedAt": fired_at,
+                    "detail": "Child hard deadline; outer timer includes waits. Shape counters are lower bounds; runner ceilings unavailable."
+                },
+                "measured": {
+                    "wallClock": {"usedMs": self.elapsed_ms, "budgetMs": self.wall_clock_ms, "approvalWaitMs": 0},
+                    "modelRequests": {"used": usage.requests.len(), "budget": null},
+                    "tokens": {
+                        "used": measured.saturating_add(estimated), "measured": measured,
+                        "estimated": estimated, "budget": 0, "usageComplete": usage.usage_complete,
+                        "missingRequestIds": usage.missing_request_ids
+                    },
+                    "effectiveProgress": {"stallSteps": 0, "budget": 0, "lastProgressAt": null},
+                    "repeatFingerprint": {"maxRepeats": 0, "budget": 0},
+                    "consecutiveFailures": {"max": 0, "budget": 0, "byClass": []}
+                },
+                "notMetered": [
+                    {"dimension": "cost", "reason": "no pricing table"},
+                    {"dimension": "user_budget", "reason": "no separate cost budget"},
+                    {"dimension": "tool_resources", "reason": "no resource meter in deadline capture"}
+                ],
+                "rounds": rounds.len().max(1),
+                "modelCalls": usage.requests.len(),
+                "toolExecutions": tool_executions
+            }
+        });
+        // Owned by the caller: the terminal that names this snapshot is appended after this
+        // returns, and the claim has to outlive the gap.
+        Ok(store.put_blob_owned(&serde_json::to_vec(&snapshot).expect("snapshot serializes"))?)
     }
 }
 
@@ -881,7 +1852,7 @@ fn settle_turn(
     usage: Option<TurnUsage>,
 ) -> Result<Option<TurnSettlement>, LoopError> {
     {
-        let identity = settlement_identity(instance_identity, turn);
+        let identity = settlement_identity(store, instance_identity, turn)?;
         let operations = store.operations_for_turn(&turn.turn_id)?;
         let started: Vec<_> = operations
             .iter()
@@ -900,8 +1871,21 @@ fn settle_turn(
         // result rows, and this pass's synthetic `outcome_unknown` rows must never be
         // mistaken for work.
         let committed = committed_result_facts(store, turn)?;
-        let (partial_results_ref, partial_results_digest) =
-            crate::partial_results_record(store, &turn.turn_id, &committed)?;
+        // Pending steering accepted for this dead turn is materialized before the receipt
+        // pass: its text must reach the branch and its receipt must converge on the same
+        // facts the evidence pass just read.
+        materialize_pending_steering(store, &identity, display)?;
+        // A receipt the dead process accepted but never moved on is finished here: after
+        // the evidence pass has read (and reported on) the log, and before the terminal
+        // says what the turn did with the correction. Doing it earlier would make this
+        // path the one that trips over an unreadable log, ahead of the pass that has to
+        // report it as inconclusive.
+        converge_steering_receipts(store, &identity, turn, display)?;
+        let (partial_results_put, partial_results_digest) =
+            crate::partial_results_record_owned(store, &turn.turn_id, &committed)?;
+        let partial_results_ref = partial_results_put
+            .as_ref()
+            .map(|put| put.reference().clone());
 
         let mut events: Vec<NewEvent> = Vec::new();
         let mut counter = 0u64;
@@ -956,9 +1940,35 @@ fn settle_turn(
             .chain(deferred.into_iter().map(deferred_steering_note))
             .collect();
 
+        let (terminal_state, budget_snapshot_put) = match cause {
+            SettlementCause::ChildDeadline(deadline) if !side_effect_unknown => {
+                let captured = usage.as_ref().ok_or_else(|| {
+                    LoopError::Internal("child deadline requires captured usage".into())
+                })?;
+                let executed = operations
+                    .iter()
+                    .filter(|op| {
+                        matches!(
+                            op.state,
+                            OperationState::Started
+                                | OperationState::Observed
+                                | OperationState::Committed
+                                | OperationState::Reconciled
+                        )
+                    })
+                    .count();
+                let snapshot =
+                    deadline.snapshot(store, &identity, turn, captured, executed, &codes[0])?;
+                (TerminalState::BudgetExhausted, Some(snapshot))
+            }
+            _ => (TerminalState::Failed, None),
+        };
+        let budget_snapshot_ref = budget_snapshot_put
+            .as_ref()
+            .map(|put| put.reference().clone());
         let terminal_payload = serde_json::to_value(TurnTerminalPayload {
             turn_id: turn.turn_id.clone(),
-            terminal_state: TerminalState::Failed,
+            terminal_state,
             reason_codes: codes.clone(),
             verification_id: None,
             quiescence: Some(Quiescence {
@@ -970,11 +1980,8 @@ fn settle_turn(
                 side_effect_unknown,
             }),
             partial_results_ref,
-            budget_snapshot_ref: None,
-            // No `usage`: the process died, and this one did not observe the dead
-            // turn's requests. Inventing an empty ledger would claim the turn spent
-            // nothing, which is the "silent zero" the accounting rules forbid. A reader
-            // that needs the rows gets the `model_message` records that did land.
+            budget_snapshot_ref,
+            // Only a live deadline owner captured usage. A restart cannot infer zero spend.
             usage,
             pending_items: pending,
             finalization_attempts: Some(0),
@@ -1011,11 +2018,12 @@ fn settle_turn(
             "startedOperations": started.iter().map(|operation| operation.operation_id.clone()).collect::<Vec<_>>(),
             "observedAt": now_rfc3339_millis(),
         });
-        let settlement_ref = store.put_blob(
+        let settlement_put = store.put_blob_owned(
             serde_json::to_string_pretty(&settlement_record)
                 .unwrap_or_default()
                 .as_bytes(),
         )?;
+        let settlement_ref = settlement_put.reference().clone();
         events.push(NewEvent::new(
             next_id("settlement"),
             Category::Delivery,
@@ -1035,21 +2043,37 @@ fn settle_turn(
             &identity,
             terminal_payload,
         ));
-        let written = store.append_audited_operation_settlement(events, projections, audits)?;
-        let terminal_event = written
-            .last()
-            .ok_or_else(|| LoopError::Internal("recovery wrote no terminal event".into()))?;
-        let published = store.publish_through(
+        let terminal_event = append_published(
+            store,
             &identity.session_id,
             &identity.branch_id,
-            terminal_event.sequence,
+            display,
+            |_gate| {
+                let written =
+                    store.append_audited_operation_settlement(events, projections, audits)?;
+                let terminal = written.last().cloned().ok_or_else(|| {
+                    StoreError::IllegalState("recovery wrote no terminal event".into())
+                })?;
+                let through = written.iter().map(|event| event.sequence).max();
+                Ok((terminal, through))
+            },
         )?;
-        let recorded =
-            store.record_turn_terminal(&turn.turn_id, "failed", &terminal_event.event_id);
-        for event in published {
-            display.durable(&event);
+        // The batch above is durable and is what names all three digests, so each claim has
+        // done its job. Until here they kept a collection from removing bytes a record was
+        // about to reference.
+        for put in [partial_results_put, budget_snapshot_put]
+            .into_iter()
+            .flatten()
+        {
+            put.adopt();
         }
-        recorded?;
+        settlement_put.adopt();
+        let state = terminal_event.payload["terminalState"]
+            .as_str()
+            .ok_or_else(|| {
+                LoopError::Internal("recovery terminal does not name its state".into())
+            })?;
+        store.record_turn_terminal(&turn.turn_id, state, &terminal_event.event_id)?;
         store.audit(
             "turn_settled",
             json!({
@@ -1062,7 +2086,7 @@ fn settle_turn(
         )?;
         Ok(Some(TurnSettlement {
             turn_id: turn.turn_id.clone(),
-            terminal_state: TerminalState::Failed,
+            terminal_state,
             reason_codes: codes,
             terminal_event_id: terminal_event.event_id.clone(),
             started_operations: started
@@ -1103,6 +2127,622 @@ pub fn recover_and_assert(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_steering_persists_accepted_then_deferred_before_terminal() {
+        let root = std::env::temp_dir().join(format!("pet-steering-close-{}", std::process::id()));
+        let store = Store::open(pet_store::StoreOptions::new(
+            &root,
+            "profile:test",
+            "instance:test",
+            1,
+        ))
+        .unwrap();
+        let identity = Identity::new(
+            "profile:test",
+            "instance:test",
+            1,
+            "backend:test",
+            "session:steer",
+            "branch:main",
+        )
+        .with_turn("turn:steer");
+        store
+            .record_turn_start(&identity, "turn:steer", None)
+            .unwrap();
+        let submission_id = "submission:steer-close";
+        let payload = json!({"text":"keep this correction"});
+        let dedup = DedupKey::from_identity(&identity, submission_id);
+        let receipt = match store
+            .accept_submission(&dedup, &payload, "receipt:steer-close", None)
+            .unwrap()
+        {
+            pet_kernel::AcceptOutcome::New(receipt)
+            | pet_kernel::AcceptOutcome::Duplicate(receipt) => receipt,
+            pet_kernel::AcceptOutcome::Conflict { .. } => panic!("unexpected conflict"),
+        };
+        let queue = crate::SharedSteering::new();
+        queue.offer(crate::SteeringInput {
+            submission_id: submission_id.into(),
+            steering_receipt: crate::SteeringReceipt {
+                submission_id: submission_id.into(),
+                accepted_at: receipt.accepted_at.clone(),
+                target_turn_id: Some("turn:steer".into()),
+                status: crate::SteeringStatus::Accepted,
+                reason: None,
+            },
+            receipt,
+            text: "keep this correction".into(),
+        });
+        flush_steering(&store, &identity, &queue, &NullDisplay, true).unwrap();
+        let receipt_states: Vec<String> = store
+            .read_all_events("session:steer", "branch:main")
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.category == Category::SteeringReceipt)
+            .map(|event| event.payload["status"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(receipt_states, ["accepted", "deferred"]);
+        assert!(queue.drain().is_empty());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn steering_input(
+        store: &Store,
+        identity: &Identity,
+        submission_id: &str,
+        receipt_id: &str,
+    ) -> crate::SteeringInput {
+        let payload = json!({"text": "keep this correction"});
+        let dedup = DedupKey::from_identity(identity, submission_id);
+        let receipt = match store
+            .accept_submission(&dedup, &payload, receipt_id, None)
+            .unwrap()
+        {
+            pet_kernel::AcceptOutcome::New(receipt)
+            | pet_kernel::AcceptOutcome::Duplicate(receipt) => receipt,
+            pet_kernel::AcceptOutcome::Conflict { .. } => panic!("unexpected conflict"),
+        };
+        crate::SteeringInput {
+            submission_id: submission_id.into(),
+            steering_receipt: crate::SteeringReceipt {
+                submission_id: submission_id.into(),
+                accepted_at: receipt.accepted_at.clone(),
+                target_turn_id: identity.turn_id.clone(),
+                status: crate::SteeringStatus::Accepted,
+                reason: None,
+            },
+            receipt,
+            text: "keep this correction".into(),
+        }
+    }
+
+    /// The two halves a steering admission writes before any terminal state exists.
+    fn admit_steering_without_a_terminal(
+        store: &Store,
+        identity: &Identity,
+        submission_id: &str,
+        receipt_id: &str,
+    ) -> crate::SteeringInput {
+        let input = steering_input(store, identity, submission_id, receipt_id);
+        let mut accepted = input.steering_receipt.clone();
+        accepted.status = crate::SteeringStatus::Accepted;
+        accepted.reason = None;
+        let content_ref = store.put_blob(input.text.as_bytes()).unwrap();
+        store
+            .append_admitted_intent_with_events(
+                NewEvent::new(
+                    format!(
+                        "event:steering-{}",
+                        pet_kernel::canonical::sha256_hex(input.receipt.receipt_id.as_bytes())
+                    ),
+                    Category::UserIntent,
+                    identity,
+                    json!({
+                        "submissionId": input.submission_id,
+                        "acceptanceReceiptRef": input.receipt.receipt_id,
+                        "intentKind": "steering",
+                        "sourceKind": "ui",
+                        "payloadDigest": input.receipt.payload_digest,
+                        "canonicalizationVersion": "g1-cjson-v1",
+                        "contentRef": content_ref,
+                    }),
+                ),
+                vec![NewEvent::new(
+                    format!("event:steering-receipt-{}", suffix(&input.submission_id)),
+                    Category::SteeringReceipt,
+                    identity,
+                    serde_json::to_value(&accepted).unwrap(),
+                )],
+            )
+            .unwrap();
+        input
+    }
+
+    fn receipt_states(store: &Store, session_id: &str, branch_id: &str) -> Vec<String> {
+        store
+            .read_all_events(session_id, branch_id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.category == Category::SteeringReceipt)
+            .map(|event| event.payload["status"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn concurrent_drain_and_close_flush_agree_on_one_receipt() {
+        let root = std::env::temp_dir().join(format!("pet-steering-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(pet_store::StoreOptions::new(
+            &root,
+            "profile:test",
+            "instance:test",
+            1,
+        ))
+        .unwrap();
+        let identity = Identity::new(
+            "profile:test",
+            "instance:test",
+            1,
+            "backend:test",
+            "session:race",
+            "branch:main",
+        )
+        .with_turn("turn:race");
+        store
+            .record_turn_start(&identity, "turn:race", None)
+            .unwrap();
+        let input = steering_input(&store, &identity, "submission:race", "receipt:race");
+
+        let flush = |close: bool| {
+            let store = store.clone();
+            let identity = identity.clone();
+            let queue = crate::SharedSteering::new();
+            queue.offer(input.clone());
+            std::thread::spawn(move || {
+                let (ids, _) =
+                    flush_steering(&store, &identity, &queue, &NullDisplay, close).expect("flush");
+                let status = store
+                    .steering_receipt("session:race", "branch:main", "submission:race")
+                    .expect("read receipt")
+                    .expect("receipt");
+                (ids, status.status, queue.deferred_at_close())
+            })
+        };
+        let drain = flush(false);
+        let close = flush(true);
+        let drain = drain.join().expect("drain pass");
+        let close = close.join().expect("close pass");
+        assert_eq!(drain.0, ["submission:race".to_string()]);
+        assert_eq!(
+            close.0,
+            if close.1 == "deferred" {
+                vec!["submission:race".to_string()]
+            } else {
+                Vec::new()
+            },
+            "a close that lost the race to a drain must not name it as pending"
+        );
+        assert_eq!(
+            drain.1, close.1,
+            "both passes must read the same durable conclusion"
+        );
+        assert_eq!(
+            close.2,
+            if close.1 == "deferred" {
+                vec!["submission:race".to_string()]
+            } else {
+                Vec::new()
+            },
+            "the close pass names the correction exactly when the log says it was deferred"
+        );
+
+        let states = receipt_states(&store, "session:race", "branch:main");
+        assert_eq!(
+            states.len(),
+            2,
+            "accepted plus exactly one terminal: {states:?}"
+        );
+        assert_eq!(states[0], "accepted");
+        assert_eq!(states[1], drain.1);
+        assert!(matches!(states[1].as_str(), "drained" | "deferred"));
+
+        // A third pass, after both settled, is a pure read: no event, no conflict.
+        let before = store
+            .read_all_events("session:race", "branch:main")
+            .unwrap()
+            .len();
+        let queue = crate::SharedSteering::new();
+        queue.offer(input);
+        let (ids, written) = flush_steering(&store, &identity, &queue, &NullDisplay, true).unwrap();
+        assert_eq!(
+            ids,
+            if drain.1 == "deferred" {
+                vec!["submission:race".to_string()]
+            } else {
+                Vec::new()
+            },
+            "a retry reports the correction only while the log still owes it"
+        );
+        assert_eq!(written, 0);
+        assert_eq!(
+            store
+                .read_all_events("session:race", "branch:main")
+                .unwrap()
+                .len(),
+            before
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A store written before the receipt became its own event — or one where the crash
+    /// landed between the admission and that event — has an admission and no receipt.
+    /// Flushing must repair the pair, not strand the submission.
+    #[test]
+    fn flush_repairs_an_admission_that_has_no_receipt_event() {
+        let root = std::env::temp_dir().join(format!("pet-steering-legacy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(pet_store::StoreOptions::new(
+            &root,
+            "profile:test",
+            "instance:test",
+            1,
+        ))
+        .unwrap();
+        let identity = Identity::new(
+            "profile:test",
+            "instance:test",
+            1,
+            "backend:test",
+            "session:legacy",
+            "branch:main",
+        )
+        .with_turn("turn:legacy");
+        store
+            .record_turn_start(&identity, "turn:legacy", None)
+            .unwrap();
+        let input = steering_input(&store, &identity, "submission:legacy", "receipt:legacy");
+        store
+            .append_admitted_intent(NewEvent::new(
+                format!(
+                    "event:steering-{}",
+                    pet_kernel::canonical::sha256_hex(input.receipt.receipt_id.as_bytes())
+                ),
+                Category::UserIntent,
+                &identity,
+                json!({
+                    "submissionId": "submission:legacy",
+                    "acceptanceReceiptRef": input.receipt.receipt_id,
+                    "intentKind": "steering",
+                    "sourceKind": "ui",
+                    "payloadDigest": input.receipt.payload_digest,
+                    "canonicalizationVersion": "g1-cjson-v1",
+                    "steeringReceipt": input.steering_receipt,
+                }),
+            ))
+            .unwrap();
+        assert!(store
+            .steering_receipt("session:legacy", "branch:main", "submission:legacy")
+            .unwrap()
+            .is_none());
+
+        let queue = crate::SharedSteering::new();
+        queue.offer(input);
+        let (ids, _) = flush_steering(&store, &identity, &queue, &NullDisplay, false).unwrap();
+        assert_eq!(ids, ["submission:legacy".to_string()]);
+        assert_eq!(
+            receipt_states(&store, "session:legacy", "branch:main"),
+            ["accepted", "drained"]
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The crash window the review named: `accepted` committed, no terminal state, and
+    /// the process gone. Reopening and recovering must finish the transition, and a
+    /// second recovery must find nothing left to do.
+    #[test]
+    fn a_receipt_left_at_accepted_converges_after_reopen() {
+        let root = std::env::temp_dir().join(format!("pet-steering-crash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        {
+            let store = Store::open(pet_store::StoreOptions::new(
+                &root,
+                "profile:test",
+                "instance:test",
+                1,
+            ))
+            .unwrap();
+            let identity = Identity::new(
+                "profile:test",
+                "instance:test",
+                1,
+                "backend:test",
+                "session:crash",
+                "branch:main",
+            )
+            .with_turn("turn:crash");
+            store
+                .record_turn_start(&identity, "turn:crash", None)
+                .unwrap();
+            admit_steering_without_a_terminal(
+                &store,
+                &identity,
+                "submission:crash",
+                "receipt:crash",
+            );
+            assert_eq!(
+                store
+                    .steering_receipt("session:crash", "branch:main", "submission:crash")
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                "accepted"
+            );
+            assert!(store
+                .turn("turn:crash")
+                .unwrap()
+                .unwrap()
+                .terminal_state
+                .is_none());
+        }
+
+        let store = Store::open(pet_store::StoreOptions::new(
+            &root,
+            "profile:test",
+            "instance:next",
+            2,
+        ))
+        .unwrap();
+        let identity = Identity::new(
+            "profile:test",
+            "instance:next",
+            2,
+            "backend:test",
+            "session:crash",
+            "branch:main",
+        );
+        let outcome = recover(&store, &identity).unwrap();
+        assert_eq!(outcome.settled.len(), 1);
+        assert_eq!(outcome.model_calls, 0);
+
+        let durable = store
+            .steering_receipt("session:crash", "branch:main", "submission:crash")
+            .unwrap()
+            .expect("receipt survives");
+        assert_eq!(durable.status, "deferred");
+        assert!(durable.reason.is_some());
+        assert_eq!(
+            receipt_states(&store, "session:crash", "branch:main"),
+            ["accepted", "deferred"],
+            "the receipt is no longer an orphan: exactly one terminal state follows it"
+        );
+        assert_eq!(
+            store
+                .turn("turn:crash")
+                .unwrap()
+                .unwrap()
+                .terminal_state
+                .as_deref(),
+            Some("failed")
+        );
+        let terminal = store
+            .durable_turn_terminal("session:crash", "branch:main", "turn:crash")
+            .unwrap()
+            .expect("terminal");
+        let pending: Vec<&str> = terminal.payload["pendingItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect();
+        assert!(
+            pending.iter().any(|item| item.contains("submission:crash")),
+            "the terminal must name the correction it kept: {pending:?}"
+        );
+
+        let before = store
+            .read_all_events("session:crash", "branch:main")
+            .unwrap()
+            .len();
+        recover(&store, &identity).unwrap();
+        assert_eq!(
+            store
+                .read_all_events("session:crash", "branch:main")
+                .unwrap()
+                .len(),
+            before,
+            "a second recovery writes nothing"
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A correction the model did answer before the crash was delivered; the convergent
+    /// state is `drained`, and the terminal must not claim it is still owed.
+    #[test]
+    fn a_receipt_answered_before_the_crash_converges_to_drained() {
+        let root =
+            std::env::temp_dir().join(format!("pet-steering-answered-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        {
+            let store = Store::open(pet_store::StoreOptions::new(
+                &root,
+                "profile:test",
+                "instance:test",
+                1,
+            ))
+            .unwrap();
+            let identity = Identity::new(
+                "profile:test",
+                "instance:test",
+                1,
+                "backend:test",
+                "session:answered",
+                "branch:main",
+            )
+            .with_turn("turn:answered");
+            store
+                .record_turn_start(&identity, "turn:answered", None)
+                .unwrap();
+            admit_steering_without_a_terminal(
+                &store,
+                &identity,
+                "submission:answered",
+                "receipt:answered",
+            );
+            store
+                .append_events(vec![NewEvent::new(
+                    "event:answered-msg",
+                    Category::ModelMessage,
+                    &identity,
+                    json!({
+                        "requestId": "request:answered",
+                        "providerId": "test",
+                        "modelId": "test-model",
+                        "finishReason": "stop",
+                        "blocks": [{"kind": "text", "text": "answered with the correction"}],
+                    }),
+                )])
+                .unwrap();
+        }
+
+        let store = Store::open(pet_store::StoreOptions::new(
+            &root,
+            "profile:test",
+            "instance:next",
+            2,
+        ))
+        .unwrap();
+        let identity = Identity::new(
+            "profile:test",
+            "instance:next",
+            2,
+            "backend:test",
+            "session:answered",
+            "branch:main",
+        );
+        recover(&store, &identity).unwrap();
+        let durable = store
+            .steering_receipt("session:answered", "branch:main", "submission:answered")
+            .unwrap()
+            .expect("receipt");
+        assert_eq!(durable.status, "drained");
+        assert!(durable.reason.is_none());
+        assert_eq!(
+            receipt_states(&store, "session:answered", "branch:main"),
+            ["accepted", "drained"]
+        );
+        let terminal = store
+            .durable_turn_terminal("session:answered", "branch:main", "turn:answered")
+            .unwrap()
+            .expect("terminal");
+        let pending: Vec<&str> = terminal
+            .payload
+            .get("pendingItems")
+            .and_then(serde_json::Value::as_array)
+            .map(|items| items.iter().map(|item| item.as_str().unwrap()).collect())
+            .unwrap_or_default();
+        assert!(
+            !pending
+                .iter()
+                .any(|item| item.contains("submission:answered")),
+            "a delivered correction is not pending: {pending:?}"
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// "Receipt first, settlement second" is an order in the log, not a comment: the
+    /// cancel settlement's terminal must come after both receipt events.
+    #[test]
+    fn a_cancelled_turn_writes_receipts_before_its_terminal() {
+        let root = std::env::temp_dir().join(format!("pet-steering-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = Store::open(pet_store::StoreOptions::new(
+            &root,
+            "profile:test",
+            "instance:test",
+            1,
+        ))
+        .unwrap();
+        let identity = Identity::new(
+            "profile:test",
+            "instance:test",
+            1,
+            "backend:test",
+            "session:order",
+            "branch:main",
+        )
+        .with_turn("turn:order");
+        store
+            .record_turn_start(&identity, "turn:order", None)
+            .unwrap();
+        let queue = crate::SharedSteering::new();
+        queue.offer(steering_input(
+            &store,
+            &identity,
+            "submission:order",
+            "receipt:order",
+        ));
+        let cancel = (
+            "user_cancel".to_string(),
+            pet_kernel::time::now_rfc3339_millis(),
+        );
+        let settled = settle_live_attempt(LiveAttempt {
+            store: &store,
+            identity: &identity,
+            turn_id: "turn:order",
+            cause: SettlementCause::Restart,
+            display: &NullDisplay,
+            steering: Some(&queue),
+            cancelled_batch: None,
+            cancel: Some(&cancel),
+            owns_attempt: true,
+        })
+        .unwrap();
+        assert_eq!(settled, Some(true));
+
+        let events = store
+            .read_all_events("session:order", "branch:main")
+            .unwrap();
+        let states: Vec<String> = events
+            .iter()
+            .filter(|event| event.category == Category::SteeringReceipt)
+            .map(|event| event.payload["status"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(states, ["accepted", "deferred"]);
+        let terminal = events
+            .iter()
+            .find(|event| event.category == Category::TurnTerminal)
+            .expect("terminal");
+        let last_receipt = events
+            .iter()
+            .filter(|event| event.category == Category::SteeringReceipt)
+            .map(|event| event.sequence)
+            .max()
+            .unwrap();
+        assert!(
+            last_receipt < terminal.sequence,
+            "receipts land before the settlement: {last_receipt} vs {}",
+            terminal.sequence
+        );
+        assert_eq!(terminal.payload["terminalState"], "cancelled");
+        let pending: Vec<&str> = terminal.payload["pendingItems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item.as_str().unwrap())
+            .collect();
+        assert!(
+            pending.iter().any(|item| item.contains("submission:order")),
+            "the settlement names the correction it kept: {pending:?}"
+        );
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn accepted_cancel_distinguishes_tool_call_from_durable_started() {
@@ -1377,6 +3017,91 @@ mod tests {
         store
             .set_operation_state(&scope, operation, OperationState::Started, None)
             .unwrap();
+    }
+
+    #[test]
+    fn child_deadline_only_exhausts_budget_after_effects_are_reconciled() {
+        let root = std::env::temp_dir().join(format!(
+            "pet-deadline-effects-{}-{}",
+            std::process::id(),
+            pet_kernel::time::now_epoch_millis()
+        ));
+        let store = Store::open(pet_store::StoreOptions::new(
+            &root,
+            "profile:test",
+            "instance:deadline",
+            1,
+        ))
+        .unwrap();
+        for (turn_id, expected) in [
+            ("turn:unknown-write", TerminalState::Failed),
+            ("turn:closed-read", TerminalState::BudgetExhausted),
+        ] {
+            let identity = Identity::new(
+                "profile:test",
+                "instance:deadline",
+                1,
+                "backend:test",
+                "session:deadline",
+                "branch:main",
+            )
+            .with_turn(turn_id);
+            store.record_turn_start(&identity, turn_id, None).unwrap();
+            let unknown = expected == TerminalState::Failed;
+            if unknown {
+                store
+                    .set_operation_state(
+                        &identity,
+                        "operation:write",
+                        OperationState::Unknown,
+                        None,
+                    )
+                    .unwrap();
+            } else {
+                seed_started_read(&store, &identity, "operation:deadline-read");
+            }
+            let turn = store.turn(turn_id).unwrap().unwrap();
+            let settlement = settle_turn(
+                &store,
+                &identity,
+                &turn,
+                SettlementCause::ChildDeadline(ChildDeadline {
+                    wall_clock_ms: 700,
+                    elapsed_ms: 701,
+                    fired_at_ms: pet_kernel::time::now_epoch_millis(),
+                }),
+                &NullDisplay,
+                None,
+                Some(TurnUsage {
+                    requests: vec![],
+                    usage_complete: true,
+                    missing_request_ids: vec![],
+                }),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(settlement.terminal_state, expected);
+            let event = store
+                .event_by_id(&settlement.terminal_event_id)
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.payload["terminalState"], json!(expected));
+            assert_eq!(event.payload["quiescence"]["sideEffectUnknown"], unknown);
+            assert_eq!(event.payload["budgetSnapshotRef"].is_null(), unknown);
+            if unknown {
+                assert_eq!(
+                    settlement.reason_codes[0].code,
+                    "side_effect_unknown_unresolved"
+                );
+                assert_eq!(event.payload["quiescence"]["executionQuiescent"], false);
+                assert_eq!(
+                    event.payload["pendingItems"][0],
+                    "operation:write: reconcile required"
+                );
+            }
+        }
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A1: the cancel record is written after the read-only pass, so it has to state the

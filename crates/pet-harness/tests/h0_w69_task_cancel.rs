@@ -19,9 +19,11 @@
 //! 5. an id nobody knows is refused, not invented;
 //! 6. a real child's tool calls are readable, and they carry no arguments.
 
+use std::future::{poll_fn, Future};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -29,7 +31,6 @@ use serde_json::json;
 use pet_harness::tasks::{
     ChildRunContext, ChildRunOutcome, ChildRunner, ParentScope, RegisteredProcess, ResultKind,
     SpawnRequest, TaskBudget, TaskConfig, TaskError, TaskService, WorkspaceMode,
-    SUBTASK_CANCEL_DRAIN,
 };
 use pet_kernel::event::{EffectClass, TargetKind, VersionState};
 use pet_kernel::ports::{
@@ -83,6 +84,7 @@ fn request(task: &str) -> SpawnRequest {
         deadline_ms: None,
         role_id: None,
         detach: false,
+        origin: Default::default(),
     }
 }
 
@@ -218,6 +220,40 @@ impl ChildRunner for StubbornRunner {
     }
 }
 
+/// Honours the stop and then waits to be released before finishing — the reviewer that is still
+/// tearing down when the cancel arrives, which is exactly when a stop must drain instead of
+/// settling the child from the outside. The gate makes "the drain is still waiting" observable
+/// instead of a timing guess.
+struct SlowExitRunner {
+    in_cleanup: AtomicUsize,
+    release: tokio::sync::Notify,
+}
+
+impl SlowExitRunner {
+    fn new() -> Arc<SlowExitRunner> {
+        Arc::new(SlowExitRunner {
+            in_cleanup: AtomicUsize::new(0),
+            release: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+impl ChildRunner for SlowExitRunner {
+    fn run(&self, _ctx: ChildRunContext, cancel: CancelToken) -> BoxFut<'_, ChildRunOutcome> {
+        Box::pin(async move {
+            while !cancel.is_cancelled() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            self.in_cleanup.store(1, Ordering::SeqCst);
+            self.release.notified().await;
+            let mut outcome = ChildRunOutcome::failed("");
+            outcome.kind = ResultKind::Committed;
+            outcome.summary = "the reviewer wrote its verdict".to_string();
+            outcome
+        })
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 1. a per-child stop settles that child and leaves its sibling alone
 // ---------------------------------------------------------------------------
@@ -308,12 +344,13 @@ async fn a_per_child_cancel_stops_only_the_child_it_names() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_child_that_ignores_the_stop_is_recorded_instead_of_left_looking_busy() {
+async fn a_child_that_ignores_the_stop_is_reported_as_quiescence_pending() {
     let root = temp_dir("stubborn");
     let workspace = root.join("workspace");
     let runner = StubbornRunner::new();
+    let drain_ms = 120u64;
     let service = TaskService::new(
-        TaskConfig::new(2),
+        TaskConfig::new(2).with_cancel_drain_idle_ms(drain_ms),
         Arc::clone(&runner) as Arc<dyn ChildRunner>,
         root.join("tasks"),
     );
@@ -342,43 +379,464 @@ async fn a_child_that_ignores_the_stop_is_recorded_instead_of_left_looking_busy(
 
     assert!(outcome.accepted, "{outcome:?}");
     assert!(
-        !outcome.drained,
-        "a runner that never came back did not confirm anything: {outcome:?}"
+        outcome.pending,
+        "the drain ended while the child was still running: {outcome:?}"
+    );
+    assert!(!outcome.drained, "{outcome:?}");
+    assert!(
+        !outcome.settled,
+        "no terminal record may be fabricated for a child that never stopped: {outcome:?}"
+    );
+    assert!(!outcome.quiescent, "{outcome:?}");
+    assert_eq!(outcome.phase, "running", "{outcome:?}");
+    assert!(
+        elapsed >= Duration::from_millis(drain_ms) && elapsed < Duration::from_secs(3),
+        "the answer is bounded by the configured idle drain: {elapsed:?}"
     );
     assert!(
-        elapsed >= SUBTASK_CANCEL_DRAIN && elapsed < SUBTASK_CANCEL_DRAIN * 2,
-        "the answer is bounded by the drain, not by the runner's own patience: {elapsed:?}"
-    );
-    assert!(
-        outcome.settled,
-        "it still gets a terminal record, because a row that keeps saying 'running' after the \
-         user pressed stop is the fake busy this lane exists to end: {outcome:?}"
-    );
-    assert!(
-        outcome.note.contains("did not settle within"),
-        "and the note says the drain timed out: {}",
+        outcome.note.contains("quiescence_pending") && outcome.note.contains("idle drain"),
+        "the note names the pending quiescence honestly: {}",
         outcome.note
     );
-    let result = service
-        .child(&receipt.task_id)
-        .and_then(|child| child.result)
-        .expect("a result");
-    assert_eq!(
-        result.kind,
-        ResultKind::Cancelled,
-        "no process of it survives, so it is `cancelled` — not `failed` and not `unknown`: {result:?}"
-    );
+    let child = service.child(&receipt.task_id).expect("the child exists");
+    assert_eq!(child.phase.as_str(), "running");
     assert!(
-        result
-            .summary
-            .contains("no process of it is running any more"),
-        "and the summary says what was proven: {}",
-        result.summary
+        child.result.is_none(),
+        "a child that did not stop must not get a fabricated cancelled result: {child:?}"
+    );
+    assert_eq!(
+        service
+            .ledger(PARENT_TURN)
+            .expect("ledger")
+            .child_reserved(&receipt.task_id),
+        4,
+        "the reservation stays until the child really settles"
     );
     assert_eq!(
         service.processes().still_running(),
         Vec::<String>::new(),
         "the probe the child started was ended by the same stop"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 2a. progress resets the idle drain; only a real lack of progress times out
+// ---------------------------------------------------------------------------
+
+/// Ignores its cancel token and finishes on its own after `duration` with a committed result.
+struct ProgressFinishingRunner {
+    duration: Duration,
+}
+
+impl ChildRunner for ProgressFinishingRunner {
+    fn run(&self, _ctx: ChildRunContext, _cancel: CancelToken) -> BoxFut<'_, ChildRunOutcome> {
+        let duration = self.duration;
+        Box::pin(async move {
+            tokio::time::sleep(duration).await;
+            let mut outcome = ChildRunOutcome::failed("");
+            outcome.kind = ResultKind::Committed;
+            outcome.summary = "progressed to a real finish".to_string();
+            outcome
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_progressing_child_resets_the_idle_drain_and_settles_normally() {
+    let root = temp_dir("progress-drain");
+    let workspace = root.join("workspace");
+    let service = TaskService::new(
+        TaskConfig::new(2).with_cancel_drain_idle_ms(80),
+        Arc::new(ProgressFinishingRunner {
+            duration: Duration::from_millis(350),
+        }),
+        root.join("tasks"),
+    );
+    let scope = scope(&workspace);
+    let receipt = service
+        .spawn(&scope, request("keep making progress"))
+        .await
+        .expect("spawned");
+    wait_until(
+        || phase_of(&service, &receipt.task_id) == "running",
+        "the child to run",
+    )
+    .await;
+
+    let ticker = tokio::spawn({
+        let service = Arc::clone(&service);
+        let child_session = receipt.child_session_id.clone();
+        async move {
+            for step in 0..20u32 {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                service.record_progress(&child_session, &format!("step {step}"));
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let started = Instant::now();
+    let outcome = service
+        .cancel_child(
+            PARENT_TURN,
+            PARENT_SESSION,
+            &receipt.task_id,
+            "user_stop_child",
+        )
+        .await
+        .expect("the parent may stop its own child");
+    let elapsed = started.elapsed();
+    ticker.abort();
+
+    assert!(
+        elapsed >= Duration::from_millis(200),
+        "progress kept the drain alive past the 80 ms idle window: {elapsed:?}"
+    );
+    assert!(
+        outcome.drained && outcome.settled && outcome.quiescent && !outcome.pending,
+        "the child finished for real and drained: {outcome:?}"
+    );
+    let result = service
+        .read(&receipt.task_id)
+        .expect("the child's recorded result");
+    assert_eq!(
+        result.result_revision, 1,
+        "the child produced its own settlement: {result:?}"
+    );
+    assert!(
+        result.summary.contains("real finish"),
+        "the child's own outcome, not a fabricated cancel: {result:?}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A process whose proof of stop arrives after `stops_at`: its registry entry changing from
+/// live to stopped is cancel-drain progress even while the runner itself makes none.
+struct StoppingLaterProcess {
+    stops_at: Instant,
+}
+
+impl RegisteredProcess for StoppingLaterProcess {
+    fn terminate(&self) -> bool {
+        Instant::now() >= self.stops_at
+    }
+
+    fn stopped(&self) -> bool {
+        Instant::now() >= self.stops_at
+    }
+
+    fn describe(&self) -> String {
+        "delayed-stop probe".to_string()
+    }
+}
+
+struct DelayedStopRunner {
+    stops_after: Duration,
+}
+
+impl ChildRunner for DelayedStopRunner {
+    fn run(&self, ctx: ChildRunContext, _cancel: CancelToken) -> BoxFut<'_, ChildRunOutcome> {
+        let stops_at = Instant::now() + self.stops_after;
+        Box::pin(async move {
+            ctx.processes.register(
+                ctx.task_id.clone(),
+                Arc::new(StoppingLaterProcess { stops_at }),
+            );
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            ChildRunOutcome::failed("never stopped")
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_registered_process_proving_stopped_resets_the_idle_drain() {
+    let root = temp_dir("process-progress");
+    let workspace = root.join("workspace");
+    let idle_ms = 80u64;
+    let service = TaskService::new(
+        TaskConfig::new(2).with_cancel_drain_idle_ms(idle_ms),
+        Arc::new(DelayedStopRunner {
+            stops_after: Duration::from_millis(40),
+        }),
+        root.join("tasks"),
+    );
+    let scope = scope(&workspace);
+    let receipt = service
+        .spawn(&scope, request("stop a process later"))
+        .await
+        .expect("spawned");
+    wait_until(
+        || service.processes().len() == 1,
+        "the child to register its process",
+    )
+    .await;
+
+    let started = Instant::now();
+    let outcome = service
+        .cancel_child(
+            PARENT_TURN,
+            PARENT_SESSION,
+            &receipt.task_id,
+            "user_stop_child",
+        )
+        .await
+        .expect("the parent may stop its own child");
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed >= Duration::from_millis(105),
+        "the process proving it stopped reset the idle drain, so the wait outlived one idle window: {elapsed:?}"
+    );
+    assert!(
+        outcome.pending && !outcome.settled && !outcome.quiescent,
+        "the runner still never settled: {outcome:?}"
+    );
+    assert!(
+        service
+            .processes()
+            .still_running_for(&receipt.task_id)
+            .is_empty(),
+        "the registered process did prove it stopped"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 2c. parent cancel: one slow child, one normal; only the slow one stays pending
+// ---------------------------------------------------------------------------
+
+struct MixedCancelRunner;
+
+impl ChildRunner for MixedCancelRunner {
+    fn run(&self, ctx: ChildRunContext, cancel: CancelToken) -> BoxFut<'_, ChildRunOutcome> {
+        Box::pin(async move {
+            if ctx.instruction.contains("slow") {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                return ChildRunOutcome::failed("slow child ignored its cancel");
+            }
+            while !cancel.is_cancelled() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            ChildRunOutcome::cancelled("stopped promptly")
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parent_cancel_reports_only_the_slow_child_as_pending() {
+    let root = temp_dir("mixed-parent-cancel");
+    let workspace = root.join("workspace");
+    let service = TaskService::new(
+        TaskConfig::new(2).with_cancel_drain_idle_ms(120),
+        Arc::new(MixedCancelRunner),
+        root.join("tasks"),
+    );
+    let scope = scope(&workspace);
+    let slow = service
+        .spawn(&scope, request("slow job"))
+        .await
+        .expect("spawned");
+    let fast = service
+        .spawn(&scope, request("fast job"))
+        .await
+        .expect("spawned");
+    wait_until(
+        || {
+            phase_of(&service, &slow.task_id) == "running"
+                && phase_of(&service, &fast.task_id) == "running"
+        },
+        "both children to run",
+    )
+    .await;
+
+    let report = service.cancel_parent(PARENT_TURN).await;
+    assert_eq!(report.cancel_requested, 2, "{report:?}");
+    assert_eq!(
+        report.pending,
+        vec![slow.task_id.clone()],
+        "only the slow child is still not settled: {report:?}"
+    );
+    assert_eq!(report.settled, 1, "the fast child settled: {report:?}");
+    assert!(!report.quiescent, "{report:?}");
+    assert!(
+        phase_of(&service, &fast.task_id) == "settled",
+        "the fast child reached a terminal phase"
+    );
+    assert_eq!(
+        service.read(&fast.task_id).map(|result| result.kind),
+        Some(ResultKind::Cancelled)
+    );
+    assert_eq!(
+        phase_of(&service, &slow.task_id),
+        "running",
+        "the slow child keeps its non-terminal phase"
+    );
+    assert!(
+        service
+            .child(&slow.task_id)
+            .and_then(|child| child.result)
+            .is_none(),
+        "no fabricated result for the slow child"
+    );
+    let ledger = service.ledger(PARENT_TURN).expect("ledger");
+    assert_eq!(
+        ledger.child_reserved(&slow.task_id),
+        4,
+        "its reservation stays until it really settles"
+    );
+    assert_eq!(
+        ledger.child_reserved(&fast.task_id),
+        0,
+        "the settled child's reservation went back"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parent_finish_propagates_pending_and_never_claims_quiescence() {
+    let root = temp_dir("finish-pending");
+    let workspace = root.join("workspace");
+    let runner = StubbornRunner::new();
+    let service = TaskService::new(
+        TaskConfig::new(2).with_cancel_drain_idle_ms(120),
+        Arc::clone(&runner) as Arc<dyn ChildRunner>,
+        root.join("tasks"),
+    );
+    let scope = scope(&workspace);
+    let receipt = service
+        .spawn(&scope, request("hold the probe open"))
+        .await
+        .expect("spawned");
+    wait_until(
+        || runner.started.load(Ordering::SeqCst) == 1,
+        "the child to start",
+    )
+    .await;
+
+    let report = service.finish_after_terminal(PARENT_TURN).await;
+    assert_eq!(
+        report.cancelled,
+        vec![receipt.task_id.clone()],
+        "{report:?}"
+    );
+    assert_eq!(
+        report.pending,
+        vec![receipt.task_id.clone()],
+        "finish_after_terminal passes through what the drain could not settle: {report:?}"
+    );
+    assert!(
+        !report.quiescent,
+        "a timeout must not turn into quiescent:true: {report:?}"
+    );
+    assert_eq!(
+        phase_of(&service, &receipt.task_id),
+        "running",
+        "the stubborn child remains non-terminal"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 2b. a completion a waiter already received still drains on cancel
+// ---------------------------------------------------------------------------
+
+/// Astra P1-3: the evaluator's waiter (`wait_evaluator`) starts before the cancel does, so it is
+/// the first holder of the child's completion notice. That must not make the cancel blind: a
+/// child that is still exiting must be drained (bounded), the pool and its reservation must stay
+/// held while the drain waits, and only a real timeout may settle it from the outside. Before the
+/// fix the cancel got `None` from the one-shot slot, fabricated an abandoned record, and the
+/// child's own settlement — already produced, still exiting — was dropped.
+#[tokio::test]
+async fn a_cancel_drains_a_completion_a_waiter_already_took() {
+    let root = temp_dir("waiter-drain");
+    let workspace = root.join("workspace");
+    let runner = SlowExitRunner::new();
+    let service = TaskService::new(
+        TaskConfig::new(2),
+        Arc::clone(&runner) as Arc<dyn ChildRunner>,
+        root.join("tasks"),
+    );
+    let scope = scope(&workspace);
+    let receipt = service
+        .spawn(&scope, request("judge the deliverable"))
+        .await
+        .expect("spawned");
+
+    // This is the evaluator's own waiter: it takes the completion notice before the cancel
+    // does. `wait_evaluator` clones the shared receiver synchronously, before its only await,
+    // so a first poll that comes back `Pending` is the proof that the notice is already in the
+    // waiter's hands.
+    let mut waiter = Box::pin(service.wait_evaluator(&receipt.task_id));
+    poll_fn(|cx| match waiter.as_mut().poll(cx) {
+        Poll::Pending => Poll::Ready(()),
+        Poll::Ready(_) => panic!("the waiter answered before the cancel started"),
+    })
+    .await;
+
+    let stopper = tokio::spawn({
+        let service = Arc::clone(&service);
+        let task_id = receipt.task_id.clone();
+        async move {
+            service
+                .cancel_child(
+                    PARENT_TURN,
+                    PARENT_SESSION,
+                    &task_id,
+                    "parent turn cancelled",
+                )
+                .await
+        }
+    });
+    wait_until(
+        || runner.in_cleanup.load(Ordering::SeqCst) == 1,
+        "the runner's exit cleanup",
+    )
+    .await;
+
+    // While the child is still exiting, the child is neither settled nor refunded.
+    assert_eq!(
+        phase_of(&service, &receipt.task_id),
+        "running",
+        "a cancel must drain the child, not settle it from the outside while it is still exiting"
+    );
+    let during = service
+        .ledger(PARENT_TURN)
+        .expect("the turn still holds its pool");
+    assert_eq!(
+        during.reserved_by_child.get(&receipt.task_id),
+        Some(&4u64),
+        "the reservation is still held while the drain waits: {during:?}"
+    );
+
+    // Let the child finish its own exit; the cancel's drain was waiting for exactly this.
+    runner.release.notify_one();
+    let outcome = stopper
+        .await
+        .expect("the cancel task")
+        .expect("the parent may stop its own child");
+    assert!(
+        outcome.drained,
+        "the completion the waiter already received must still drain: {outcome:?}"
+    );
+    assert!(outcome.settled, "{outcome:?}");
+    assert_eq!(outcome.phase, "settled");
+    let result = service
+        .child(&receipt.task_id)
+        .and_then(|child| child.result)
+        .expect("a result");
+    assert!(
+        result.summary.contains("wrote its verdict"),
+        "the child's own settlement survives the cancel: {result:?}"
+    );
+    assert!(
+        !result.summary.contains("has not settled"),
+        "the service did not fabricate an abandoned record: {result:?}"
+    );
+    let waited = waiter.await.expect("the evaluator's waiter answers");
+    assert_eq!(
+        waited.summary, result.summary,
+        "the waiter and the recorded result are the same settlement"
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -772,6 +1230,7 @@ fn child_runner(
         // A double with no harness behind it: no cross-turn memory, so a resumed child here
         // makes no prefix claim (the build under test is the cancel path, not the cache).
         context_memory: None,
+        request_observer: None,
     });
     runner
 }

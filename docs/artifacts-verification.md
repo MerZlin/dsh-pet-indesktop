@@ -32,6 +32,14 @@ believing something was checked that was not. An unknown `mode` value is refused
 Both refusals happen before the turn starts, so no model call and no token is spent on a
 submission that could never complete.
 
+## When the submission has no verification
+
+A turn that actually wrote workspace deliverables and has no submission `verification` does not invent a passing criterion. It closes `delivered_unverified` unless it already ran at least one `exec.run` command to a real zero exit. Only then does the harness offer one bounded, tools-withheld request to select a verification command from those exact prior executions (bounded to 32 distinct candidates).
+
+The reply must match a stored argv, working directory and zero expected exit exactly; a new command, a different directory, a non-zero expected exit or an added `expectFile`/`expectDigest` is not accepted. No candidate or no match means no verification child and no evidence record. If the supplement request itself fails (a provider/transport failure such as `http_error_no_body`, a timeout, or a request that cannot be sent), its reason detail and pending items name the supplement failure with the provider's error detail and state that prior successful `exec.run` candidates already existed; it is not reported as a model refusal or as the absence of candidates. With no delivery blocker the turn still closes `delivered_unverified` with `delivered_without_criteria`; when a spent ceiling (wall clock or request limit) sends it through the existing delivery-blocker terminal instead, that terminal and its budget reason keep their existing `failed · verification_inconclusive` semantics while the same supplement failure and candidate facts travel in its reason detail and pending items. A shared parent-budget refusal and cancellation keep their existing budget/cancel terminals. A prior `exec.run` is only a candidate, never a reusable approval: every independent verification run asks the host `ApprovalBroker` again. Denial, expiry, cancellation or a refusing broker prevents the spawn; an unattended host can approve through its explicitly configured broker, but is never allowed merely for being unattended.
+
+An approved command is run by the ordinary independent `ProcessVerifier`, with the existing bounded follow-up path and real exit/stdout/stderr evidence. Its records and terminal details say that the model selected a prior command in the one-time supplement. That is an independent execution signal about that command's exit status, not an aesthetic or overall-quality judgement. A first-verification refusal returns to clean `delivered_unverified`; once an earlier verdict exists, a later refusal never erases it or writes replacement evidence. Submission-declared verification does not use this supplement path.
+
 ## What the harness records
 
 While the turn runs, the loop records every **successful write** — a tool whose declared
@@ -93,11 +101,14 @@ checked by the checker — but "this run produced that file" is not a statement 
 Two scans run around every `exec.run`, so both are bounded: at most 4 096 files, 16 MiB per
 file and 256 MiB in total, with a five-second deadline (the ceilings are
 `pet_kernel::artifacts` constants; the deadline belongs to the scanner). Dependency and
-cache directories (`.git`, `.hg`, `.svn`, `node_modules`, `__pycache__`, `venv`, `.venv`,
-`.mypy_cache`, `.pytest_cache`, `.tox`, `.gradle`, `target`) are never entered; build
-*output* directories (`build`, `dist`, `out`) are deliberately not on that list, because a
-deliverable often lands there. Links are never followed — every entry is resolved, and one
-that lands outside the workspace is refused rather than attributed.
+cache directories (`.git`, `.hg`, `.svn`, `node_modules`, `.browsers`,
+`.dsh-delivery-evidence`, `__pycache__`, `venv`, `.venv`, `.mypy_cache`, `.pytest_cache`,
+`.tox`, `.gradle`, `target`) are never entered; build *output* directories (`build`,
+`dist`, `out`) are deliberately not on that list, because a deliverable often lands there.
+`.browsers` is Playwright's default in-workspace browser install, so installing a browser
+is not read as an artifact of the run that installed it. Links are never followed — every
+entry is resolved, and one that lands outside the workspace is refused rather than
+attributed.
 
 A scan that hit a ceiling says so twice: `complete: false` in the block, and a line in the
 tool's own summary. An incomplete scan can still contribute the files it did see; what it

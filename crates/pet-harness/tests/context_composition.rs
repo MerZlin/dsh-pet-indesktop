@@ -12,9 +12,11 @@
 //!    attached that table (`attached`) or the assembly only charged for it
 //!    (`assembly_charge`);
 //! 2. **the total is the prompt that was sent.** Every message this loop appends to an
-//!    assembled context — an image placeholder, the assistant/tool pair that replays a refused
-//!    call, a finalization nudge — is on the wire, so it has to be in the same estimate the
-//!    budget decided on, exactly once. The assertions here read the messages the *provider*
+//!    assembled context — an image placeholder, a finalization nudge — is on the wire, so it
+//!    has to be in the same estimate the budget decided on, exactly once. A refused call's
+//!    assistant/tool pair is projected *inside* `pet-context` from its durable synthetic
+//!    `tool_result`, so it belongs to the assembled message half rather than `extraTokens`.
+//!    The assertions here read the messages the *provider*
 //!    received and price them with `pet_context::message_tokens`, the estimator the assembler
 //!    itself uses: an account that disagrees with the bytes next to it is the defect.
 //!
@@ -303,7 +305,7 @@ impl Fixture {
         config.profile_id = "profile:composition".to_string();
         config.instance_id = "instance:composition".to_string();
         config.instance_epoch = 1;
-        config.loop_config.budget.max_model_requests = max_model_requests;
+        config.loop_config.budget.max_model_requests = Some(max_model_requests);
         let harness = Arc::new(
             Harness::open(config)
                 .expect("open the harness")
@@ -435,9 +437,10 @@ fn stated_total(composition: &Value) -> u64 {
 ///
 /// `estimatedInputTokens` splits into the tool charge and everything that is messages; the
 /// message half has to price exactly the messages on the wire, with the estimator the assembler
-/// itself uses. `extraTokens` is the part the assembly never saw — a placeholder appended into
-/// an existing message, a replayed refusal's pair, an image payload — so it is inside that
-/// message half rather than beside it.
+/// itself uses. `extraTokens` is only for post-assembly extras the assembly never saw (an
+/// image payload, a nudge), never a second charge for a pair already inside `messages`. A
+/// refused call's durable synthetic `tool_result` pair is part of the assembly's messages, so
+/// its text is inside the message half above and `extraTokens` stays zero for it.
 fn assert_the_row_sizes_the_request_that_was_sent(row: &Value, request: &SeenRequest) {
     let composition = &row["contextComposition"];
     assert!(
@@ -503,7 +506,7 @@ async fn a_round_states_a_split_that_adds_up_and_names_its_tool_table_as_attache
     );
     assert_eq!(
         composition["estimatorVersion"],
-        json!("pet-context-bytes4-v1"),
+        json!("pet-context-class3-v1"),
         "a number that cannot name its estimator cannot be re-derived: {composition}"
     );
 
@@ -516,10 +519,7 @@ async fn a_round_states_a_split_that_adds_up_and_names_its_tool_table_as_attache
         "the composition's reserved output is the request's own ceiling"
     );
     assert_the_row_sizes_the_request_that_was_sent(row, &seen[0]);
-    // Everything this round carries beyond the assembly is the per-request environment line
-    // (P2-3) and nothing else: no placeholder, no replayed pair, no image payload on this
-    // round. The charge is therefore that one message's own price, by the same estimator the
-    // row is booked with — not "zero", which is what it was before the line existed.
+    // The environment is assembled history. No placeholder, replay or image was appended.
     let appended = seen[0].messages.last().expect("the environment line");
     assert!(
         appended.text.starts_with("[environment]"),
@@ -528,8 +528,8 @@ async fn a_round_states_a_split_that_adds_up_and_names_its_tool_table_as_attache
     );
     assert_eq!(
         composition["extraTokens"],
-        json!(pet_context::message_tokens(std::slice::from_ref(appended))),
-        "the extra charge is exactly the line the request appended: {composition}"
+        json!(0),
+        "the assembled environment must not be charged twice: {composition}"
     );
 
     let validator = usage_block_validator();
@@ -572,51 +572,193 @@ async fn a_placeholder_that_says_the_image_was_not_sent_is_in_the_prompt_it_size
     fixture.cleanup();
 }
 
-/// A call to a tool this harness does not have is replayed to the model as an assistant message
-/// that asks for it and a tool message that answers: three protocol messages' worth of text and
-/// envelopes, appended after the assembly. They are sent, so they are priced.
+/// Counts how many times one refused call appears as an assistant `tool_calls` entry.
+fn refused_call_count(messages: &[ChatMessage], tool_name: &str) -> usize {
+    messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .filter(|call| call.name == tool_name)
+        .count()
+}
+
+/// Asserts the refused call appears as exactly one closed pair with `{}` safe arguments and
+/// no raw refused arguments anywhere in the request messages.
+fn assert_refused_pair_once(messages: &[ChatMessage], tool_name: &str, raw_arg_needle: &str) {
+    assert_eq!(
+        refused_call_count(messages, tool_name),
+        1,
+        "refused call must be replayed exactly once in this request: {messages:#?}"
+    );
+    let call = messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .find(|call| call.name == tool_name)
+        .expect("refused call present");
+    assert_eq!(
+        call.arguments, "{}",
+        "replay uses safe empty arguments, never raw refused arguments: {call:?}"
+    );
+    let answers: Vec<&ChatMessage> = messages
+        .iter()
+        .filter(|message| message.role == Role::Tool && message.tool_call_id == call.id)
+        .collect();
+    assert_eq!(
+        answers.len(),
+        1,
+        "refused call has exactly one paired tool answer: {messages:#?}"
+    );
+    assert!(!answers[0].text.trim().is_empty());
+    for message in messages {
+        assert!(
+            !message.text.contains(raw_arg_needle),
+            "raw refused argument text leaked into message body: {message:#?}"
+        );
+        for other in &message.tool_calls {
+            assert!(
+                !other.arguments.contains(raw_arg_needle),
+                "raw refused argument leaked into tool call: {other:?}"
+            );
+        }
+    }
+    // Every tool answer in the request resolves a preceding call (no orphan/duplicated answer).
+    for (index, message) in messages.iter().enumerate() {
+        if message.role != Role::Tool {
+            continue;
+        }
+        let open_before: usize = messages[..index]
+            .iter()
+            .filter(|prior| prior.role == Role::Assistant)
+            .flat_map(|prior| prior.tool_calls.iter())
+            .filter(|prior_call| prior_call.id == message.tool_call_id)
+            .count();
+        let answered_up_to: usize = messages[..=index]
+            .iter()
+            .filter(|prior| prior.role == Role::Tool && prior.tool_call_id == message.tool_call_id)
+            .count();
+        assert_eq!(
+            open_before, 1,
+            "tool answer {} must refer to one declared call: {messages:#?}",
+            message.tool_call_id
+        );
+        assert_eq!(
+            answered_up_to, 1,
+            "call {} must have exactly one answer, not duplicates: {messages:#?}",
+            message.tool_call_id
+        );
+    }
+}
+
+/// Message token charge after removing the refused pair's two sides.
+fn message_tokens_without_refused_pair(messages: &[ChatMessage], tool_name: &str) -> u64 {
+    let call_id = messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .find(|call| call.name == tool_name)
+        .map(|call| call.id.clone())
+        .expect("refused call id");
+    let mut reduced: Vec<ChatMessage> = Vec::new();
+    for message in messages {
+        if message.role == Role::Tool && message.tool_call_id == call_id {
+            continue;
+        }
+        let mut copy = message.clone();
+        if message.role == Role::Assistant {
+            copy.tool_calls.retain(|call| call.id != call_id);
+            if copy.tool_calls.is_empty() && copy.text.trim().is_empty() {
+                continue;
+            }
+        }
+        reduced.push(copy);
+    }
+    pet_context::message_tokens(&reduced)
+}
+
+/// A refused call is durable (`unpaired_synthetic` `tool_result`, never a `tool_call` record)
+/// and `pet-context` pairs it into every later round, the next turn and the budget estimate.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_replayed_rejection_is_in_the_prompt_it_sizes() {
+    let input = PathBuf::from("input.txt");
+    let raw_arg_needle = "the tool that does not exist";
     let fixture = Fixture::new(
         "rejected",
         vec![
             Step::UnknownTool(Report::Measured(4_000)),
+            Step::Read(input, Report::Measured(4_100)),
+            Step::Answer(Report::Measured(4_400)),
             Step::Answer(Report::Measured(4_400)),
         ],
-        4,
+        6,
     );
     let ledger = fixture.run_turn(1).await;
+    fixture.run_turn(2).await;
     let seen = fixture.seen();
     assert_eq!(
         seen.len(),
-        2,
-        "the refused call, then the next round: {seen:?}"
+        4,
+        "turn 1 rounds 1-3 plus one next-turn request: {seen:?}"
     );
+    for round_request in &seen[1..] {
+        assert_refused_pair_once(&round_request.messages, "no.such.tool", raw_arg_needle);
+    }
+    assert_refused_pair_once(&seen[3].messages, "no.such.tool", raw_arg_needle);
+
+    let ledger_rows = rows(&ledger);
+    assert_eq!(
+        ledger_rows.len(),
+        3,
+        "turn 1 booked three model requests: {ledger}"
+    );
+    for index in [1, 2] {
+        let row = &ledger_rows[index];
+        let composition = &row["contextComposition"];
+        assert_the_row_sizes_the_request_that_was_sent(row, &seen[index]);
+        assert_eq!(
+            composition["extraTokens"],
+            json!(0),
+            "the refusal pair is already inside the assembly estimate, never double-charged as extraTokens: {row}"
+        );
+        let sent_message_tokens = pet_context::message_tokens(&seen[index].messages);
+        let without_pair =
+            message_tokens_without_refused_pair(&seen[index].messages, "no.such.tool");
+        assert!(
+            sent_message_tokens > without_pair,
+            "the refusal pair carries real tokens inside the assembly message account: with={sent_message_tokens}, without={without_pair}"
+        );
+    }
+
+    let events = fixture
+        .harness
+        .store()
+        .read_all_events(SESSION, BRANCH)
+        .expect("read session branch events");
     assert!(
-        seen[1].messages.iter().any(|message| message
-            .tool_calls
+        !events
             .iter()
-            .any(|call| call.name == "no.such.tool")),
-        "the second request replays the refused call: {:#?}",
-        seen[1].messages
+            .any(|e| e.category == Category::ToolCall && e.payload["toolName"] == "no.such.tool"),
+        "a pre-operation refusal never writes a Category::ToolCall record"
     );
-    assert!(
-        seen[1]
-            .messages
-            .iter()
-            .any(|message| message.role == Role::Tool),
-        "and the answer that pairs with it: {:#?}",
-        seen[1].messages
+    let synthetic_rows: Vec<&Value> = events
+        .iter()
+        .filter(|e| {
+            e.category == Category::ToolResult
+                && e.payload["pairState"] == "unpaired_synthetic"
+                && e.payload["toolName"] == "no.such.tool"
+        })
+        .map(|e| &e.payload)
+        .collect();
+    assert_eq!(
+        synthetic_rows.len(),
+        1,
+        "exactly one durable synthetic refusal result backs all replays: {synthetic_rows:?}"
     );
-    let second = &rows(&ledger)[1];
-    assert!(
-        second["contextComposition"]["extraTokens"]
-            .as_u64()
-            .unwrap_or(0)
-            > 0,
-        "the replay is a charge the assembly never saw: {second}"
-    );
-    assert_the_row_sizes_the_request_that_was_sent(second, &seen[1]);
+    assert_eq!(synthetic_rows[0]["outcome"], json!("not_started"));
+    for payload in &synthetic_rows {
+        let serialized = serde_json::to_string(payload).expect("serialize payload");
+        assert!(
+            !serialized.contains(raw_arg_needle),
+            "raw refused arguments never enter the durable synthetic result payload: {payload}"
+        );
+    }
     fixture.cleanup();
 }
 
@@ -845,20 +987,14 @@ async fn a_round_that_can_call_tools_still_states_the_table_as_attached() {
         json!("attached"),
         "{row}"
     );
-    // What the round carries beyond the assembly is the environment line (P2-3) — priced, and
-    // priced by the estimator the row uses — not the tool table, which is why the table is
-    // `attached` and charged as schema above.
+    // The environment line is already charged as history.
     let appended = seen[0].messages.last().expect("the environment line");
     assert!(
         appended.text.starts_with("[environment]"),
         "the one appended block is the environment line: {}",
         appended.text
     );
-    assert_eq!(
-        row["contextComposition"]["extraTokens"],
-        json!(pet_context::message_tokens(std::slice::from_ref(appended))),
-        "{row}"
-    );
+    assert_eq!(row["contextComposition"]["extraTokens"], json!(0), "{row}");
     assert_the_row_sizes_the_request_that_was_sent(row, &seen[0]);
     fixture.cleanup();
 }
@@ -1071,9 +1207,10 @@ fn seed_turns(harness: &Harness, turns: u64) -> u64 {
     last
 }
 
-/// A summary ask is a request like any other: one message, no system layer of its own, no tool
-/// table. Its size is what the budget decides the answer ceiling on, so the composition and the
-/// budget have to be the same number — and that number counts the message's envelope.
+/// A summary ask is a request like any other: the conversation's stable system prefix, then the
+/// frozen material, and no tool table. Its size is what the budget decides the answer ceiling on,
+/// so the composition and the budget have to be the same number — and that number counts both
+/// messages' envelopes.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_summary_ask_is_sized_by_the_same_estimate_that_budgets_it() {
     let fixture = Fixture::with_limits(
@@ -1109,16 +1246,17 @@ async fn a_summary_ask_is_sized_by_the_same_estimate_that_budgets_it() {
         .find(|row| row["requestKind"] == json!("compaction"))
         .expect("the summary's own row");
 
+    assert_eq!(summary.messages.len(), 2, "{:#?}", summary.messages);
+    assert_eq!(summary.messages[0].role, Role::System);
+    assert_eq!(summary.messages[1].role, Role::User);
     let priced = pet_context::message_tokens(&summary.messages);
-    let text_only: u64 = summary
-        .messages
-        .iter()
-        .map(|message| pet_context::estimate_tokens(&message.text))
-        .sum();
+    let system_only = pet_context::estimate_tokens(&summary.messages[0].text);
+    let material_only = pet_context::estimate_tokens(&summary.messages[1].text);
+    let text_only = system_only + material_only;
     assert_eq!(
         priced - text_only,
-        pet_context::MESSAGE_ENVELOPE_TOKENS,
-        "the one message of a summary ask carries exactly one envelope: {} vs {text_only}",
+        2 * pet_context::MESSAGE_ENVELOPE_TOKENS,
+        "the system prefix and the material carry one envelope each: {} vs {text_only}",
         priced
     );
 
@@ -1145,9 +1283,14 @@ async fn a_summary_ask_is_sized_by_the_same_estimate_that_budgets_it() {
         "the summary ask attaches no tool table of its own: {row}"
     );
     assert_eq!(
+        row["contextComposition"]["systemPromptTokens"],
+        json!(system_only),
+        "the reused system prefix is stated as the system prompt: {row}"
+    );
+    assert_eq!(
         row["contextComposition"]["dynamicTailTokens"],
-        json!(text_only),
-        "its one message is the material, with no stable head to speak of: {row}"
+        json!(material_only),
+        "the tail is the frozen material that follows the system prefix: {row}"
     );
 
     let validator = usage_block_validator();

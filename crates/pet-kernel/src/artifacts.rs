@@ -375,8 +375,9 @@ pub struct WorkspaceChanges {
     pub removed: Vec<WorkspaceFileFingerprint>,
     /// Entries either scan refused, in path order.
     pub refused: Vec<WorkspaceRefusedEntry>,
-    /// True only when both scans reached the end of the tree, so `added`/`modified`/
-    /// `removed` are the complete difference and not the part that was read.
+    /// True only when both scans reached the end of the tree and neither refused an entry
+    /// it could not measure, so `added`/`modified`/`removed` are the complete difference
+    /// and not the part that was read.
     pub complete: bool,
 }
 

@@ -1,6 +1,7 @@
-//! `task.spawn` / `task.list` / `task.read` / `task.cancel`: the model-visible contract of D6.
+//! `task.spawn` / `task.list` / `task.read` / `task.cancel` and siblings: the model-visible
+//! contract of D6, plus parent guidance (`task.send`) and child responses (`task.respond`).
 //!
-//! The four tools are thin on purpose. They parse the model's call, hand it to a
+//! The tools are thin on purpose. They parse the model's call, hand it to a
 //! [`TaskControl`] — which this crate cannot implement, because the lifecycle lives in
 //! `pet-harness` — and render the answer. What they must not do is decide anything: how many
 //! children may run, whether the budget covers one, whether the parent's scope allows a path, or
@@ -24,7 +25,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use pet_kernel::event::{EffectClass, RiskLevel, TargetKind, VersionState};
+use pet_kernel::event::{EffectClass, Outcome, RiskLevel, TargetKind, VersionState};
 use pet_kernel::ports::{
     ApprovalRequirement, BoxFut, PreparedCall, RecheckOutcome, TargetObservation, Tool,
     ToolContext, ToolDescriptor, ToolError, ToolExecution,
@@ -39,14 +40,23 @@ pub const READ_TOOL: &str = "task.read";
 pub const CANCEL_TOOL: &str = "task.cancel";
 /// F3 Task 2: continue a child that already reached a terminal state, on **its own** identity.
 pub const RESUME_TOOL: &str = "task.resume";
+/// Parent -> running child work guidance, visible at the child's next safe model boundary.
+pub const SEND_TOOL: &str = "task.send";
+/// Child -> parent structured finding / blocker / progress message.
+pub const RESPOND_TOOL: &str = "task.respond";
 
 pub const SPAWN_VERSION: &str = "task.spawn/1";
 pub const LIST_VERSION: &str = "task.list/1";
 pub const READ_VERSION: &str = "task.read/1";
 pub const CANCEL_VERSION: &str = "task.cancel/1";
 pub const RESUME_VERSION: &str = "task.resume/1";
+pub const SEND_VERSION: &str = "task.send/1";
+pub const RESPOND_VERSION: &str = "task.respond/1";
 
 const MAX_INSTRUCTION_CHARS: usize = 4_000;
+const MAX_GUIDANCE_CHARS: usize = 8_000;
+const MAX_RESPONSE_MESSAGE_CHARS: usize = 20_000;
+const MAX_RESPONSE_SUMMARY_CHARS: usize = 200;
 /// A batch is a **split of one job** across roles: fewer than two **children** is a single
 /// spawn, and more than four is a plan, not a batch (§Global Constraints: 2–4).
 ///
@@ -82,8 +92,9 @@ pub struct TaskSpawnCall {
     pub tool_seconds: Option<u64>,
     /// `deadlineMs`: the host's cap, tighter than the ask when both are given.
     pub deadline_ms: Option<u64>,
-    /// `roleId`: which configured fish-school role runs this child. `None` = the plain spawn
-    /// this tool has always been; the service consults the school only when this is set.
+    /// Legacy `roleId`: a fish-school role hint accepted for compatibility. `None` is the
+    /// normal automatic contract — with the school on the harness assigns the built-in role
+    /// from the job and `workspace_mode`; with it off the plain spawn keeps the old behaviour.
     pub role_id: Option<String>,
     /// `detach`: the parent's **normal** end does not wait for this child and does not cancel
     /// it (F3B Task C1). Only a fish-school spawn may detach — the user opening the school is
@@ -178,6 +189,8 @@ pub struct TaskSpawnReply {
     pub granted_requests: u64,
     pub wall_clock_ms: u64,
     pub tool_time_ms: u64,
+    /// The built-in role id the child actually runs as, when the fish school assigned one.
+    pub role_id: Option<String>,
 }
 
 /// `task.resume`: which child, and what the parent wants it to do next.
@@ -205,14 +218,380 @@ pub struct TaskResumeReply {
     pub queued: bool,
 }
 
+/// `task.send`: parent -> running child work guidance for one run generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskSendCall {
+    pub parent_turn_id: String,
+    /// The caller's own identity: session/branch/turn/operation scope and provenance.
+    pub identity: pet_kernel::Identity,
+    pub task_id: String,
+    pub message: String,
+    /// When stated, the send is refused unless it still names the running generation.
+    pub run_generation: Option<u64>,
+    pub operation_id: Option<String>,
+}
+
+/// `task.send`/`task.respond`: where one durable message write stands.
+///
+/// The write and its publication are two facts, and only the pair answers "did the message
+/// happen". Flattening them is what let a message that the store had already made durable be
+/// reported as `not_started`: the model retried a message that had landed, and the reader
+/// that only needed the publish was told the message did not exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageDelivery {
+    /// The row is durable and published: every reader sees the message now.
+    Published,
+    /// The row is durable and not published yet, so no reader sees it until the branch's next
+    /// publish advances its watermark over the row. Replaying the same operation writes
+    /// nothing; repeating the call as a new operation may write a new message.
+    Durable,
+    /// The row may be durable, but the write could not confirm it: a read the write depends on
+    /// failed. Only a replay of the same operation is deduplicated; a new operation may write
+    /// a new message.
+    Unconfirmed,
+    /// Nothing durable exists for this message.
+    NotWritten,
+}
+
+/// What `task.send` accepted. The receipt is the one the child's next request projects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskSendReply {
+    pub task_id: String,
+    pub message_id: String,
+    pub run_generation: u64,
+    pub receipt: String,
+    /// How far the message's own write got.
+    pub delivery: MessageDelivery,
+    /// The store's own words when `delivery` is not `Published`; empty when it is.
+    pub detail: String,
+}
+
+/// `task.respond`: child -> parent structured message, distinct from a terminal result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRespondCall {
+    pub kind: String,
+    pub summary: String,
+    pub message: String,
+    pub identity: pet_kernel::Identity,
+    pub operation_id: Option<String>,
+}
+
+/// What `task.respond` accepted. Parents read the receipt on their next request / wait.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskRespondReply {
+    pub task_id: String,
+    pub response_id: String,
+    pub response_kind: String,
+    pub run_generation: u64,
+    pub receipt: String,
+    /// How far the message's own write got.
+    pub delivery: MessageDelivery,
+    /// The store's own words when `delivery` is not `Published`; empty when it is.
+    pub detail: String,
+}
+
+/// The wire name of one delivery state, as the answer and its details carry it.
+pub fn delivery_name(delivery: MessageDelivery) -> &'static str {
+    match delivery {
+        MessageDelivery::Published => "published",
+        MessageDelivery::Durable => "durable",
+        MessageDelivery::Unconfirmed => "unconfirmed",
+        MessageDelivery::NotWritten => "not_written",
+    }
+}
+
+/// What replaying a message tool call really does.
+///
+/// A message's id includes the tool call's operation id, and the loop gives every new call a
+/// new operation id. Only a replay of the same operation is deduplicated; repeating the call
+/// with the same arguments in a later operation can write a second message.
+const MESSAGE_RETRY_NOTE: &str = "only a replay of the same operation is deduplicated; \
+     repeating this call in a new operation may write a new message";
+
+/// The answer for a message whose write did not simply publish.
+///
+/// `what` names the message without claiming its fate ("guidance for child t (run 1)"); the
+/// three non-published states each have their own truthful sentence, and none of them says
+/// nothing happened when a row exists. None of the states promises that a repeat writes
+/// nothing: only the same operation is idempotent.
+fn message_execution(
+    delivery: MessageDelivery,
+    detail: &str,
+    what: String,
+    mut body: Value,
+) -> ToolExecution {
+    body["delivery"] = json!(delivery_name(delivery));
+    body["retryIdempotent"] = json!(false);
+    body["retryNote"] = json!(MESSAGE_RETRY_NOTE);
+    match delivery {
+        MessageDelivery::Published => {
+            body["status"] = json!("success");
+            let output = serde_json::to_vec_pretty(&body).unwrap_or_default();
+            let mut execution = ToolExecution::succeeded(
+                format!(
+                    "{what} is written and visible at the next model boundary; {MESSAGE_RETRY_NOTE}"
+                ),
+                output,
+            );
+            execution.side_effect_started = true;
+            execution.details = Some(json!({
+                "delivery": delivery_name(delivery),
+                "retryIdempotent": false,
+            }));
+            execution
+        }
+        MessageDelivery::Durable | MessageDelivery::Unconfirmed => {
+            body["status"] = json!(delivery_name(delivery));
+            let output = serde_json::to_vec_pretty(&body).unwrap_or_default();
+            let summary = match delivery {
+                MessageDelivery::Durable => format!(
+                    "{what} is written durably but not visible yet: it becomes visible with the \
+                     branch's next publish; {MESSAGE_RETRY_NOTE} ({detail})"
+                ),
+                _ => format!(
+                    "{what} delivery is unconfirmed: the write could not confirm that the \
+                     message is visible; {MESSAGE_RETRY_NOTE} ({detail})"
+                ),
+            };
+            // The row exists (or may), so the execution started and the delivery is not
+            // confirmed. `not_started` here would be the lie this batch removes.
+            let mut execution = ToolExecution::succeeded(summary, output);
+            execution.outcome = Outcome::Failed;
+            execution.error_class = Some(ErrorClass::ExternalError);
+            execution.side_effect_started = true;
+            execution.details = Some(json!({
+                "delivery": delivery_name(delivery),
+                "retryIdempotent": false,
+            }));
+            execution
+        }
+        MessageDelivery::NotWritten => {
+            body["status"] = json!("failed");
+            body["error"] = json!(detail);
+            let output = serde_json::to_vec_pretty(&body).unwrap_or_default();
+            let mut execution = ToolExecution::not_started(
+                ErrorClass::ExternalError,
+                format!("{what} was not written ({detail})"),
+            );
+            execution.output = Some(output);
+            execution.details = Some(json!({
+                "delivery": delivery_name(delivery),
+                "retryIdempotent": false,
+            }));
+            execution
+        }
+    }
+}
+
+/// The answer for a call refused before any write was attempted.
+fn refusal_execution(what: &str, reason: String) -> ToolExecution {
+    let mut execution = ToolExecution::not_started(ErrorClass::PermissionDenied, reason.clone());
+    execution.summary = format!("{what} was not written: {reason}");
+    execution.output = Some(
+        serde_json::to_vec_pretty(&json!({
+            "status": "failed",
+            "delivery": "not_written",
+            "error": reason,
+        }))
+        .unwrap_or_default(),
+    );
+    execution.details = Some(json!({"delivery": "not_written", "retryIdempotent": false}));
+    execution
+}
+
+/// The port a child runner binds to its own task run.
+pub trait TaskRespondControl: Send + Sync {
+    fn respond(&self, call: TaskRespondCall) -> Result<TaskRespondReply, String>;
+}
+
+/// What a delivery-time merge preparation found.
+///
+/// The delivery path reads this instead of waiting: the closing wait is the one owner of the
+/// turn's idle/wall/cancel budget, and a second wait at delivery time is how a cancelled or
+/// wall-expired turn ended up sleeping another window and then merging a late result under an
+/// answer that never saw it.
+#[derive(Clone, Debug)]
+pub enum MergeReadiness {
+    /// No child of this turn still holds the delivery join. `Some` is a frozen proposal the
+    /// model is asked to approve; `None` means there is nothing write-capable to merge.
+    Ready(Option<crate::task_merge::MergeProposal>),
+    /// A non-detached child of this turn has not settled. The names are those children.
+    Pending { running: Vec<String> },
+    /// A settled, write-capable result has not been adopted by an answered request yet.
+    /// Merging it now would land work under an answer that never saw it; the result stays
+    /// offered for adoption instead.
+    Changed {
+        task_id: String,
+        result_revision: u64,
+    },
+}
+
+/// What a delivery-time merge preparation refuses with when a settled result has not been
+/// adopted by an answered request yet.
+///
+/// `Changed` is not "nothing to do". A delivery that reads it as an empty answer hands over
+/// the old draft while a published generation is still owed an adoption, so the refusal
+/// carries the receipt as text: the caller either spends one round folding the result into
+/// its answer, or names it as pending when the budget cannot buy that round.
+const ADOPTION_REFUSAL: &str =
+    "the child result must be folded into an answered request before it can be merged";
+
+/// The refusal for one [`MergeReadiness::Changed`] receipt.
+pub fn adoption_refusal(task_id: &str, result_revision: u64) -> String {
+    format!(
+        "{ADOPTION_REFUSAL}: {}",
+        result_reference(task_id, result_revision)
+    )
+}
+
+/// The `taskId@revision` receipt an [`adoption_refusal`] names, or `None` for another error.
+///
+/// One parser for the one spelling, so a caller never matches on prose it does not own.
+pub fn adoption_refusal_receipt(message: &str) -> Option<String> {
+    let rest = message.strip_prefix(ADOPTION_REFUSAL)?;
+    let (task_id, revision) = parse_result_ref(rest.trim().trim_start_matches(':').trim()).ok()?;
+    Some(format!("{task_id}@{revision}"))
+}
+
+/// The `task-result://` reference a result line prints, for one receipt.
+fn result_reference(task_id: &str, result_revision: u64) -> String {
+    format!("task-result://{task_id}/{result_revision}")
+}
+
+/// One `task.read` request after parsing: the task id, an exact revision when asked, and the
+/// original `resultRef` when the caller used one. `taskId` alone means the newest revision
+/// visible to the caller's branch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskReadRequest {
+    pub task_id: String,
+    pub revision: Option<u64>,
+    pub result_ref: Option<String>,
+}
+
+/// Parses `task-result://<taskId>/<revision>` into its two facts.
+pub fn parse_result_ref(text: &str) -> Result<(String, u64), String> {
+    let rest = text
+        .trim()
+        .strip_prefix("task-result://")
+        .ok_or_else(|| {
+            format!("`{text}` is not a resultRef; a result line prints one as `task-result://<taskId>/<revision>`")
+        })?;
+    let (task_id, revision) = rest.rsplit_once('/').ok_or_else(|| {
+        format!(
+            "`{text}` is missing the revision at the end of `task-result://<taskId>/<revision>`"
+        )
+    })?;
+    if task_id.trim().is_empty() {
+        return Err(format!("`{text}` names no task id"));
+    }
+    let revision = revision.parse::<u64>().map_err(|_| {
+        format!("`{text}` has no numeric revision; expected `task-result://<taskId>/<revision>`")
+    })?;
+    if revision == 0 {
+        return Err(format!("`{text}` names revision 0; revisions start at 1"));
+    }
+    Ok((task_id.to_string(), revision))
+}
+
+/// Parses the model's `task.read` arguments: `taskId`, `revision`, and/or `resultRef`.
+///
+/// A `resultRef` from a summary line is usable on its own; when it is combined with `taskId`
+/// or `revision`, they must agree — a mismatching reference is refused instead of silently
+/// reading a different result than the caller named.
+pub fn parse_read_arguments(arguments: &Value) -> Result<TaskReadRequest, ToolError> {
+    if !arguments.is_object() {
+        return Err(ToolError::invalid_input(
+            "task.read arguments must be an object",
+        ));
+    }
+    let raw_task = arguments.get("taskId");
+    let task_id = match raw_task {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Some(Value::String(_)) => {
+            return Err(ToolError::invalid_input(
+                "`taskId` must be a non-empty string",
+            ))
+        }
+        Some(_) => {
+            return Err(ToolError::invalid_input(
+                "`taskId` must be a string (the id `task.spawn` answered with)",
+            ))
+        }
+    };
+    let raw_revision = arguments.get("revision");
+    let revision = match raw_revision {
+        None | Some(Value::Null) => None,
+        Some(value) => match value.as_u64() {
+            Some(0) => {
+                return Err(ToolError::invalid_input(
+                    "`revision` starts at 1; 0 is not a result revision",
+                ))
+            }
+            Some(value) => Some(value),
+            None => {
+                return Err(ToolError::invalid_input(
+                    "`revision` must be a non-negative integer result revision",
+                ))
+            }
+        },
+    };
+    let raw_ref = arguments.get("resultRef");
+    let result_ref = match raw_ref {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(text.trim().to_string()),
+        Some(Value::String(_)) => {
+            return Err(ToolError::invalid_input(
+                "`resultRef` must be a non-empty string",
+            ))
+        }
+        Some(_) => {
+            return Err(ToolError::invalid_input(
+                "`resultRef` must be a string (`task-result://<taskId>/<revision>`)",
+            ))
+        }
+    };
+    let (ref_task, ref_revision) = match &result_ref {
+        Some(text) => {
+            let (task, revision) = parse_result_ref(text).map_err(ToolError::invalid_input)?;
+            (Some(task), Some(revision))
+        }
+        None => (None, None),
+    };
+    if let (Some(given), Some(from_ref)) = (&task_id, &ref_task) {
+        if given != from_ref {
+            return Err(ToolError::invalid_input(format!(
+                "`taskId` `{given}` does not match the task in `resultRef` (`{from_ref}`)"
+            )));
+        }
+    }
+    if let (Some(given), Some(from_ref)) = (revision, ref_revision) {
+        if given != from_ref {
+            return Err(ToolError::invalid_input(format!(
+                "`revision` {given} does not match the revision in `resultRef` ({from_ref})"
+            )));
+        }
+    }
+    let resolved_task = task_id.or(ref_task).ok_or_else(|| {
+        ToolError::invalid_input(
+            "`taskId` is required (or pass the `resultRef` printed on a task result line)",
+        )
+    })?;
+    Ok(TaskReadRequest {
+        task_id: resolved_task,
+        revision: revision.or(ref_revision),
+        result_ref,
+    })
+}
+
 /// The port the harness implements. Synchronous reads, asynchronous spawn (a child starts a turn).
 pub trait TaskControl: Send + Sync {
     fn spawn(&self, call: TaskSpawnCall) -> BoxFut<'_, Result<TaskSpawnReply, String>>;
     fn prepare_merge<'a>(
         &'a self,
         _identity: &'a pet_kernel::Identity,
-    ) -> BoxFut<'a, Result<Option<crate::task_merge::MergeProposal>, String>> {
-        Box::pin(async { Ok(None) })
+    ) -> BoxFut<'a, Result<MergeReadiness, String>> {
+        Box::pin(async { Ok(MergeReadiness::Ready(None)) })
     }
     fn merge_proposal(
         &self,
@@ -239,8 +618,28 @@ pub trait TaskControl: Send + Sync {
     fn resume(&self, _call: TaskResumeCall) -> BoxFut<'_, Result<TaskResumeReply, String>> {
         Box::pin(async { Err("this deployment cannot resume a child task".to_string()) })
     }
+    /// Deliver work guidance to one **running** child at its next safe model boundary. The
+    /// default refuses, so a deployment without task messages never answers with a fake success.
+    fn send(&self, _call: TaskSendCall) -> BoxFut<'_, Result<TaskSendReply, String>> {
+        Box::pin(async { Err("this deployment cannot send guidance to a child task".to_string()) })
+    }
+    /// Whether this deployment's fish school is enabled, so `task.spawn` should advertise the
+    /// automatic (no manual `roleId`) contract. The default is `false`: deployments and test
+    /// doubles without a school keep the legacy schema byte for byte.
+    fn auto_roles(&self) -> bool {
+        false
+    }
     fn list(&self, parent_turn_id: &str) -> Value;
     fn read(&self, task_id: &str) -> Result<Value, String>;
+    /// Reads one task result within the caller's visible lineage. The default keeps test
+    /// doubles that only implement [`TaskControl::read`] working with the requested task id.
+    fn read_in_scope(
+        &self,
+        request: &TaskReadRequest,
+        _identity: &pet_kernel::Identity,
+    ) -> Result<Value, String> {
+        self.read(&request.task_id)
+    }
     fn cancel(&self, task_id: &str) -> Result<Value, String>;
     /// What the parent must do with children still running when it ends.
     fn finish(&self, parent_turn_id: &str, background: bool) -> BoxFut<'_, Result<Value, String>>;
@@ -335,7 +734,7 @@ fn refuse_model_arguments(arguments: &Value) -> Result<(), ToolError> {
     for forbidden in MODEL_ARGUMENTS {
         if arguments.get(*forbidden).is_some() {
             return Err(ToolError::invalid_input(format!(
-                "`{forbidden}` is not a spawn argument: a child's model comes from the role you name (`roleId`), and the role's model comes from the user's configuration. Pick a role instead of a model"
+                "`{forbidden}` is not a spawn argument: a child's role and model are chosen automatically by the harness from the user's configuration; `roleId` does not select a model either"
             )));
         }
     }
@@ -374,7 +773,7 @@ fn batch_call(arguments: &Value, ctx: &ToolContext) -> Result<TaskBatchCall, Too
     for (position, item) in raw.iter().enumerate() {
         item.as_object().ok_or_else(|| {
             ToolError::invalid_input(format!(
-                "`tasks[{position}]` must be an object with at least `roleId` and `task`"
+                "`tasks[{position}]` must be an object with at least `task`"
             ))
         })?;
         // The same parse a single spawn uses: it refuses `model`/`provider`, an empty `task`,
@@ -382,11 +781,7 @@ fn batch_call(arguments: &Value, ctx: &ToolContext) -> Result<TaskBatchCall, Too
         let call = spawn_call(item, ctx).map_err(|error| {
             ToolError::invalid_input(format!("`tasks[{position}]`: {}", error.message))
         })?;
-        let role_id = call.role_id.clone().ok_or_else(|| {
-            ToolError::invalid_input(format!(
-                "`tasks[{position}]` has no `roleId`: a batch is split across **roles**, and each job names the one that runs it"
-            ))
-        })?;
+        let role_id = call.role_id.clone().unwrap_or_default();
         let shards = shard_count(item, position)?;
         // A shard inherits the item's `allowedPaths`, so the copies of an `isolated_write` item
         // would claim the *same* files in four separate snapshots — the one thing the write
@@ -424,8 +819,13 @@ fn batch_call(arguments: &Value, ctx: &ToolContext) -> Result<TaskBatchCall, Too
             }
             let pair = (role_id.clone(), call.task.trim().to_string());
             if seen.contains(&pair) {
+                let repeat = if role_id.is_empty() {
+                    "the previous job word for word".to_string()
+                } else {
+                    format!("role `{role_id}` with the same job")
+                };
                 return Err(ToolError::invalid_input(format!(
-                    "`tasks[{position}]` repeats role `{role_id}` with the same job; two identical \n jobs on one role are one job — say what differs (or drop the second)"
+                    "`tasks[{position}]` repeats {repeat}; two identical \n jobs on one role are one job — say what differs (or drop the second)"
                 )));
             }
             seen.push(pair);
@@ -508,15 +908,26 @@ fn shared_brief(value: Option<&Value>) -> Result<SharedBrief, ToolError> {
 /// be merged; saying so here is cheaper than the conflict they would produce later. An item with
 /// no `allowedPaths` may touch **anything**, so it conflicts with every other write item.
 fn conflicting_writes(items: &[TaskSpawnItem]) -> Option<(usize, usize, String)> {
-    let writes: Vec<(usize, &TaskSpawnItem)> = items
+    let writes: Vec<(usize, &[String])> = items
         .iter()
         .enumerate()
         .filter(|(_, item)| item.call.workspace_mode_is_write())
+        .map(|(index, item)| (index, item.call.allowed_paths.as_slice()))
         .collect();
-    for (first, (first_index, first_item)) in writes.iter().enumerate() {
-        for (second_index, second_item) in writes.iter().skip(first + 1) {
-            for left in path_roots(&first_item.call.allowed_paths) {
-                for right in path_roots(&second_item.call.allowed_paths) {
+    conflicting_write_overlap(&writes)
+}
+
+/// The shared isolated-write overlap rule.
+///
+/// `writes` are `(item_index, allowed_paths)` pairs for the jobs that run in their own
+/// workspace copy. Returns the first pair whose paths overlap and the shared path. The tool
+/// layer and the service preflight both call this one function, so a caller that bypasses the
+/// tool cannot start a batch the tool would have refused, and the two cannot drift apart.
+pub fn conflicting_write_overlap(writes: &[(usize, &[String])]) -> Option<(usize, usize, String)> {
+    for (first, (first_index, first_paths)) in writes.iter().enumerate() {
+        for (second_index, second_paths) in writes.iter().skip(first + 1) {
+            for left in path_roots(first_paths) {
+                for right in path_roots(second_paths) {
                     if let Some(shared) = overlapping(&left, &right) {
                         return Some((*first_index, *second_index, shared));
                     }
@@ -697,17 +1108,150 @@ impl Tool for TaskSpawn {
         identity: &'a pet_kernel::Identity,
     ) -> BoxFut<'a, Result<Option<pet_kernel::ports::ToolCallDraft>, String>> {
         Box::pin(async move {
-            Ok(self.control.prepare_merge(identity).await?.map(|plan| {
-                pet_kernel::ports::ToolCallDraft {
+            Ok(match self.control.prepare_merge(identity).await? {
+                MergeReadiness::Ready(Some(plan)) => Some(pet_kernel::ports::ToolCallDraft {
                     call_index: 0,
                     tool_name: "task.merge".into(),
                     arguments: json!({"planDigest":plan.digest}),
+                }),
+                MergeReadiness::Ready(None) => None,
+                // A settled, write-capable result no answered request has seen is not "nothing
+                // to merge": delivering the old answer over it is exactly the case where the
+                // child's work is neither adopted nor named pending. The refusal carries the
+                // receipt so the caller can spend a round on adoption, or state it as pending
+                // when the budget cannot buy one.
+                MergeReadiness::Changed {
+                    task_id,
+                    result_revision,
+                } => return Err(adoption_refusal(&task_id, result_revision)),
+                MergeReadiness::Pending { running } => {
+                    return Err(format!(
+                        "child tasks have not settled, so no delivery-time merge was prepared: {}",
+                        running.join(", ")
+                    ));
                 }
-            }))
+            })
         })
     }
 
     fn descriptor(&self) -> ToolDescriptor {
+        let auto_roles = self.control.auto_roles();
+        let mut parameters = json!({
+            "type": "object",
+            // Two shapes, and a schema has to say so: one child (`task`) or a batch
+            // (`tasks`). `required` cannot express "one of these", so the rule is `anyOf`
+            // and the parser refuses a call that satisfies neither.
+            "anyOf": [{"required": ["task"]}, {"required": ["tasks"]}],
+            "description": "One child (`task`, optional `roleId`) or batch (`shared`+`tasks`: 2-4 children after `shards`, one goal).",
+            "properties": {
+                "task": {
+                    "type": "string",
+                    "description": "Child's one job; doesn't see this conversation. Omit with `tasks`."
+                },
+                "shared": {
+                    "type": "object",
+                    "description": "Batch brief: `goal` what batch achieves, `constraints` limits all, `acceptance` defines done; required with `tasks`.",
+                    "properties": {
+                        "goal": {"type": "string"},
+                        "constraints": {"type": "array", "items": {"type": "string"}},
+                        "acceptance": {"type": "array", "items": {"type": "string"}}
+                    }
+                },
+                "tasks": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "description": "Batch jobs in order: 2–4 **children** after `shards` expansion. Each takes single-spawn fields (`roleId` required) + own `constraints`/`acceptance` after shared. Duplicate job on a role or overlapping `isolated_write` paths refused.",
+                    "items": {
+                        "type": "object",
+                        "required": ["roleId", "task"],
+                        "properties": {
+                            "roleId": {"type": "string"},
+                            "task": {"type": "string"},
+                            "shards": {
+                                "type": "integer",
+                                "minimum": 2,
+                                "maximum": 4,
+                                "description": "2–4 template copies: each own child/task id/budget reservation, `task` gets `（k/N）`; same role/paths/narrowing. Max 4/call after expansion (shards 3 + another only if unsharded). Omit for one; only `read_only` shards (`isolated_write` conflicts at merge)."
+                            },
+                            "constraints": {"type": "array", "items": {"type": "string"}},
+                            "acceptance": {"type": "array", "items": {"type": "string"}},
+                            "workspaceMode": {
+                                "type": "string",
+                                "enum": ["read_only", "isolated_write"]
+                            },
+                            "allowedPaths": {"type": "array", "items": {"type": "string"}},
+                            "budget": {"type": "object"},
+                            "deadlineMs": {"type": "integer"},
+                            "detach": {
+                                "type": "boolean",
+                                "description": "Keep running after answer: turn neither waits nor cancels; result reaches later turn. Only while fish school on; takes slot, spends pool, stop stops."
+                            }
+                        }
+                    }
+                },
+                "workspaceMode": {
+                    "type": "string",
+                    "enum": ["read_only", "isolated_write"],
+                    "description": "read_only shares files, no writes (default); \
+                                    isolated_write uses child's own copy."
+                },
+                "allowedPaths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Paths child may touch, workspace-relative; narrows only \
+                                    your reach."
+                },
+                "budget": {
+                    "type": "object",
+                    "properties": {
+                        "modelRequests": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Model requests from your pool."
+                        },
+                        "wallClockMs": {
+                            "type": "integer",
+                            "minimum": 1000,
+                            "description": "Optional total wall clock ms; enforced as stated \
+                                            (there is no upper cap); tighter of it and parent \
+                                            turn's explicit wall clock wins. Omit: child \
+                                            inherits the parent turn's explicit wall clock if \
+                                            one exists; neither = no total, works while \
+                                            progressing. Out = failed, not success."
+                        },
+                        "toolSeconds": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "Optional cumulative tool-time seconds; omit for no \
+                                            total (only no-progress bound: 5 min stops). Out \
+                                            stops and reports."
+                        }
+                    }
+                },
+                "deadlineMs": {
+                    "type": "integer",
+                    "minimum": 1000,
+                    "description": "Absolute cap ms: tighter of this, `budget.wallClockMs`, \
+                                    parent turn's explicit wall clock. Only to end sooner."
+                }
+            }
+        });
+        if auto_roles {
+            if let Some(object) = parameters.as_object_mut() {
+                object["description"] = json!(
+                    "One child (`task`) or batch (`shared`+`tasks`: 2-4 children after `shards`, one goal). Harness picks role and model from job and `workspaceMode`."
+                );
+                let tasks = &mut object["properties"]["tasks"];
+                tasks["description"] = json!(
+                    "Batch jobs in order: 2–4 **children** after `shards` expansion. Each takes single-spawn fields + own `constraints`/`acceptance` after shared. Identical jobs on a role or overlapping `isolated_write` paths refused."
+                );
+                tasks["items"]["required"] = json!(["task"]);
+                if let Some(properties) = tasks["items"]["properties"].as_object_mut() {
+                    properties.remove("roleId");
+                }
+            }
+        }
         ToolDescriptor {
             name: SPAWN_TOOL.to_string(),
             implementation_version: SPAWN_VERSION.to_string(),
@@ -720,143 +1264,23 @@ impl Tool for TaskSpawn {
             timeout_ms: 30_000,
             max_output_bytes: ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
-            description: "Start a child task on one job and get an id back immediately; the child \
-                          runs in parallel and reports a summary plus references when it is done. \
-                          `workspaceMode: read_only` shares your files (the child must not write); \
-                          `isolated_write` gives the child its own copy of the workspace, whose \
-                          changes you then merge — a merge never overwrites your own version, it \
-                          reports a conflict instead. `task` is the instruction; `allowedPaths` \
-                          limits what the child may touch; `budget.modelRequests` is what you ask \
-                          to spend (it comes out of your own turn's pool, and you may be granted \
-                          less); `budget.wallClockMs` and `budget.toolSeconds` are optional stated \
-                          bounds. `budget.wallClockMs` omitted does **not** mean no total when \
-                          your own turn was explicitly given a wall clock: the child inherits \
-                          that bound (the tighter of the two wins), because it cannot outlive \
-                          the turn that owns it. With neither a child nor a turn bound, the \
-                          child has no total wall clock and no cumulative tool time: it keeps \
-                          working while it makes progress, while one tool call that goes quiet \
-                          for 5 minutes is still stopped. A stated limit that runs out is \
-                          reported as a failure with the dimension named. How many children may run at once is set by this deployment \
-                          (`taskChildren`, 0–4). A spawn asked for when every slot is busy is \
-                          **queued**: it gets a real task id, status `queued`, reserves no \
-                          budget, and starts by itself in the order you asked as slots free — \
-                          you do not have to retry it. A child \
-                          cannot start another child. Only a deployment that allows no children \
-                          at all (0) refuses the call. Only delegate when the work really \
-                          splits: two children that would touch the same files will produce a \
-                          conflict you have to resolve."
+            description: "Start a child task on one job; returns id immediately; runs in \
+                          parallel, reports summary + refs when done. `workspaceMode: read_only` \
+                          shares files (no writes); `isolated_write` own workspace copy; merge \
+                          conflicts reported, never overwritten. `task` instruction; \
+                          `allowedPaths` limits touch; `budget.modelRequests` from your pool \
+                          (may be less); `budget.wallClockMs`/`toolSeconds` optional. Omitted \
+                          `budget.wallClockMs` does **not** mean no total when your turn has \
+                          explicit wall clock: child inherits that bound (tighter wins), can't \
+                          outlive its turn. Neither: no total wall clock/cumulative tool time; \
+                          works while progressing, one tool call silent 5 min stops. Stated \
+                          limit out = failure naming dimension. Concurrency: deployment \
+                          `taskChildren` (0–4). Busy slots: spawn **queued** — real id, status \
+                          `queued`, no budget reserved, starts in order as slots free; don't \
+                          retry. Child can't start child. Only 0-children deployment refuses the call. \
+                          Delegate only when work splits: shared files conflict at merge."
                 .to_string(),
-            parameters: json!({
-                // Two shapes, and a schema has to say so: one child (`task`) or a batch
-                // (`tasks`). `required` cannot express "one of these", so the rule is `anyOf`
-                // and the parser refuses a call that satisfies neither.
-                "anyOf": [{"required": ["task"]}, {"required": ["tasks"]}],
-                "description": "Two shapes: one child (`task`, optionally with `roleId`), or a batch (`shared` + `tasks`: 2-4 children after `shards` is expanded, one shared goal written once).",
-                "properties": {
-                    "task": {
-                        "type": "string",
-                        "description": "The one job for the child, in your own words. It does not see this conversation. Omit it when you send `tasks`."
-                    },
-                    "shared": {
-                        "type": "object",
-                        "description": "A batch's brief, written once for every child: `goal` is what the whole batch must achieve, `constraints` are the limits that apply to all of them, `acceptance` is what makes the result done. Required when you send `tasks`.",
-                        "properties": {
-                            "goal": {"type": "string"},
-                            "constraints": {"type": "array", "items": {"type": "string"}},
-                            "acceptance": {"type": "array", "items": {"type": "string"}}
-                        }
-                    },
-                    "tasks": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 4,
-                        "description": "The batch's jobs, run in the order you write them: 2–4 **children**, counted after `shards` is expanded, so one item with `shards: 3` is a batch of three. Every item takes the same fields a single spawn takes (`roleId` is required) plus its own `constraints` / `acceptance`, which are added after the shared ones. Two items on one role with the same job are refused, and so are two `isolated_write` items whose paths overlap.",
-                        "items": {
-                            "type": "object",
-                            "required": ["roleId", "task"],
-                            "properties": {
-                                "roleId": {"type": "string"},
-                                "task": {"type": "string"},
-                                "shards": {
-                                    "type": "integer",
-                                    "minimum": 2,
-                                    "maximum": 4,
-                                    "description": "Run this job as 2–4 copies of one template instead of writing it out N times. Each copy gets its own child, its own task id and its own budget reservation, and each one's `task` text carries a `（k/N）` mark so you can tell the answers apart. The copies are the same role, the same paths and the same narrowing. The **expanded** total is still capped at 4 children per call, so `shards: 3` plus another item is allowed only when the other item has no shards. Leave it out for one copy; only `read_only` items may be sharded, because copies of an `isolated_write` item would claim the same files and conflict at merge time."
-                                },
-                                "constraints": {"type": "array", "items": {"type": "string"}},
-                                "acceptance": {"type": "array", "items": {"type": "string"}},
-                                "workspaceMode": {
-                                    "type": "string",
-                                    "enum": ["read_only", "isolated_write"]
-                                },
-                                "allowedPaths": {"type": "array", "items": {"type": "string"}},
-                                "budget": {"type": "object"},
-                                "deadlineMs": {"type": "integer"},
-                                "detach": {
-                                    "type": "boolean",
-                                    "description": "Keep this job running after your answer: the turn neither waits for it nor cancels it, and its result reaches a later turn. Only while the fish school is on; it still takes a slot, still spends the pool, and a stop still stops it."
-                                }
-                            }
-                        }
-                    },
-                    "workspaceMode": {
-                        "type": "string",
-                        "enum": ["read_only", "isolated_write"],
-                        "description": "read_only shares your files and forbids writes (default); \
-                                        isolated_write works on the child's own copy."
-                    },
-                    "allowedPaths": {
-                        "type": "array",
-                        "items": {"type": "string"},
-                        "description": "Paths the child may touch, relative to the workspace. A \
-                                        child can only narrow your own reach."
-                    },
-                    "budget": {
-                        "type": "object",
-                        "properties": {
-                            "modelRequests": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "description": "Model requests you are willing to spend on this \
-                                                child, from your own turn's pool."
-                            },
-                            "wallClockMs": {
-                                "type": "integer",
-                                "minimum": 1000,
-                                "description": "An optional total wall clock for this child, in \
-                                                milliseconds. A stated value is enforced as stated \
-                                                (there is no upper cap); the tighter of it and the \
-                                                parent turn's own explicit wall clock wins. Omit it \
-                                                and the child inherits the parent turn's explicit \
-                                                wall clock when it has one; only when neither is \
-                                                stated does the child have no total, and then it \
-                                                keeps working while it makes progress. A stated \
-                                                value that runs out is reported as failed, not as a \
-                                                success."
-                            },
-                            "toolSeconds": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "description": "An optional cumulative tool-time allowance for \
-                                                this child, in seconds. Omit it and there is no \
-                                                total: each call is bounded only by no progress \
-                                                (5 minutes without completing is stopped). A \
-                                                stated value that runs out is stopped and the \
-                                                result says so."
-                            }
-                        }
-                    },
-                    "deadlineMs": {
-                        "type": "integer",
-                        "minimum": 1000,
-                        "description": "An absolute cap for this child in milliseconds. The \
-                                        effective deadline is the tighter of this, \
-                                        `budget.wallClockMs`, and the parent turn's own explicit \
-                                        wall clock when it has one; you do not need it unless you \
-                                        want the child to end sooner than its budget asks for."
-                    }
-                }
-            }),
+            parameters,
         }
     }
 
@@ -955,6 +1379,13 @@ impl Tool for TaskSpawn {
                     };
                     let mut execution = ToolExecution::succeeded(summary, body);
                     execution.side_effect_started = true;
+                    execution.details = Some(json!({
+                        "taskId": reply.task_id,
+                        "roleId": reply.role_id,
+                        "started": !queued,
+                        "queued": queued,
+                        "detached": call.detach,
+                    }));
                     execution
                 }
                 Err(reason) => {
@@ -987,6 +1418,7 @@ impl TaskSpawn {
     ///   with the reason. A partly-started batch is a real outcome, not an error: the children
     ///   that did start are running and their ids are the only way to reach them.
     async fn batch_execution(&self, batch: TaskBatchCall) -> ToolExecution {
+        let detached: Vec<bool> = batch.items.iter().map(|item| item.call.detach).collect();
         match self.control.spawn_batch(batch).await {
             Ok(reply) => {
                 if let Some(refusal) = reply.refusal.clone() {
@@ -1056,6 +1488,15 @@ impl TaskSpawn {
                 };
                 let mut execution = ToolExecution::succeeded(summary, body);
                 execution.side_effect_started = started > 0;
+                execution.details = Some(json!({
+                    "items": reply.items.iter().enumerate().map(|(index, item)| json!({
+                        "taskId": item.task_id,
+                        "roleId": item.role_id,
+                        "started": item.started,
+                        "queued": item.queued,
+                        "detached": detached.get(index).copied().unwrap_or(false),
+                    })).collect::<Vec<_>>(),
+                }));
                 execution
             }
             // The port itself refused (no batch support, or a service-level error). Nothing
@@ -1104,9 +1545,9 @@ impl Tool for TaskList {
             timeout_ms: 10_000,
             max_output_bytes: ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
-            description: "List this turn's child tasks: id, phase (running/settled/unknown), the \
-                          requests each one has spent, and the summary of any that finished. Use \
-                          it to see what is still running before you answer."
+            description: "List this turn's child tasks: id, phase (running/settled/unknown), \
+                          requests spent, finished summaries. Check what is still running \
+                          before answering."
                 .to_string(),
             parameters: json!({"type": "object", "properties": {}}),
         }
@@ -1198,23 +1639,35 @@ impl Tool for TaskRead {
             max_output_bytes: ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
             description:
-                "Read one child task's result: the summary, the `resultRef` you can point \
-                          at, the artifacts it produced, the paths it changed and whether the \
-                          child's own verifier ran. A child's verification is the child's; it is \
-                          not your proof — verify the merged work yourself."
+                "Read one child task's result: summary, `resultRef`, artifacts, changed paths, \
+                          whether its verifier ran. Accepts `taskId` (newest revision visible on \
+                          this branch), `taskId`+`revision`, or the `resultRef` from a result \
+                          line. A child's verification is not your proof — verify merged work."
                     .to_string(),
             parameters: json!({
                 "type": "object",
-                "required": ["taskId"],
+                "anyOf": [
+                    {"required": ["taskId"]},
+                    {"required": ["resultRef"]}
+                ],
                 "properties": {
-                    "taskId": {"type": "string", "description": "The id `task.spawn` answered with"}
+                    "taskId": {"type": "string", "description": "id from task.spawn"},
+                    "revision": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "exact result revision (run number) to read"
+                    },
+                    "resultRef": {
+                        "type": "string",
+                        "description": "reference printed on a result line, `task-result://<taskId>/<revision>`"
+                    }
                 }
             }),
         }
     }
 
     fn prepare(&self, arguments: &Value, ctx: &ToolContext) -> Result<PreparedCall, ToolError> {
-        task_id_argument(arguments)?;
+        parse_read_arguments(arguments)?;
         build_prepared(
             &self.descriptor(),
             operation_id(ctx)?,
@@ -1239,12 +1692,12 @@ impl Tool for TaskRead {
         _cancel: CancelToken,
     ) -> BoxFut<'a, ToolExecution> {
         Box::pin(async move {
-            let task_id = match task_id_argument(&prepared.arguments) {
-                Ok(id) => id,
+            let request = match parse_read_arguments(&prepared.arguments) {
+                Ok(request) => request,
                 Err(error) => return ToolExecution::not_started(error.class, error.message),
             };
-            let _ = ctx;
-            match self.control.read(&task_id) {
+            let task_id = request.task_id.clone();
+            match self.control.read_in_scope(&request, &ctx.identity) {
                 Ok(value) => {
                     let status = value
                         .get("status")
@@ -1289,15 +1742,12 @@ impl Tool for TaskResume {
             timeout_ms: 30_000,
             max_output_bytes: ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
-            description: "Continue a child task that has already finished (or was cancelled), \
-                          on **its own** session, role, model and budget — it remembers what it \
-                          did; `prompt` is what you want next. A child still running or queued \
-                          cannot be resumed (that would run one job twice), and a child whose \
-                          outcome is `unknown` cannot be resumed at all: the service cannot \
-                          prove whether its side effects happened. If every slot is busy the \
-                          resume is **queued** like any other start (status `queued`), and it \
-                          keeps the child's original identity: renaming the role or pointing \
-                          another model at it afterwards does not change what this child runs."
+            description: "Continue a finished/cancelled child task on **its own** session, role, \
+                          model, budget — it remembers; `prompt` says next. Running/queued child \
+                          can't resume (would run one job twice); `unknown` outcome can't \
+                          resume: side effects unproven. Busy slots **queue** the resume like \
+                          any start, keeping original identity; later role/model changes don't \
+                          alter what it runs."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -1305,12 +1755,11 @@ impl Tool for TaskResume {
                 "properties": {
                     "taskId": {
                         "type": "string",
-                        "description": "The id `task.spawn` (or this call) answered with."
+                        "description": "id from task.spawn or this call."
                     },
                     "prompt": {
                         "type": "string",
-                        "description": "What to do next, in your own words. The child keeps its \
-                                        own conversation, so it still knows what it already did."
+                        "description": "What next, in your words; child keeps its conversation."
                     }
                 }
             }),
@@ -1460,10 +1909,9 @@ impl Tool for TaskCancel {
             timeout_ms: 30_000,
             max_output_bytes: ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
-            description: "Cancel one child task. The answer says whether it was requested and \
-                          whether the child has actually stopped — `requested` alone is not \
-                          `stopped`, and a child that cannot prove it stopped is reported as \
-                          still running."
+            description: "Cancel one child task. Answer says whether cancellation was requested \
+                          and whether child stopped — `requested` alone isn't `stopped`; one \
+                          that can't prove stopping is reported still running."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -1521,8 +1969,347 @@ impl Tool for TaskCancel {
     }
 }
 
-/// Registers the four task tools. Called only when the deployment has a task service, so a build
-/// with subtasks off offers no `task.*` at all.
+// ---------------------------------------------------------------------------
+// task.send
+// ---------------------------------------------------------------------------
+
+/// The `task.send` arguments, parsed once.
+pub fn send_call(arguments: &Value, ctx: &ToolContext) -> Result<TaskSendCall, ToolError> {
+    let task_id = string_argument(arguments, "taskId")
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| {
+            ToolError::invalid_input("`taskId` is required: it is the running child you address")
+        })?;
+    let message = string_argument(arguments, "message").unwrap_or_default();
+    if message.trim().is_empty() {
+        return Err(ToolError::invalid_input(
+            "`message` is the work guidance for the child; it cannot be empty",
+        ));
+    }
+    if message.chars().count() > MAX_GUIDANCE_CHARS {
+        return Err(ToolError::invalid_input(format!(
+            "`message` is longer than {MAX_GUIDANCE_CHARS} characters; point the child at a file \
+             instead of pasting one"
+        )));
+    }
+    let run_generation =
+        match arguments
+            .get("runGeneration")
+            .or_else(|| arguments.get("generation"))
+        {
+            None | Some(Value::Null) => None,
+            Some(value) => match value.as_u64() {
+                Some(generation) if generation >= 1 => Some(generation),
+                _ => return Err(ToolError::invalid_input(
+                    "`runGeneration` is the positive run number of the child you are addressing",
+                )),
+            },
+        };
+    Ok(TaskSendCall {
+        parent_turn_id: ctx
+            .identity
+            .turn_id
+            .clone()
+            .unwrap_or_else(|| format!("{}/{}", ctx.identity.session_id, ctx.identity.branch_id)),
+        identity: ctx.identity.clone(),
+        task_id,
+        message,
+        run_generation,
+        operation_id: ctx.identity.operation_id.clone(),
+    })
+}
+
+pub struct TaskSend {
+    control: Arc<dyn TaskControl>,
+}
+
+impl TaskSend {
+    pub fn new(control: Arc<dyn TaskControl>) -> TaskSend {
+        TaskSend { control }
+    }
+}
+
+impl Tool for TaskSend {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: SEND_TOOL.to_string(),
+            implementation_version: SEND_VERSION.to_string(),
+            effect_class: EffectClass::Execute,
+            risk_level: RiskLevel::Low,
+            read_only: false,
+            concurrent_safe: true,
+            timeout_ms: 30_000,
+            max_output_bytes: ANSWER_BYTES,
+            approval_requirement: ApprovalRequirement::None,
+            description: "Send work guidance to one currently running child task. The guidance \
+                          is stored as coordinator/integration fact and becomes visible at the \
+                          child's next safe model boundary; it is not a user message or user \
+                          authorization. A child that already settled/queued, or a stale run \
+                          generation, is refused explicitly."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "required": ["taskId", "message"],
+                "properties": {
+                    "taskId": {"type": "string", "description": "id of the running child"},
+                    "message": {"type": "string", "description": "work guidance for the child"},
+                    "runGeneration": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "optional exact run generation; stale values are refused"
+                    }
+                }
+            }),
+        }
+    }
+
+    fn prepare(&self, arguments: &Value, ctx: &ToolContext) -> Result<PreparedCall, ToolError> {
+        send_call(arguments, ctx)?;
+        build_prepared(
+            &self.descriptor(),
+            operation_id(ctx)?,
+            arguments,
+            observation(ctx, SEND_TOOL),
+            None,
+        )
+    }
+
+    fn recheck(
+        &self,
+        _prepared: &PreparedCall,
+        _ctx: &ToolContext,
+    ) -> Result<RecheckOutcome, ToolError> {
+        Ok(RecheckOutcome::proceed())
+    }
+
+    fn execute<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        ctx: ToolContext,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, ToolExecution> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return ToolExecution::not_started(ErrorClass::Cancelled, "cancelled before start");
+            }
+            let call = match send_call(&prepared.arguments, &ctx) {
+                Ok(call) => call,
+                Err(error) => return ToolExecution::not_started(error.class, error.message),
+            };
+            match self.control.send(call).await {
+                Ok(reply) => {
+                    let body = json!({
+                        "taskId": reply.task_id,
+                        "messageId": reply.message_id,
+                        "runGeneration": reply.run_generation,
+                        "receipt": reply.receipt,
+                        "sourceKind": "integration",
+                        "source": "coordinator",
+                    });
+                    message_execution(
+                        reply.delivery,
+                        &reply.detail,
+                        format!(
+                            "guidance for child {} (run {})",
+                            reply.task_id, reply.run_generation
+                        ),
+                        body,
+                    )
+                }
+                Err(reason) => refusal_execution("guidance", reason),
+            }
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// task.respond
+// ---------------------------------------------------------------------------
+
+fn derive_summary(message: &str) -> String {
+    let line = message
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("response");
+    let summary: String = line.chars().take(MAX_RESPONSE_SUMMARY_CHARS).collect();
+    if summary.trim().is_empty() {
+        "response".to_string()
+    } else {
+        summary
+    }
+}
+
+/// The `task.respond` arguments, parsed once.
+pub fn respond_call(arguments: &Value, ctx: &ToolContext) -> Result<TaskRespondCall, ToolError> {
+    let raw_kind = arguments
+        .get("kind")
+        .or_else(|| arguments.get("responseKind"))
+        .or_else(|| arguments.get("type"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let kind = match raw_kind.as_str() {
+        "finding" => "finding",
+        "blocker" => "blocker",
+        "progress" => "progress",
+        _ => {
+            return Err(ToolError::invalid_input(
+                "`kind` must be one of `finding`, `blocker` or `progress`",
+            ))
+        }
+    };
+    let message = string_argument(arguments, "message").unwrap_or_default();
+    if message.trim().is_empty() {
+        return Err(ToolError::invalid_input(
+            "`message` is the structured message for the coordinator; it cannot be empty",
+        ));
+    }
+    if message.chars().count() > MAX_RESPONSE_MESSAGE_CHARS {
+        return Err(ToolError::invalid_input(format!(
+            "`message` is longer than {MAX_RESPONSE_MESSAGE_CHARS} characters; point the \
+             coordinator at a file or result reference instead"
+        )));
+    }
+    let summary = match arguments.get("summary") {
+        None | Some(Value::Null) => derive_summary(&message),
+        Some(Value::String(text)) if text.trim().is_empty() => derive_summary(&message),
+        Some(Value::String(text)) => {
+            let trimmed = text.trim().to_string();
+            if trimmed.chars().count() > MAX_RESPONSE_SUMMARY_CHARS {
+                return Err(ToolError::invalid_input(format!(
+                    "`summary` is at most {MAX_RESPONSE_SUMMARY_CHARS} characters; put the \
+                     detail in `message`"
+                )));
+            }
+            trimmed
+        }
+        Some(_) => {
+            return Err(ToolError::invalid_input(
+                "`summary` must be a one-line string",
+            ))
+        }
+    };
+    Ok(TaskRespondCall {
+        kind: kind.to_string(),
+        summary,
+        message,
+        identity: ctx.identity.clone(),
+        operation_id: ctx.identity.operation_id.clone(),
+    })
+}
+
+pub struct TaskRespond {
+    control: Arc<dyn TaskRespondControl>,
+}
+
+impl TaskRespond {
+    pub fn new(control: Arc<dyn TaskRespondControl>) -> TaskRespond {
+        TaskRespond { control }
+    }
+}
+
+impl Tool for TaskRespond {
+    fn descriptor(&self) -> ToolDescriptor {
+        ToolDescriptor {
+            name: RESPOND_TOOL.to_string(),
+            implementation_version: RESPOND_VERSION.to_string(),
+            effect_class: EffectClass::Read,
+            risk_level: RiskLevel::Low,
+            read_only: true,
+            concurrent_safe: true,
+            timeout_ms: 10_000,
+            max_output_bytes: ANSWER_BYTES,
+            approval_requirement: ApprovalRequirement::None,
+            description: "Send a structured message to the coordinator of your task: `finding` \
+                          (something discovered), `blocker` (work cannot proceed without a \
+                          decision) or `progress` (a notable step). This is a message, not your \
+                          final task result; the coordinator reads it on the next request and \
+                          a blocker/finding can wake its wait."
+                .to_string(),
+            parameters: json!({
+                "type": "object",
+                "required": ["kind", "message"],
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["finding", "blocker", "progress"]
+                    },
+                    "summary": {
+                        "type": "string",
+                        "maxLength": MAX_RESPONSE_SUMMARY_CHARS,
+                        "description": "one-line summary; derived from message when omitted"
+                    },
+                    "message": {"type": "string", "description": "the structured message"}
+                }
+            }),
+        }
+    }
+
+    fn prepare(&self, arguments: &Value, ctx: &ToolContext) -> Result<PreparedCall, ToolError> {
+        respond_call(arguments, ctx)?;
+        build_prepared(
+            &self.descriptor(),
+            operation_id(ctx)?,
+            arguments,
+            observation(ctx, RESPOND_TOOL),
+            None,
+        )
+    }
+
+    fn recheck(
+        &self,
+        _prepared: &PreparedCall,
+        _ctx: &ToolContext,
+    ) -> Result<RecheckOutcome, ToolError> {
+        Ok(RecheckOutcome::proceed())
+    }
+
+    fn execute<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        ctx: ToolContext,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, ToolExecution> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return ToolExecution::not_started(ErrorClass::Cancelled, "cancelled before start");
+            }
+            let call = match respond_call(&prepared.arguments, &ctx) {
+                Ok(call) => call,
+                Err(error) => return ToolExecution::not_started(error.class, error.message),
+            };
+            match self.control.respond(call) {
+                Ok(reply) => {
+                    let body = json!({
+                        "taskId": reply.task_id,
+                        "responseId": reply.response_id,
+                        "responseKind": reply.response_kind,
+                        "runGeneration": reply.run_generation,
+                        "receipt": reply.receipt,
+                        "sourceKind": "integration",
+                        "source": "subagent",
+                    });
+                    message_execution(
+                        reply.delivery,
+                        &reply.detail,
+                        format!(
+                            "{} message for the coordinator of {} (run {})",
+                            reply.response_kind, reply.task_id, reply.run_generation
+                        ),
+                        body,
+                    )
+                }
+                Err(reason) => refusal_execution("the response", reason),
+            }
+        })
+    }
+}
+
+/// Registers the task tools offered to a parent turn. Called only when the deployment has a task
+/// service, so a build with subtasks off offers no `task.*` at all.
 pub fn register_tools(
     registry: &mut pet_kernel::ports::ToolRegistry,
     control: Arc<dyn TaskControl>,
@@ -1533,7 +2320,17 @@ pub fn register_tools(
         .register(Arc::new(TaskRead::new(Arc::clone(&control))))
         .register(Arc::new(TaskCancel::new(Arc::clone(&control))))
         .register(Arc::new(TaskResume::new(Arc::clone(&control))))
+        .register(Arc::new(TaskSend::new(Arc::clone(&control))))
         .register(Arc::new(crate::task_merge::TaskMerge(control)));
+}
+
+/// Registers the one child-facing task tool: `task.respond`. The child table never gets the
+/// parent's scheduling tools (`task.spawn`/`task.send`/...), so recursion stays structural.
+pub fn register_child_tools(
+    registry: &mut pet_kernel::ports::ToolRegistry,
+    control: Arc<dyn TaskRespondControl>,
+) {
+    registry.register(Arc::new(TaskRespond::new(control)));
 }
 
 /// The names this module registers. Kept as data so a snapshot test can assert the tool table
@@ -1544,6 +2341,7 @@ pub const TOOL_NAMES: &[&str] = &[
     READ_TOOL,
     CANCEL_TOOL,
     RESUME_TOOL,
+    SEND_TOOL,
     "task.merge",
 ];
 

@@ -989,6 +989,24 @@ async fn closing_steering_note_survives_a_settlement_fault() {
         admitted[0].watermark.published_at.is_some(),
         "the admission must be published"
     );
+    let receipts: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.category == Category::SteeringReceipt && event.payload["submissionId"] == steer
+        })
+        .collect();
+    assert_eq!(
+        receipts
+            .iter()
+            .map(|event| event.payload["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["accepted", "deferred"]
+    );
+    let terminal_event = events
+        .iter()
+        .find(|event| event.event_id == terminal["eventId"])
+        .unwrap();
+    assert!(receipts.last().unwrap().sequence < terminal_event.sequence);
     assert_eq!(
         std::fs::read_to_string(f.harness.config().workspace.join("changed.txt")).unwrap(),
         "changed"

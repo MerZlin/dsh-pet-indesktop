@@ -79,6 +79,7 @@ fn request(task: &str, budget: TaskBudget, deadline_ms: Option<u64>) -> SpawnReq
         deadline_ms,
         role_id: None,
         detach: false,
+        origin: Default::default(),
     }
 }
 
@@ -200,7 +201,7 @@ impl ChildRunner for StubbornRunner {
             let child = match probe_command().spawn() {
                 Ok(child) => child,
                 Err(error) => {
-                    return ChildRunOutcome::failed(format!("the probe did not start: {error}"))
+                    return ChildRunOutcome::failed(format!("the probe did not start: {error}"));
                 }
             };
             let pid = child.id();
@@ -582,6 +583,7 @@ fn child_parts(
         display: None,
         tools,
         context_memory: None,
+        request_observer: None,
     });
     (runner, parts)
 }
@@ -652,12 +654,12 @@ async fn the_tool_time_allowance_stops_a_child_stuck_in_one_call() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_parent_cancel_reports_cancelled_even_when_a_deadline_would_have_fired() {
+async fn a_parent_cancel_leaves_a_child_that_ignored_its_token_pending() {
     let root = temp_dir("cancel");
     let workspace = root.join("workspace");
     let runner = StubbornRunner::new(&root);
     let service = TaskService::new(
-        TaskConfig::new(2),
+        TaskConfig::new(2).with_cancel_drain_idle_ms(120),
         Arc::clone(&runner) as Arc<dyn ChildRunner>,
         root.join("tasks"),
     );
@@ -672,34 +674,29 @@ async fn a_parent_cancel_reports_cancelled_even_when_a_deadline_would_have_fired
     wait_until(|| runner.started() == 1, "the child to start").await;
 
     let report = service.cancel_parent("turn:t1").await;
-    // The record exists even though the runner never came back: a child left looking "busy"
-    // after the user pressed stop is the fake busy this lane is about.
+    assert_eq!(
+        report.pending,
+        vec![receipt.task_id.clone()],
+        "a runner that ignored its cancellation stays pending: {report:?}"
+    );
     assert_eq!(
         (report.settled, report.results_drained),
-        (1, 1),
-        "the child was settled and its result drained: {report:?}"
+        (0, 0),
+        "nothing is fabricated as settled or drained: {report:?}"
     );
     assert!(
         report.processes_still_running.is_empty(),
-        "and its process tree is gone: {report:?}"
+        "its process tree is still terminated: {report:?}"
     );
-    // Conservative on purpose: the drain did not get the runner's own confirmation, so the
-    // service refuses to call the turn quiet. "We wrote a row" is not "it stopped".
     assert!(
         !report.quiescent,
-        "a runner that ignored its cancellation keeps the report not-quiescent: {report:?}"
+        "pending children keep the report not-quiescent: {report:?}"
     );
     let child = service.child(&receipt.task_id).expect("the child exists");
-    let result = child.result.clone().expect("a result");
-    assert_eq!(
-        result.kind,
-        ResultKind::Cancelled,
-        "the user's stop is a cancel; a deadline that had not fired yet must not relabel it: {result:?}"
-    );
+    assert_eq!(child.phase.as_str(), "running");
     assert!(
-        !result.summary.contains("wall-clock deadline"),
-        "and its report never claims a bound ran out: {}",
-        result.summary
+        child.result.is_none(),
+        "no fabricated cancelled result is written over a live runner: {child:?}"
     );
     assert_eq!(
         service.processes().still_running(),
@@ -721,6 +718,7 @@ fn the_defaults_are_stated_and_the_clamps_cannot_be_bypassed() {
     let limits = ChildLimits::resolve(&TaskBudget::default(), None);
     assert_eq!(limits.wall_clock_ms, 0);
     assert_eq!(limits.tool_time_ms(), 0);
+    assert_eq!(DEFAULT_CHILD_TOOL_IDLE_SECONDS, 300);
     assert_eq!(
         limits.tool_idle_ms(),
         DEFAULT_CHILD_TOOL_IDLE_SECONDS * 1_000,
@@ -807,10 +805,12 @@ fn the_child_is_told_both_bounds() {
         parent_turn_id: "turn:t".to_string(),
         child_session_id: "session:c".to_string(),
         child_branch_id: "branch:c".to_string(),
+        role_id: None,
         instruction: "look".to_string(),
         workspace_mode: WorkspaceMode::ReadOnly,
         workspace_root: PathBuf::from("."),
         allowed_paths: Vec::new(),
+        evaluator_materials: None,
         granted_requests: 3,
         limits,
         brief: None,
@@ -819,6 +819,8 @@ fn the_child_is_told_both_bounds() {
         pool: Arc::new(Mutex::new(pet_harness::tasks::BudgetPool::new("turn:t", 4))),
         processes: Arc::new(pet_harness::tasks::ProcessRegistry::new()),
         run_index: 0,
+        run_generation: 1,
+        task_service: None,
     };
     let section = pet_harness::tasks::child_system_section(&ctx);
     assert!(

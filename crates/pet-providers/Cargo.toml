@@ -13,6 +13,9 @@ reqwest.workspace = true
 futures-util.workspace = true
 tokio = { workspace = true, features = ["time", "net", "io-util", "rt", "macros"] }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 # P1-15: the ablation switches, declared where the code that honours them lives.
 #
 # `retry` is the transient-failure policy ([`transport::exchange`]): with it compiled out a

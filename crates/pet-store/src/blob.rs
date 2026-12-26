@@ -37,6 +37,34 @@ pub struct BlobStore {
     root: PathBuf,
 }
 
+/// A stream written to a temporary file and hashed, not yet at its content address.
+///
+/// Owned by the caller between [`BlobStore::stage_stream`] and [`BlobStore::publish_stream`] so
+/// a `put_stream_owned` can take its digest claim while the bytes are still invisible to
+/// collection. Dropping it without publishing removes the temporary file — an abandoned stream
+/// leaves nothing behind.
+#[derive(Debug)]
+pub(crate) struct StagedStream {
+    digest: String,
+    total: u64,
+    tmp: PathBuf,
+}
+
+impl StagedStream {
+    /// The digest these bytes hash to; known once the stream has ended.
+    pub(crate) fn digest(&self) -> &str {
+        &self.digest
+    }
+}
+
+impl Drop for StagedStream {
+    fn drop(&mut self) {
+        if self.tmp.exists() {
+            let _ = fs::remove_file(&self.tmp);
+        }
+    }
+}
+
 impl BlobStore {
     pub fn open(root: &Path) -> Result<BlobStore, StoreError> {
         let root = root.to_path_buf();
@@ -119,10 +147,19 @@ impl BlobStore {
         Ok(BlobRef::from_digest(&digest, bytes.len() as u64, preview))
     }
 
-    pub fn put_stream(&self, reader: &mut dyn std::io::Read) -> Result<BlobRef, StoreError> {
+    /// Reads a stream into a temporary file and hashes it, without publishing it yet.
+    ///
+    /// The bytes never reach their content address here, so a collection cannot see them: this
+    /// is the step a `put_stream_owned` caller takes the ownership lease over `digest` after, and
+    /// only the rename in [`BlobStore::publish_stream`] makes them visible — with the lease
+    /// already held. A failure at any point removes the temporary file rather than leaking it.
+    pub(crate) fn stage_stream(
+        &self,
+        reader: &mut dyn std::io::Read,
+    ) -> Result<StagedStream, StoreError> {
         use sha2::{Digest, Sha256};
         let tmp = self.temp_path(&sha256_digest(b"stream"));
-        let result = (|| {
+        let staged = (|| {
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -148,26 +185,39 @@ impl BlobStore {
             }
             file.sync_all()
                 .map_err(|error| StoreError::Io(format!("cannot fsync blob stream: {error}")))?;
-            drop(file);
-            let digest = format!("sha256:{:x}", digest.finalize());
-            let destination = self.path_for(&digest)?;
-            fs::create_dir_all(destination.parent().expect("shard parent"))
-                .map_err(|error| StoreError::Io(format!("cannot create blob shard: {error}")))?;
-            match fs::rename(&tmp, &destination) {
-                Ok(()) => sync_dir(&destination),
-                Err(_) if destination.is_file() => self.verify_object(&destination, &digest)?,
-                Err(error) => {
-                    return Err(StoreError::Io(format!(
-                        "cannot publish blob stream: {error}"
-                    )));
-                }
-            }
-            Ok(BlobRef::from_digest(&digest, total, None))
+            Ok((format!("sha256:{:x}", digest.finalize()), total))
         })();
-        if tmp.exists() {
-            let _ = fs::remove_file(tmp);
+        match staged {
+            Ok((digest, total)) => Ok(StagedStream { digest, total, tmp }),
+            Err(error) => {
+                let _ = fs::remove_file(&tmp);
+                Err(error)
+            }
         }
-        result
+    }
+
+    /// Publishes a staged stream under its content address and returns the reference.
+    ///
+    /// The rename is the act that makes the bytes reachable, so an owner that must hold the
+    /// digest across "on disk" and "named by a record" takes its lease *before* calling this;
+    /// here the bytes simply appear at the address a probe would then find protected. The
+    /// temporary file is gone after a successful rename and is removed by `staged`'s `Drop` on
+    /// any failure.
+    pub(crate) fn publish_stream(&self, staged: &StagedStream) -> Result<BlobRef, StoreError> {
+        let digest = &staged.digest;
+        let destination = self.path_for(digest)?;
+        fs::create_dir_all(destination.parent().expect("shard parent"))
+            .map_err(|error| StoreError::Io(format!("cannot create blob shard: {error}")))?;
+        match fs::rename(&staged.tmp, &destination) {
+            Ok(()) => sync_dir(&destination),
+            Err(_) if destination.is_file() => self.verify_object(&destination, digest)?,
+            Err(error) => {
+                return Err(StoreError::Io(format!(
+                    "cannot publish blob stream: {error}"
+                )));
+            }
+        }
+        Ok(BlobRef::from_digest(digest, staged.total, None))
     }
 
     /// A temporary path unique to this write: process id, wall clock, a process-wide

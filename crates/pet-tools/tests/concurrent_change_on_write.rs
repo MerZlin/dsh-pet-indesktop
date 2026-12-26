@@ -203,3 +203,50 @@ async fn a_write_to_a_file_this_session_never_read_says_nothing_extra() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `fs.write` is a replace, not an edit: even when another writer changes the file in the
+/// before-publish window, the unconditional write still publishes (and does not turn the
+/// replace into a false conflict). The conditional publisher is for `fs.edit` / `doc.replace`.
+#[test]
+fn an_unconditional_write_across_the_before_publish_window_still_publishes() {
+    let root = workspace("publish-race-unconditional");
+    let file = root.join("target.txt");
+    std::fs::write(&file, ORIGINAL).expect("original");
+    let ctx = context(&root, "operation:write-publish-race");
+    let prepared = FsWrite
+        .prepare(&json!({"path": display(&file), "content": MODEL}), &ctx)
+        .expect("prepare write");
+
+    let seam = pet_kernel::failpoint::arm(pet_kernel::failpoint::WRITE_BEFORE_PUBLISH);
+    let thread_file = file.clone();
+    let thread_ctx = ctx.clone();
+    let worker = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(FsWrite.execute(&prepared, thread_ctx, CancelToken::new()))
+    });
+    let hit = seam.wait_hit(std::time::Duration::from_secs(10));
+    if !hit {
+        seam.release();
+    }
+    assert!(hit, "the write reached the before-publish window");
+    std::fs::write(&thread_file, USER_SAVE).expect("third party write");
+    seam.release();
+    let execution = worker.join().expect("write thread");
+
+    assert_eq!(
+        execution.outcome,
+        Outcome::Succeeded,
+        "fs.write remains an unconditional replace: {:?} {}",
+        execution,
+        execution.summary
+    );
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("file"),
+        MODEL,
+        "the unconditional write publishes its bytes"
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}

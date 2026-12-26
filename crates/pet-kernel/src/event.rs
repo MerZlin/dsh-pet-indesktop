@@ -54,6 +54,83 @@ pub enum Category {
     ContextProjection,
     PlanRevision,
     SteeringReceipt,
+    /// One keyed fact that is re-stated verbatim on every request and never folded into a
+    /// summary: the task's goal, the constraint it must satisfy, the plan.
+    ///
+    /// A separate category rather than a field on the compaction record, because the two are
+    /// opposites: a compaction replaces history with a paraphrase, and this is the history a
+    /// compaction may **not** paraphrase. A newer record for the same `key` supersedes the
+    /// older one; `retired` withdraws the key, and the older records stay in the log so
+    /// retirement is a fact rather than a deletion.
+    LiveContextBlock,
+    /// One assembly's attempt to fold a prompt that did not fit, and the reason no cut
+    /// was legal when there was none.
+    ///
+    /// Written because a "no cut" answer used to be a silent `break`: the log said the
+    /// prompt was over budget and said nothing about why it never compacted, so a turn
+    /// could keep asking with a window it could not hold and no operator could tell a
+    /// refusal from a bug (`CTX-01`, 2026-12-13). The record carries the reason and the
+    /// numbers the decision used; it is a diagnostic fact about one attribute, never a
+    /// substitute for the `context_compaction` record a real cut writes.
+    ContextFoldDeclined,
+    /// `/btw` side-question observability: one side request started.
+    ///
+    /// Side-channel data: main transcript, compaction, goal accounting, todo projection
+    /// and checkpoint creation ignore it.
+    SideQuestionStarted,
+    /// `/btw` side-question observability: the side request completed with an answer.
+    SideQuestionCompleted,
+    /// `/btw` side-question observability: the side request failed (provider error,
+    /// denied tool call, or empty answer).
+    SideQuestionFailed,
+    /// `/btw` side-question observability: the side request was cancelled.
+    SideQuestionCancelled,
+}
+
+impl Category {
+    /// The categories that reach the model as conversation history.
+    ///
+    /// This is the prompt projection's own predicate: permission decisions, operation
+    /// transitions, branch switches, projections and turn terminals are durable facts about
+    /// the turn, not parts of the prompt. A reader that offers history back to the model
+    /// (`recall`) shares this list instead of inventing a second one.
+    pub fn reaches_model_history(self) -> bool {
+        matches!(
+            self,
+            Category::UserIntent
+                | Category::ModelMessage
+                | Category::ToolCall
+                | Category::ToolResult
+        )
+    }
+}
+
+/// Whether a durable tool result is allowed to answer a call in model history.
+///
+/// Late and unknown outcomes remain audit facts. An unpaired synthetic refusal is allowed
+/// only when projection can also replay its call; pairing is decided by the prompt projector
+/// and by recall's range view rather than by this payload-only predicate.
+pub fn tool_result_allowed_into_history(payload: &Value) -> bool {
+    if payload
+        .get("lateNotice")
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    match payload
+        .get("pairState")
+        .and_then(|value| value.as_str())
+        .unwrap_or("")
+    {
+        "paired" | "unpaired_synthetic" => {}
+        _ => return false,
+    }
+    !payload
+        .get("outcome")
+        .and_then(|value| value.as_str())
+        .map(|outcome| outcome == "outcome_unknown")
+        .unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +328,22 @@ impl SourceKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttachmentKind {
+    Image,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnAttachment {
+    pub kind: AttachmentKind,
+    pub path: String,
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserIntentPayload {
@@ -260,6 +353,8 @@ pub struct UserIntentPayload {
     pub source_kind: SourceKind,
     pub payload_digest: String,
     pub canonicalization_version: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub attachments: Option<Vec<TurnAttachment>>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub content_ref: Option<BlobRef>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -615,6 +710,17 @@ pub struct ToolResultPayload {
     pub operation_id: String,
     pub outcome: Outcome,
     pub pair_state: PairState,
+    /// The tool the model asked for, when this is an `unpaired_synthetic` result written
+    /// for a call that was refused before a `tool_call` record existed (invalid
+    /// arguments, policy refusal, cancellation, unknown tool). Absent for paired results,
+    /// whose `tool_call` record already names the tool, and for older records.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub tool_name: Option<String>,
+    /// A bounded, safe description of the target the refused call named, when the
+    /// arguments carried one that can be extracted without recording the arguments
+    /// themselves or any sensitive value. Absent when there is no such target.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target: Option<ToolTarget>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub output_ref: Option<BlobRef>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -664,6 +770,8 @@ pub struct ToolResultPayload {
     /// changed.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub artifacts: Option<ToolArtifactSummary>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub plan_revision: Option<Value>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -978,6 +1086,16 @@ pub struct BranchForkPayload {
     pub anchor_event_id: String,
     pub anchor_sequence: u64,
     pub actor: ForkActor,
+    /// The branch that owns the anchor. Older fork records omit this and therefore
+    /// use the parent branch's local anchor coordinate.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub anchor_branch_id: Option<String>,
+    /// The anchor's position in the parent's visible lineage coordinate.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub anchor_lineage_position: Option<u64>,
+    /// The last visible lineage position inherited by the new branch.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub lineage_cut: Option<u64>,
 }
 
 /// Why a branch was forked. Closed set: a fifth reason is a contract change.
@@ -1201,6 +1319,10 @@ pub struct TurnUsage {
 /// store. This is deliberately narrower than the JSON Schema (which the harness
 /// tests run against the real contract file); it exists so a malformed envelope
 /// can never be *written*, not as a replacement for schema conformance.
+/// The most controlled no-tool continuations one turn may record: three bounded
+/// length continuations, matching the loop's recovery policy.
+pub const MAX_FINALIZATION_ATTEMPTS: u64 = 3;
+
 pub fn validate_event(event: &EventEnvelope) -> Result<(), String> {
     if !is_namespaced_id(&event.event_id) {
         return Err(format!("eventId is not namespaced: {:?}", event.event_id));
@@ -1390,9 +1512,13 @@ enum LaneFieldRule {
     /// A string that says something (`minLength: 1`)
     Text,
     TextOrNull,
+    /// `$defs.digest`: `sha256:` and 64 lowercase hex digits
+    Digest,
     /// An integer at or above the given minimum
     Count(u64),
     CountOrNull(u64),
+    /// Any signed integer or null
+    IntOrNull,
     Flag,
     /// A string from a closed set
     Choice(&'static [&'static str]),
@@ -1400,8 +1526,15 @@ enum LaneFieldRule {
     TimeOrNull,
     /// `eventIdentity`
     Identity,
+    /// A field a record may leave out, held to the inner rule when it is there.
+    ///
+    /// A record written before the field existed is still a record a reader must be able to
+    /// read, so absence is accepted; a value that is present is checked exactly as if the
+    /// field were mandatory, because "optional" may not become "anything".
+    Optional(&'static LaneFieldRule),
     /// `blobRef`
     Blob,
+    BlobOrNull,
 }
 
 /// One kind the lane carries, and the fields it must state.
@@ -1410,14 +1543,30 @@ struct LaneKindRule {
     fields: &'static [(&'static str, LaneFieldRule)],
 }
 
+/// One receipt the model actually consumed with a served reply.
+///
+/// Written in the same transaction and publish batch as the `model_message` that served the
+/// request, after it, keyed by the request and the exact receipt identity. Projections read
+/// this fact to decide what has already been consumed, so a crash between the reply and any
+/// legacy acceptance index cannot inject the same input again.
+pub const ASYNC_CONSUMED_EVENT_KIND: &str = "async_consumed";
+
 /// The lane records `category: "branch"` may carry, by kind.
 ///
 /// Each row is written from the code that produces the record — the approval route
 /// (`pet-loop/src/lib.rs`), the delegated approval (`pet-harness/src/lib.rs`), the retention
-/// decision (`pet-harness/src/lib.rs`) and the two stream references
-/// (`pet-harness/src/output_blob.rs`). A new producer adds a row here and a matching arm in
+/// decision (`pet-harness/src/lib.rs`), the two stream references
+/// (`pet-harness/src/output_blob.rs`) and one goal's independent evaluation
+/// (`pet-harness/src/goals/evaluator.rs`). A new producer adds a row here and a matching arm in
 /// `contracts/events.schema.json`; either one alone is a record its contract cannot describe.
 const BRANCH_LANE_KINDS: &[LaneKindRule] = &[
+    LaneKindRule {
+        kind: ASYNC_CONSUMED_EVENT_KIND,
+        fields: &[
+            ("requestId", LaneFieldRule::Name),
+            ("receipt", LaneFieldRule::Text),
+        ],
+    },
     LaneKindRule {
         kind: "approval_route_result",
         fields: &[
@@ -1482,6 +1631,146 @@ const BRANCH_LANE_KINDS: &[LaneKindRule] = &[
             ("outputRef", LaneFieldRule::Blob),
         ],
     },
+    LaneKindRule {
+        kind: "background_started",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("revision", LaneFieldRule::Count(1)),
+            ("program", LaneFieldRule::Text),
+        ],
+    },
+    LaneKindRule {
+        kind: "background_ended",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("revision", LaneFieldRule::Count(1)),
+            ("program", LaneFieldRule::Text),
+            (
+                "status",
+                LaneFieldRule::Choice(&["completed", "failed", "cancelled", "unknown"]),
+            ),
+            ("exitCode", LaneFieldRule::IntOrNull),
+            ("stopReason", LaneFieldRule::TextOrNull),
+            ("stdoutRef", LaneFieldRule::BlobOrNull),
+            ("stderrRef", LaneFieldRule::BlobOrNull),
+        ],
+    },
+    LaneKindRule {
+        kind: "background_output_finalized",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("revision", LaneFieldRule::Count(1)),
+            ("stream", LaneFieldRule::Choice(&["stdout", "stderr"])),
+            ("blobRef", LaneFieldRule::Blob),
+            ("complete", LaneFieldRule::Flag),
+            ("error", LaneFieldRule::TextOrNull),
+        ],
+    },
+    LaneKindRule {
+        kind: "background_accepted",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("revision", LaneFieldRule::Count(1)),
+        ],
+    },
+    LaneKindRule {
+        kind: "task_guidance",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("runGeneration", LaneFieldRule::Count(1)),
+            ("messageId", LaneFieldRule::Name),
+            ("message", LaneFieldRule::Text),
+            ("parentTurnId", LaneFieldRule::Text),
+            ("sourceKind", LaneFieldRule::Choice(&["integration"])),
+            ("source", LaneFieldRule::Choice(&["coordinator"])),
+            // The sender's own identity: who wrote this guidance, which the envelope
+            // deliberately does not say (it names the child branch and the writing instance).
+            (
+                "provenance",
+                LaneFieldRule::Optional(&LaneFieldRule::Identity),
+            ),
+        ],
+    },
+    LaneKindRule {
+        kind: "task_guidance_accepted",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("runGeneration", LaneFieldRule::Count(1)),
+            ("messageId", LaneFieldRule::Name),
+        ],
+    },
+    LaneKindRule {
+        kind: "task_response",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("runGeneration", LaneFieldRule::Count(1)),
+            ("responseId", LaneFieldRule::Name),
+            (
+                "responseKind",
+                LaneFieldRule::Choice(&["finding", "blocker", "progress"]),
+            ),
+            ("summary", LaneFieldRule::Text),
+            ("message", LaneFieldRule::Text),
+            ("parentTurnId", LaneFieldRule::Text),
+            ("sourceKind", LaneFieldRule::Choice(&["integration"])),
+            ("source", LaneFieldRule::Choice(&["subagent"])),
+            // The child's own identity: the response is the parent branch's fact, so the
+            // envelope cannot carry the sender. Absent on records written before it existed.
+            (
+                "provenance",
+                LaneFieldRule::Optional(&LaneFieldRule::Identity),
+            ),
+        ],
+    },
+    LaneKindRule {
+        kind: "task_response_accepted",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("runGeneration", LaneFieldRule::Count(1)),
+            ("responseId", LaneFieldRule::Name),
+        ],
+    },
+    LaneKindRule {
+        kind: "task_result",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("resultRevision", LaneFieldRule::Count(1)),
+            ("parentTurnId", LaneFieldRule::Text),
+            ("resultKind", LaneFieldRule::Text),
+            ("summary", LaneFieldRule::TextOrNull),
+            ("resultRef", LaneFieldRule::Text),
+            ("artifactRefs", LaneFieldRule::Text),
+            ("verificationState", LaneFieldRule::Text),
+            ("baseDigest", LaneFieldRule::TextOrNull),
+            ("changedPaths", LaneFieldRule::Text),
+            ("requestsUsed", LaneFieldRule::Count(0)),
+            ("recordedAt", LaneFieldRule::Text),
+            ("origin", LaneFieldRule::TextOrNull),
+        ],
+    },
+    LaneKindRule {
+        kind: "task_result_accepted",
+        fields: &[
+            ("taskId", LaneFieldRule::Text),
+            ("resultRevision", LaneFieldRule::Count(1)),
+        ],
+    },
+    LaneKindRule {
+        kind: "evaluator_verdict",
+        fields: &[
+            ("evaluatorId", LaneFieldRule::Name),
+            ("goalId", LaneFieldRule::Name),
+            ("goalRevision", LaneFieldRule::Count(1)),
+            ("parentTurnId", LaneFieldRule::Name),
+            ("subjectDigest", LaneFieldRule::Digest),
+            (
+                "verdict",
+                LaneFieldRule::Choice(&["pass", "fail", "unknown"]),
+            ),
+            ("evidenceRef", LaneFieldRule::Text),
+            ("evidenceDigest", LaneFieldRule::Digest),
+        ],
+    },
 ];
 
 /// What `payloadBranchLane` and [`BRANCH_LANE_KINDS`] both say a lane record is.
@@ -1510,9 +1799,12 @@ fn validate_branch_lane(kind: &str, payload: &Value) -> Result<(), String> {
         }
     }
     for (name, field) in rule.fields {
-        let value = object
-            .get(*name)
-            .ok_or_else(|| format!("branch.{name} is required by {kind}"))?;
+        let Some(value) = object.get(*name) else {
+            if matches!(field, LaneFieldRule::Optional(_)) {
+                continue;
+            }
+            return Err(format!("branch.{name} is required by {kind}"));
+        };
         lane_field_ok(name, *field, value)?;
     }
     Ok(())
@@ -1541,17 +1833,36 @@ fn lane_field_ok(name: &str, rule: LaneFieldRule, value: &Value) -> Result<(), S
         }
         LaneFieldRule::TextOrNull if null => {}
         LaneFieldRule::TextOrNull => lane_field_ok(name, LaneFieldRule::Text, value)?,
+        LaneFieldRule::Digest => {
+            let text = value
+                .as_str()
+                .ok_or_else(|| format!("branch.{name} must be a sha256 digest"))?;
+            if !is_digest(text) {
+                return Err(format!(
+                    "branch.{name} is not a sha256 digest (sha256: and 64 lowercase hex \
+                     digits): {text:?}"
+                ));
+            }
+        }
         LaneFieldRule::Count(minimum) => match value.as_u64() {
             Some(count) if count >= minimum => {}
             _ => {
                 return Err(format!(
                     "branch.{name} must be an integer >= {minimum}, got {value}"
-                ))
+                ));
             }
         },
         LaneFieldRule::CountOrNull(_) if null => {}
         LaneFieldRule::CountOrNull(minimum) => {
             lane_field_ok(name, LaneFieldRule::Count(minimum), value)?
+        }
+        LaneFieldRule::IntOrNull if null => {}
+        LaneFieldRule::IntOrNull => {
+            if value.as_i64().is_none() {
+                return Err(format!(
+                    "branch.{name} must be an integer or null, got {value}"
+                ));
+            }
         }
         LaneFieldRule::Flag => {
             if !value.is_boolean() {
@@ -1581,7 +1892,10 @@ fn lane_field_ok(name: &str, rule: LaneFieldRule, value: &Value) -> Result<(), S
             }
         }
         LaneFieldRule::Identity => lane_identity_ok(name, value)?,
+        LaneFieldRule::Optional(inner) => lane_field_ok(name, *inner, value)?,
         LaneFieldRule::Blob => lane_blob_ok(name, value)?,
+        LaneFieldRule::BlobOrNull if null => {}
+        LaneFieldRule::BlobOrNull => lane_field_ok(name, LaneFieldRule::Blob, value)?,
     }
     Ok(())
 }
@@ -1698,6 +2012,19 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                         && reference.total_bytes > 0 => {}
                 _ => return Err("invalid original user text reference".into()),
             }
+            if let Some(attachments) = &user.attachments {
+                for attachment in attachments {
+                    if attachment.bytes == 0
+                        || attachment.path.trim().is_empty()
+                        || attachment
+                            .sha256
+                            .as_ref()
+                            .is_some_and(|digest| !is_digest(digest))
+                    {
+                        return Err("invalid user intent attachments".into());
+                    }
+                }
+            }
         }
         Category::ModelMessage => {
             let message: ModelMessagePayload = from_payload(payload)?;
@@ -1722,7 +2049,7 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                     _ => {
                         return Err(
                             "versionState=present requires a sha256 targetVersion".to_string()
-                        )
+                        );
                     }
                 }
             }
@@ -1978,7 +2305,7 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                 other => {
                     return Err(format!(
                         "cancel reason {other:?} is not one of the four (C1)"
-                    ))
+                    ));
                 }
             };
             if requested_by != expected_by {
@@ -2120,12 +2447,12 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                         Some(_) => {
                             return Err("delivered_unverified forbids a verificationId value: \
                                         nothing independently verified this turn (W30-N07)"
-                                .into())
+                                .into());
                         }
                         None => {
                             return Err("delivered_unverified requires an explicit null \
                                         verificationId (W30-N07)"
-                                .into())
+                                .into());
                         }
                     }
                     let quiescence = terminal.quiescence.as_ref().ok_or_else(|| {
@@ -2180,12 +2507,14 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                         }
                     }
                     match terminal.finalization_attempts {
-                        Some(attempts) if attempts <= 1 => {}
-                        Some(_) => return Err("finalizationAttempts must be <= 1 (F1)".into()),
+                        Some(attempts) if attempts <= MAX_FINALIZATION_ATTEMPTS => {}
+                        Some(_) => {
+                            return Err("finalizationAttempts must be <= 3 (F1)".into());
+                        }
                         None => {
                             return Err("delivered_unverified requires \
-                                        finalizationAttempts, 0 or 1 (L2)"
-                                .into())
+                                        finalizationAttempts, 0 to 3 (L2)"
+                                .into());
                         }
                     }
                 }
@@ -2210,14 +2539,14 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                             ));
                         }
                     }
-                    if terminal.finalization_attempts.unwrap_or(0) > 1 {
-                        return Err("finalizationAttempts must be <= 1 (F1)".into());
+                    if terminal.finalization_attempts.unwrap_or(0) > MAX_FINALIZATION_ATTEMPTS {
+                        return Err("finalizationAttempts must be <= 3 (F1)".into());
                     }
                 }
             }
             if let Some(attempts) = terminal.finalization_attempts {
-                if attempts > 1 {
-                    return Err("finalizationAttempts must be <= 1 (F1)".into());
+                if attempts > MAX_FINALIZATION_ATTEMPTS {
+                    return Err("finalizationAttempts must be <= 3 (F1)".into());
                 }
             }
         }
@@ -2305,7 +2634,41 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                 if fork.branch_id == fork.parent_branch_id {
                     return Err("a branch that is its own parent is not a fork (U4)".into());
                 }
-                if fork.anchor_sequence != fork.forked_at_sequence + 1 {
+                if fork.anchor_sequence < 1 {
+                    return Err("branch.anchorSequence must be >= 1".into());
+                }
+                if let Some(anchor_branch) = &fork.anchor_branch_id {
+                    if anchor_branch.trim().is_empty() {
+                        return Err("branch.anchorBranchId must not be empty".into());
+                    }
+                    if anchor_branch == &fork.parent_branch_id {
+                        return Err(
+                            "branch.anchorBranchId must name an ancestor, not the parent".into(),
+                        );
+                    }
+                    let Some(anchor_position) = fork.anchor_lineage_position else {
+                        return Err(
+                            "branch.anchorLineagePosition is required for an inherited anchor"
+                                .into(),
+                        );
+                    };
+                    let Some(lineage_cut) = fork.lineage_cut else {
+                        return Err("branch.lineageCut is required for an inherited anchor".into());
+                    };
+                    if lineage_cut.checked_add(1) != Some(anchor_position) {
+                        return Err(format!(
+                            "branch.anchorLineagePosition ({anchor_position}) must be exactly one after lineageCut ({lineage_cut})"
+                        ));
+                    }
+                    if fork.forked_at_sequence != 0 {
+                        return Err("an inherited anchor must leave zero parent-local records after the lineage cut".into());
+                    }
+                } else if fork.anchor_lineage_position.is_some() || fork.lineage_cut.is_some() {
+                    return Err(
+                        "branch.anchorLineagePosition and branch.lineageCut require branch.anchorBranchId"
+                            .into(),
+                    );
+                } else if Some(fork.anchor_sequence) != fork.forked_at_sequence.checked_add(1) {
                     // One event too early keeps the taken-back turn inside the new branch;
                     // one too late silently drops an extra record from it.
                     return Err(format!(
@@ -2313,9 +2676,6 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                          ({}) (U4): the cut is in front of the anchor, not beside it",
                         fork.anchor_sequence, fork.forked_at_sequence
                     ));
-                }
-                if fork.anchor_sequence < 1 {
-                    return Err("branch.anchorSequence must be >= 1".into());
                 }
                 // `anchorSequence` of 1 with a cut of 0 is the one newer shape: taking back
                 // the first message a *forked* branch sent. Whether the parent branch really
@@ -2394,6 +2754,92 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                 }
             }
         }
+        Category::LiveContextBlock => {
+            // A block without a key cannot replace anything, and a replacement without a
+            // revision cannot say which version it is: both make "newest wins" unknowable.
+            let key = payload
+                .get("key")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if key.trim().is_empty() {
+                return Err("live_context_block.key must be a non-empty string".into());
+            }
+            if payload
+                .get("revision")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+                == 0
+            {
+                return Err("live_context_block.revision must be >= 1".into());
+            }
+            if payload.get("value").is_none() {
+                return Err("live_context_block must carry value".into());
+            }
+            let retired = payload
+                .get("retired")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if !retired
+                && payload
+                    .get("value")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .is_empty()
+            {
+                return Err("live_context_block.value must not be empty unless retired".into());
+            }
+        }
+        Category::ContextFoldDeclined => {
+            // The reason is the whole point of the record: a decline without one is the
+            // silence it was written to replace.
+            let reason = payload
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if !matches!(
+                reason,
+                "no_events" | "no_boundary" | "would_split_pair" | "cut_would_not_advance"
+            ) {
+                return Err(format!(
+                    "context_fold_declined.reason {reason:?} is not one of no_events/\
+                     no_boundary/would_split_pair/cut_would_not_advance"
+                ));
+            }
+            let need = payload
+                .get("need")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if !matches!(need, "manual" | "budget" | "overflow" | "branch") {
+                return Err(format!(
+                    "context_fold_declined.need {need:?} is not one of manual/budget/overflow/branch"
+                ));
+            }
+            for key in [
+                "fromSequence",
+                "floorSequence",
+                "estimatedTokens",
+                "windowTokens",
+                "reservedOutputTokens",
+            ] {
+                if payload
+                    .get(key)
+                    .and_then(serde_json::Value::as_u64)
+                    .is_none()
+                {
+                    return Err(format!(
+                        "context_fold_declined.{key} must be a non-negative integer"
+                    ));
+                }
+            }
+            if payload
+                .get("overBudget")
+                .and_then(serde_json::Value::as_bool)
+                .is_none()
+            {
+                return Err("context_fold_declined.overBudget must be a boolean".into());
+            }
+        }
         Category::ContextProjection => {
             let projection: ContextProjectionPayload = from_payload(payload)?;
             if projection.epoch_id.is_empty() || projection.epoch_id.len() > 128 {
@@ -2463,6 +2909,82 @@ fn validate_payload(event: &EventEnvelope) -> Result<(), String> {
                 return Err(format!(
                     "question_answered.status={status} must be answeredBy={expected_by}; got {by}"
                 ));
+            }
+        }
+        Category::SideQuestionStarted => {
+            validate_side_question_payload(payload, "started")?;
+        }
+        Category::SideQuestionCompleted => {
+            validate_side_question_payload(payload, "completed")?;
+        }
+        Category::SideQuestionFailed => {
+            validate_side_question_payload(payload, "failed")?;
+        }
+        Category::SideQuestionCancelled => {
+            validate_side_question_payload(payload, "cancelled")?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_side_question_payload(payload: &Value, expected_status: &str) -> Result<(), String> {
+    let side_question_id = payload
+        .get("sideQuestionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !is_namespaced_id(side_question_id) {
+        return Err(format!(
+            "side_question.sideQuestionId is not namespaced: {side_question_id:?}"
+        ));
+    }
+    if payload
+        .get("questionPreview")
+        .and_then(Value::as_str)
+        .is_none()
+    {
+        return Err("side_question.questionPreview is required".into());
+    }
+    let status = payload
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if status != expected_status {
+        return Err(format!(
+            "side_question.status {status:?} does not match the event category ({expected_status})"
+        ));
+    }
+    let cache = payload
+        .get("cache")
+        .ok_or_else(|| "side_question.cache is required".to_string())?;
+    if cache.get("usedSnapshot").and_then(Value::as_bool).is_none() {
+        return Err("side_question.cache.usedSnapshot must be a boolean".into());
+    }
+    if let Some(source) = cache.get("sourceTurnId") {
+        if !source.is_null() {
+            let value = source.as_str().unwrap_or_default();
+            if !is_namespaced_id(value) {
+                return Err(format!(
+                    "side_question.cache.sourceTurnId is not namespaced: {value:?}"
+                ));
+            }
+        }
+    }
+    for key in ["cacheReadTokens", "cacheWriteTokens"] {
+        if let Some(value) = cache.get(key) {
+            if !value.is_null() && value.as_u64().is_none() {
+                return Err(format!(
+                    "side_question.cache.{key} must be a non-negative integer or null"
+                ));
+            }
+        }
+    }
+    if payload.get("durationMs").and_then(Value::as_u64).is_none() {
+        return Err("side_question.durationMs must be a non-negative integer".into());
+    }
+    for key in ["answerPreview", "error"] {
+        if let Some(value) = payload.get(key) {
+            if !value.is_null() && value.as_str().is_none() {
+                return Err(format!("side_question.{key} must be a string or null"));
             }
         }
     }
@@ -2623,6 +3145,7 @@ mod tests {
                 source_kind: SourceKind::Cli,
                 payload_digest: "sha256:".to_string() + &"a".repeat(64),
                 canonicalization_version: "g1-cjson-v1".into(),
+                attachments: None,
                 content_ref: None,
                 user_text_ref: None,
                 user_text_version: None,
@@ -2728,6 +3251,8 @@ mod tests {
                 operation_id: "operation:o1".into(),
                 outcome: Outcome::OutcomeUnknown,
                 pair_state: PairState::Paired,
+                tool_name: None,
+                target: None,
                 output_ref: None,
                 output_digest: None,
                 summary: None,
@@ -2738,6 +3263,7 @@ mod tests {
                 late_notice: None,
                 media: None,
                 artifacts: None,
+                plan_revision: None,
             })
             .unwrap(),
         );
@@ -3124,7 +3650,10 @@ mod tests {
     const FLAG: &str = "boolean";
     const TIMESTAMP_OR_NULL: &str = "timestamp|null";
     const IDENTITY: &str = "identity";
+    /// A field the record may omit, held to `identity` when it is present.
+    const OPTIONAL_IDENTITY: &str = "optional:identity";
     const BLOB_REF: &str = "blobRef";
+    const DIGEST: &str = "digest";
 
     fn lane_identity_example() -> Value {
         json!({
@@ -3147,7 +3676,7 @@ mod tests {
         })
     }
 
-    /// The five records `category: "branch"` carries apart from the fork declaration, each
+    /// The records `category: "branch"` carries apart from the fork declaration, each
     /// copied field for field from the code that writes it — the contract is checked
     /// against the producers, not against a tidied-up idea of them.
     fn lane_production_examples() -> Vec<(&'static str, Value)> {
@@ -3219,6 +3748,156 @@ mod tests {
                     "outputRef": lane_blob_ref_example(),
                 }),
             ),
+            // pet-harness/src/background_journal.rs — exec.start and its terminal.
+            (
+                "background_started",
+                json!({
+                    "kind": "background_started",
+                    "taskId": "bg-1",
+                    "revision": 1,
+                    "program": "ping",
+                }),
+            ),
+            (
+                "background_ended",
+                json!({
+                    "kind": "background_ended",
+                    "taskId": "bg-1",
+                    "revision": 1,
+                    "program": "ping",
+                    "status": "completed",
+                    "exitCode": 0,
+                    "stopReason": Value::Null,
+                    "stdoutRef": lane_blob_ref_example(),
+                    "stderrRef": Value::Null,
+                }),
+            ),
+            (
+                "background_output_finalized",
+                json!({
+                    "kind": "background_output_finalized",
+                    "taskId": "bg-1",
+                    "revision": 1,
+                    "stream": "stdout",
+                    "blobRef": lane_blob_ref_example(),
+                    "complete": true,
+                    "error": Value::Null,
+                }),
+            ),
+            (
+                "background_accepted",
+                json!({
+                    "kind": "background_accepted",
+                    "taskId": "bg-1",
+                    "revision": 1,
+                }),
+            ),
+            // pet-harness/src/task_messages.rs — parent <-> child task messages.
+            // `provenance` is the sender's own identity (see `envelope_identity`): the sender's
+            // backend/session/turn, which the envelope deliberately does not carry.
+            (
+                "task_guidance",
+                json!({
+                    "kind": "task_guidance",
+                    "taskId": "task:1",
+                    "runGeneration": 1,
+                    "messageId": "message:abc123",
+                    "message": "focus on the parser schema",
+                    "parentTurnId": "turn:parent",
+                    "sourceKind": "integration",
+                    "source": "coordinator",
+                    "provenance": lane_identity_example(),
+                }),
+            ),
+            (
+                "task_guidance_accepted",
+                json!({
+                    "kind": "task_guidance_accepted",
+                    "taskId": "task:1",
+                    "runGeneration": 1,
+                    "messageId": "message:abc123",
+                }),
+            ),
+            (
+                "task_response",
+                json!({
+                    "kind": "task_response",
+                    "taskId": "task:1",
+                    "runGeneration": 1,
+                    "responseId": "response:abc123",
+                    "responseKind": "blocker",
+                    "summary": "schema missing",
+                    "message": "the schema file is required",
+                    "parentTurnId": "turn:parent",
+                    "sourceKind": "integration",
+                    "source": "subagent",
+                    "provenance": lane_identity_example(),
+                }),
+            ),
+            (
+                "task_response_accepted",
+                json!({
+                    "kind": "task_response_accepted",
+                    "taskId": "task:1",
+                    "runGeneration": 1,
+                    "responseId": "response:abc123",
+                }),
+            ),
+            // pet-harness/src/tasks/service.rs + pet-store/src/tasks.rs — parent-visible child
+            // result and the model's acceptance of it, replayed through branch lineage cuts.
+            (
+                "task_result",
+                json!({
+                    "kind": "task_result",
+                    "taskId": "task:1",
+                    "resultRevision": 1,
+                    "parentTurnId": "turn:parent",
+                    "resultKind": "committed",
+                    "summary": "the parser is split into two modules",
+                    "resultRef": "task-result://task:1/1",
+                    "artifactRefs": "[]",
+                    "verificationState": "unverified",
+                    "baseDigest": Value::Null,
+                    "changedPaths": "[]",
+                    "requestsUsed": 2,
+                    "recordedAt": "2026-12-21T00:01:00.000Z",
+                    "origin": "model_task_spawn",
+                }),
+            ),
+            (
+                ASYNC_CONSUMED_EVENT_KIND,
+                json!({
+                    "kind": ASYNC_CONSUMED_EVENT_KIND,
+                    "requestId": "request:t1-1",
+                    "receipt": "task:1@1",
+                }),
+            ),
+            (
+                "task_result_accepted",
+                json!({
+                    "kind": "task_result_accepted",
+                    "taskId": "task:1",
+                    "resultRevision": 1,
+                }),
+            ),
+            // pet-harness/src/goals/evaluator.rs:758 — one goal's independent verdict.
+            // `evidenceRef` is the producer's `format!("blob:{digest}")` over the same
+            // digest it then states as `evidenceDigest`; `subjectDigest` is computed from
+            // exactly the bytes the evaluator read.
+            (
+                "evaluator_verdict",
+                json!({
+                    "kind": "evaluator_verdict",
+                    "evaluatorId": "evaluator:instance-i-goal-explore-rev-3",
+                    "goalId": "goal:explore",
+                    "goalRevision": 3,
+                    "parentTurnId": "turn:t1",
+                    "subjectDigest": format!("sha256:{}", "b".repeat(64)),
+                    "verdict": "pass",
+                    "evidenceRef": format!("blob:sha256:{}", "c".repeat(64)),
+                    "evidenceDigest": format!("sha256:{}", "c".repeat(64)),
+                }),
+            ),
         ]
     }
 
@@ -3266,6 +3945,91 @@ mod tests {
                 ("offset", COUNT),
                 ("length", COUNT),
                 ("outputRef", BLOB_REF),
+            ],
+            "background_started" => vec![
+                ("taskId", TEXT),
+                ("revision", COUNT_AT_LEAST_ONE),
+                ("program", TEXT),
+            ],
+            "background_ended" => vec![
+                ("taskId", TEXT),
+                ("revision", COUNT_AT_LEAST_ONE),
+                ("program", TEXT),
+                ("status", "enum:completed|failed|cancelled|unknown"),
+                ("exitCode", "integer|null"),
+                ("stopReason", TEXT_OR_NULL),
+                ("stdoutRef", "blobRef|null"),
+                ("stderrRef", "blobRef|null"),
+            ],
+            "background_output_finalized" => vec![
+                ("taskId", TEXT),
+                ("revision", COUNT_AT_LEAST_ONE),
+                ("stream", "enum:stdout|stderr"),
+                ("blobRef", BLOB_REF),
+                ("complete", FLAG),
+                ("error", TEXT_OR_NULL),
+            ],
+            "background_accepted" => vec![("taskId", TEXT), ("revision", COUNT_AT_LEAST_ONE)],
+            "task_guidance" => vec![
+                ("taskId", TEXT),
+                ("runGeneration", COUNT_AT_LEAST_ONE),
+                ("messageId", NAMESPACED),
+                ("message", TEXT),
+                ("parentTurnId", TEXT),
+                ("sourceKind", "enum:integration"),
+                ("source", "enum:coordinator"),
+                ("provenance", OPTIONAL_IDENTITY),
+            ],
+            "task_guidance_accepted" => vec![
+                ("taskId", TEXT),
+                ("runGeneration", COUNT_AT_LEAST_ONE),
+                ("messageId", NAMESPACED),
+            ],
+            "task_response" => vec![
+                ("taskId", TEXT),
+                ("runGeneration", COUNT_AT_LEAST_ONE),
+                ("responseId", NAMESPACED),
+                ("responseKind", "enum:finding|blocker|progress"),
+                ("summary", TEXT),
+                ("message", TEXT),
+                ("parentTurnId", TEXT),
+                ("sourceKind", "enum:integration"),
+                ("source", "enum:subagent"),
+                ("provenance", OPTIONAL_IDENTITY),
+            ],
+            "task_response_accepted" => vec![
+                ("taskId", TEXT),
+                ("runGeneration", COUNT_AT_LEAST_ONE),
+                ("responseId", NAMESPACED),
+            ],
+            "task_result" => vec![
+                ("taskId", TEXT),
+                ("resultRevision", COUNT_AT_LEAST_ONE),
+                ("parentTurnId", TEXT),
+                ("resultKind", TEXT),
+                ("summary", TEXT_OR_NULL),
+                ("resultRef", TEXT),
+                ("artifactRefs", TEXT),
+                ("verificationState", TEXT),
+                ("baseDigest", TEXT_OR_NULL),
+                ("changedPaths", TEXT),
+                ("requestsUsed", COUNT),
+                ("recordedAt", TEXT),
+                ("origin", TEXT_OR_NULL),
+            ],
+            "task_result_accepted" => {
+                vec![("taskId", TEXT), ("resultRevision", COUNT_AT_LEAST_ONE)]
+            }
+            "async_consumed" => vec![("requestId", NAMESPACED), ("receipt", TEXT)],
+            "evaluator_verdict" => vec![
+                ("evaluatorId", NAMESPACED),
+                ("goalId", NAMESPACED),
+                ("goalRevision", COUNT_AT_LEAST_ONE),
+                ("parentTurnId", NAMESPACED),
+                ("subjectDigest", DIGEST),
+                ("verdict", "enum:pass|fail|unknown"),
+                ("evidenceRef", TEXT),
+                ("evidenceDigest", DIGEST),
             ],
             other => panic!("{other} is not a lane kind the producers write"),
         }
@@ -3382,6 +4146,10 @@ mod tests {
 
     /// The rules one lane arm states: `kind` -> (field -> type), with the arm's own shape
     /// assertions (closed object, `kind` required and const) checked on the way.
+    ///
+    /// A property the arm does not require is stated `optional:<rule>`: a record written
+    /// before the field existed omits the key and must still be readable, which is exactly what
+    /// the schema says by leaving it out of `required`.
     fn arm_rules(doc: &Value, arm: &Value) -> (String, BTreeMap<String, String>) {
         let node = resolve_ref(doc, arm).clone();
         let kind = node["properties"]["kind"]
@@ -3425,12 +4193,13 @@ mod tests {
                 );
                 continue;
             }
-            assert!(
-                required.iter().any(|field| *field == name),
-                "lane kind {kind} declares {name} but does not require it: a field a record \
-                 may omit cannot be read back"
-            );
-            rules.insert(name.clone(), normalize(property));
+            let stated = normalize(property);
+            let rule = if required.iter().any(|field| *field == name) {
+                stated
+            } else {
+                format!("optional:{stated}")
+            };
+            rules.insert(name.clone(), rule);
         }
         for field in &required {
             assert!(
@@ -3639,18 +4408,22 @@ mod tests {
             LaneFieldRule::NameOrNull => NAMESPACED_OR_NULL.to_string(),
             LaneFieldRule::Text => TEXT.to_string(),
             LaneFieldRule::TextOrNull => TEXT_OR_NULL.to_string(),
+            LaneFieldRule::Digest => DIGEST.to_string(),
             LaneFieldRule::Count(minimum) => format!("integer>={minimum}"),
             LaneFieldRule::CountOrNull(minimum) => format!("integer>={minimum}|null"),
+            LaneFieldRule::IntOrNull => "integer|null".to_string(),
             LaneFieldRule::Flag => FLAG.to_string(),
             LaneFieldRule::Choice(values) => format!("enum:{}", values.join("|")),
             LaneFieldRule::TimeOrNull => TIMESTAMP_OR_NULL.to_string(),
             LaneFieldRule::Identity => IDENTITY.to_string(),
+            LaneFieldRule::Optional(inner) => format!("optional:{}", stated(*inner)),
             LaneFieldRule::Blob => BLOB_REF.to_string(),
+            LaneFieldRule::BlobOrNull => format!("{BLOB_REF}|null"),
         }
     }
 
-    /// The branch definition may only reach for the four `$defs` whose rules the write gate
-    /// also states by hand; a fifth would be a constraint nobody checks.
+    /// The branch definition may only reach for the `$defs` whose rules the write gate also
+    /// states by hand; another would be a constraint nobody checks.
     #[test]
     fn the_branch_definition_reaches_only_for_definitions_the_gate_also_states() {
         let doc = events_schema();
@@ -3661,6 +4434,7 @@ mod tests {
             "eventIdentity",
             "blobRef",
             "timestamp",
+            "digest",
         ];
         let mut referenced = BTreeSet::new();
         for name in ["payloadBranch", "payloadBranchFork", "payloadBranchLane"] {
@@ -3740,6 +4514,77 @@ mod tests {
         }
     }
 
+    /// `provenance` arrived after the first guidance and response records were written, so a
+    /// record without it is still a record both sides read: absence is accepted, while a value
+    /// that is there is held to the envelope's identity rules. Without this, either the old
+    /// records become unreadable or the field becomes a place to write anything.
+    #[test]
+    fn a_lane_record_written_before_provenance_existed_is_still_readable() {
+        for kind in ["task_guidance", "task_response"] {
+            let payload = lane_production_examples()
+                .into_iter()
+                .find(|(name, _)| *name == kind)
+                .map(|(_, payload)| payload)
+                .expect("the example is in the list");
+            assert!(
+                payload.get("provenance").is_some(),
+                "{kind} writes its sender's provenance today"
+            );
+
+            let mut historical = payload.clone();
+            historical
+                .as_object_mut()
+                .expect("a lane record is an object")
+                .remove("provenance");
+            validate_event(&envelope(Category::Branch, historical.clone())).unwrap_or_else(
+                |error| {
+                    panic!("a {kind} written before provenance existed stays writable: {error}")
+                },
+            );
+            schema_accepts(&events_schema(), &historical).unwrap_or_else(|error| {
+                panic!("the schema keeps accepting a historical {kind}: {error}")
+            });
+
+            for (label, provenance) in [
+                ("a bare string", json!("backend:child")),
+                (
+                    "an identity missing its instance",
+                    json!({
+                        "profileId": "profile:p",
+                        "backendId": "backend:child",
+                        "sessionId": "session:s",
+                        "branchId": "branch:b",
+                    }),
+                ),
+                (
+                    "an identity carrying a stray field",
+                    json!({
+                        "profileId": "profile:p",
+                        "instanceId": "instance:i",
+                        "instanceEpoch": 1,
+                        "backendId": "backend:child",
+                        "sessionId": "session:s",
+                        "branchId": "branch:b",
+                        "role": "sender",
+                    }),
+                ),
+            ] {
+                let mut broken = payload.clone();
+                broken["provenance"] = provenance;
+                let error = validate_event(&envelope(Category::Branch, broken.clone()))
+                    .expect_err("a present provenance is held to the identity rules");
+                assert!(
+                    error.contains("provenance"),
+                    "{label}: the refusal must name the field: {error}"
+                );
+                assert!(
+                    schema_accepts(&events_schema(), &broken).is_err(),
+                    "{label}: the schema must refuse it too"
+                );
+            }
+        }
+    }
+
     /// A field of the wrong type is a record a reader would misread, so it is refused.
     #[test]
     fn a_lane_record_with_a_mistyped_field_is_refused() {
@@ -3768,6 +4613,39 @@ mod tests {
                 schema_accepts(&events_schema(), &payload).is_err(),
                 "the schema must refuse a {kind} whose {field} has the wrong type"
             );
+        }
+    }
+
+    /// `subjectDigest` and `evidenceDigest` are `$defs.digest`, not "some non-empty string":
+    /// they are how a verdict names exactly what was judged and where the record is. A value
+    /// outside `^sha256:[0-9a-f]{64}$` names nothing, so the gate refuses it. (The schema
+    /// states the same `pattern`; this crate's checker does not evaluate `pattern`, see
+    /// [`schema_findings`], so the gate is the half that has to bite.)
+    #[test]
+    fn a_lane_record_whose_digest_is_malformed_is_refused() {
+        for field in ["subjectDigest", "evidenceDigest"] {
+            for (label, value) in [
+                ("a body that is not hex", json!("sha256:xyz")),
+                ("an empty string", json!("")),
+                ("no algorithm prefix", json!("a".repeat(64))),
+                ("uppercase hex", json!(format!("sha256:{}", "A".repeat(64)))),
+                ("63 hex digits", json!(format!("sha256:{}", "a".repeat(63)))),
+                ("65 hex digits", json!(format!("sha256:{}", "a".repeat(65)))),
+                ("not a string", json!(7)),
+            ] {
+                let mut payload = lane_production_examples()
+                    .into_iter()
+                    .find(|(kind, _)| *kind == "evaluator_verdict")
+                    .map(|(_, payload)| payload)
+                    .expect("the verdict example is in the list");
+                payload[field] = value;
+                let error = validate_event(&envelope(Category::Branch, payload))
+                    .expect_err("a malformed digest is not writable");
+                assert!(
+                    error.contains(field),
+                    "the refusal must name the offending field ({label}): {error}"
+                );
+            }
         }
     }
 

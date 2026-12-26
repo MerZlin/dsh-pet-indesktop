@@ -267,15 +267,12 @@ impl MemoryQueryTool {
             max_output_bytes: MEMORY_QUERY_ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
             description:
-                "List what the assistant remembers, when the remembered section of this turn's \
-                 context did not fit everything. Read-only, bounded, and scoped by the host: you \
-                 see the shared profile, this project and this character, plus this conversation \
-                 when you ask for it — never another project's or another user's rows, and never \
-                 a credential (a line that looks like one is shown as withheld). `scope` narrows \
-                 which of those to look at, `query` keeps only rows whose text contains it \
-                 (case-insensitive), and a page reports how many rows it did not carry plus the \
-                 `cursor` that continues exactly that answer. This tool writes nothing: use \
-                 memory.remember to propose a new line."
+                "List what the assistant remembers when context's remembered section didn't \
+                 fit. Read-only, bounded, host-scoped: shared profile, this project, this \
+                 character, plus this conversation when asked — never another project/user's \
+                 rows or credentials (withheld). `scope` narrows reading; `query` keeps rows \
+                 containing it (case-insensitive); pages report omitted rows + `cursor` \
+                 continuing that answer. Writes nothing: use memory.remember."
                     .to_string(),
             parameters: json!({
                 "type": "object",
@@ -283,17 +280,15 @@ impl MemoryQueryTool {
                     "scope": {
                         "type": "string",
                         "enum": MEMORY_SCOPES,
-                        "description": "Which scope to look at. Omit for all of this turn's \
-                                        scopes. `user` is the shared profile, `workspace` this \
-                                        project, `persona` this character, `session` this \
-                                        conversation."
+                        "description": "Scope to read; omit for all this turn's. `user` \
+                                        profile, `workspace` project, `persona` character, \
+                                        `session` conversation."
                     },
                     "query": {
                         "type": "string",
                         "description": format!(
-                            "Case-insensitive substring of the remembered text, at most \
-                             {MEMORY_QUERY_TEXT_MAX_CHARS} characters. One substring, not a \
-                             search expression: with several words, pass the most distinctive."
+                            "Case-insensitive substring, max {MEMORY_QUERY_TEXT_MAX_CHARS} \
+                             chars; one substring, use the most distinctive word."
                         )
                     },
                     "limit": {
@@ -301,15 +296,14 @@ impl MemoryQueryTool {
                         "minimum": 1,
                         "maximum": MEMORY_QUERY_MAX_LIMIT,
                         "description": format!(
-                            "Rows this page may carry, 1-{MEMORY_QUERY_MAX_LIMIT}. Defaults to \
-                             {MEMORY_QUERY_DEFAULT_LIMIT}."
+                            "Rows per page, 1-{MEMORY_QUERY_MAX_LIMIT} (default \
+                             {MEMORY_QUERY_DEFAULT_LIMIT})."
                         )
                     },
                     "cursor": {
                         "type": "string",
-                        "description": "The `nextCursor` of the previous answer: reads the next \
-                                        page of exactly that listing. A cursor cannot be \
-                                        combined with a different scope, query or profile."
+                        "description": "Previous `nextCursor`: next page of that listing; same \
+                                        scope, query and profile required."
                     }
                 }
             }),
@@ -446,12 +440,10 @@ impl MemoryReadTool {
             timeout_ms: 5_000,
             max_output_bytes: MEMORY_READ_ANSWER_BYTES,
             approval_requirement: ApprovalRequirement::None,
-            description: "Read one remembered row by the id a `memory.query` line printed (or the \
-                          id a tool answer reported). Shows the same line the context section \
-                          would show, with the scope it lives in, where it came from and when it \
-                          was observed. Read-only. A row in another project, character or \
-                          conversation, and an id that does not exist, get the same answer: \
-                          nothing is visible under that id here."
+            description: "Read one remembered row by the id a `memory.query` line or tool \
+                          answer printed. Shows context line with scope, origin, observed time. \
+                          Read-only. Foreign rows and nonexistent ids answer alike: nothing \
+                          visible under that id."
                 .to_string(),
             parameters: json!({
                 "type": "object",
@@ -459,8 +451,8 @@ impl MemoryReadTool {
                 "properties": {
                     "entryId": {
                         "type": "string",
-                        "description": "The `id` a memory line printed (for example \
-                                        memory:0f3c…). One id per call."
+                        "description": "`id` printed by a memory line (e.g. memory:0f3c…); \
+                                        one per call."
                     }
                 }
             }),

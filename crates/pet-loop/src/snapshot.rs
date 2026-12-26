@@ -165,6 +165,13 @@ pub struct EffectiveRuntimeSnapshot {
     // from a second read of a second object is the defect this struct exists to remove.
     /// The path tool arguments resolve against (the prompt states the path, not the id).
     pub workspace_root: String,
+    /// True when a child task's hard workspace fence overrides the execution tier's reach.
+    ///
+    /// A child may keep the parent's `host-auto` tier for command approval semantics while
+    /// `reach_outside_workspace()` is forced false by its child scope. The prompt must state
+    /// that hard fence rather than promise the tier's outside-workspace reach.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub workspace_hard_fence: bool,
     /// The tools the operator denied **by name**. Promoted to layer A as `HG-U-<…>`.
     pub denied_tools: Vec<String>,
     /// Configured pre-approvals omit withheld tools and explicit asks; hard guards still apply.
@@ -329,6 +336,7 @@ impl EffectiveRuntimeSnapshot {
             model_agrees_with_configuration: inputs.model_agrees_with_configuration,
             auth_mode_agrees_with_configuration: inputs.auth_mode_agrees_with_configuration,
             workspace_root: policy.workspace_root.clone(),
+            workspace_hard_fence: policy.child_scope_roots.is_some(),
             denied_tools,
             pre_approved_tools,
             initial_ask_tools: policy.permission_ask_tools.clone(),
@@ -430,6 +438,10 @@ impl EffectiveRuntimeSnapshot {
     }
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// The canonical digest of a snapshot: every field with `digest` emptied.
 pub fn snapshot_digest(snapshot: &EffectiveRuntimeSnapshot) -> Result<String, String> {
     let mut bare = snapshot.clone();
@@ -475,6 +487,7 @@ mod tests {
             model_agrees_with_configuration: true,
             auth_mode_agrees_with_configuration: true,
             workspace_root: "C:/work".to_string(),
+            workspace_hard_fence: false,
             denied_tools: vec!["fs.write".to_string()],
             pre_approved_tools: vec!["fs.read".to_string(), "fs.list".to_string()],
             initial_ask_tools: Vec::new(),

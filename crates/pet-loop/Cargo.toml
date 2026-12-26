@@ -13,6 +13,7 @@ pet-kernel.workspace = true
 pet-store.workspace = true
 pet-permission.workspace = true
 pet-context.workspace = true
+pet-tools.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

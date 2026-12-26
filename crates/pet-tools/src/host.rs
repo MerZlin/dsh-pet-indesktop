@@ -1058,6 +1058,8 @@ pub struct HostWiring {
     /// a neutral act — the entries would vanish from `exec.list` while their processes kept
     /// running.
     pub background: Option<Arc<crate::background::BackgroundProcesses>>,
+    /// Unified async input source: registers the blocking `wait` entry when the host has one.
+    pub async_inputs: Option<Arc<dyn pet_kernel::ports::AsyncInputSource>>,
     pub tools: HostTools,
     pub test_tools: bool,
 }

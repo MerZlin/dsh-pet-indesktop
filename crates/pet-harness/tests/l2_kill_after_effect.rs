@@ -27,13 +27,24 @@
 //!    `started → unknown` with `reconcile.method = manual_required`; the turn's terminal is
 //!    `failed` with `executionQuiescent = false`; and no `reconciled` transition is written at
 //!    all — that record belongs to whoever checks the outside world.
+//!
+//! In addition to the in-process seam test below, the file drives the real `pet-harness`
+//! binary and a real loopback OpenAI-compatible endpoint: the process is killed while the
+//! request after a completed `fs.write` is still waiting for its answer, then a second
+//! `pet-harness` process recovers the same store, session and workspace through the
+//! production `Harness::open` path. That case uses the live HTTP adapter (`--provider openai`),
+//! never the CLI record/replay fixture, so the recovery evidence is separate from replay tests.
 
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use pet_kernel::event::{Category, OperationState, Outcome, TerminalState};
 use pet_kernel::failpoint;
@@ -60,6 +71,11 @@ const TURN: &str = "turn:t1";
 /// half-written file would mean the seam was reached inside `write_atomically` rather than
 /// after it, and "the effect landed" would be an overstatement.
 const WRITTEN: &str = "the bytes that landed before the receipt";
+const PROCESS_PROFILE: &str = "profile:l2-after-effect-process";
+const PROCESS_SESSION: &str = "session:l2-after-effect-process";
+const PROCESS_BRANCH: &str = "branch:main";
+const PROCESS_SUBMISSION: &str = "submission:l2-after-effect-process";
+const FOLLOW_UP_SUBMISSION: &str = "submission:l2-after-effect-follow-up";
 
 fn temp_root(label: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!(
@@ -444,6 +460,668 @@ fn a_kill_after_the_side_effect_before_the_receipt_is_handed_to_a_person_not_rep
     // to be dropped first: without this the test leaves a `%TEMP%` tree behind on every
     // *passing* run, which turns a green suite into a disk filler. The sibling near-side test
     // has the same leak, which is why its own scratch roots are still on this machine.
+    drop(store);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn harness_binary() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_pet-harness"))
+}
+
+fn sse(events: &[Value]) -> String {
+    let mut body = String::new();
+    for event in events {
+        body.push_str("data: ");
+        body.push_str(&serde_json::to_string(event).expect("event serializes"));
+        body.push_str("\n\n");
+    }
+    body.push_str("data: [DONE]\n\n");
+    body
+}
+
+fn write_call_stream(path: &str, content: &str) -> String {
+    let arguments = json!({"path": path, "content": content}).to_string();
+    sse(&[
+        json!({
+            "id": "chatcmpl-l2-after-effect",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {
+                "role": "assistant",
+                "tool_calls": [{
+                    "index": 0,
+                    "id": "call_l2_after_effect",
+                    "type": "function",
+                    "function": {"name": "fs_write", "arguments": arguments}
+                }]
+            }}]
+        }),
+        json!({
+            "id": "chatcmpl-l2-after-effect",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 12, "total_tokens": 132}
+        }),
+    ])
+}
+
+fn text_stream(answer: &str) -> String {
+    sse(&[
+        json!({
+            "id": "chatcmpl-l2-follow-up",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {
+                "role": "assistant",
+                "content": answer
+            }}]
+        }),
+        json!({
+            "id": "chatcmpl-l2-follow-up",
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 8, "total_tokens": 128}
+        }),
+    ])
+}
+
+fn read_http_request(mut stream: TcpStream) -> (TcpStream, String) {
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        if let Some(at) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+            break at + 4;
+        }
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => return (stream, String::new()),
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+        }
+        if buffer.len() > 8 * 1024 * 1024 {
+            return (stream, String::new());
+        }
+    };
+    let head = String::from_utf8_lossy(&buffer[..head_end]).to_ascii_lowercase();
+    let declared: usize = head
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse().ok())
+        .unwrap_or(0);
+    while buffer.len() < head_end + declared {
+        match stream.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+        }
+    }
+    let body = String::from_utf8_lossy(&buffer[head_end..]).to_string();
+    (stream, body)
+}
+
+/// A loopback OpenAI-compatible endpoint that answers the first request with the
+/// `fs.write` call and holds the second request open until the test has killed the
+/// harness. The second request is the proof the tool finished: the loop only sends it
+/// after the write returned and its receipt was committed.
+struct AfterEffectEndpoint {
+    base_url: String,
+    requests: Arc<AtomicUsize>,
+    bodies: Arc<Mutex<Vec<Value>>>,
+    second_request: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl AfterEffectEndpoint {
+    fn start(path: &str, content: &str) -> AfterEffectEndpoint {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().expect("loopback address");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let bodies = Arc::new(Mutex::new(Vec::new()));
+        let (second_tx, second_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let answer = write_call_stream(path, content);
+        let counted = Arc::clone(&requests);
+        let recorded = Arc::clone(&bodies);
+        let thread = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { break };
+                let (mut stream, body) = read_http_request(stream);
+                let index = counted.fetch_add(1, Ordering::SeqCst);
+                recorded
+                    .lock()
+                    .expect("bodies")
+                    .push(serde_json::from_str(&body).unwrap_or(Value::Null));
+                if index == 0 {
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                         content-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                        answer.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                    let _ = stream.flush();
+                    continue;
+                }
+                let _ = second_tx.send(());
+                let _ = release_rx.recv_timeout(Duration::from_secs(120));
+                return;
+            }
+        });
+        AfterEffectEndpoint {
+            base_url: format!("http://{address}/v1"),
+            requests,
+            bodies,
+            second_request: second_rx,
+            release: release_tx,
+            thread: Some(thread),
+        }
+    }
+
+    fn bodies(&self) -> Vec<Value> {
+        self.bodies.lock().expect("bodies").clone()
+    }
+
+    fn release_and_join(&mut self) {
+        let _ = self.release.send(());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+struct TextEndpoint {
+    base_url: String,
+    requests: Arc<AtomicUsize>,
+}
+
+impl TextEndpoint {
+    fn start(answer: &str) -> TextEndpoint {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let address = listener.local_addr().expect("loopback address");
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&requests);
+        let answer = text_stream(answer);
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let (mut stream, _body) = read_http_request(stream);
+                counted.fetch_add(1, Ordering::SeqCst);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\
+                     content-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        TextEndpoint {
+            base_url: format!("http://{address}/v1"),
+            requests,
+        }
+    }
+}
+
+fn run_command(store: &Path, workspace: &Path, endpoint: &str, task: &Path) -> Command {
+    let mut command = Command::new(harness_binary());
+    command
+        .arg("run")
+        .arg("--root")
+        .arg(store)
+        .arg("--workspace")
+        .arg(workspace)
+        .arg("--profile")
+        .arg(PROCESS_PROFILE)
+        .arg("--provider")
+        .arg("openai")
+        .arg("--model")
+        .arg("loopback-model")
+        .arg("--base-url")
+        .arg(endpoint)
+        .arg("--auth-mode")
+        .arg("none")
+        .arg("--context-window")
+        .arg("32768")
+        .arg("--max-output-tokens")
+        .arg("4096")
+        .arg("--max-requests")
+        .arg("4")
+        .arg("--approval")
+        .arg("allow")
+        .arg("--exec-tier")
+        .arg("workspace")
+        .arg("--task")
+        .arg(task);
+    command
+}
+
+fn doctor_report(store: &Path, workspace: &Path) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = Command::new(harness_binary())
+            .arg("doctor")
+            .arg("--root")
+            .arg(store)
+            .arg("--workspace")
+            .arg(workspace)
+            .arg("--profile")
+            .arg(PROCESS_PROFILE)
+            .output()
+            .expect("run pet-harness doctor");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let report: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| {
+            panic!("doctor printed no JSON ({error}): stdout={stdout} stderr={stderr}")
+        });
+        if report["ok"] == json!(true) {
+            return report;
+        }
+        if report["code"] == json!("lease_held") && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        }
+        panic!("doctor failed: {report}\nstderr: {stderr}");
+    }
+}
+
+fn staging_files(workspace: &Path) -> Vec<String> {
+    std::fs::read_dir(workspace)
+        .expect("read the workspace")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.contains(".tmp-"))
+        .collect()
+}
+
+/// The production path, at process level: a real `pet-harness run` talks to a loopback
+/// OpenAI-compatible endpoint, executes `fs.write`, commits its receipt and sends the next
+/// model request. The test kills the process while that request waits, then starts a
+/// second real `pet-harness` process on the same store/session/workspace.
+#[test]
+fn a_real_pet_harness_killed_after_the_write_finished_recovers_the_same_session_without_a_second_write(
+) {
+    let root = temp_root("real-process");
+    let store_root = root.join("store");
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let target = workspace.join("written.txt");
+    let task = root.join("task.json");
+    std::fs::write(
+        &task,
+        serde_json::to_string_pretty(&json!({
+            "text": "write written.txt and then wait for the next answer",
+            "sessionId": PROCESS_SESSION,
+            "branchId": PROCESS_BRANCH,
+            "submissionId": PROCESS_SUBMISSION,
+        }))
+        .expect("task json"),
+    )
+    .expect("task file");
+
+    let mut endpoint = AfterEffectEndpoint::start(&display(&target), WRITTEN);
+    let stderr_path = root.join("run.err");
+    let mut child = run_command(&store_root, &workspace, &endpoint.base_url, &task)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(
+            std::fs::File::create(&stderr_path).expect("stderr file"),
+        ))
+        .spawn()
+        .expect("spawn pet-harness run");
+
+    if endpoint
+        .second_request
+        .recv_timeout(Duration::from_secs(120))
+        .is_err()
+    {
+        let status = child.try_wait().ok().flatten();
+        let _ = child.kill();
+        let _ = child.wait();
+        let error = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+        panic!(
+            "pet-harness never reached the request after the write (status {status:?}):\n{error}"
+        );
+    }
+    assert!(
+        child.try_wait().expect("poll the child").is_none(),
+        "the harness must still be alive while the second request waits"
+    );
+    assert_eq!(
+        endpoint.requests.load(Ordering::SeqCst),
+        2,
+        "the tool round is two requests: the tool call and the follow-up"
+    );
+
+    // -- (1) the write finished and published before the kill ----------------------------
+    let landed =
+        std::fs::read_to_string(&target).expect("the write must have landed before the kill");
+    assert_eq!(landed, WRITTEN);
+    let modified_before = std::fs::metadata(&target)
+        .expect("metadata")
+        .modified()
+        .expect("modified time");
+    assert!(staging_files(&workspace).is_empty());
+    let bodies = endpoint.bodies();
+    let second = bodies.get(1).expect("the second request body");
+    let messages = second["messages"].as_array().expect("messages");
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["role"] == json!("tool")),
+        "the request after the write carries the tool result: {second}"
+    );
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == json!("assistant") && message["tool_calls"].is_array()
+        }),
+        "the tool call is part of the round: {second}"
+    );
+
+    child.kill().expect("kill the harness after the write");
+    let status = child.wait().expect("reap the harness");
+    assert!(
+        !status.success(),
+        "the probe has to end in a kill, not a clean exit: {status:?}"
+    );
+    endpoint.release_and_join();
+
+    // -- (2) a second real process recovers the same store through Harness::open ----------
+    let report = doctor_report(&store_root, &workspace);
+    assert_eq!(report["ok"], json!(true), "{report}");
+    let recovery = &report["recovery"];
+    assert_eq!(
+        recovery["modelCalls"],
+        json!(0),
+        "recovery must not call a model: {report}"
+    );
+    assert_eq!(
+        recovery["toolReruns"],
+        json!(0),
+        "recovery must not re-run the write: {report}"
+    );
+    let settled = recovery["settled"].as_array().expect("settled turns");
+    assert_eq!(settled.len(), 1, "{report}");
+    assert_eq!(settled[0]["terminalState"], json!("failed"), "{report}");
+    assert_eq!(
+        settled[0]["reasonCodes"][0]["code"],
+        json!("interrupted_by_restart"),
+        "{report}"
+    );
+    assert_eq!(
+        settled[0]["startedOperations"],
+        json!([]),
+        "the write's receipt was committed, so no operation was left started: {report}"
+    );
+    assert_eq!(settled[0]["modelCalls"], json!(0), "{report}");
+    assert_eq!(settled[0]["toolReruns"], json!(0), "{report}");
+    let audit = report["recoveryAuditLog"].as_array().expect("audit log");
+    let settled_audits: Vec<_> = audit
+        .iter()
+        .filter(|entry| entry["kind"] == "turn_settled")
+        .collect();
+    assert_eq!(settled_audits.len(), 1, "one recovery audit row: {report}");
+    assert_eq!(
+        settled_audits[0]["detail"]["startedOperations"],
+        json!(0),
+        "{report}"
+    );
+    assert_eq!(
+        settled_audits[0]["detail"]["owedToPerson"],
+        json!(0),
+        "{report}"
+    );
+    assert_eq!(
+        settled_audits[0]["detail"]["machineReconciled"],
+        json!(0),
+        "{report}"
+    );
+
+    // Recovery itself left the file alone.
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("the file after recovery"),
+        WRITTEN
+    );
+    assert_eq!(
+        std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified time"),
+        modified_before,
+        "recovery must not touch the bytes the dead process published"
+    );
+    assert!(staging_files(&workspace).is_empty());
+
+    // -- (3) the durable record: one write, one receipt, clear event ownership -----------
+    let store = Store::open(StoreOptions::new(
+        &store_root,
+        PROCESS_PROFILE,
+        "instance:l2-reader-1",
+        1,
+    ))
+    .expect("store opens");
+    let events = store
+        .read_all_events(PROCESS_SESSION, PROCESS_BRANCH)
+        .expect("events");
+    let turn_id = events
+        .iter()
+        .find_map(|event| event.identity.turn_id.clone())
+        .expect("the crashed turn id");
+    let results: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.category == Category::ToolResult
+                && event.identity.turn_id.as_deref() == Some(turn_id.as_str())
+        })
+        .collect();
+    assert_eq!(results.len(), 1, "one tool call, one result: {results:?}");
+    let dead_result = results[0];
+    let operation_id = dead_result.payload["operationId"]
+        .as_str()
+        .expect("operation id")
+        .to_string();
+    assert_eq!(dead_result.payload["outcome"], json!("succeeded"));
+    assert_eq!(dead_result.payload["pairState"], json!("paired"));
+    let dead_epoch = dead_result.identity.instance_epoch;
+    let dead_instance = dead_result.identity.instance_id.clone();
+    let calls = events
+        .iter()
+        .filter(|event| {
+            event.category == Category::ToolCall
+                && event.identity.turn_id.as_deref() == Some(turn_id.as_str())
+        })
+        .count();
+    assert_eq!(calls, 1, "one fs.write call was dispatched: {events:?}");
+    let started: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.category == Category::OperationTransition
+                && event.identity.turn_id.as_deref() == Some(turn_id.as_str())
+                && event.payload["toState"] == json!("started")
+        })
+        .collect();
+    assert_eq!(started.len(), 1, "the execute barrier was crossed once");
+    assert_eq!(started[0].identity.instance_epoch, dead_epoch);
+    assert_eq!(started[0].payload["operationId"], json!(operation_id));
+    let operations = store.operations_for_turn(&turn_id).expect("operations");
+    assert_eq!(operations.len(), 1, "one operation: {operations:?}");
+    assert_eq!(operations[0].operation_id, operation_id);
+    assert_eq!(
+        operations[0].state,
+        OperationState::Committed,
+        "the write's receipt was durable before the kill"
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !(event.category == Category::OperationTransition
+                && matches!(
+                    event.payload["toState"].as_str(),
+                    Some("unknown" | "reconciled")
+                ))),
+        "a committed operation needs no unknown/reconciled recovery transition"
+    );
+
+    let terminal = events
+        .iter()
+        .find(|event| {
+            event.category == Category::TurnTerminal
+                && event.identity.turn_id.as_deref() == Some(turn_id.as_str())
+        })
+        .expect("the recovery terminal");
+    let recovery_epoch = terminal.identity.instance_epoch;
+    let recovery_instance = terminal.identity.instance_id.clone();
+    assert!(
+        recovery_epoch > dead_epoch,
+        "recovery is filed under the observing epoch: dead={dead_epoch} recovery={recovery_epoch}"
+    );
+    assert_ne!(
+        recovery_instance, dead_instance,
+        "recovery events belong to the restarted process"
+    );
+    assert_eq!(terminal.identity.session_id, PROCESS_SESSION);
+    assert_eq!(terminal.identity.branch_id, PROCESS_BRANCH);
+    assert_eq!(terminal.payload["terminalState"], json!("failed"));
+    assert_eq!(
+        terminal.payload["reasonCodes"][0]["code"],
+        json!("interrupted_by_restart")
+    );
+    assert_eq!(
+        terminal.payload["quiescence"]["sideEffectUnknown"],
+        json!(false)
+    );
+    assert!(
+        terminal.payload.get("pendingItems").is_none(),
+        "nothing is owed to a person for a committed write: {}",
+        terminal.payload
+    );
+    assert!(
+        terminal
+            .event_id
+            .starts_with(&format!("event:recovery-{recovery_epoch}-")),
+        "the recovery record names the epoch that wrote it: {}",
+        terminal.event_id
+    );
+
+    let delivery = events
+        .iter()
+        .find(|event| {
+            event.category == Category::Delivery && event.identity.instance_epoch == recovery_epoch
+        })
+        .expect("the recovery settlement receipt");
+    assert_eq!(delivery.identity.instance_id, recovery_instance);
+    assert_eq!(delivery.identity.turn_id.as_deref(), Some(turn_id.as_str()));
+    assert_eq!(delivery.payload["partial"], json!(true));
+    let digest = delivery.payload["contentDigest"]
+        .as_str()
+        .expect("settlement digest");
+    assert_eq!(delivery.payload["contentRef"]["digest"], json!(digest));
+    let settlement: Value = serde_json::from_slice(
+        &store
+            .get_blob(digest)
+            .expect("the settlement receipt blob is readable"),
+    )
+    .expect("settlement json");
+    assert_eq!(settlement["turnId"], json!(turn_id));
+    assert_eq!(settlement["modelCallsOnRecovery"], json!(0));
+    assert_eq!(settlement["toolRerunsOnRecovery"], json!(0));
+    assert_eq!(settlement["reconcileState"], json!("none"));
+    assert_eq!(settlement["startedOperations"], json!([]));
+    assert_eq!(settlement["machineReconciled"], json!([]));
+    assert_eq!(settlement["newSubmissionRequired"], json!(true));
+    drop(store);
+
+    // -- (4) the same session continues; the old write is still exactly once -------------
+    let follow_up_task = root.join("follow-up.json");
+    std::fs::write(
+        &follow_up_task,
+        serde_json::to_string_pretty(&json!({
+            "text": "confirm the session still works",
+            "sessionId": PROCESS_SESSION,
+            "branchId": PROCESS_BRANCH,
+            "submissionId": FOLLOW_UP_SUBMISSION,
+        }))
+        .expect("follow-up json"),
+    )
+    .expect("follow-up task file");
+    let text_endpoint = TextEndpoint::start("the session continues after recovery");
+    let output = run_command(
+        &store_root,
+        &workspace,
+        &text_endpoint.base_url,
+        &follow_up_task,
+    )
+    .output()
+    .expect("run the follow-up turn");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(5),
+        "a follow-up answer is delivered unverified: stdout={stdout} stderr={stderr}"
+    );
+    let summary: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|error| panic!("no summary: {error}\n{stdout}\n{stderr}"));
+    assert_eq!(summary["modelCalls"], json!(1), "{summary}");
+    assert_eq!(
+        summary["toolExecutions"],
+        json!(0),
+        "the follow-up runs no tool: {summary}"
+    );
+    assert_eq!(text_endpoint.requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        std::fs::read_to_string(&target).expect("the file after the follow-up"),
+        WRITTEN
+    );
+    assert_eq!(
+        std::fs::metadata(&target)
+            .expect("metadata")
+            .modified()
+            .expect("modified time"),
+        modified_before,
+        "no later process rewrote the file"
+    );
+    assert!(staging_files(&workspace).is_empty());
+
+    let store = Store::open(StoreOptions::new(
+        &store_root,
+        PROCESS_PROFILE,
+        "instance:l2-reader-2",
+        1,
+    ))
+    .expect("store opens");
+    let after = store
+        .read_all_events(PROCESS_SESSION, PROCESS_BRANCH)
+        .expect("events");
+    let old_turn_before = events
+        .iter()
+        .filter(|event| event.identity.turn_id.as_deref() == Some(turn_id.as_str()))
+        .count();
+    let old_turn_after = after
+        .iter()
+        .filter(|event| event.identity.turn_id.as_deref() == Some(turn_id.as_str()))
+        .count();
+    assert_eq!(
+        old_turn_after, old_turn_before,
+        "the follow-up start appended nothing to the recovered turn"
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|event| {
+                event.category == Category::ToolResult
+                    && event.identity.turn_id.as_deref() == Some(turn_id.as_str())
+            })
+            .count(),
+        1,
+        "still exactly one tool result for the old turn"
+    );
+    assert_eq!(
+        store.operations_for_turn(&turn_id).expect("operations")[0].state,
+        OperationState::Committed
+    );
+    let settled_audits = store
+        .audit_log(100)
+        .expect("audit log")
+        .into_iter()
+        .filter(|entry| entry.kind == "turn_settled")
+        .count();
+    assert_eq!(
+        settled_audits, 1,
+        "a second start did not settle the same turn again"
+    );
     drop(store);
     let _ = std::fs::remove_dir_all(&root);
 }

@@ -377,7 +377,10 @@ async fn run_turn(harness: &Arc<Harness>, session: &str, branch: &str, ordinal: 
 }
 
 fn limits() -> ModelLimits {
-    ModelLimits::declared(16_384, 400).expect("limits")
+    // Tool schemas alone estimate ~11.1k tokens here. A 16_384 window folds at 12,787 (80% of
+    // the window minus 400 reserved output tokens) after two tool results and inserts a summary
+    // request into `seen`; 32_768 keeps these scripted turns free of budget compaction.
+    ModelLimits::declared(32_768, 400).expect("limits")
 }
 
 /// `- release · workspace · disabled · …` vs `- release · workspace · ready · …`: the row the
@@ -429,7 +432,11 @@ async fn a_skill_the_page_switched_off_is_off_for_the_model() {
     .await;
 
     let seen = seen.lock().expect("seen").clone();
-    assert!(seen.len() >= 3, "the turn ran its three requests: {seen:?}");
+    assert_eq!(
+        seen.len(),
+        3,
+        "three model requests, with no compaction summary request counted in `seen`"
+    );
     // Request 1 carries skill.list's answer; request 2 carries skill.read's answer.
     assert!(
         row_says(&seen_by(&seen, 1), "release", "disabled"),
@@ -529,6 +536,11 @@ async fn the_page_switch_cannot_be_turned_on_by_the_model() {
     .await;
 
     let seen = seen.lock().expect("seen").clone();
+    assert_eq!(
+        seen.len(),
+        3,
+        "three model requests, with no compaction summary request counted in `seen`"
+    );
     assert!(
         row_says(&seen_by(&seen, 2), "release", "disabled"),
         "the model must not be able to switch on what the user switched off:\n{}",

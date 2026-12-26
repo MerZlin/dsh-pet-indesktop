@@ -8,7 +8,7 @@ use pet_store::{NewEvent, Store};
 use crate::evidence::{self, Evidence};
 use crate::{DisplaySink, LoopError};
 
-use super::publish_settlement;
+use super::append_published;
 
 pub(super) type EvidencePass = (Vec<(String, Evidence)>, Vec<String>);
 pub(super) type EvidenceClosureBatch = (
@@ -87,6 +87,8 @@ pub(super) fn unclosed_operation_events(
                 operation_id: operation.operation_id.clone(),
                 outcome: Outcome::OutcomeUnknown,
                 pair_state: PairState::AuditOnly,
+                tool_name: None,
+                target: None,
                 output_ref: None,
                 output_digest: None,
                 summary: Some(
@@ -98,6 +100,7 @@ pub(super) fn unclosed_operation_events(
                 truncated: None,
                 media: None,
                 artifacts: None,
+                plan_revision: None,
                 execution_quiescent: (!closable
                     .iter()
                     .any(|(id, _)| id == &operation.operation_id))
@@ -139,8 +142,18 @@ pub(crate) fn settle_open_operations(
         let mut projections = unknown_projections(&started);
         projections.extend(closure_projections);
         let audits = closure_audits;
-        let written = store.append_audited_operation_settlement(events, projections, audits)?;
-        publish_settlement(store, identity, &written, display)?;
+        let owed = append_published(
+            store,
+            &identity.session_id,
+            &identity.branch_id,
+            display,
+            move |_gate| {
+                let written =
+                    store.append_audited_operation_settlement(events, projections, audits)?;
+                let through = written.iter().map(|event| event.sequence).max();
+                Ok((owed, through))
+            },
+        )?;
         return Ok(owed);
     }
     Ok(Vec::new())

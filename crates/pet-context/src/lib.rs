@@ -23,19 +23,29 @@ use pet_kernel::canonical::{canonicalize, sha256_digest, sha256_hex};
 use pet_kernel::event::{
     BaselineSource, Category, CompactionReason, EventEnvelope, OperationState,
 };
-use pet_kernel::ports::{ChatMessage, ModelLimits, Role, WireToolCall};
+use pet_kernel::ports::{
+    ChatMessage, ImagePart, ModelLimits, Role, ToolMediaFact, WireToolCall, VISION_BASIS_NATIVE,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+mod background;
 mod cheap;
+mod live;
 mod summary_readback;
 use summary_readback::{summary_from_blob, WITHHELD};
 const PROJECTION_VERSION: u32 = 2;
 mod transcript;
+pub use live::{
+    LiveBlocks, LiveContextBlock, LIVE_BACKGROUND_NOTE, LIVE_BLOCK_MARKER, LIVE_KEY_CONSTRAINTS,
+    LIVE_KEY_GOAL, LIVE_KEY_PLAN, LIVE_KEY_PRIORITY, LIVE_SECTION_SEPARATOR,
+};
 pub use transcript::{
-    c4_visible_prefixes, project_live_user_text, project_ui_text, review_c4_block,
-    CandidateProjection, HistorySource, ProjectedUserText, ReviewedBlock, RowDecision,
-    HOST_BACKGROUND, HOST_REQUEST,
+    c4_visible_prefixes, historical_text as project_historical_user_text, project_live_user_text,
+    project_ui_text, review_c4_block, CandidateProjection, HistorySource, ProjectedUserText,
+    ReviewedBlock, RowDecision, HOST_BACKGROUND, HOST_REQUEST,
 };
 
 pub use cheap::{
@@ -46,28 +56,17 @@ pub use cheap::{
     NOISE_PROGRESS_CHARS, NOISE_REPEAT_RUN,
 };
 
-/// Serialized bytes per estimated token.
-///
-/// Bytes, not characters: a CJK character is three UTF-8 bytes and roughly one
-/// token, so counting characters at four per token underestimated a Chinese
-/// conversation by a factor of about three and the context budget never fired
-/// before the request was already too large. Three bytes per CJK character at
-/// this constant is a mild over-estimate, which is the safe direction.
-///
-/// **This number has a copy outside this crate.** `pet-tools` mirrors it as
-/// `BYTES_PER_ESTIMATED_TOKEN` in its own `lib.rs` rather than depending on the
-/// assembler — a tool registry has no business holding the layer that assembles
-/// prompts — so a change here is a change there too: the two are the one unit a
-/// request's "~N tokens" and the window's charge are both stated in.
-pub const BYTES_PER_TOKEN: u64 = 4;
+pub use pet_kernel::token_estimate::{
+    estimate_tokens, BYTES_PER_TOKEN, MESSAGE_ENVELOPE_TOKENS, WIDE_CHAR_BYTES,
+};
 
-/// What one message costs beyond its own text: the role, the separators and the envelope
-/// the wire format puts around every message.
+/// What one image part costs, in the prompt estimate.
 ///
-/// Counted per message rather than folded into the text estimate because it is the one part
-/// of a prompt that does not move with the conversation: a composition that left it out would
-/// report a prompt smaller than the one it sends by four tokens per message.
-pub const MESSAGE_ENVELOPE_TOKENS: u64 = 4;
+/// An image is a real payload the endpoint counts, even though no provider here declares
+/// its tokenizer. The assembler charges every image part on every message by this labelled
+/// estimate, so history carrying pictures is counted before a fold or an admission decides
+/// whether it fits. The loop uses the same number for attachments added after assembly.
+pub const IMAGE_TOKEN_ESTIMATE: u64 = 1_600;
 
 /// The window facts a turn's context is assembled against.
 ///
@@ -75,8 +74,24 @@ pub const MESSAGE_ENVELOPE_TOKENS: u64 = 4;
 /// the caller's own cap on one answer. There is deliberately no `Default`: a
 /// context budget that exists without a declared window is a window somebody
 /// invented, and the loop refuses the turn instead.
+/// The default fold trigger, in permille of the declared window (0.8).
+pub const DEFAULT_THRESHOLD_PERMILLE: u32 = 800;
+
+/// The default retained-tail target, in permille of the declared window (0.16).
+pub const DEFAULT_RETAIN_PERMILLE: u32 = 160;
+
+/// The default for [`ContextBudget::threshold_permille`].
+fn threshold_permille_default() -> u32 {
+    DEFAULT_THRESHOLD_PERMILLE
+}
+
+/// The default for [`ContextBudget::retain_permille`].
+fn retain_permille_default() -> u32 {
+    DEFAULT_RETAIN_PERMILLE
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "ContextBudgetWire")]
 pub struct ContextBudget {
     /// The model's declared context window, in tokens.
     pub max_tokens: u64,
@@ -84,9 +99,27 @@ pub struct ContextBudget {
     /// measured: the model's declared `maxOutputTokens`, narrowed by the
     /// caller's cap when it set one.
     pub reserved_output_tokens: u64,
-    /// How many recent user turns stay verbatim in the dynamic tail. A structural
-    /// choice about *where* the cut goes, not a limit on the model.
+    /// How many recent user turns stay verbatim: the dynamic-tail split keeps this many, and
+    /// a fold prefers to leave this many complete turns in the retained tail before advancing
+    /// the cut toward `retain_permille`. A structural choice about *where* the cut goes, not
+    /// a limit on the model.
     pub keep_recent_turns: u32,
+    /// The fraction of the available window, in permille, at which a fold becomes due.
+    ///
+    /// The available window is `max_tokens - reserved_output_tokens`; a prompt above
+    /// `available * threshold_permille / 1000` folds before the window is actually full.
+    /// The reserve is therefore counted once, as capacity the prompt cannot use, never
+    /// again on top of the prompt. Defaults to 800 (0.8); a budget serialized before
+    /// this field existed reads back with the default.
+    #[serde(default = "threshold_permille_default")]
+    pub threshold_permille: u32,
+    /// The retained-tail target, in permille of the available window.
+    ///
+    /// After a fold the verbatim tail is advanced forward (fewer recent turns, then
+    /// closed rounds) until it fits `available * retain_permille / 1000`, or only the
+    /// current turn remains. Defaults to 160 (0.16).
+    #[serde(default = "retain_permille_default")]
+    pub retain_permille: u32,
     /// Ask this assembly for **one more cut**, even though the estimate says the prompt
     /// fits.
     ///
@@ -120,6 +153,41 @@ pub struct ContextBudget {
 /// The default for [`ContextBudget::cheap_layers`]: the cheap layers are on.
 fn cheap_layers_by_default() -> bool {
     true
+}
+
+/// The JSON shape read before validation: same fields, with defaults for the older ones.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ContextBudgetWire {
+    max_tokens: u64,
+    reserved_output_tokens: u64,
+    keep_recent_turns: u32,
+    #[serde(default)]
+    force_fold: bool,
+    #[serde(default = "cheap_layers_by_default")]
+    cheap_layers: bool,
+    #[serde(default = "threshold_permille_default")]
+    threshold_permille: u32,
+    #[serde(default = "retain_permille_default")]
+    retain_permille: u32,
+}
+
+impl TryFrom<ContextBudgetWire> for ContextBudget {
+    type Error = String;
+
+    fn try_from(wire: ContextBudgetWire) -> Result<Self, Self::Error> {
+        let budget = ContextBudget {
+            max_tokens: wire.max_tokens,
+            reserved_output_tokens: wire.reserved_output_tokens,
+            keep_recent_turns: wire.keep_recent_turns,
+            threshold_permille: wire.threshold_permille,
+            retain_permille: wire.retain_permille,
+            force_fold: wire.force_fold,
+            cheap_layers: wire.cheap_layers,
+        };
+        budget.validate()?;
+        Ok(budget)
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -213,9 +281,54 @@ impl ContextBudget {
             max_tokens: limits.context_window,
             reserved_output_tokens: reserved,
             keep_recent_turns: DEFAULT_KEEP_RECENT_TURNS,
+            threshold_permille: DEFAULT_THRESHOLD_PERMILLE,
+            retain_permille: DEFAULT_RETAIN_PERMILLE,
             force_fold: false,
             cheap_layers: true,
         }
+    }
+
+    /// Checks the ratio invariant: `0 < retain_permille < threshold_permille <= 1000`.
+    ///
+    /// Invalid ratios are refused with a sentence naming both values; nothing here clamps
+    /// them into a valid range, because a silently repaired budget would fold at a
+    /// threshold nobody configured.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.threshold_permille == 0 || self.threshold_permille > 1000 {
+            return Err(format!(
+                "context budget threshold_permille must be in 1..=1000, got {}",
+                self.threshold_permille
+            ));
+        }
+        if self.retain_permille == 0 || self.retain_permille >= self.threshold_permille {
+            return Err(format!(
+                "context budget retain_permille must be > 0 and < threshold_permille ({}), got {}",
+                self.threshold_permille, self.retain_permille
+            ));
+        }
+        Ok(())
+    }
+
+    /// The input window left after the answer reserve: what the prompt may occupy.
+    fn available_tokens(&self) -> u64 {
+        self.max_tokens.saturating_sub(self.reserved_output_tokens)
+    }
+
+    /// The prompt size at which a fold becomes due.
+    ///
+    /// Derived from the available window (`max_tokens - reserved_output_tokens`), so the
+    /// answer reserve is not charged against the prompt a second time.
+    pub fn threshold_tokens(&self) -> u64 {
+        self.available_tokens()
+            .saturating_mul(u64::from(self.threshold_permille))
+            / 1000
+    }
+
+    /// The verbatim-tail budget a fold aims to leave behind.
+    pub fn retain_target_tokens(&self) -> u64 {
+        self.available_tokens()
+            .saturating_mul(u64::from(self.retain_permille))
+            / 1000
     }
 
     /// How much of its output ceiling a request may actually ask for once the
@@ -256,6 +369,8 @@ impl ContextBudget {
             max_tokens: (self.max_tokens.saturating_mul(percent) / 100).max(1),
             reserved_output_tokens: self.reserved_output_tokens,
             keep_recent_turns: self.keep_recent_turns,
+            threshold_permille: self.threshold_permille,
+            retain_permille: self.retain_permille,
             force_fold: self.force_fold,
             cheap_layers: self.cheap_layers,
         }
@@ -266,8 +381,12 @@ impl ContextBudget {
 ///
 /// Versioned for the same reason the usage estimate is: a stored composition has to be
 /// re-derivable, and a reader that does not know which estimator produced it cannot tell a
-/// wrong number from a different one.
-pub const COMPOSITION_ESTIMATOR_VERSION: &str = "pet-context-bytes4-v1";
+/// wrong number from a different one. `bytes4-v1` was the one-divisor estimator; `class2-v1`
+/// billed ASCII at [`BYTES_PER_TOKEN`] bytes a token and every other character at
+/// [`WIDE_CHAR_BYTES`], rounding each class before adding the two halves; `class3-v1` bills
+/// both classes into one sum and divides it once, which is what [`estimate_tokens`] does, so
+/// only a composition naming this version re-derives under the current formula.
+pub const COMPOSITION_ESTIMATOR_VERSION: &str = "pet-context-class3-v1";
 
 /// Whether the tool-table number in a composition is what the request really attached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -300,8 +419,8 @@ pub struct MeasuredInput {
 /// account (rule L1): the parts add up to `estimatedInputTokens` by construction, and that
 /// number is the one the assembler's own `estimated_tokens` states. Two things it is not:
 ///
-/// * **not a usage record** — every number here is bytes ÷ 4, so a reader must prefer
-///   [`ContextComposition::measured`] the moment a provider reported one;
+/// * **not a usage record** — every number here is the shared character-class estimate, so a
+///   reader must prefer [`ContextComposition::measured`] the moment a provider reported one;
 /// * **not clamped** — a prompt larger than the window it was assembled against is stated as
 ///   larger, because a ring that hides an overrun is worse than no ring.
 ///
@@ -315,17 +434,20 @@ pub struct ContextComposition {
     pub estimator_version: String,
     pub window_tokens: u64,
     pub reserved_output_tokens: u64,
-    /// The system prompt's own text, without the per-message envelope.
+    /// The leading system message's own rendered text — the prompt argument — without the
+    /// per-message envelope. The trailing live context message is charged to `dynamicTailTokens`.
     pub system_prompt_tokens: u64,
     /// The tool table, as the field below says what it is.
     pub tool_schema_tokens: u64,
     pub tool_schema_basis: ToolSchemaBasis,
     /// The envelopes of every message in the request: [`MESSAGE_ENVELOPE_TOKENS`] each.
     pub protocol_overhead_tokens: u64,
-    /// The stable head's records — a compaction summary included — without the system prompt
+    /// The stable head's records — a compaction summary included — without the system message
     /// and without the envelopes counted above.
+    ///
+    /// Background messages are charged to the group containing their original position.
     pub prefix_tokens: u64,
-    /// The part that is re-sent every request and grows with the conversation.
+    /// Recent conversation bodies, including newly appended background updates.
     pub dynamic_tail_tokens: u64,
     /// Parts of the request the assembler never tokenized: image payloads, and a notice the
     /// loop appends to this same request after assembly.
@@ -404,19 +526,26 @@ impl ContextComposition {
 /// The composition of a request whose prompt is **not** the conversation's own assembly.
 ///
 /// One message list, no stable head and no tool table of its own: the summary ask is the
-/// request this exists for. Its prompt is the frozen material and nothing else, which is why
-/// repeating the conversation's numbers here would describe bytes that were never sent.
+/// request this exists for. Its prompt is the reused system prefix (when the caller set one)
+/// plus the frozen material, which is why repeating the conversation's whole assembly numbers
+/// here would describe bytes that were never sent.
 pub fn standalone_composition(
     messages: &[ChatMessage],
     budget: &ContextBudget,
     output_tokens: u64,
 ) -> ContextComposition {
-    let body_tokens: u64 = messages.iter().map(one_message_body_tokens).sum();
+    let (system_prompt_tokens, body_tokens) = match messages.split_first() {
+        Some((first, rest)) if first.role == Role::System => (
+            one_message_body_tokens(first),
+            rest.iter().map(one_message_body_tokens).sum(),
+        ),
+        _ => (0, messages.iter().map(one_message_body_tokens).sum()),
+    };
     let stated = ContextComposition {
         estimator_version: COMPOSITION_ESTIMATOR_VERSION.to_string(),
         window_tokens: budget.max_tokens,
         reserved_output_tokens: output_tokens,
-        system_prompt_tokens: 0,
+        system_prompt_tokens,
         tool_schema_tokens: 0,
         tool_schema_basis: ToolSchemaBasis::Attached,
         protocol_overhead_tokens: MESSAGE_ENVELOPE_TOKENS * messages.len() as u64,
@@ -550,6 +679,8 @@ fn summary_message_text(summary_text: &str) -> String {
 /// is the difference between a stable prefix and losing history quietly.
 #[derive(Clone, Copy, Debug)]
 pub struct History<'a> {
+    /// A trusted request snapshot that precedes this branch's own durable history.
+    pub seed: Option<&'a ContextSeed>,
     /// The records the caller read, ascending, `context_compaction` records included.
     pub events: &'a [EventEnvelope],
     /// The newest durable `context_compaction` record, when it fell outside `events`.
@@ -565,10 +696,65 @@ impl<'a> History<'a> {
     /// A history the caller holds in full.
     pub fn of(events: &'a [EventEnvelope]) -> History<'a> {
         History {
+            seed: None,
             events,
             earlier_compaction: None,
             truncated_before: false,
         }
+    }
+
+    pub fn with_seed(mut self, seed: &'a ContextSeed) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ContextSeed {
+    pub messages: Vec<ChatMessage>,
+    records: Vec<PrefixRecord>,
+}
+
+impl ContextSeed {
+    pub fn new(messages: Vec<ChatMessage>) -> Self {
+        assert_eq!(
+            messages.first().map(|message| message.role),
+            Some(Role::System),
+            "a trusted request snapshot must start with its system message"
+        );
+        let records = messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| {
+                let kind = match message.role {
+                    Role::System => "system",
+                    Role::User => "user_intent",
+                    Role::Assistant => "model_message",
+                    Role::Tool => "tool_result",
+                };
+                let identity = serde_json::json!({
+                    "kind": kind,
+                    "contentRef": format!("seed:{index}"),
+                    "message": message,
+                });
+                let digest = canonicalize(&identity)
+                    .map(|text| format!("sha256:{}", sha256_hex(text.as_bytes())))
+                    .unwrap_or_else(|_| "sha256:unavailable".to_string());
+                PrefixRecord {
+                    index: index as u32,
+                    kind: kind.to_string(),
+                    content_ref: format!("seed:{index}"),
+                    message_digest: digest,
+                    wire_digest: (message.role == Role::Tool).then(|| {
+                        serde_json::to_vec(message)
+                            .map(|bytes| format!("sha256:{}", sha256_hex(&bytes)))
+                            .unwrap_or_else(|_| "sha256:unavailable".to_string())
+                    }),
+                    superseded_by: None,
+                }
+            })
+            .collect();
+        ContextSeed { messages, records }
     }
 }
 
@@ -635,6 +821,21 @@ pub struct ContextIdentity {
     /// digest, and any change of scheme, host, port, path or query is a different one.
     #[serde(default)]
     pub endpoint_digest: String,
+    /// The **physical** workspace root this request's tools resolve against, when the caller has
+    /// one.
+    ///
+    /// Not a field of the published epoch identity: `contracts`'s `epochIdentity` is a closed set
+    /// and has no workspace field, and this value is never hashed as an identity field. It exists
+    /// only so this assembler can normalize the workspace path **inside the system prompt bytes**
+    /// before those bytes are hashed into `systemPromptDigest`. An isolated child's physical
+    /// directory carries a per-run `workspace-g<N>` generation suffix, which is an isolation
+    /// detail rather than the workspace the work belongs to; normalizing away that suffix — and
+    /// only that suffix, so two genuinely different roots stay two domains — is what keeps a
+    /// resumed child booked under the epoch its first run was booked under, while the prompt the
+    /// model reads still names the real directory. Empty means the caller states no workspace (a
+    /// bare `assemble`, a scripted provider), and nothing is normalized.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub workspace_root: String,
 }
 
 impl ContextIdentity {
@@ -708,6 +909,39 @@ pub struct PrefixRecord {
     /// `sha256` over `{kind, contentRef, payload}` — a rewrite under the same id is still a
     /// different digest.
     pub message_digest: String,
+    /// `sha256` over the bytes this record actually rendered to on the wire, when a cheap
+    /// layer can change them or when projected image parts follow it. For a tool result with
+    /// images it covers the rendered text and each image's position, operation, source and
+    /// wire digest, so adding, removing or replacing a picture changes the digest. Two
+    /// requests with the same durable payload digest can still send different wire bytes;
+    /// the guard compares this digest too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wire_digest: Option<String>,
+    /// For a tool result that was sent as a superseded-read stub, the later sequence that
+    /// replaced it. `None` means the body was sent whole. Carried so a later request cannot
+    /// rewrite a decision the endpoint already saw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<u64>,
+}
+
+/// Whether `before` and `after` name the same record and rendered the same wire bytes.
+///
+/// When both sides state a wire digest, a different rendering is a divergence even under the
+/// same payload digest. A tool result missing its wire digest on either side is a legacy or
+/// incomplete record and is never silently equal; non-tool records do not carry one and keep
+/// comparing by identity and durable payload digest.
+fn same_prefix_record(before: &PrefixRecord, after: &PrefixRecord) -> bool {
+    let wire_equal = match (before.wire_digest.as_deref(), after.wire_digest.as_deref()) {
+        (Some(before), Some(after)) => before == after,
+        // A tool result is exactly the record cheap layers can render differently: a missing
+        // wire digest on either side cannot be treated as equal to anything.
+        (None, None) => before.kind != "tool_result",
+        _ => false,
+    };
+    before.kind == after.kind
+        && before.content_ref == after.content_ref
+        && before.message_digest == after.message_digest
+        && wire_equal
 }
 
 /// The per-request state a request carried **after** its history, and which is not history.
@@ -774,12 +1008,21 @@ pub struct RequestProjection {
     /// record, and never compared — see [`InjectedSuffix`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub injected: Option<InjectedSuffix>,
+    /// Only the dispatched process baseline retains background text. A durable baseline
+    /// starts a fresh snapshot from the canonical live records and the current probe.
+    #[serde(skip)]
+    background: background::Background,
     /// Digest over the identity, the records and the injected suffix above — the projection's own
     /// identity.
     pub prefix_digest: String,
 }
 
 impl RequestProjection {
+    /// Exclude background slots from the user-intent ordinal used for attachments.
+    pub fn is_background(&self, index: usize) -> bool {
+        self.background.contains(index)
+    }
+
     /// Whether `self` (the later projection) extends `earlier` by a record prefix.
     ///
     /// Identity, not bytes: a record that moved from the dynamic tail into the prefix keeps its
@@ -790,11 +1033,7 @@ impl RequestProjection {
                 .prefix_records
                 .iter()
                 .zip(self.prefix_records.iter())
-                .all(|(before, after)| {
-                    before.kind == after.kind
-                        && before.content_ref == after.content_ref
-                        && before.message_digest == after.message_digest
-                })
+                .all(|(before, after)| same_prefix_record(before, after))
     }
 }
 
@@ -1054,12 +1293,24 @@ pub struct ContextState {
     pub baseline_source: BaselineSource,
     /// Why folding stopped before the prompt fit, when it did.
     ///
-    /// `None` means the assembler either fit the prompt or had no safe cut left. A value
-    /// means it stopped *on purpose* — the alternative was folding again for a saving
-    /// that does not exist — and the caller must treat the request as too large for the
-    /// window rather than as an unexplained failure (A18).
+    /// `None` means the assembler fit the prompt, or had no safe cut to make at all
+    /// (that case is [`ContextState::fold_declined`]). A value means it stopped *on
+    /// purpose* — the alternative was folding again for a saving that does not exist —
+    /// and the caller must treat the request as too large for the window rather than as
+    /// an unexplained failure (A18).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction_halt: Option<CompactionHalt>,
+    /// Why the last fold attempt of this assembly found no legal cut.
+    ///
+    /// `None` means every attempt that was made moved the cut. A value is the fact the
+    /// caller records (and, when the prompt is still over the window, refuses to send
+    /// over): an assembly that silently returned after finding no cut is what turned one
+    /// refused operation into a turn that could never compact again (`CTX-01`,
+    /// 2026-12-13). It can be set beside a [`ContextState::compaction`] — folding moved
+    /// once and then ran out of legal boundaries, which is a different fact from "nothing
+    /// was folded" and is why it is a decline with numbers rather than a bare flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold_declined: Option<FoldDecline>,
     /// What the two **cheap** layers removed from this request before anything was folded.
     ///
     /// `None` when they removed nothing (or were switched off), which is the ordinary case:
@@ -1068,6 +1319,27 @@ pub struct ContextState {
     /// between a compaction a reader can audit and a build that quietly loses output.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cheap: Option<CheapAccount>,
+    /// How many bytes of tool output this request actually delivered, after every layer.
+    ///
+    /// One number over the rendered tool messages, so a reader can compare what the tools
+    /// produced against what reached the model without re-rendering the log. Bytes, not
+    /// chars: the wire counts UTF-8 bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_bytes: Option<u64>,
+    /// The live context blocks this request carried, verbatim, in the order they rendered.
+    ///
+    /// On the state rather than in a side channel for the same reason the cut is: the next
+    /// assembly continues from this state, and a reader holding only the state must be able to
+    /// see what the model was told without re-reading the log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_blocks: Vec<LiveContextBlock>,
+    /// The live keys the window had no room for, in priority order.
+    ///
+    /// Empty is the ordinary case. A key here is a block that **did not reach the model** —
+    /// stated rather than silently dropped, because a goal that stopped being rendered without
+    /// anyone noticing is exactly the drift these blocks exist to prevent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_blocks_omitted: Vec<String>,
 }
 
 impl ContextState {
@@ -1090,7 +1362,7 @@ impl ContextState {
             previous.summary_digest.as_deref(),
             self.prefix_drift_generation,
         );
-        let projection = request_projection(
+        let mut projection = request_projection(
             identity,
             // The counter belongs to the assembly, and a restatement is not one: two domains
             // opened by one prompt share it, exactly as the two requests share their messages.
@@ -1103,6 +1375,7 @@ impl ContextState {
             // per-request block the caller appended, so the projection states the same suffix.
             previous.injected.clone(),
         );
+        projection.background.clone_from(&previous.background);
         Some(ContextState {
             revision: self.revision,
             stable_context_revision: self.stable_context_revision,
@@ -1122,8 +1395,17 @@ impl ContextState {
             prefix_assertion: None,
             baseline_source: BaselineSource::None,
             compaction_halt: self.compaction_halt,
+            // A restatement renders the same messages under another tool table; a cut that
+            // was needed and unavailable is still unavailable, so the fact travels with it.
+            fold_declined: self.fold_declined,
             // The same messages travel, so the same bytes were removed from them.
             cheap: self.cheap.clone(),
+            // A restatement renders the same messages, so the same tool bytes are delivered.
+            delivered_bytes: self.delivered_bytes,
+            // A restatement is not a re-assembly: the same blocks rendered, so they are the
+            // same blocks.
+            live_blocks: self.live_blocks.clone(),
+            live_blocks_omitted: self.live_blocks_omitted.clone(),
         })
     }
 
@@ -1153,6 +1435,63 @@ pub enum CompactionHaltReason {
     /// Each cut replaced history with a summary of about the same size: folding further
     /// buys nothing, so it stops and says so instead of refilling the window again (U16).
     LowYield,
+}
+
+/// Why an assembly that needed a cut could not make one.
+///
+/// The counterpart of [`CompactionHalt`]: a halt means folding *did* move and stopped
+/// paying for itself; a decline means the attempt described here had no legal cut (an
+/// assembly can fold once and then decline, which is why the number of folds is not part of
+/// this record — [`ContextState::compaction`] says whether one was made). Both are stated
+/// because the alternative — returning as if the prompt fit — is how a turn kept asking with
+/// a prompt its window could not hold while the log said nothing about why it never compacted
+/// (`CTX-01`, 2026-12-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldDecline {
+    pub reason: FoldDeclineReason,
+    /// What the cut was for: the prompt did not fit (`budget`), or the window dropped
+    /// records the summary does not cover (`overflow`).
+    pub need: CompactionReason,
+    /// True when the prompt plus its reserved answer did not fit the window — the case in
+    /// which sending the assembly unchanged asks the endpoint to refuse it.
+    pub over_budget: bool,
+    /// Where this assembly's own fold may start.
+    pub from_sequence: u64,
+    /// The oldest record this assembly could still read.
+    pub floor_sequence: u64,
+    pub estimated_tokens: u64,
+    /// The window the fold was measured against (already narrowed when the caller narrowed
+    /// it), so the numbers in the fact are the numbers the decision used.
+    pub window_tokens: u64,
+    pub reserved_output_tokens: u64,
+}
+
+/// The shapes a "no cut" answer takes, in a vocabulary a caller can match on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoldDeclineReason {
+    /// There was no readable record to cut.
+    NoEvents,
+    /// Neither a turn start nor a closed model round lies above the previous cut.
+    NoBoundary,
+    /// Every candidate boundary would separate a call from its result, or an operation
+    /// from the record that closed it.
+    WouldSplitPair,
+    /// The only cut available starts at or before the cut already made.
+    CutWouldNotAdvance,
+}
+
+impl FoldDeclineReason {
+    /// The reason as the sentence a record and an operator message can share.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FoldDeclineReason::NoEvents => "no_events",
+            FoldDeclineReason::NoBoundary => "no_boundary",
+            FoldDeclineReason::WouldSplitPair => "would_split_pair",
+            FoldDeclineReason::CutWouldNotAdvance => "cut_would_not_advance",
+        }
+    }
 }
 
 /// The live slot's index, its currently carried application ranges, and — when rows were
@@ -1187,15 +1526,12 @@ impl ContextState {
     }
 }
 
-pub fn estimate_tokens(text: &str) -> u64 {
-    (text.len() as u64).div_ceil(BYTES_PER_TOKEN)
-}
-
 /// Estimated tokens of one message: the text, the reasoning a thinking model
-/// produced, the tool calls it made, and the per-message envelope.
+/// produced, the tool calls it made, every image part it carries, and the per-message envelope.
 ///
 /// Reasoning and tool arguments are part of the request the endpoint receives, so
-/// leaving them out made a tool-heavy turn look far smaller than it was.
+/// leaving them out made a tool-heavy turn look far smaller than it was; the same holds
+/// for image payloads, which are charged before any fold or admission decision.
 /// Estimated tokens of a message list, exactly as this module charges them.
 ///
 /// Public because a caller that appends messages to an assembled prompt — an image placeholder,
@@ -1212,7 +1548,9 @@ fn one_message_body_tokens(message: &ChatMessage) -> u64 {
     for call in &message.tool_calls {
         tokens += estimate_tokens(&call.name) + estimate_tokens(&call.arguments);
     }
-    tokens + estimate_tokens(&message.tool_call_id)
+    tokens
+        .saturating_add(estimate_tokens(&message.tool_call_id))
+        .saturating_add(message.images.len() as u64 * IMAGE_TOKEN_ESTIMATE)
 }
 
 fn one_message_tokens(message: &ChatMessage) -> u64 {
@@ -1437,12 +1775,63 @@ pub fn assemble_with_identity(
     fixed_tokens: u64,
     identity: &ContextIdentity,
 ) -> ContextState {
+    assemble_with_live_blocks(
+        system_prompt,
+        history,
+        &LiveBlocks::default(),
+        predecessor,
+        budget,
+        blobs,
+        fixed_tokens,
+        identity,
+    )
+}
+
+/// [`assemble_with_identity`] with the **live context blocks** this request re-states.
+///
+/// The blocks are the facts a cut may not paraphrase — the goal, the constraint the work must
+/// satisfy, the plan — and they are rendered verbatim as `Role::User` background. Changes
+/// append after the conversation, keeping dispatched revisions at their original positions.
+/// Nothing about them is foldable: a cut
+/// removes records from the history, and a live block is not a record in the history, it is an
+/// input to the assembly. That is the whole mechanism behind "the goal survives compaction":
+/// the goal was never inside the range a cut covers.
+///
+/// They are not free. Their text (and one message envelope) is charged to the prompt after
+/// the reserved output, the system head, the summary and the current user request are
+/// reserved (so a large block cannot crowd the ask out and folds history instead), and when
+/// even that room is not enough the lowest-priority keys are left out and named in
+/// [`ContextState::live_blocks_omitted`].
+#[allow(clippy::too_many_arguments)]
+pub fn assemble_with_live_blocks(
+    system_prompt: &str,
+    history: History<'_>,
+    blocks: &LiveBlocks,
+    predecessor: Predecessor<'_>,
+    budget: &ContextBudget,
+    blobs: &dyn BlobReader,
+    fixed_tokens: u64,
+    identity: &ContextIdentity,
+) -> ContextState {
+    if let Err(reason) = budget.validate() {
+        panic!("{reason}");
+    }
+    // Every read this projection makes goes through one per-call scope: the same digest is
+    // named by several references and re-rendered by the boundary search, and each of those
+    // reads must return the bytes the first one did without asking the store again.
+    let scoped = ScopedBlobs::new(blobs);
+    let blobs: &dyn BlobReader = &scoped;
     // The conversation records, without the compaction records themselves: a
-    // `context_compaction` event states a cut, it is not a message.
+    // `context_compaction` event states a cut, it is not a message. A live block record is
+    // likewise an input to this assembly, rendered through `blocks` — a second copy as a
+    // message would charge the prompt twice and duplicate the text.
     let readable: Vec<EventEnvelope> = history
         .events
         .iter()
-        .filter(|event| event.category != Category::ContextCompaction)
+        .filter(|event| {
+            event.category != Category::ContextCompaction
+                && event.category != Category::LiveContextBlock
+        })
         .cloned()
         .collect();
 
@@ -1477,12 +1866,15 @@ pub fn assemble_with_identity(
         system_prompt,
         &kept,
         plan.as_ref(),
+        blocks,
         budget,
         blobs,
         revision,
         fixed_tokens,
         identity,
         predecessor,
+        LiveRoomBasis::AskReserved,
+        history.seed,
     );
     // The epoch this assembly's cut replaces: what the prompt was before the fold
     // (K3 states the old id, not the new one, on the record).
@@ -1520,7 +1912,7 @@ pub fn assemble_with_identity(
     let mut halt: Option<CompactionHalt> = None;
     while let Some(need) = fold_needed(&state, &plan, &readable, history, &budget) {
         let trigger_reason = *trigger.get_or_insert(need.reason);
-        let Some(mut next) = next_fold(
+        let mut next = match next_fold(
             &readable,
             plan.as_ref(),
             &budget,
@@ -1530,8 +1922,30 @@ pub fn assemble_with_identity(
             blobs,
             range_from,
             inherited.as_ref(),
-        ) else {
-            break;
+        ) {
+            Ok(next) => next,
+            Err(reason) => {
+                // A cut this assembly needed and could not take. It is a fact about this
+                // assembly, not a failure of the loop: the caller records it, and a prompt
+                // that is over the window is not sent folded-in-nothing. It is set here,
+                // at the one place that knows why, instead of leaving the loop to return
+                // as if nothing had happened (the silence that made `CTX-01` invisible).
+                state.fold_declined = Some(FoldDecline {
+                    reason,
+                    need: need.reason,
+                    over_budget: need.over_budget,
+                    from_sequence: range_from,
+                    floor_sequence: readable
+                        .iter()
+                        .map(|event| event.sequence)
+                        .min()
+                        .unwrap_or(0),
+                    estimated_tokens: state.estimated_tokens,
+                    window_tokens: budget.max_tokens,
+                    reserved_output_tokens: budget.reserved_output_tokens,
+                });
+                break;
+            }
         };
         next.reason = trigger_reason;
         if is_low_yield(&next) {
@@ -1553,6 +1967,7 @@ pub fn assemble_with_identity(
             system_prompt,
             &kept,
             plan.as_ref(),
+            blocks,
             &budget,
             blobs,
             revision,
@@ -1562,6 +1977,8 @@ pub fn assemble_with_identity(
             // the assembly this one inherited — so a loop that folds three times does not
             // inflate the stable revision three times.
             predecessor,
+            LiveRoomBasis::AskReserved,
+            history.seed,
         );
         budget.force_fold = false;
         rounds += 1;
@@ -1572,6 +1989,45 @@ pub fn assemble_with_identity(
         }
     }
     state.compaction_halt = halt;
+    // Folding ran out (no legal boundary, a low-yield halt, or the round guard) while the
+    // prompt is still over the window. Live blocks are the one part that can yield without
+    // touching the current ask, its paired tool results or the reserved output: recompose
+    // with live priced against the whole request, in priority order, so what goes out fits.
+    if state
+        .request_projection
+        .as_ref()
+        .is_some_and(|projection| !projection.background.is_empty())
+        && state
+            .estimated_tokens
+            .saturating_add(budget.reserved_output_tokens)
+            > budget.max_tokens
+    {
+        let decline = state.fold_declined;
+        let mut yielded = compose(
+            system_prompt,
+            &kept,
+            plan.as_ref(),
+            blocks,
+            &budget,
+            blobs,
+            revision,
+            fixed_tokens,
+            identity,
+            predecessor,
+            LiveRoomBasis::WholeRequest,
+            history.seed,
+        );
+        yielded.compaction_halt = halt;
+        yielded.fold_declined = decline.map(|mut decline| {
+            decline.estimated_tokens = yielded.estimated_tokens;
+            decline.over_budget = yielded
+                .estimated_tokens
+                .saturating_add(budget.reserved_output_tokens)
+                > budget.max_tokens;
+            decline
+        });
+        state = yielded;
+    }
     state
 }
 
@@ -1594,21 +2050,34 @@ pub fn assemble_with_identity(
 /// caller, the records, the decided cut, the window, the blobs, the identity, this turn's own
 /// declarations and the assembly being replaced), and a bag assembled here would be one more
 /// place for any of them to be wrong.
+///
+/// The live blocks are the ninth and are passed for the same reason the plan is: a settled
+/// recompose renders the **same** prompt with the adopted summary text, so it must carry the
+/// same blocks it carried before — a second rendering that dropped them would answer a
+/// different question than the one the model was asked.
 #[allow(clippy::too_many_arguments)]
 pub fn compose_settled(
     system_prompt: &str,
     history: History<'_>,
     plan: &CompactionPlan,
+    blocks: &LiveBlocks,
     budget: &ContextBudget,
     blobs: &dyn BlobReader,
     fixed_tokens: u64,
     identity: &ContextIdentity,
     predecessor: Predecessor<'_>,
 ) -> ContextState {
+    // One settled compose is one projection too: its summarised records, the rendered tail
+    // and the boundary comparison read the same digests, and they read them once.
+    let scoped = ScopedBlobs::new(blobs);
+    let blobs: &dyn BlobReader = &scoped;
     let readable: Vec<EventEnvelope> = history
         .events
         .iter()
-        .filter(|event| event.category != Category::ContextCompaction)
+        .filter(|event| {
+            event.category != Category::ContextCompaction
+                && event.category != Category::LiveContextBlock
+        })
         .cloned()
         .collect();
     let kept = kept_events(&readable, Some(plan));
@@ -1616,12 +2085,15 @@ pub fn compose_settled(
         system_prompt,
         &kept,
         Some(plan),
+        blocks,
         budget,
         blobs,
         plan.context_revision,
         fixed_tokens,
         identity,
         predecessor,
+        LiveRoomBasis::WholeRequest,
+        history.seed,
     );
     state.compaction = Some(plan.clone());
     state.compaction_halt = None;
@@ -2006,9 +2478,9 @@ impl SummarySections {
             match event.category {
                 Category::UserIntent => {
                     sections.turns += 1;
-                    // Steering is an instruction this loop or the operator injected, not
-                    // something the user asked for: it stays out of the task slots.
-                    if is_steering(&event.payload) {
+                    // Steering and machine-authored notes are injected by the loop or host,
+                    // not asked for by the user: they stay out of the task slots.
+                    if is_non_user_intent(&event.payload) {
                         continue;
                     }
                     let raw = user_text(&event.payload, blobs, UserTextKind::History);
@@ -2209,6 +2681,7 @@ impl SummarySections {
                     }
                 }
                 Category::PlanRevision | Category::SteeringReceipt => {}
+                Category::LiveContextBlock => {}
                 Category::OperationTransition => {
                     let operation = operation_of(&event.payload);
                     let to = event
@@ -2559,12 +3032,24 @@ fn tool_with_target(tool: &str, target: &str) -> String {
 
 /// Whether a tool changes a file. A fold that moves a written file behind the summary has
 /// to say which file it last changed; a read is a fact, not a state.
-fn is_write(tool: &str) -> bool {
+fn is_write_legacy(tool: &str) -> bool {
     tool.starts_with("fs.write") || tool.starts_with("fs.edit") || tool.starts_with("doc.write")
 }
 
-fn is_steering(payload: &Value) -> bool {
+fn is_write(tool: &str) -> bool {
+    is_write_legacy(tool) || tool.starts_with("doc.replace")
+}
+
+/// Loop- or host-injected `user_intent` records, never the person's own ask. `write_note`
+/// persists machine notes with `intentKind: "user_message"` plus an explicit machine subtype,
+/// so `intentKind` alone cannot separate a user ask from a machine note. Range-shaped UI
+/// `applicationSource` payloads and unmarked integration task prompts stay user requests.
+fn is_non_user_intent(payload: &Value) -> bool {
     payload.get("intentKind").and_then(Value::as_str) == Some("steering")
+        || payload
+            .pointer("/applicationSource/machine/subtype")
+            .and_then(Value::as_str)
+            .is_some()
 }
 
 /// Appends an entry, replacing an equal key (the newer fact wins) and dropping the oldest
@@ -2831,64 +3316,186 @@ pub fn summary_document(plan: &CompactionPlan) -> Vec<u8> {
     serde_json::to_vec_pretty(&document).expect("the summary document serializes")
 }
 
+/// What a live block is allowed to spend.
+///
+/// The ordinary path reserves the fixed charge, the leading head, the current ask and the
+/// output ceiling, so a block may push the request over the window and fold foldable history
+/// instead of disappearing. Once folding has no legal boundary left, or no fold loop follows,
+/// the blocks must yield to everything the request already carries: the ask, the paired tool
+/// results and the output reserve stay sendable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveRoomBasis {
+    AskReserved,
+    WholeRequest,
+}
+
 /// The prompt one plan produces, with the epoch of its bytes.
 #[allow(clippy::too_many_arguments)]
 fn compose(
     system_prompt: &str,
     kept: &[EventEnvelope],
     plan: Option<&CompactionPlan>,
+    blocks: &LiveBlocks,
     budget: &ContextBudget,
     blobs: &dyn BlobReader,
     revision: u64,
     fixed_tokens: u64,
     identity: &ContextIdentity,
     predecessor: Predecessor<'_>,
+    live_room_basis: LiveRoomBasis,
+    seed: Option<&ContextSeed>,
 ) -> ContextState {
     let (prefix_events, tail_events) = split_prefix_and_tail(kept, budget.keep_recent_turns);
     // Which record is the request being made *now*. It is decided once, over everything
     // this assembly still sends, so a cut that moves the ask into the prefix does not
     // quietly demote it to history (A17).
     let live = live_request(kept);
-    let mut stable_prefix = vec![ChatMessage::new(Role::System, system_prompt)];
-    if let Some(plan) = plan {
-        stable_prefix.push(plan.summary_message());
+    let mut stable_prefix = seed.map_or_else(
+        || vec![ChatMessage::new(Role::System, system_prompt)],
+        |seed| seed.messages.clone(),
+    );
+    // Model-written live content belongs in user background, outside the system slot.
+    let summary_message = plan.map(|plan| plan.summary_message());
+    if let Some(summary_message) = summary_message {
+        stable_prefix.push(summary_message);
     }
-    // The two cheap layers render both halves: the prefix of this request is not frozen by
-    // anything but its own records, and the same turn renders identically wherever it sits, so
-    // a sweep here cannot rewrite a byte an earlier request already sent.
+    // The two cheap layers render both halves: a record the endpoint already saw keeps the
+    // rendering and supersession decision it was sent with (`previous_boundary`), so a sweep
+    // here cannot rewrite a byte an earlier request already sent.
     let cheap = budget.cheap_layers;
+    let (previous_projection, baseline_source) = comparison(&predecessor, identity);
+    let previous_boundary = match previous_projection {
+        // An incomplete old projection lists only part of what went out: it cannot pretend to
+        // be the complete sent boundary, so the conservative choice is to fold nothing.
+        Some(projection) if !projection.records_complete => WireBoundary {
+            records: None,
+            legacy: false,
+            suppress_supersession: true,
+        },
+        Some(projection) => WireBoundary {
+            records: Some(projection.prefix_records.as_slice()),
+            legacy: projection
+                .prefix_records
+                .iter()
+                .any(|record| record.kind == "tool_result" && record.wire_digest.is_none()),
+            suppress_supersession: false,
+        },
+        None => WireBoundary::default(),
+    };
     let mut history_sources = Vec::new();
     let prefix_head = stable_prefix.len();
-    let (prefix_messages, mut swept, prefix_live) = messages_for_with_live_request(
+    let head_tokens = message_tokens(&stable_prefix);
+    let (
+        prefix_messages,
+        mut swept,
+        prefix_live,
+        prefix_bytes,
+        prefix_request_tokens,
+        mut rendered_tools,
+    ) = messages_for_with_live_request(
         &prefix_events,
         blobs,
         live,
         cheap,
         Some((&mut history_sources, &stable_prefix)),
+        previous_boundary,
     );
     stable_prefix.extend(prefix_messages);
-    let (dynamic_tail, tail_swept, tail_live) = messages_for_with_live_request(
+    let (
+        mut dynamic_tail,
+        tail_swept,
+        tail_live,
+        tail_bytes,
+        tail_request_tokens,
+        tail_rendered_tools,
+    ) = messages_for_with_live_request(
         &tail_events,
         blobs,
         live,
         cheap,
         Some((&mut history_sources, &stable_prefix)),
+        previous_boundary,
     );
+    rendered_tools.extend(tail_rendered_tools);
     swept.absorb(tail_swept);
+    // The current user request cannot be folded away, so its rendered message is reserved
+    // before live blocks are admitted; together with the reserved output, the system head and
+    // the fixed charge, the ask is guaranteed to remain sendable. Live blocks take only the
+    // room left over, priced on the exact trailing message (framing, separators, body and
+    // envelope), and yield by priority when even that room is not enough.
+    let current_request_tokens = prefix_request_tokens
+        .or(tail_request_tokens)
+        .unwrap_or_default();
+    let live_room = match live_room_basis {
+        LiveRoomBasis::AskReserved => budget
+            .max_tokens
+            .saturating_sub(budget.reserved_output_tokens)
+            .saturating_sub(fixed_tokens)
+            .saturating_sub(head_tokens)
+            .saturating_sub(current_request_tokens),
+        LiveRoomBasis::WholeRequest => budget
+            .max_tokens
+            .saturating_sub(budget.reserved_output_tokens)
+            .saturating_sub(fixed_tokens)
+            .saturating_sub(message_tokens(&stable_prefix))
+            .saturating_sub(message_tokens(&dynamic_tail)),
+    };
+    let mut prefix_records = seed.map_or_else(Vec::new, |seed| seed.records.clone());
+    let seed_records = prefix_records.len() as u32;
+    prefix_records.extend(prefix_records_of(kept, &rendered_tools).into_iter().map(
+        |mut record| {
+            record.index += seed_records;
+            record
+        },
+    ));
+    let extension = previous_projection.map(|previous| {
+        let (extends, first_divergent) =
+            classify_extension(&previous.prefix_records, &prefix_records);
+        (previous, extends, first_divergent)
+    });
+    let prior = extension.and_then(|(previous, extends, _)| {
+        (extends
+            && previous.records_complete
+            && previous.epoch_identity.branch_id == identity.branch_id
+            && previous.epoch_identity.profile_id == identity.profile_id
+            && previous.epoch_identity.role_id == identity.role_id)
+            .then_some(&previous.background)
+    });
+    let (background, live_omitted) = background::Background::project(
+        prior,
+        blocks,
+        plan.map(|p| p.keep_from_sequence),
+        stable_prefix.len() + dynamic_tail.len(),
+        live_room,
+        matches!(live_room_basis, LiveRoomBasis::WholeRequest),
+    );
+    let mut live_user = prefix_live
+        .map(|live| live.shifted(prefix_head))
+        .or_else(|| tail_live.map(|live| live.shifted(stable_prefix.len())));
+    if let Some(user) = &mut live_user {
+        user.index = background.shifted(user.index);
+    }
+    for source in &mut history_sources {
+        source.index = background.shifted(source.index);
+    }
+    background.render(&mut stable_prefix, &mut dynamic_tail);
     // The fixed part is charged to every assembly: the tools are in the request even
     // when the history is empty, and a window is about the request, not the messages.
     let estimated = fixed_tokens + message_tokens(&stable_prefix) + message_tokens(&dynamic_tail);
     // The composition is the same estimate **split**, computed from the same expression, so
     // the parts cannot drift from the total they claim to describe: the fixed charge is the
-    // tool table's (the loop states whether it was really attached), the system prompt is its
-    // own text, the two message groups are their bodies, and the envelopes are counted once
-    // by message. `systemPromptTokens + prefixTokens + protocolOverheadTokens` therefore
-    // reproduces `message_tokens(&stable_prefix)` exactly.
+    // tool table's (the loop states whether it was really attached), the system message is its
+    // own rendered text (the prompt), the two message groups are their bodies (the trailing
+    // live message included in the dynamic tail), and the envelopes are counted once by
+    // message. `systemPromptTokens + prefixTokens + dynamicTailTokens + protocolOverheadTokens`
+    // therefore reproduces `fixed_tokens + message_tokens(&stable_prefix) +
+    // message_tokens(&dynamic_tail)` exactly.
     let context_composition = ContextComposition {
         estimator_version: COMPOSITION_ESTIMATOR_VERSION.to_string(),
         window_tokens: budget.max_tokens,
         reserved_output_tokens: budget.reserved_output_tokens,
-        system_prompt_tokens: estimate_tokens(system_prompt),
+        // The first system message's rendered text — the prompt argument, with no live section.
+        system_prompt_tokens: estimate_tokens(&stable_prefix[0].text),
         tool_schema_tokens: fixed_tokens,
         tool_schema_basis: ToolSchemaBasis::Attached,
         protocol_overhead_tokens: MESSAGE_ENVELOPE_TOKENS
@@ -2916,7 +3523,10 @@ fn compose(
     // previous request's, and a replaced prefix opens a new epoch of its own accord
     // (`prefix_drift_generation`) while the assertion says why. An epoch is an identity, not a
     // proof; the guard is the proof.
-    let system_digest = format!("sha256:{}", sha256_hex(system_prompt.as_bytes()));
+    let system_digest = format!(
+        "sha256:{}",
+        sha256_hex(normalized_system_prompt(system_prompt, &identity.workspace_root).as_bytes())
+    );
     let summary_digest = plan
         .as_ref()
         .map(|plan| format!("sha256:{}", sha256_hex(plan.summary_text.as_bytes())));
@@ -2927,17 +3537,6 @@ fn compose(
     // guard's comparison empty for every conversation shorter than the recency window (the
     // product's is four turns), so `comparedMessages: 0` sat next to `isPrefix: true` on real
     // runs (`REAL-CACHE-REPORT-2026-11-23.md` §7.5.2).
-    let prefix_records = prefix_records_of(kept);
-
-    // The comparison point, and the origin the record will state for it: one decision, read
-    // twice (`assertion` below and `baseline_source` on the state), so the two can never
-    // disagree — the defect this replaces was a per-turn origin next to a per-request verdict.
-    let (previous_projection, baseline_source) = comparison(&predecessor, identity);
-    let extension = previous_projection.map(|previous| {
-        let (extends, first_divergent) =
-            classify_extension(&previous.prefix_records, &prefix_records);
-        (previous, extends, first_divergent)
-    });
     // Which stable component moved, if any. Empty = the same domain, so the epoch can only move
     // if the records themselves did.
     let moved = previous_projection.map(|previous| {
@@ -2953,20 +3552,43 @@ fn compose(
     // same, so the domain looks unchanged, but the records were rewritten, dropped or reordered.
     // Nobody chose that, so it is not a legal invalidation — and it still needs its own domain,
     // or a later measurement would compare two different prefixes as one.
-    let drifted = matches!(extension, Some((_, false, _))) && same_domain;
+    //
+    // An incomplete or empty reference is not a comparable basis at all: its records cannot
+    // testify about the whole prefix, so a per-record mismatch against it is NotVerified rather
+    // than content drift that forces a new epoch and a cache loss.
+    let comparable_reference = extension.as_ref().is_some_and(|(previous, _, _)| {
+        previous.records_complete && !previous.prefix_records.is_empty()
+    });
+    let drifted =
+        comparable_reference && matches!(extension.as_ref(), Some((_, false, _))) && same_domain;
     let carried_baseline = predecessor.carried.map(|(baseline, _)| baseline);
-    let previous_stable_revision = predecessor
-        .assembly
+    // Guard counters follow the same comparison point as `comparison()`: an assembly that was
+    // really requested first, otherwise the carried (last dispatched) baseline, and only then
+    // an unrequested assembly with no baseline to continue from.
+    let requested_assembly = predecessor
+        .requested
+        .then_some(predecessor.assembly)
+        .flatten();
+    let previous_stable_revision = requested_assembly
         .map(|state| state.stable_context_revision)
-        .or_else(|| carried_baseline.map(|baseline| baseline.stable_context_revision));
-    let previous_epoch = predecessor
-        .assembly
+        .or_else(|| carried_baseline.map(|baseline| baseline.stable_context_revision))
+        .or_else(|| {
+            predecessor
+                .assembly
+                .map(|state| state.stable_context_revision)
+        });
+    let previous_epoch = requested_assembly
         .map(|state| state.cache_epoch.clone())
-        .or_else(|| carried_baseline.map(|baseline| baseline.projection.epoch_id.clone()));
-    let prefix_drift_generation = predecessor
-        .assembly
+        .or_else(|| carried_baseline.map(|baseline| baseline.projection.epoch_id.clone()))
+        .or_else(|| predecessor.assembly.map(|state| state.cache_epoch.clone()));
+    let prefix_drift_generation = requested_assembly
         .map(|state| state.prefix_drift_generation)
         .or_else(|| carried_baseline.map(|baseline| baseline.prefix_drift_generation))
+        .or_else(|| {
+            predecessor
+                .assembly
+                .map(|state| state.prefix_drift_generation)
+        })
         .unwrap_or(0)
         .saturating_add(u64::from(drifted));
 
@@ -2984,7 +3606,7 @@ fn compose(
         Some(previous) => previous.saturating_add(1),
         None => 1,
     };
-    let projection = request_projection(
+    let mut projection = request_projection(
         identity,
         stable_context_revision,
         &cache_epoch,
@@ -3014,7 +3636,8 @@ fn compose(
         )
     });
 
-    let stable_prefix_len = stable_prefix.len();
+    let live_carried = background.active.clone();
+    projection.background = background;
     ContextState {
         revision,
         stable_context_revision,
@@ -3023,9 +3646,7 @@ fn compose(
         stable_prefix,
         dynamic_tail,
         history_sources,
-        live_user: prefix_live
-            .map(|live| live.shifted(prefix_head))
-            .or_else(|| tail_live.map(|live| live.shifted(stable_prefix_len))),
+        live_user,
         estimated_tokens: estimated,
         context_composition: Some(context_composition),
         compaction: plan.cloned(),
@@ -3033,8 +3654,46 @@ fn compose(
         prefix_assertion,
         baseline_source,
         compaction_halt: None,
+        fold_declined: None,
         cheap: (!swept.is_empty()).then_some(swept),
+        delivered_bytes: Some(prefix_bytes + tail_bytes),
+        live_blocks: live_carried,
+        live_blocks_omitted: live_omitted,
     }
+}
+
+/// The system prompt whose bytes `systemPromptDigest` is taken over: the caller's prompt with the
+/// per-run workspace **generation suffix** normalized away.
+///
+/// An isolated child runs each run generation in a `workspace-g<N>` sibling of the task's
+/// `workspace` (see `pet-harness`'s `workspace_for_generation`), so a resumed child's prompt names
+/// one physical directory while the run it continues named another. That suffix is an isolation
+/// detail, not the workspace the work belongs to, so hashing it would open a new cache epoch for a
+/// directory rename. This rewrites the stated root to its logical form
+/// ([`pet_kernel::paths::logical_workspace_root`]) **for the digest only** — the bytes the model
+/// reads still carry the real directory. Only the root's generation suffix is rewritten; every
+/// other byte, and therefore every genuinely different workspace root, is preserved, so two
+/// distinct workspaces remain two epochs.
+fn normalized_system_prompt(system_prompt: &str, workspace_root: &str) -> String {
+    let root = workspace_root.trim();
+    if root.is_empty() {
+        return system_prompt.to_string();
+    }
+    let logical = pet_kernel::paths::logical_workspace_root(root);
+    if logical == root {
+        return system_prompt.to_string();
+    }
+    let mut text = system_prompt.to_string();
+    for spelling in [
+        root.to_string(),
+        root.replace('/', "\\"),
+        root.replace('\\', "/"),
+    ] {
+        if !spelling.is_empty() {
+            text = text.replace(&spelling, &logical);
+        }
+    }
+    text
 }
 
 /// The epoch id of one request: the identity it is made as, the stable bytes (as digests) and how
@@ -3088,7 +3747,10 @@ fn epoch_id(
 /// One entry per record, carrying what the record **is** — its category, its durable id and a
 /// digest over its recorded payload — never how it rendered. `index` is the record's position in
 /// the prefix; a later writer that states per-wire-message items renumbers from this sequence.
-fn prefix_records_of(events: &[EventEnvelope]) -> Vec<PrefixRecord> {
+fn prefix_records_of(
+    events: &[EventEnvelope],
+    rendered_tools: &BTreeMap<u64, RenderedTool>,
+) -> Vec<PrefixRecord> {
     events
         .iter()
         // Only the records that become messages: a prompt is what the model reads, and a record
@@ -3110,14 +3772,34 @@ fn prefix_records_of(events: &[EventEnvelope]) -> Vec<PrefixRecord> {
                 Ok(text) => format!("sha256:{}", sha256_hex(text.as_bytes())),
                 Err(_) => "sha256:unavailable".to_string(),
             };
+            let (wire_digest, superseded_by) = if event.category == Category::ToolResult {
+                rendered_tools
+                    .get(&event.sequence)
+                    .map(|rendered| (Some(rendered.wire_digest.clone()), rendered.superseded_by))
+                    .unwrap_or_else(|| (Some(unrendered_tool_wire_digest()), None))
+            } else {
+                (None, None)
+            };
             PrefixRecord {
                 index: index as u32,
                 kind,
                 content_ref: event.event_id.clone(),
                 message_digest: digest,
+                wire_digest,
+                superseded_by,
             }
         })
         .collect()
+}
+
+/// The wire digest of a tool result record that was filtered out of the message history (a
+/// late or audit-only fact): it has no rendered text, but the record still states a known
+/// wire decision rather than looking like a legacy record that never carried one.
+fn unrendered_tool_wire_digest() -> String {
+    format!(
+        "sha256:{}",
+        sha256_hex(b"pet-context:unrendered-tool-result")
+    )
 }
 
 /// The event categories that reach the wire as messages ([`messages_for_with_live_request`]).
@@ -3127,10 +3809,7 @@ fn prefix_records_of(events: &[EventEnvelope]) -> Vec<PrefixRecord> {
 /// are not records: including them would make `comparedMessages` count something that is not a
 /// message and would make every request's list grow with bookkeeping.
 fn becomes_a_message(category: Category) -> bool {
-    matches!(
-        category,
-        Category::UserIntent | Category::ModelMessage | Category::ToolCall | Category::ToolResult
-    )
+    category.reaches_model_history()
 }
 
 /// Whether `later` extends `earlier`, and where they first disagree.
@@ -3142,10 +3821,7 @@ fn classify_extension(earlier: &[PrefixRecord], later: &[PrefixRecord]) -> (bool
         let Some(after) = later.get(position) else {
             return (false, Some(position as u32));
         };
-        if before.kind != after.kind
-            || before.content_ref != after.content_ref
-            || before.message_digest != after.message_digest
-        {
+        if !same_prefix_record(before, after) {
             return (false, Some(position as u32));
         }
     }
@@ -3263,6 +3939,7 @@ fn request_projection(
         prefix_records,
         records_complete: true,
         injected,
+        background: background::Background::default(),
         prefix_digest,
     }
 }
@@ -3426,9 +4103,12 @@ fn assertion_for(
 
 /// Whether this assembly has to choose a cut, and why.
 ///
-/// Two triggers, and they are genuinely different facts: the window dropped records
+/// Three triggers, and they are genuinely different facts: the window dropped records
 /// the summary does not cover (`overflow` — the prompt is missing history regardless
-/// of its size), or the prompt does not fit the model's window (`budget`).
+/// of its size), the prompt crossed the proportional fold threshold or the caller asked
+/// for a reactive cut (`budget`), or the prompt is literally larger than the window
+/// (`over_budget`, kept separate from the threshold trigger so a proactive cut is not
+/// reported as a window overflow).
 fn fold_needed(
     state: &ContextState,
     plan: &Option<CompactionPlan>,
@@ -3436,7 +4116,14 @@ fn fold_needed(
     history: History<'_>,
     budget: &ContextBudget,
 ) -> Option<FoldNeed> {
-    let over_budget = state.estimated_tokens + budget.reserved_output_tokens > budget.max_tokens
+    let total = state
+        .estimated_tokens
+        .saturating_add(budget.reserved_output_tokens);
+    let over_budget = total > budget.max_tokens;
+    // `threshold_tokens` is already a fraction of the available window (the window minus the
+    // reserve), so it is compared with the prompt alone; adding the reserve here would subtract
+    // it from the budget twice.
+    let budget_pressure = state.estimated_tokens > budget.threshold_tokens()
         // A caller that was told the request did not fit asks for a cut even when this
         // module's own estimate says it fits: the endpoint's rejection is the evidence, and
         // one cut is its remedy.
@@ -3446,12 +4133,14 @@ fn fold_needed(
             reason: CompactionReason::Overflow,
             unread: Some(unread),
             over_budget,
+            budget_pressure,
         });
     }
-    over_budget.then_some(FoldNeed {
+    budget_pressure.then_some(FoldNeed {
         reason: CompactionReason::Budget,
         unread: None,
         over_budget,
+        budget_pressure,
     })
 }
 
@@ -3466,6 +4155,8 @@ struct FoldNeed {
     unread: Option<(u64, u64)>,
     /// True when the prompt is larger than the model's window allows.
     over_budget: bool,
+    /// True when the prompt crossed the proportional threshold or a reactive fold was asked.
+    budget_pressure: bool,
 }
 
 /// The range of durable records this assembly did not read and the plan has not
@@ -3490,8 +4181,11 @@ fn unread_range(
 /// Chooses the next cut: where it lands, what the summary says, and what the fold
 /// cost.
 ///
-/// `None` means no cut can be made without lying — no turn boundary to land on, a
-/// boundary that would split a call from its result, or a cut that would not advance.
+/// `Err` means no cut can be made without lying — no turn boundary to land on, a
+/// boundary that would split a call from its result, or a cut that would not advance —
+/// and it names which. The reason travels to the caller: a "no cut" answer that is only
+/// `None` cannot be recorded, and an unrecordable answer is the silence this return type
+/// exists to end (`CTX-01`, 2026-12-13).
 #[allow(clippy::too_many_arguments)]
 fn next_fold(
     readable: &[EventEnvelope],
@@ -3508,11 +4202,19 @@ fn next_fold(
     // describes `from_sequence..=cut`, and an earlier cut's detail is absorbed into it
     // rather than appended to it (A04/A18).
     inherited: Option<&SummarySections>,
-) -> Option<CompactionPlan> {
+) -> Result<CompactionPlan, FoldDeclineReason> {
     let reason = need.reason;
     let unread = need.unread;
-    let floor = readable.iter().map(|event| event.sequence).min()?;
+    let floor = readable
+        .iter()
+        .map(|event| event.sequence)
+        .min()
+        .ok_or(FoldDeclineReason::NoEvents)?;
 
+    // Where the cut lands. The overflow cut can fall back to the budget boundary; when
+    // neither can advance past the previous cut, that is the reason reported — the
+    // boundary search's own reason is not, because a boundary above the floor says nothing
+    // about a cut that would start below it.
     let cut_sequence = match reason {
         // The window's own floor is the reason: everything this assembly could not
         // read is folded, and the kept region starts at the first readable turn start
@@ -3527,18 +4229,18 @@ fn next_fold(
                 Some(boundary) if boundary.sequence > floor => boundary.sequence - 1,
                 _ => floor.saturating_sub(1),
             };
-            let budget_cut =
-                fold_boundary(readable, budget, previous).map(|(_, sequence)| sequence - 1);
-            if need.over_budget {
+            if need.budget_pressure {
+                let budget_cut = fold_boundary(readable, budget, previous, blobs)
+                    .map(|(_, sequence)| sequence - 1);
                 overflow_cut.max(budget_cut.unwrap_or(overflow_cut))
             } else {
                 overflow_cut
             }
         }
-        _ => fold_boundary(readable, budget, previous)?.1 - 1,
+        _ => fold_boundary(readable, budget, previous, blobs)?.1 - 1,
     };
     if cut_sequence < from_sequence {
-        return None;
+        return Err(FoldDeclineReason::CutWouldNotAdvance);
     }
 
     let folded: Vec<EventEnvelope> = readable
@@ -3568,7 +4270,7 @@ fn next_fold(
                 && event.sequence <= cut_sequence
         })
         .count() as u64;
-    Some(CompactionPlan {
+    Ok(CompactionPlan {
         cut_sequence,
         keep_from_sequence: cut_sequence + 1,
         summary_text,
@@ -3670,42 +4372,101 @@ fn round_boundary(
     events.get(index).map(|event| (index, event.sequence))
 }
 
-/// The boundary a budget cut lands on, or `None` when there is none that is safe.
+/// The boundary a budget cut lands on, or why there is none that is safe.
 ///
-/// Two shapes, tried in that order: a turn start (a multi-turn session keeps its last
-/// turns verbatim) and, when the turn has none to offer, the start of a closed model
-/// round. A candidate is only a boundary when the kept region can begin there — a
-/// request may start on a user turn or on a model reply, never on a tool result — and
-/// when the folded prefix leaves no call without its result and no operation open
-/// (K1: a cut never splits a tool pair).
+/// Two shapes, tried in that order: a turn start (a multi-turn session prefers its last
+/// `keep_recent_turns` turns verbatim) and, when no turn boundary is safe or the turn has
+/// none to offer, the start of a closed model round. Candidates shrink the retained tail
+/// from the configured turn count down to the current turn alone; the first legal one whose
+/// rendered tail fits `retain_permille` of the window wins, otherwise the smallest legal
+/// tail is taken. A candidate is only a boundary when the kept region can begin there — a
+/// request may start on a user turn or on a model reply, never on a tool result — and when
+/// the folded prefix leaves no call without its result and no operation open (K1: a cut
+/// never splits a tool pair).
 ///
-/// The ask is what the cut then has to carry across: see [`fold_clause`], which quotes
-/// the asks a cut folds instead of counting them.
+/// The two ways this can fail are different facts and are reported apart: no candidate at
+/// all (`NoBoundary`) is a history with nothing above the previous cut, while a candidate
+/// the pair rule rejects (`WouldSplitPair`) is a history that has a boundary and may not
+/// take it.
 fn fold_boundary(
     readable: &[EventEnvelope],
     budget: &ContextBudget,
     previous: Option<&CompactionPlan>,
-) -> Option<(usize, u64)> {
+    blobs: &dyn BlobReader,
+) -> Result<(usize, u64), FoldDeclineReason> {
     // Where this assembly may still fold: below the previous cut the records are
     // already behind the summary, so a boundary there would not move the cut.
     let floor = previous.map(|plan| plan.keep_from_sequence).unwrap_or(0);
-    [
-        turn_boundary(readable, budget.keep_recent_turns, floor),
-        round_boundary(readable, budget.keep_recent_turns, floor),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|(index, _)| {
-        readable
-            .get(*index)
-            .map(|event| {
+    let retain_target = budget.retain_target_tokens();
+    let legal = |candidates: Vec<(usize, u64)>| -> (bool, Vec<(usize, u64)>) {
+        let mut any = false;
+        let mut legal = Vec::new();
+        for (index, sequence) in candidates {
+            any = true;
+            let starts_a_request = readable.get(index).is_some_and(|event| {
                 matches!(
                     event.category,
                     Category::UserIntent | Category::ModelMessage
                 )
-            })
-            .unwrap_or(false)
-            && !splits_a_pair(readable, *index)
+            });
+            if starts_a_request && !splits_a_pair(readable, index) {
+                legal.push((index, sequence));
+            }
+        }
+        (any, legal)
+    };
+    let choose = |legal: &[(usize, u64)]| -> Option<(usize, u64)> {
+        for &(index, sequence) in legal {
+            let (messages, _) = messages_for(&readable[index..], blobs, budget.cheap_layers);
+            if message_tokens(&messages) <= retain_target {
+                return Some((index, sequence));
+            }
+        }
+        legal.last().copied()
+    };
+
+    // Turn boundaries are tried from the configured recency window down to the current
+    // turn alone: the tail a fold leaves should be small enough to fit `retain_permille`
+    // of the window, while the current user ask is never folded away.
+    let turns = readable
+        .iter()
+        .filter(|event| event.category == Category::UserIntent && event.sequence >= floor)
+        .count();
+    let mut any_candidate = false;
+    if turns > 1 {
+        let top = (budget.keep_recent_turns.max(1) as usize).min(turns - 1);
+        let candidates: Vec<(usize, u64)> = (1..=top)
+            .rev()
+            .filter_map(|keep| turn_boundary(readable, keep as u32, floor))
+            .collect();
+        let (any, legal) = legal(candidates);
+        any_candidate |= any;
+        if let Some(chosen) = choose(&legal) {
+            return Ok(chosen);
+        }
+    }
+    // When no turn boundary is safe (or a single long turn has none), a closed model
+    // round is the other safe place to cut; the same retain target applies to the rounds.
+    let rounds = readable
+        .iter()
+        .filter(|event| event.category == Category::ModelMessage && event.sequence >= floor)
+        .count();
+    if rounds > 1 {
+        let top = (budget.keep_recent_turns.max(1) as usize).min(rounds - 1);
+        let candidates: Vec<(usize, u64)> = (1..=top)
+            .rev()
+            .filter_map(|keep| round_boundary(readable, keep as u32, floor))
+            .collect();
+        let (any, legal) = legal(candidates);
+        any_candidate |= any;
+        if let Some(chosen) = choose(&legal) {
+            return Ok(chosen);
+        }
+    }
+    Err(if any_candidate {
+        FoldDeclineReason::WouldSplitPair
+    } else {
+        FoldDeclineReason::NoBoundary
     })
 }
 
@@ -3714,6 +4475,20 @@ fn fold_boundary(
 /// Two checks, because two record shapes describe the same pairing: a `tool_call`
 /// whose `tool_result` sits on the other side of the cut, and an operation that
 /// `started` and had not reached a terminal state by the cut.
+///
+/// Only a result that says its operation is **over and quiet** closes it
+/// ([`result_closes_the_operation`]). A durable `tool_result` used to be read as terminal
+/// whatever it said, which was too wide: `outcome_unknown` / `audit_only` records exist
+/// precisely because nobody proved the side effect stopped, and treating them as an end let
+/// the cut land in the middle of an operation a later reader could no longer see. The
+/// narrower rule still closes the case the wide one was introduced for: a call that was
+/// authorized and started but refused before its side effect reports `outcome: not_started`
+/// with `executionQuiescent: true`, and the loop writes no transition after it (there is no
+/// `aborted` state to write), so reading only `committed`/`reconciled` would leave that
+/// operation open forever. One refused `goal.create` then made every later cut illegal: the
+/// assembly could never compact again, said nothing, and the turn kept sending a prompt the
+/// window could not hold (`CTX-01`, 2026-12-13). The call/result check above is what still
+/// stops a cut from separating a call from the answer that closes it.
 fn splits_a_pair(events: &[EventEnvelope], boundary_index: usize) -> bool {
     let mut calls: Vec<String> = Vec::new();
     let mut results: Vec<String> = Vec::new();
@@ -3732,6 +4507,9 @@ fn splits_a_pair(events: &[EventEnvelope], boundary_index: usize) -> bool {
             }
             Category::ToolResult => {
                 if let Some(operation) = operation {
+                    if result_closes_the_operation(&event.payload) {
+                        open.retain(|id| id != &operation);
+                    }
                     results.push(operation);
                 }
             }
@@ -3758,6 +4536,36 @@ fn splits_a_pair(events: &[EventEnvelope], boundary_index: usize) -> bool {
         return true;
     }
     !open.is_empty()
+}
+
+/// Whether a durable result says the operation it names is **over and quiet**.
+///
+/// Three facts, all required, because the cut folds the record away and a later reader has
+/// only the summary:
+///
+/// * `pairState: paired` — the record answers *this* call. `audit_only` (a late result, and
+///   the `outcome_unknown` settlement writes) and `unpaired_synthetic` (refused before
+///   dispatch) are facts about an operation, not the end of one;
+/// * an outcome with a verdict — `succeeded`, `failed`, `not_started`, `cancelled_quiescent`.
+///   `outcome_unknown` is the one the project itself reads as "not proven to have stopped"
+///   and hands to reconciliation (`pet-loop`'s `refusals` and settlement paths);
+/// * nothing of the operation still running. `executionQuiescent: false` keeps it open
+///   whatever the outcome claims. An absent flag is not evidence of a stop either, except
+///   for the two outcomes that state it in their own name: `not_started` never began, and
+///   `cancelled_quiescent` names the stop.
+fn result_closes_the_operation(payload: &Value) -> bool {
+    let verdict = matches!(
+        payload.get("outcome").and_then(Value::as_str),
+        Some("succeeded" | "failed" | "not_started" | "cancelled_quiescent")
+    );
+    let quiet = match payload.get("executionQuiescent").and_then(Value::as_bool) {
+        Some(quiescent) => quiescent,
+        None => matches!(
+            payload.get("outcome").and_then(Value::as_str),
+            Some("not_started" | "cancelled_quiescent")
+        ),
+    };
+    verdict && quiet && payload.get("pairState").and_then(Value::as_str) == Some("paired")
 }
 
 #[allow(dead_code)]
@@ -3804,6 +4612,17 @@ fn split_prefix_and_tail(
 pub trait BlobReader {
     fn read_blob(&self, digest: &str) -> Option<Vec<u8>>;
 
+    /// The image part this assembly may carry for one tool-result media fact.
+    ///
+    /// The default is `None`: a bare assembler never invents an image payload. The loop's
+    /// reader decides from the model's declared image input and the request's admission,
+    /// and returns the part with its wire bytes. The projection then places the part in a
+    /// user message directly after the tool round that returned it, so later events append
+    /// after it instead of rebuilding a transient tail.
+    fn tool_media_image(&self, _operation_id: &str, _fact: &ToolMediaFact) -> Option<ImagePart> {
+        None
+    }
+
     fn live_user_text(
         &self,
         _event: &EventEnvelope,
@@ -3821,6 +4640,63 @@ impl BlobReader for NoBlobs {
     }
 }
 
+/// One assembly's view of the durable store: a digest that read once reads the same bytes
+/// for the rest of that assembly.
+///
+/// A single projection names the same body many times before it produces a message. A UI
+/// turn carries the user's words twice (`contentRef` and `userTextRef`, often the same
+/// digest) beside the host's flattened surface (`committedTextRef`); the projection reads
+/// all three, the request anchor reads two of them again, the summary quotes an ask the
+/// messages already rendered, and the boundary search re-renders a candidate tail once per
+/// candidate. The store is content addressed, so those repeats can only return the bytes
+/// the first read returned — caching the successful read turns them into one lookup.
+///
+/// The cache is scoped to the call that builds one projection and dies with it: it is never
+/// shared between requests, and a failed read is never remembered, so a store that recovers
+/// within the same assembly is asked again. The bytes handed out are unchanged; only the
+/// number of times the store is asked changes.
+struct ScopedBlobs<'a> {
+    inner: &'a dyn BlobReader,
+    reads: RefCell<HashMap<String, Vec<u8>>>,
+}
+
+impl<'a> ScopedBlobs<'a> {
+    fn new(inner: &'a dyn BlobReader) -> Self {
+        Self {
+            inner,
+            reads: RefCell::new(HashMap::new()),
+        }
+    }
+}
+
+impl BlobReader for ScopedBlobs<'_> {
+    fn read_blob(&self, digest: &str) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.reads.borrow().get(digest) {
+            return Some(bytes.clone());
+        }
+        let bytes = self.inner.read_blob(digest)?;
+        self.reads
+            .borrow_mut()
+            .insert(digest.to_string(), bytes.clone());
+        Some(bytes)
+    }
+
+    // The two extension hooks decide what this request may carry — an admitted image, the
+    // live projection of the ask being made now. They are the caller's decision, not a
+    // property of the store, so they pass through untouched and uncached.
+    fn tool_media_image(&self, operation_id: &str, fact: &ToolMediaFact) -> Option<ImagePart> {
+        self.inner.tool_media_image(operation_id, fact)
+    }
+
+    fn live_user_text(
+        &self,
+        event: &EventEnvelope,
+        history: &mut dyn Iterator<Item = (&HistorySource, &ChatMessage)>,
+    ) -> Option<ProjectedUserText> {
+        self.inner.live_user_text(event, history)
+    }
+}
+
 /// A single historical message may not grow without bound; truncation is explicit, never
 /// silent, and always says how much was shown.
 const MAX_USER_TEXT_CHARS: usize = 60_000;
@@ -3834,6 +4710,12 @@ const MAX_USER_TEXT_CHARS: usize = 60_000;
 /// request that large has to be split, and saying so is the caller's job, not a silent
 /// truncation's.
 const MAX_LIVE_REQUEST_CHARS: usize = 200_000;
+
+/// The opening line of the projected user message that carries a round's tool-read images.
+///
+/// Shared with the loop so the projected message and the placeholder/notice machinery
+/// agree on which user messages are image messages rather than user intents.
+pub const TOOL_MEDIA_MESSAGE_HEADER: &str = "[tool-read images during this turn, in read order]";
 
 /// How much of one tool result reaches the model in one round.
 ///
@@ -3921,8 +4803,11 @@ fn fit_paged_envelope(value: &mut Value, envelope: &PagedEnvelope, limit: usize)
         );
         let serialized = serde_json::to_string(value).ok()?;
         let serialized_chars = serialized.chars().count();
-        if serialized_chars <= limit || take == 0 {
+        if serialized_chars <= limit {
             return Some(serialized);
+        }
+        if take == 0 {
+            return None;
         }
         // The envelope is wider than its page — JSON keys, number fields, escape
         // expansion — so the amount to drop is scaled by the ratio this page
@@ -4114,7 +4999,8 @@ fn project_skill_update(text: &str) -> Option<String> {
 /// (`cheap`), and both are recorded in `render.account` before anything is dropped:
 ///
 /// * a **superseded read** stops carrying a body a later read of the same target in the same
-///   turn already replaced ([`cheap::superseded_stub`]);
+///   turn already replaced ([`cheap::superseded_stub`]) — only for reads not yet sent; an
+///   already-sent record keeps the stub or body it was sent with;
 /// * plain text can be noise-swept ([`cheap::drop_noise`]) outside read windows, and
 ///   oversized results can be eligible for middle elision above [`MICRO_COMPACT_TRIGGER_CHARS`];
 /// * the delivery ceiling still applies to all results, using pages or explicit truncation.
@@ -4122,19 +5008,24 @@ fn project_skill_update(text: &str) -> Option<String> {
 /// Structured output is never noise-swept: removing lines changes the document. Read windows
 /// are likewise exempt: removing even identical rows breaks the span promised by the tool's
 /// cursor and forces the caller to fetch the same range again.
-fn tool_text(
+fn render_tool_text(
     payload: &Value,
     tool: &str,
     blobs: &dyn BlobReader,
     render: &mut ToolRender<'_>,
 ) -> String {
     if let Some(digest) = reference_digest(payload, "outputRef") {
-        if let Some(text) = blob_text(blobs, &digest) {
+        if let Some(raw) = blobs.read_blob(&digest) {
+            let original_utf8 = std::str::from_utf8(&raw).ok();
+            let original: String = match original_utf8 {
+                Some(text) => text.to_string(),
+                None => String::from_utf8_lossy(&raw).into_owned(),
+            };
             // Layer 2a: a body a later read already replaced is one line, not a page.
             if render.cheap {
                 if let Some(superseding) = render.superseded_by {
                     let stub = cheap::superseded_stub(superseding, Some(&digest));
-                    let removed = text.len() as u64;
+                    let removed = original.len() as u64;
                     if removed > stub.len() as u64 {
                         render.account.tool_results += 1;
                         render.account.bytes_dropped += removed - stub.len() as u64;
@@ -4150,11 +5041,12 @@ fn tool_text(
                 }
             }
             // Layer 2b: removing rows from a read window breaks the tool's promised offset.
-            let mut text = text;
+            let mut body: std::borrow::Cow<'_, str> = std::borrow::Cow::Borrowed(&original);
+            let mut noise_prefix_bytes = 0usize;
             let read_window = matches!(tool, "fs.read" | "doc.read" | "recall");
             let byte_window = matches!(tool, "web.fetch" | "skill.read");
-            if render.cheap && !read_window && !byte_window && !cheap::is_structured(&text) {
-                let pass = cheap::drop_noise(&text);
+            if render.cheap && !read_window && !byte_window && !cheap::is_structured(&body) {
+                let pass = cheap::drop_noise(&body);
                 if let Some(note) = pass.note() {
                     // A sweep that saves less than the note that names it is not applied:
                     // the delivered text would grow, and nothing would be gained.
@@ -4172,39 +5064,43 @@ fn tool_text(
                                 row.example.clone(),
                             );
                         }
-                        text = format!("{note}\n{}", pass.text);
+                        noise_prefix_bytes = note.len() + 1;
+                        body = std::borrow::Cow::Owned(format!("{note}\n{}", pass.text));
                     }
                 }
             }
-            let total = text.chars().count();
-            // Structured output is delivered as it is: eliding the middle of a JSON document
-            // leaves text that is no longer the document, and a paged envelope already carries
-            // a cursor the reader can follow. Both layers therefore look at plain text only.
-            let structured = cheap::is_structured(&text);
-            // Which argument "read on from here" names is the producing tool's contract, not
-            // this layer's habit: `web.fetch` takes `offset` in bytes, `fs.read` a 1-based
-            // `startLine`, and a tool that takes neither is told nothing it would be refused
-            // for.
+            let total = body.chars().count();
+            // Read windows and under-ceiling JSON are delivered whole; micro-compaction only
+            // elides plain text. Above the delivery ceiling, `skill.update` and pageable JSON
+            // envelopes get their own structured projections, and other non-pageable bodies
+            // keep both ends plus a marker that names how to recall the omitted bytes.
+            let structured = cheap::is_structured(&body);
             let continuation = cheap::Continuation::for_tool(tool);
-            let elided = if !render.cheap || structured {
+            let source = cheap::RecordedSource {
+                digest: &digest,
+                original_text: original_utf8.map(|_| original.as_str()),
+                noise_prefix_bytes,
+            };
+            let elided = if !render.cheap {
                 None
-            } else if total > MAX_TOOL_TEXT_CHARS && paged_envelope(&text).is_none() {
-                // Over the delivery ceiling and not pageable: keep both ends inside the same
-                // ceiling instead of the head alone, and name where the rest is.
+            } else if total > MAX_TOOL_TEXT_CHARS
+                && tool != "skill.update"
+                && paged_envelope(&body).is_none()
+            {
                 cheap::elide_ends(
-                    &text,
+                    &body,
                     MAX_TOOL_TEXT_CHARS,
                     continuation,
-                    Some(&digest),
+                    Some(source),
                     DELIVERY_MARKER_CHARS,
                     0,
                 )
-            } else if total <= MAX_TOOL_TEXT_CHARS && !read_window {
+            } else if total <= MAX_TOOL_TEXT_CHARS && !read_window && !structured {
                 cheap::elide_ends(
-                    &text,
+                    &body,
                     MICRO_COMPACT_TRIGGER_CHARS,
                     continuation,
-                    Some(&digest),
+                    Some(source),
                     MICRO_MARKER_CHARS,
                     MIN_ELISION_SAVING_CHARS,
                 )
@@ -4216,19 +5112,21 @@ fn tool_text(
                 elided
             } else if total <= MAX_TOOL_TEXT_CHARS {
                 // Inside the delivery ceiling and nothing to elide: the body goes as recorded.
-                text
+                body.into_owned()
             } else if let Some(projection) = (tool == "skill.update")
-                .then(|| project_skill_update(&text))
+                .then(|| project_skill_update(&body))
                 .flatten()
             {
                 return projection;
-            } else if let Some((mut value, envelope)) = paged_envelope(&text) {
+            } else if let Some((mut value, envelope)) = paged_envelope(&body) {
                 match fit_paged_envelope(&mut value, &envelope, MAX_TOOL_TEXT_CHARS) {
                     Some(delivered) => delivered,
-                    None => clamp_with_marker(text, MAX_TOOL_TEXT_CHARS, "tool output"),
+                    None => {
+                        clamp_with_marker(body.into_owned(), MAX_TOOL_TEXT_CHARS, "tool output")
+                    }
                 }
             } else {
-                clamp_with_marker(text, MAX_TOOL_TEXT_CHARS, "tool output")
+                clamp_with_marker(body.into_owned(), MAX_TOOL_TEXT_CHARS, "tool output")
             };
             return with_truncation_note(payload, delivered);
         }
@@ -4244,11 +5142,28 @@ fn tool_text(
     "[the tool did not produce output]".to_string()
 }
 
+/// The text that reaches the model for one tool result, with its bytes accounted.
+///
+/// [`render_tool_text`] has several exits — supersession, elision, a paged envelope, the
+/// tool's summary, a refusal — and the number a reader needs is the final string's, not any
+/// intermediate one. Counting here, once, covers every exit by construction.
+fn tool_text(
+    payload: &Value,
+    tool: &str,
+    blobs: &dyn BlobReader,
+    render: &mut ToolRender<'_>,
+) -> String {
+    let text = render_tool_text(payload, tool, blobs, render);
+    *render.delivered_bytes += text.len() as u64;
+    text
+}
+
 /// What one tool result's rendering may do, and where its removals are recorded.
 ///
-/// One value rather than three parameters because the three answers are decided together: the
-/// supersession is a fact about the turn, the switch is a fact about the assembly, and the
-/// account is where the first two leave their evidence.
+/// One value rather than separate parameters because the answers are decided together: the
+/// supersession is a fact about the turn, the switch is a fact about the assembly, the
+/// account is where the first two leave their evidence, and the counter is where the
+/// rendered text lands.
 struct ToolRender<'a> {
     /// Whether the two cheap layers are live.
     cheap: bool,
@@ -4256,6 +5171,8 @@ struct ToolRender<'a> {
     superseded_by: Option<u64>,
     /// Where the removals land.
     account: &'a mut CheapAccount,
+    /// What the rendered results really delivered, in bytes.
+    delivered_bytes: &'a mut u64,
 }
 
 impl ToolRender<'_> {
@@ -4367,18 +5284,20 @@ fn flush_assistant_text(
 ///
 /// The second half of the answer is what the two cheap layers removed while rendering
 /// (`cheap`), so the caller can record it rather than having the removal happen invisibly.
+/// The fourth item is how many bytes of tool output reached the model.
 fn messages_for(
     events: &[EventEnvelope],
     blobs: &dyn BlobReader,
     cheap: bool,
 ) -> (Vec<ChatMessage>, CheapAccount) {
     let live = live_request(events);
-    let (messages, account, _) = messages_for_with_live_request(events, blobs, live, cheap, None);
+    let (messages, account, _, _, _, _) =
+        messages_for_with_live_request(events, blobs, live, cheap, None, WireBoundary::default());
     (messages, account)
 }
 
-/// The sequence of the request this turn is making: the last user intent that is not an
-/// injected steering instruction.
+/// The sequence of the request this turn is making: the last user intent that is neither an
+/// injected steering instruction nor a machine-authored note.
 ///
 /// `None` for a slice that holds no user intent at all (a prefix of older turns, or a
 /// round-only tail): then every user text in it is history.
@@ -4386,7 +5305,7 @@ fn live_request(events: &[EventEnvelope]) -> Option<u64> {
     events
         .iter()
         .rev()
-        .find(|event| event.category == Category::UserIntent && !is_steering(&event.payload))
+        .find(|event| event.category == Category::UserIntent && !is_non_user_intent(&event.payload))
         .map(|event| event.sequence)
 }
 
@@ -4411,22 +5330,80 @@ impl LiveUser {
     }
 }
 
+/// What the previous request tells this assembly about its already-sent records.
+///
+/// `records` is `None` when nothing was sent or the old projection was incomplete. A legacy
+/// projection (complete record list, no per-record wire metadata) is marked `legacy` so its
+/// supersession decisions are recovered from the old rule instead of defaulting to full text.
+#[derive(Clone, Copy, Default)]
+struct WireBoundary<'a> {
+    records: Option<&'a [PrefixRecord]>,
+    legacy: bool,
+    suppress_supersession: bool,
+}
+
+type MessageProjection = (
+    Vec<ChatMessage>,
+    CheapAccount,
+    Option<LiveUser>,
+    u64,
+    Option<u64>,
+    BTreeMap<u64, RenderedTool>,
+);
+
+#[allow(clippy::too_many_arguments)]
 fn messages_for_with_live_request(
     events: &[EventEnvelope],
     blobs: &dyn BlobReader,
     live: Option<u64>,
     cheap: bool,
     mut history: Option<(&mut Vec<HistorySource>, &[ChatMessage])>,
-) -> (Vec<ChatMessage>, CheapAccount, Option<LiveUser>) {
-    // Which earlier read a later one already replaced. Decided over **this** slice, which is
-    // always a whole number of turns (`split_prefix_and_tail` cuts at a user intent and a cut
-    // lands between records), so the same turn renders to the same bytes whether it is sent as
-    // the tail today or has aged into the prefix tomorrow.
-    let superseded = if cheap {
-        cheap::superseded_reads(events, blobs)
+    boundary: WireBoundary<'_>,
+) -> MessageProjection {
+    let sent_records: BTreeMap<&str, &PrefixRecord> = boundary
+        .records
+        .unwrap_or(&[])
+        .iter()
+        .map(|record| (record.content_ref.as_str(), record))
+        .collect();
+    let sent_ids: BTreeSet<&str> = sent_records.keys().copied().collect();
+    // Old projections carry no per-record wire decision. Recovering the old build's rule over
+    // the sent events keeps a previously sent stub a stub instead of defaulting it to full.
+    let legacy_superseded = if cheap && boundary.legacy {
+        let previous_events: Vec<EventEnvelope> = events
+            .iter()
+            .filter(|event| sent_records.contains_key(event.event_id.as_str()))
+            .cloned()
+            .collect();
+        cheap::legacy_superseded_reads(&previous_events, blobs)
     } else {
         Default::default()
     };
+    // A record the endpoint already saw keeps the rendering it was sent with. Recomputing a
+    // supersession over the whole turn would rewrite it as soon as a later round repeats the
+    // same read, which is a cache-prefix rewrite — the one thing the cheap layers must never do.
+    let frozen: BTreeMap<u64, Option<u64>> = events
+        .iter()
+        .filter_map(|event| {
+            sent_records.get(event.event_id.as_str()).map(|record| {
+                let decision = if boundary.legacy {
+                    legacy_superseded.get(&event.sequence).copied()
+                } else {
+                    record.superseded_by
+                };
+                (event.sequence, decision)
+            })
+        })
+        .collect();
+    // Which earlier read a later one already replaced. Only reads that have not been sent can
+    // be replaced; a previously sent stub keeps its decision through `frozen` above.
+    let superseded = if cheap && !boundary.suppress_supersession {
+        cheap::superseded_reads(events, blobs, &sent_ids)
+    } else {
+        Default::default()
+    };
+    let mut rendered_tools: BTreeMap<u64, RenderedTool> = BTreeMap::new();
+    let mut delivered_bytes = 0u64;
     let mut account = CheapAccount::default();
     let mut out: Vec<ChatMessage> = Vec::new();
     let mut pending_text: Option<String> = None;
@@ -4436,7 +5413,9 @@ fn messages_for_with_live_request(
     // appear without its answer (or the other way round).
     let mut round_calls: Vec<WireToolCall> = Vec::new();
     let mut round_answers: Vec<ChatMessage> = Vec::new();
+    let mut round_images: Vec<(String, Vec<ImagePart>)> = Vec::new();
     let mut live_user = None;
+    let mut request_tokens = None;
     for event in events {
         match event.category {
             Category::UserIntent => {
@@ -4446,6 +5425,7 @@ fn messages_for_with_live_request(
                     &mut pending_reasoning,
                     &mut round_calls,
                     &mut round_answers,
+                    &mut round_images,
                 );
                 pending_reasoning = None;
                 let role = Role::User;
@@ -4495,7 +5475,11 @@ fn messages_for_with_live_request(
                         }
                     }
                 }
-                out.push(ChatMessage::new(role, text));
+                let message = ChatMessage::new(role, text);
+                if live == Some(event.sequence) {
+                    request_tokens = Some(one_message_tokens(&message));
+                }
+                out.push(message);
             }
             Category::ModelMessage => {
                 flush_round(
@@ -4504,14 +5488,38 @@ fn messages_for_with_live_request(
                     &mut pending_reasoning,
                     &mut round_calls,
                     &mut round_answers,
+                    &mut round_images,
                 );
                 let reasoning = reasoning_blocks(&event.payload);
-                if !reasoning.is_empty() {
+                let has_reasoning = !reasoning.is_empty();
+                if has_reasoning {
                     pending_reasoning = Some(reasoning);
                 }
-                let text = text_blocks(&event.payload);
+                let is_partial = matches!(
+                    event.payload.get("finishReason").and_then(Value::as_str),
+                    Some("cancelled" | "error" | "content_filter")
+                );
+                let mut text = text_blocks(&event.payload);
                 if text.is_empty() {
-                    continue;
+                    if !is_partial || !has_reasoning {
+                        continue;
+                    }
+                    // Partial reasoning-only stream: emit an explicit non-complete marker
+                    // body so the shared flush produces one ordinary assistant message
+                    // carrying `pending_reasoning` (`.with_reasoning` -> wire
+                    // `reasoning_content`, same shape as normal assistant text+reasoning).
+                    // Normal reasoning-only ModelMessage rows keep the `continue` above.
+                    text.push_str(
+                        "[partial assistant reasoning: interrupted before completion, not a finished answer]",
+                    );
+                } else if is_partial {
+                    // Partial text persisted from an unserved/cancelled request carries its
+                    // non-served `finishReason` in the durable payload. Mark it in model-visible
+                    // text too so the model never mistakes it for a complete assistant answer;
+                    // `record_served_reply` only writes served finish reasons.
+                    text.push_str(
+                        "\n[partial assistant output: interrupted before completion, not a finished answer]",
+                    );
                 }
                 // Held back: if tool calls follow in this turn, this text belongs on
                 // the assistant message that carries them.
@@ -4556,36 +5564,73 @@ fn messages_for_with_live_request(
                     .and_then(|value| value.as_str())
                     .unwrap_or_default()
                     .to_string();
-                // Only an answer to a call in *this* round can be replayed; a
-                // result whose call was not replayed would dangle. The call is also
-                // the only record of which tool answered — a result carries an
-                // `operationId`, not a tool name — and the cheap layers need that
-                // name to state a continuation the tool actually accepts.
-                let Some(tool) = round_calls
-                    .iter()
-                    .find(|call| call.id == operation_id)
-                    .map(|call| call.name.as_str())
-                else {
-                    continue;
-                };
                 if round_answers
                     .iter()
                     .any(|message| message.tool_call_id == operation_id)
                 {
                     continue;
                 }
+                // A pre-operation refusal has no `tool_call` record (C5), but its
+                // durable `unpaired_synthetic` result carries `toolName` and the
+                // bounded refusal summary. Supply the call half here from that same
+                // row so the pair replays at its canonical position on every round,
+                // turn and cold assembly — never with the raw refused arguments.
+                let synthetic_name = if event.payload.get("pairState").and_then(Value::as_str)
+                    == Some("unpaired_synthetic")
+                    && !round_calls.iter().any(|call| call.id == operation_id)
+                {
+                    event
+                        .payload
+                        .get("toolName")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                } else {
+                    None
+                };
+                let tool = if let Some(name) = synthetic_name {
+                    round_calls.push(WireToolCall {
+                        id: operation_id.clone(),
+                        name: name.clone(),
+                        arguments: "{}".to_string(),
+                    });
+                    name
+                } else {
+                    // Only an answer to a call in *this* round can be replayed; a
+                    // result whose call was not replayed would dangle.
+                    let Some(tool) = round_calls
+                        .iter()
+                        .find(|call| call.id == operation_id)
+                        .map(|call| call.name.clone())
+                    else {
+                        continue;
+                    };
+                    tool
+                };
+                let superseded_by = match frozen.get(&event.sequence) {
+                    Some(decision) => *decision,
+                    None => superseded.get(&event.sequence).copied(),
+                };
                 let mut render = ToolRender {
                     cheap,
-                    superseded_by: superseded.get(&event.sequence).copied(),
+                    superseded_by,
                     account: &mut account,
+                    delivered_bytes: &mut delivered_bytes,
                 };
-                round_answers.push(
-                    ChatMessage::new(
-                        Role::Tool,
-                        tool_text(&event.payload, tool, blobs, &mut render),
-                    )
-                    .answering(operation_id),
+                let text = tool_text(&event.payload, &tool, blobs, &mut render);
+                let images = tool_media_images(&event.payload, &operation_id, blobs);
+                let wire_digest = tool_result_wire_digest(&text, &operation_id, &images);
+                rendered_tools.insert(
+                    event.sequence,
+                    RenderedTool {
+                        wire_digest,
+                        superseded_by,
+                    },
                 );
+                if !images.is_empty() {
+                    round_images.push((operation_id.clone(), images));
+                }
+                round_answers.push(ChatMessage::new(Role::Tool, text).answering(operation_id));
             }
             _ => {}
         }
@@ -4596,8 +5641,61 @@ fn messages_for_with_live_request(
         &mut pending_reasoning,
         &mut round_calls,
         &mut round_answers,
+        &mut round_images,
     );
-    (out, account, live_user)
+    (
+        out,
+        account,
+        live_user,
+        delivered_bytes,
+        request_tokens,
+        rendered_tools,
+    )
+}
+
+/// The wire digest of one tool result: its rendered text and every image part projected
+/// after its round, in order.
+///
+/// Images are part of what the endpoint saw, at a fixed position after the tool result.
+/// Hashing only the text let adding, removing or replacing a projected picture report the
+/// same prefix. With no images the digest is the text digest as before, so text-only
+/// records keep their historical shape.
+fn tool_result_wire_digest(text: &str, operation_id: &str, images: &[ImagePart]) -> String {
+    let text_digest = format!("sha256:{}", sha256_hex(text.as_bytes()));
+    if images.is_empty() {
+        return text_digest;
+    }
+    let images: Vec<Value> = images
+        .iter()
+        .enumerate()
+        .map(|(position, part)| {
+            serde_json::json!({
+                "position": position,
+                "operationId": operation_id,
+                "mime": part.mime,
+                "source": part.source,
+                "sha256": part.sha256,
+                "bytes": part.bytes,
+            })
+        })
+        .collect();
+    let record = serde_json::json!({
+        "toolResult": text_digest,
+        "images": images,
+    });
+    match canonicalize(&record) {
+        Ok(canonical) => format!("sha256:{}", sha256_hex(canonical.as_bytes())),
+        Err(_) => text_digest,
+    }
+}
+
+/// One tool result as it really rendered on the wire, for the projection record.
+#[derive(Clone, Debug)]
+struct RenderedTool {
+    /// `sha256` over the delivered message text, after every cheap layer.
+    wire_digest: String,
+    /// The later read that replaced this one, or `None` when the body was sent whole.
+    superseded_by: Option<u64>,
 }
 
 /// Whether a durable `tool_result` may be replayed to the model.
@@ -4613,27 +5711,7 @@ fn messages_for_with_live_request(
 /// the only reader that can act on it. The audit-only prohibition is about
 /// late/unknown results, not about this one.
 fn answer_allowed_into_history(payload: &Value) -> bool {
-    if payload
-        .get("lateNotice")
-        .and_then(|value| value.as_bool())
-        .unwrap_or(false)
-    {
-        return false;
-    }
-    match payload
-        .get("pairState")
-        .and_then(|value| value.as_str())
-        .unwrap_or("")
-    {
-        // An unknown pair state is not evidence that this is a model answer.
-        "paired" | "unpaired_synthetic" => {}
-        _ => return false,
-    }
-    !payload
-        .get("outcome")
-        .and_then(|value| value.as_str())
-        .map(|outcome| outcome == "outcome_unknown")
-        .unwrap_or(false)
+    pet_kernel::event::tool_result_allowed_into_history(payload)
 }
 
 /// Emits one assistant message (with its calls, when it made any) followed by the
@@ -4648,10 +5726,12 @@ fn flush_round(
     pending_reasoning: &mut Option<String>,
     round_calls: &mut Vec<WireToolCall>,
     round_answers: &mut Vec<ChatMessage>,
+    round_images: &mut Vec<(String, Vec<ImagePart>)>,
 ) {
     if round_calls.is_empty() {
         flush_assistant_text(out, pending_text, pending_reasoning);
         *pending_reasoning = None;
+        round_images.clear();
         return;
     }
     let answered: Vec<String> = round_answers
@@ -4673,6 +5753,7 @@ fn flush_round(
                 // come back with it, or the next round is refused.
                 .with_reasoning(reasoning),
         );
+        let mut images: Vec<(String, ImagePart)> = Vec::new();
         for call in kept {
             if let Some(position) = round_answers
                 .iter()
@@ -4680,6 +5761,14 @@ fn flush_round(
             {
                 out.push(round_answers.remove(position));
             }
+            if let Some((_, parts)) = round_images.iter().find(|(id, _)| id == &call.id) {
+                for part in parts {
+                    images.push((call.id.clone(), part.clone()));
+                }
+            }
+        }
+        if !images.is_empty() {
+            out.push(tool_media_message(&images));
         }
     } else if !text.is_empty() {
         // Every call was refused a replay; the text is still what the model said,
@@ -4688,6 +5777,75 @@ fn flush_round(
     }
     round_calls.clear();
     round_answers.clear();
+    round_images.clear();
+}
+
+/// The image parts a durable tool result may carry into this assembly, in recorded order.
+fn tool_media_images(
+    payload: &Value,
+    operation_id: &str,
+    blobs: &dyn BlobReader,
+) -> Vec<ImagePart> {
+    let Some(facts) = payload.get("media").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    facts
+        .iter()
+        .filter_map(|entry| {
+            let fact: ToolMediaFact = serde_json::from_value(entry.clone()).ok()?;
+            if fact.kind != "image" || fact.vision_basis != VISION_BASIS_NATIVE {
+                return None;
+            }
+            blobs.tool_media_image(operation_id, &fact)
+        })
+        .collect()
+}
+
+/// The user message that keeps one round's tool-read pictures in the conversation.
+///
+/// It sits immediately after that round's tool results, so every later event appends after
+/// it and the cached prefix keeps the same picture at the same position on every request.
+pub fn tool_media_message(images: &[(String, ImagePart)]) -> ChatMessage {
+    let mut text = String::from(TOOL_MEDIA_MESSAGE_HEADER);
+    for (index, (operation_id, part)) in images.iter().enumerate() {
+        text.push_str(&format!(
+            "\n{}. operation {}: {} ({} byte(s), sha256 {})",
+            index + 1,
+            operation_id,
+            part.source,
+            part.bytes,
+            part.sha256
+        ));
+    }
+    ChatMessage::new(Role::User, text)
+        .with_images(images.iter().map(|(_, part)| part.clone()).collect())
+}
+
+/// The `(operationId, imagePart)` entries a projected tool-media message really carries.
+///
+/// The text lines and the image parts are emitted together by [`tool_media_message`], so a
+/// reader that needs the wire identity of each sent picture (for example to intersect a
+/// turn's pending delivery proof against the final request) gets it from the same message
+/// rather than from what admission hoped to carry. `None` when the message is not a
+/// projected tool-media message or its lines do not match its image parts.
+pub fn tool_media_message_entries(message: &ChatMessage) -> Option<Vec<(String, ImagePart)>> {
+    let mut lines = message.text.lines();
+    if lines.next()? != TOOL_MEDIA_MESSAGE_HEADER {
+        return None;
+    }
+    let mut entries = Vec::with_capacity(message.images.len());
+    for (position, part) in message.images.iter().enumerate() {
+        let line = lines.next()?;
+        let prefix = format!("{}. operation ", position + 1);
+        let rest = line.strip_prefix(&prefix)?;
+        let suffix = format!(
+            ": {} ({} byte(s), sha256 {})",
+            part.source, part.bytes, part.sha256
+        );
+        let operation_id = rest.strip_suffix(&suffix)?;
+        entries.push((operation_id.to_string(), part.clone()));
+    }
+    Some(entries)
 }
 
 fn text_blocks(payload: &Value) -> String {
@@ -4726,10 +5884,28 @@ pub fn summary_digest(text: &str) -> String {
 /// not do: drop or shorten the task, or restate quoted history as an instruction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SummaryRequest {
-    /// The two messages this request sends. A user message, like the summary it produces.
+    /// The messages this request sends: the frozen material as a user message, and — once
+    /// [`SummaryRequest::with_system_prefix`] is applied — the conversation's stable system
+    /// message ahead of it.
     pub messages: Vec<ChatMessage>,
     /// How many characters the answer's detail lines may use in total.
     pub max_chars: usize,
+}
+
+impl SummaryRequest {
+    /// Prefixes this request with the conversation's stable system message.
+    ///
+    /// The message is byte-for-byte the one the conversation's own request starts with, so the
+    /// summary ask reads the cached head instead of opening a new prefix. Tool declarations are
+    /// deliberately not part of this request: the wire protocol has no way to attach tool
+    /// schemas for prefix reuse while forbidding the model to call them, and a summary that
+    /// could call tools would trade a cache win for a new permission. The frozen material
+    /// keeps its order and bytes after the prefix.
+    pub fn with_system_prefix(mut self, system_prompt: &str) -> Self {
+        self.messages
+            .insert(0, ChatMessage::new(Role::System, system_prompt));
+        self
+    }
 }
 
 /// The rule that ships with the summary request.
@@ -5051,6 +6227,67 @@ mod tests {
         )
     }
 
+    fn reasoning_only_assistant(
+        sequence: u64,
+        finish_reason: &str,
+        reasoning: &str,
+    ) -> EventEnvelope {
+        event(
+            sequence,
+            Category::ModelMessage,
+            serde_json::json!({
+                "requestId": format!("request:r{sequence}"),
+                "providerId": "test",
+                "modelId": "m",
+                "finishReason": finish_reason,
+                "blocks": [{"kind": "reasoning_text", "text": reasoning, "portable": true}],
+            }),
+        )
+    }
+
+    #[test]
+    fn cancelled_reasoning_only_partial_projects_visible_marked_assistant_message() {
+        let partial_reasoning = "half-built chain of thought before user stop";
+        let events = vec![
+            user(1, "start"),
+            reasoning_only_assistant(2, "cancelled", partial_reasoning),
+            user(3, "continue"),
+        ];
+        let (messages, _) = messages_for(&events, &NoBlobs, false);
+        let matched: Vec<&ChatMessage> = messages
+            .iter()
+            .filter(|m| m.role == Role::Assistant && m.reasoning.contains(partial_reasoning))
+            .collect();
+        assert_eq!(
+            matched.len(),
+            1,
+            "cancelled reasoning-only partial must project to one visible assistant message: {messages:?}"
+        );
+        let message = matched[0];
+        assert!(
+            message.text.contains("partial assistant reasoning")
+                && message.text.contains("not a finished answer"),
+            "explicit interrupted reasoning marker stands in text: {message:?}"
+        );
+        assert!(message.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn normal_reasoning_only_model_message_projection_is_unchanged() {
+        let events = vec![
+            user(1, "start"),
+            reasoning_only_assistant(2, "stop", "ordinary hidden thought"),
+            user(3, "next"),
+            assistant(4, "normal answer"),
+        ];
+        let (messages, _) = messages_for(&events, &NoBlobs, false);
+        assert!(
+            messages.iter().all(|m| m.role != Role::Assistant
+                || !m.reasoning.contains("ordinary hidden thought")),
+            "normal non-partial reasoning-only ModelMessage keeps its existing projection: {messages:?}"
+        );
+    }
+
     #[test]
     fn the_same_history_produces_the_same_epoch() {
         let events = vec![user(1, "one"), assistant(2, "two"), user(3, "three")];
@@ -5128,7 +6365,37 @@ mod tests {
             connection_id: "conn:work".to_string(),
             endpoint: "https://api.example.test/v1".to_string(),
             endpoint_digest: "sha256:".to_string() + &"e".repeat(64),
+            workspace_root: String::new(),
         }
+    }
+
+    /// The workspace normalizer collapses only the run-generation suffix: a resumed child's
+    /// `workspace-g2` hashes as its task `workspace` (same epoch), while two genuinely different
+    /// roots stay two different digests (two epochs). Both facts are what keep the epoch an
+    /// identity rather than a directory name.
+    #[test]
+    fn the_epoch_digest_collapses_the_generation_suffix_but_not_a_different_root() {
+        let prompt = |root: &str| {
+            format!(
+                "- Workspace root: {root} — relative tool paths resolve against it
+                 Your workspace root is {root}."
+            )
+        };
+        let base = "/srv/tasks/task_1/workspace";
+        let gen2 = "/srv/tasks/task_1/workspace-g2";
+        let other_root = "/srv/tasks/task_2/workspace";
+
+        // The parent's own root is untouched: no generation suffix, no rewrite.
+        assert_eq!(normalized_system_prompt(&prompt(base), base), prompt(base));
+        // A resume's `workspace-g2` normalizes to the first run's `workspace`: same bytes.
+        assert_eq!(normalized_system_prompt(&prompt(gen2), gen2), prompt(base));
+        // A different task root is a different digest: not folded into the same bytes.
+        assert_ne!(
+            normalized_system_prompt(&prompt(other_root), other_root),
+            normalized_system_prompt(&prompt(gen2), gen2)
+        );
+        // No stated workspace (a bare assembler) means no normalization.
+        assert_eq!(normalized_system_prompt(&prompt(gen2), ""), prompt(gen2));
     }
 
     fn build_as(
@@ -6514,6 +7781,8 @@ mod tests {
             max_tokens: 10,
             reserved_output_tokens: 5,
             keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -6556,6 +7825,8 @@ mod tests {
             max_tokens: 100_000,
             reserved_output_tokens: 5,
             keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -6601,6 +7872,8 @@ mod tests {
             max_tokens: 40,
             reserved_output_tokens: 5,
             keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -6633,6 +7906,8 @@ mod tests {
             max_tokens: 400,
             reserved_output_tokens: 50,
             keep_recent_turns: 2,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -6685,6 +7960,8 @@ mod tests {
             max_tokens: 60,
             reserved_output_tokens: 5,
             keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -6711,6 +7988,257 @@ mod tests {
             open_operations(&events),
             vec![("operation:o1".to_string(), OperationState::Started)]
         );
+    }
+
+    /// A refused operation still ends: the tool's own `not_started` result is the record
+    /// that closes it, and no `committed` transition ever follows.
+    ///
+    /// This is the exact shape a refused `goal.create` left in `CTX-01`'s store (call,
+    /// none→intent→authorized→started, `outcome: not_started`), and it used to make every
+    /// later cut illegal: the fold loop answered "no cut", said nothing, and the turn could
+    /// never compact again.
+    #[test]
+    fn a_refused_operation_does_not_make_every_later_cut_illegal() {
+        let output = digest('9');
+        let events = vec![
+            user(1, "keep every file inside the workspace"),
+            tool_call(2, "operation:g1", "goal.create", &digest('g')),
+            event(
+                3,
+                Category::OperationTransition,
+                serde_json::json!({
+                    "operationId": "operation:g1",
+                    "fromState": "none",
+                    "toState": "intent",
+                }),
+            ),
+            event(
+                4,
+                Category::OperationTransition,
+                serde_json::json!({
+                    "operationId": "operation:g1",
+                    "fromState": "intent",
+                    "toState": "authorized",
+                }),
+            ),
+            event(
+                5,
+                Category::OperationTransition,
+                serde_json::json!({
+                    "operationId": "operation:g1",
+                    "fromState": "authorized",
+                    "toState": "started",
+                }),
+            ),
+            tool_result_with(6, "operation:g1", &output, "paired", "not_started", false),
+            assistant(
+                7,
+                &format!("the goal was refused; reading instead {}", "x".repeat(400)),
+            ),
+            user(
+                8,
+                &format!(
+                    "go on, the report still has to be written {}",
+                    "y".repeat(400)
+                ),
+            ),
+            assistant(9, &format!("writing the report {}", "z".repeat(400))),
+        ];
+        let budget = ContextBudget {
+            max_tokens: 120,
+            reserved_output_tokens: 5,
+            keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
+            force_fold: false,
+            cheap_layers: true,
+        };
+        let state = build("system", &events, None, &budget);
+        let plan = state.compaction.clone().expect(
+            "a refused operation has a result, so it is closed and the cut above it is legal",
+        );
+        assert!(
+            plan.from_sequence <= 2 && plan.to_sequence >= 6,
+            "the refused operation is folded with its result: {}..={}",
+            plan.from_sequence,
+            plan.to_sequence
+        );
+        assert!(!plan.splits_tool_pair);
+        // The fixture's prompt is still over the window after that one cut, so the loop
+        // asks for another and finds none: the decline it records is the *second* attempt,
+        // and the fact that the first cut happened is what this test is about.
+        if let Some(decline) = state.fold_declined {
+            assert_eq!(
+                decline.reason,
+                FoldDeclineReason::NoBoundary,
+                "above the first cut there is nothing left to fold"
+            );
+        }
+    }
+
+    /// One started operation, its result, and two turns after it: enough history that a cut
+    /// above the result would be legal if that result counted as the end of the operation.
+    ///
+    /// The cut lands before the second user turn (sequence 6), which is **after** the call
+    /// and the result, so the call/result check cannot be what refuses it: only the
+    /// operation's own state can.
+    fn history_closed_by(result: EventEnvelope) -> Vec<EventEnvelope> {
+        vec![
+            user(1, "read the file and report back"),
+            tool_call(2, "operation:o1", "fs.read", &digest('f')),
+            event(
+                3,
+                Category::OperationTransition,
+                serde_json::json!({
+                    "operationId": "operation:o1",
+                    "fromState": "authorized",
+                    "toState": "started",
+                }),
+            ),
+            result,
+            assistant(
+                5,
+                &format!("read it; the first part says {}", "a".repeat(400)),
+            ),
+            user(6, &format!("now write the report {}", "b".repeat(400))),
+            assistant(7, &format!("writing the report {}", "c".repeat(400))),
+        ]
+    }
+
+    fn budget_that_needs_a_cut() -> ContextBudget {
+        ContextBudget {
+            max_tokens: 120,
+            reserved_output_tokens: 5,
+            keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
+            force_fold: false,
+            cheap_layers: true,
+        }
+    }
+
+    /// `outcome_unknown` is the project's own name for "nobody proved this stopped"
+    /// (`pet-loop`'s settlement writes it with `pairState: audit_only`). A cut may not fold
+    /// an operation in that state away: what the summary keeps is all a later reader has,
+    /// and "the side effect may still be running" is not a fact to paraphrase.
+    #[test]
+    fn an_outcome_unknown_result_is_not_a_cut_point() {
+        let events = history_closed_by(tool_result_with(
+            4,
+            "operation:o1",
+            &digest('f'),
+            "audit_only",
+            "outcome_unknown",
+            false,
+        ));
+        let state = build("system", &events, None, &budget_that_needs_a_cut());
+        assert!(
+            state.compaction.is_none(),
+            "an operation whose outcome is unknown stays open: {:?}",
+            state.compaction
+        );
+        assert_eq!(
+            state
+                .fold_declined
+                .expect("a cut was needed and every candidate was refused")
+                .reason,
+            FoldDeclineReason::WouldSplitPair
+        );
+    }
+
+    /// A late result is `audit_only` by schema: it is a fact for the audit view, never the
+    /// answer that ends this call. It may not close the operation either.
+    #[test]
+    fn an_audit_only_result_is_not_a_cut_point() {
+        let events = history_closed_by(tool_result_with(
+            4,
+            "operation:o1",
+            &digest('f'),
+            "audit_only",
+            "succeeded",
+            true,
+        ));
+        let state = build("system", &events, None, &budget_that_needs_a_cut());
+        assert!(
+            state.compaction.is_none(),
+            "a result that does not answer this call leaves it open: {:?}",
+            state.compaction
+        );
+        assert_eq!(
+            state
+                .fold_declined
+                .expect("a cut was needed and every candidate was refused")
+                .reason,
+            FoldDeclineReason::WouldSplitPair
+        );
+    }
+
+    /// `succeeded` with `executionQuiescent: false` is a tool saying its side effect has not
+    /// been proven to stop. The verdict does not outrank the quiescence fact.
+    #[test]
+    fn a_result_whose_execution_is_not_quiescent_is_not_a_cut_point() {
+        let events = history_closed_by(tool_result_with_quiescence(
+            4,
+            "operation:o1",
+            &digest('f'),
+            "paired",
+            "succeeded",
+            Some(false),
+            false,
+        ));
+        let state = build("system", &events, None, &budget_that_needs_a_cut());
+        assert!(
+            state.compaction.is_none(),
+            "an execution that is not quiescent may not be folded away: {:?}",
+            state.compaction
+        );
+        assert_eq!(
+            state
+                .fold_declined
+                .expect("a cut was needed and every candidate was refused")
+                .reason,
+            FoldDeclineReason::WouldSplitPair
+        );
+    }
+
+    /// An assembly that needs a cut and finds none says why. The old answer was `None`
+    /// and a silent `break`, which left "over budget, no compaction" in the log with no
+    /// way to tell a refusal from a bug (`CTX-01`, 2026-12-13).
+    #[test]
+    fn a_fold_with_no_legal_cut_says_why_instead_of_stopping_silently() {
+        let events = vec![
+            user(1, "go"),
+            assistant(2, &format!("round one {}", "a".repeat(400))),
+            // Authorized and started, and no result yet: a cut after this call would
+            // separate it from the record that ends it.
+            tool_call(3, "operation:o1", "fs.read", &digest('f')),
+            assistant(4, &format!("round two {}", "b".repeat(400))),
+        ];
+        let budget = ContextBudget {
+            max_tokens: 120,
+            reserved_output_tokens: 5,
+            keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
+            force_fold: false,
+            cheap_layers: true,
+        };
+        let state = build("system", &events, None, &budget);
+        assert!(
+            state.compaction.is_none(),
+            "the only boundary splits the pair"
+        );
+        let decline = state
+            .fold_declined
+            .expect("a cut was needed; finding none is a fact, not a silence");
+        assert_eq!(decline.reason, FoldDeclineReason::WouldSplitPair);
+        assert_eq!(decline.need, CompactionReason::Budget);
+        assert!(decline.over_budget, "the prompt was over the window");
+        assert_eq!(decline.from_sequence, 1);
+        assert_eq!(decline.floor_sequence, 1);
+        assert_eq!(decline.window_tokens, 120);
+        assert_eq!(decline.reserved_output_tokens, 5);
+        assert_eq!(decline.reason.as_str(), "would_split_pair");
     }
 
     // -- what the model actually receives ------------------------------------
@@ -7323,12 +8851,12 @@ mod tests {
             .find(|message| message.role == Role::Tool)
             .expect("a tool message")
             .text;
-        // `clamp_with_marker` keeps the ceiling's worth of text and *then* appends the
-        // marker that names the cut, so the answer may exceed the ceiling by the marker
-        // itself (58 characters long); nothing else may be added on top.
+        // The head-and-tail cut keeps `MAX_TOOL_TEXT_CHARS` characters of the body and adds
+        // a marker bounded by `DELIVERY_MARKER_CHARS` (which carries the recall handle);
+        // nothing else is added here.
         let delivered_chars = delivered.chars().count();
         assert!(
-            delivered_chars <= MAX_TOOL_TEXT_CHARS + 128,
+            delivered_chars <= MAX_TOOL_TEXT_CHARS + DELIVERY_MARKER_CHARS,
             "the answer must stay at the ceiling plus its own marker: {delivered_chars} characters"
         );
         assert!(
@@ -7355,12 +8883,41 @@ mod tests {
         outcome: &str,
         late: bool,
     ) -> EventEnvelope {
+        tool_result_with_quiescence(
+            sequence,
+            operation,
+            output_digest,
+            pair_state,
+            outcome,
+            Some(true),
+            late,
+        )
+    }
+
+    /// The same record with the quiescence fact stated by the caller.
+    ///
+    /// Every result an executed call writes carries `executionQuiescent` (`pet-loop`'s
+    /// `close_operation` passes the tool's own answer), so the common helper above states
+    /// the quiet case and this one exists for the results that do not: a side effect whose
+    /// stop nobody attested.
+    fn tool_result_with_quiescence(
+        sequence: u64,
+        operation: &str,
+        output_digest: &str,
+        pair_state: &str,
+        outcome: &str,
+        quiescent: Option<bool>,
+        late: bool,
+    ) -> EventEnvelope {
         let mut payload = serde_json::json!({
             "operationId": operation,
             "outcome": outcome,
             "pairState": pair_state,
             "outputRef": blob_ref("", output_digest, 16),
         });
+        if let Some(quiescent) = quiescent {
+            payload["executionQuiescent"] = serde_json::json!(quiescent);
+        }
         if late {
             payload["lateNotice"] = serde_json::json!(true);
         }
@@ -7661,6 +9218,126 @@ mod tests {
         assert_pairs_are_closed(&messages);
     }
 
+    #[test]
+    fn an_unpaired_synthetic_result_without_tool_call_projects_a_closed_safe_pair() {
+        let output = digest('1');
+        let mut blobs = std::collections::BTreeMap::new();
+        blobs.insert(
+            output.clone(),
+            b"[the harness did not run this call] missing required field content".to_vec(),
+        );
+        let mut refusal = tool_result_with(
+            3,
+            "operation:refused-1",
+            &output,
+            "unpaired_synthetic",
+            "not_started",
+            false,
+        );
+        refusal.payload["toolName"] = serde_json::json!("fs.write");
+        refusal.payload["errorClass"] = serde_json::json!("invalid_input");
+        let events = vec![
+            user(1, "write the file"),
+            assistant(2, "I will write it"),
+            refusal,
+            user(4, "try again"),
+        ];
+        let state = build_with_blobs("system", &events, None, &test_budget(), &MapBlobs(blobs));
+        let messages = messages_of(&state);
+        assert_eq!(
+            messages.iter().filter(|m| m.role == Role::Tool).count(),
+            1,
+            "an unpaired_synthetic result with toolName must reach the model: {messages:#?}"
+        );
+        let answer = messages
+            .iter()
+            .find(|m| m.role == Role::Tool)
+            .expect("tool answer");
+        assert_eq!(answer.tool_call_id, "operation:refused-1");
+        assert!(answer.text.contains("missing required field content"));
+        let assistant = messages
+            .iter()
+            .find(|m| m.tool_calls.iter().any(|c| c.id == "operation:refused-1"))
+            .expect("assistant declares the refused call");
+        assert_eq!(assistant.tool_calls[0].name, "fs.write");
+        assert_eq!(assistant.tool_calls[0].arguments, "{}");
+        let assistant_pos = messages
+            .iter()
+            .position(|m| m.tool_calls.iter().any(|c| c.id == "operation:refused-1"))
+            .expect("assistant position");
+        let answer_pos = messages
+            .iter()
+            .position(|m| m.role == Role::Tool && m.tool_call_id == "operation:refused-1")
+            .expect("answer position");
+        let next_user_pos = messages
+            .iter()
+            .rposition(|m| m.role == Role::User)
+            .expect("next user position");
+        assert!(assistant_pos < answer_pos && answer_pos < next_user_pos);
+        assert_pairs_are_closed(&messages);
+    }
+
+    #[test]
+    fn an_unpaired_synthetic_call_joins_its_sibling_executed_round() {
+        let output = digest('2');
+        let refused_output = digest('3');
+        let mut blobs = std::collections::BTreeMap::new();
+        blobs.insert(output.clone(), b"file bytes".to_vec());
+        blobs.insert(refused_output.clone(), b"refused unknown tool".to_vec());
+        let mut refusal = tool_result_with(
+            5,
+            "operation:refused-2",
+            &refused_output,
+            "unpaired_synthetic",
+            "not_started",
+            false,
+        );
+        refusal.payload["toolName"] = serde_json::json!("unknown.tool");
+        let events = vec![
+            user(1, "read and do mystery"),
+            assistant(2, "two calls"),
+            tool_call(3, "operation:exec-1", "fs.read", &digest('4')),
+            tool_result_with(4, "operation:exec-1", &output, "paired", "succeeded", false),
+            refusal,
+        ];
+        let state = build_with_blobs("system", &events, None, &test_budget(), &MapBlobs(blobs));
+        let messages = messages_of(&state);
+        let assistants: Vec<&ChatMessage> = messages
+            .iter()
+            .filter(|m| m.role == Role::Assistant)
+            .collect();
+        assert_eq!(
+            assistants.len(),
+            1,
+            "one model reply stays one assistant message: {messages:#?}"
+        );
+        assert_eq!(assistants[0].tool_calls.len(), 2);
+        assert_eq!(assistants[0].tool_calls[0].id, "operation:exec-1");
+        assert_eq!(assistants[0].tool_calls[1].id, "operation:refused-2");
+        assert_eq!(messages.iter().filter(|m| m.role == Role::Tool).count(), 2);
+        assert_pairs_are_closed(&messages);
+    }
+
+    #[test]
+    fn an_unpaired_synthetic_result_without_tool_name_or_quiet_outcome_stays_out() {
+        let output = digest('6');
+        let mut blobs = std::collections::BTreeMap::new();
+        blobs.insert(output.clone(), b"orphan".to_vec());
+        let legacy = tool_result_with(
+            3,
+            "operation:legacy",
+            &output,
+            "unpaired_synthetic",
+            "not_started",
+            false,
+        );
+        let events = vec![user(1, "legacy"), assistant(2, "older refusal"), legacy];
+        let state = build_with_blobs("system", &events, None, &test_budget(), &MapBlobs(blobs));
+        let messages = messages_of(&state);
+        assert_eq!(messages.iter().filter(|m| m.role == Role::Tool).count(), 0);
+        assert_pairs_are_closed(&messages);
+    }
+
     // -- window facts, estimation and paged tool delivery --------------------
 
     #[test]
@@ -7724,15 +9401,524 @@ mod tests {
 
     #[test]
     fn estimated_tokens_count_bytes_not_characters() {
-        // Four ASCII bytes are about one token, a CJK character (three UTF-8
-        // bytes) is about one: counting characters at four per token
-        // underestimated this by three times.
+        // ASCII keeps the rate the matrix measured on an ASCII-only prompt: four bytes a
+        // token. A CJK character is three UTF-8 bytes and is billed at `WIDE_CHAR_BYTES` of
+        // them, so it costs 1.25 tokens — between the 1.12 the current build's requests fit
+        // and the 1.45 the mixed corpus fit.
         assert_eq!(estimate_tokens("abcd"), 1);
+        assert_eq!(estimate_tokens(""), 0, "an empty prompt costs nothing");
         let chinese = "请把工作区里的文件读出来";
-        assert_eq!(estimate_tokens(chinese), (chinese.len() as u64).div_ceil(4));
+        let characters = chinese.chars().count() as u64;
+        assert_eq!(
+            estimate_tokens(chinese),
+            (characters * WIDE_CHAR_BYTES).div_ceil(BYTES_PER_TOKEN)
+        );
         assert!(
-            estimate_tokens(chinese) > chinese.chars().count() as u64 / 4,
-            "CJK text must not be estimated as four characters per token"
+            estimate_tokens(chinese) > (chinese.len() as u64).div_ceil(4),
+            "a Chinese sentence may not be billed as three quarters of a token a character"
+        );
+    }
+
+    #[test]
+    fn ascii_text_is_billed_at_the_rate_the_endpoint_counted() {
+        let prose =
+            "The report is written to out/notes.md and the workspace is unchanged. ".repeat(80);
+        let bytes = prose.len() as u64;
+        let estimate = estimate_tokens(&prose);
+        assert_eq!(
+            estimate,
+            bytes.div_ceil(BYTES_PER_TOKEN),
+            "ASCII is four bytes a token, whichever class-aware path runs"
+        );
+        // The anchor: on an ASCII-only prompt (system text plus tool declarations) the
+        // endpoint counted 15,544 tokens for 15,427 estimated, and that estimate was
+        // `ceil(bytes / 4)` of 61,708 serialized bytes. So the endpoint's own rate is
+        // 3.97 bytes a token, and four is inside one percent of it — which is why the
+        // ASCII half of the estimator is left alone.
+        let endpoint_bytes_per_token = 61_708_f64 / 15_544_f64;
+        assert!(
+            (BYTES_PER_TOKEN as f64 - endpoint_bytes_per_token).abs() / endpoint_bytes_per_token
+                <= 0.01,
+            "ASCII keeps the measured rate: {endpoint_bytes_per_token:.3} bytes a token"
+        );
+    }
+
+    #[test]
+    fn mixed_text_is_billed_by_class_not_by_average() {
+        let english = "write the summary to out/notes.md and leave the fixtures alone. ".repeat(40);
+        let chinese = "这封邮件要求把结算周期从四十五天调整为三十天。".repeat(40);
+        let mixed = format!("{english}{chinese}");
+        let billed = mixed
+            .chars()
+            .map(|character| {
+                if character.is_ascii() {
+                    1
+                } else {
+                    WIDE_CHAR_BYTES
+                }
+            })
+            .sum::<u64>();
+        assert_eq!(
+            estimate_tokens(&mixed),
+            billed.div_ceil(BYTES_PER_TOKEN),
+            "one prompt, two classes, each at its own rate"
+        );
+        assert!(
+            estimate_tokens(&mixed) > (mixed.len() as u64).div_ceil(4),
+            "a mixed prompt is larger than the old one-divisor estimate, never smaller"
+        );
+    }
+
+    /// Which of the four input shapes one recorded request's tail is dominated by.
+    ///
+    /// The labels are the shapes the estimator has to hold the band on, and they are read off
+    /// the run's own event blobs: `ChineseProse` is the task text and the Chinese documents,
+    /// `AsciiLongText` is a prompt whose tail is a JSON tool envelope with no conversation in
+    /// it, `Mixed` is documents that are both, and `CodeBlock` is the one `CTX-01` run that
+    /// read a Markdown document carrying a fenced block (`RULES.md`, request 3 onward).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum InputClass {
+        ChineseProse,
+        AsciiLongText,
+        Mixed,
+        CodeBlock,
+    }
+
+    /// One recorded request: the character composition of its prompt body, the fixed part
+    /// this build charged it, and the endpoint's own count of the whole request.
+    ///
+    /// `ascii` and `wide` are the rendered body's counts — the characters the estimator is
+    /// asked to price — recovered from the run's event blobs and reconciled against the
+    /// composition the run recorded (`dynamicTailTokens`). `fixed` is everything the
+    /// composition held outside the body: the system message, the tool table, the per-message
+    /// envelopes, and — on the four post-compaction requests of `r3b` — the summary that the
+    /// fold moved into the prefix. Those four carried a summary charged at the old rate, so
+    /// their estimate here is a little high; the error is on the side that folds early.
+    struct Recorded {
+        cell: &'static str,
+        request: usize,
+        class: InputClass,
+        ascii: u64,
+        wide: u64,
+        fixed: u64,
+        measured: u64,
+    }
+
+    impl Recorded {
+        /// This build's estimate of the whole request: the fixed part as recorded plus the
+        /// body priced by the estimator under test.
+        fn estimate(&self) -> u64 {
+            let mut body = String::with_capacity((self.ascii + 3 * self.wide) as usize);
+            body.push_str(&"a".repeat(self.ascii as usize));
+            for _ in 0..self.wide {
+                body.push('巡');
+            }
+            self.fixed + estimate_tokens(&body)
+        }
+
+        fn ratio(&self) -> f64 {
+            self.estimate() as f64 / self.measured as f64
+        }
+    }
+
+    /// The recorded requests the estimator is asserted against.
+    ///
+    /// Every row is a real request from `runs/matrix-20261213/`: the counts are the
+    /// endpoint's (`requestUsage[].contextComposition.measured.inputTokens`), never a value
+    /// this test computed. `CTX-01_ds-flash_r3{,_b}` is the build these constants ship in;
+    /// `HOOK-01_ds-flash_r1` is the one run whose prompt is ASCII with almost no conversation
+    /// in it, and it is here because `CTX-01` has no such request.
+    fn recorded_requests() -> Vec<Recorded> {
+        use InputClass::{AsciiLongText, ChineseProse, CodeBlock, Mixed};
+        vec![
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 0,
+                class: ChineseProse,
+                ascii: 111,
+                wide: 192,
+                fixed: 15_556,
+                measured: 15_729,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 1,
+                class: Mixed,
+                ascii: 690,
+                wide: 284,
+                fixed: 15_568,
+                measured: 16_049,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 2,
+                class: Mixed,
+                ascii: 2_295,
+                wide: 749,
+                fixed: 15_588,
+                measured: 17_196,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 3,
+                class: CodeBlock,
+                ascii: 5_283,
+                wide: 1_086,
+                fixed: 15_604,
+                measured: 18_612,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 4,
+                class: CodeBlock,
+                ascii: 6_259,
+                wide: 964,
+                fixed: 15_827,
+                measured: 18_897,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 5,
+                class: CodeBlock,
+                ascii: 10_615,
+                wide: 4_067,
+                fixed: 15_640,
+                measured: 23_155,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 6,
+                class: CodeBlock,
+                ascii: 16_961,
+                wide: 6_609,
+                fixed: 15_676,
+                measured: 27_721,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 7,
+                class: Mixed,
+                ascii: 22_573,
+                wide: 9_848,
+                fixed: 3_424,
+                measured: 20_888,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 8,
+                class: Mixed,
+                ascii: 27_874,
+                wide: 12_317,
+                fixed: 3_460,
+                measured: 25_196,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 9,
+                class: Mixed,
+                ascii: 37_635,
+                wide: 13_445,
+                fixed: 3_468,
+                measured: 28_974,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3b",
+                request: 10,
+                class: Mixed,
+                ascii: 40_924,
+                wide: 13_446,
+                fixed: 3_476,
+                measured: 30_062,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 0,
+                class: ChineseProse,
+                ascii: 111,
+                wide: 192,
+                fixed: 15_555,
+                measured: 15_721,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 1,
+                class: Mixed,
+                ascii: 678,
+                wide: 355,
+                fixed: 15_567,
+                measured: 16_087,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 2,
+                class: Mixed,
+                ascii: 2_227,
+                wide: 803,
+                fixed: 15_579,
+                measured: 17_168,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 3,
+                class: Mixed,
+                ascii: 7_487,
+                wide: 4_201,
+                fixed: 15_603,
+                measured: 22_099,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 4,
+                class: Mixed,
+                ascii: 10_193,
+                wide: 6_303,
+                fixed: 15_627,
+                measured: 25_227,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 5,
+                class: Mixed,
+                ascii: 11_896,
+                wide: 7_777,
+                fixed: 15_651,
+                measured: 27_491,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 6,
+                class: Mixed,
+                ascii: 14_429,
+                wide: 9_214,
+                fixed: 15_675,
+                measured: 30_043,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 7,
+                class: Mixed,
+                ascii: 16_612,
+                wide: 10_450,
+                fixed: 15_699,
+                measured: 32_168,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 8,
+                class: Mixed,
+                ascii: 19_244,
+                wide: 11_475,
+                fixed: 15_723,
+                measured: 34_223,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 9,
+                class: Mixed,
+                ascii: 23_505,
+                wide: 11_622,
+                fixed: 15_735,
+                measured: 35_522,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 10,
+                class: Mixed,
+                ascii: 34_130,
+                wide: 12_185,
+                fixed: 15_747,
+                measured: 38_885,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 11,
+                class: Mixed,
+                ascii: 37_131,
+                wide: 12_792,
+                fixed: 15_755,
+                measured: 40_433,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 12,
+                class: Mixed,
+                ascii: 43_142,
+                wide: 13_759,
+                fixed: 15_767,
+                measured: 43_282,
+            },
+            Recorded {
+                cell: "CTX-01_ds-flash_r3",
+                request: 13,
+                class: Mixed,
+                ascii: 46_216,
+                wide: 13_809,
+                fixed: 15_775,
+                measured: 44_090,
+            },
+            Recorded {
+                cell: "HOOK-01_ds-flash_r1",
+                request: 0,
+                class: AsciiLongText,
+                ascii: 192,
+                wide: 0,
+                fixed: 15_380,
+                measured: 15_545,
+            },
+            Recorded {
+                cell: "HOOK-01_ds-flash_r1",
+                request: 1,
+                class: AsciiLongText,
+                ascii: 481,
+                wide: 36,
+                fixed: 15_392,
+                measured: 15_687,
+            },
+            Recorded {
+                cell: "HOOK-01_ds-flash_r1",
+                request: 2,
+                class: AsciiLongText,
+                ascii: 1_410,
+                wide: 75,
+                fixed: 15_404,
+                measured: 16_012,
+            },
+            Recorded {
+                cell: "HOOK-01_ds-flash_r1",
+                request: 3,
+                class: AsciiLongText,
+                ascii: 1_873,
+                wide: 285,
+                fixed: 15_416,
+                measured: 16_376,
+            },
+            Recorded {
+                cell: "HOOK-01_ds-flash_r1",
+                request: 4,
+                class: AsciiLongText,
+                ascii: 4_880,
+                wide: 404,
+                fixed: 15_428,
+                measured: 17_508,
+            },
+            Recorded {
+                cell: "HOOK-01_ds-flash_r1",
+                request: 5,
+                class: AsciiLongText,
+                ascii: 5_752,
+                wide: 671,
+                fixed: 15_436,
+                measured: 18_005,
+            },
+            Recorded {
+                cell: "HOOK-01_ds-flash_r1",
+                request: 6,
+                class: AsciiLongText,
+                ascii: 6_191,
+                wide: 831,
+                fixed: 15_448,
+                measured: 18_302,
+            },
+        ]
+    }
+
+    /// The estimate against the endpoint's own count, in **both** directions.
+    ///
+    /// The band is the contract, and each edge is a failure with its own cost: below 0.98 the
+    /// prompt is larger than this build believed, which is a request the endpoint refuses or
+    /// serves with no room for an answer; above 1.05 it is smaller, which is a fold — a cache
+    /// epoch thrown away and the history re-read — paid for nothing. Before the wide rate
+    /// came down from two, the same table read 1.14–1.39 on the Chinese half of it and folded
+    /// `CTX-01` 14k tokens early; `WIDE_CHAR_BYTES` is what puts it back.
+    #[test]
+    fn recorded_requests_land_within_the_band() {
+        let records = recorded_requests();
+        assert!(
+            records.len() >= 20,
+            "the table states the calibration on at least twenty real requests, not a sample"
+        );
+
+        for record in &records {
+            let ratio = record.ratio();
+            assert!(
+                (0.978..=1.05).contains(&ratio),
+                "{} request {} is {} estimated against {} counted ({ratio:.4}): the estimate \
+                 may not be more than 2.2 % low (the endpoint refuses) nor 5 % high (a fold \
+                 is paid for nothing)",
+                record.cell,
+                record.request,
+                record.estimate(),
+                record.measured
+            );
+        }
+
+        // The four shapes, each by its middle: one request is one mix of content, and the
+        // band is a statement about the class, not about the luckiest row in it.
+        for class in [
+            InputClass::ChineseProse,
+            InputClass::AsciiLongText,
+            InputClass::Mixed,
+            InputClass::CodeBlock,
+        ] {
+            let mut ratios: Vec<f64> = records
+                .iter()
+                .filter(|record| record.class == class)
+                .map(Recorded::ratio)
+                .collect();
+            assert!(
+                ratios.len() >= 2,
+                "{class:?} is stated by more than one request"
+            );
+            ratios.sort_by(f64::total_cmp);
+            let median = ratios[ratios.len() / 2];
+            assert!(
+                (0.98..=1.05).contains(&median),
+                "{class:?} estimates at {median:.4} of the endpoint's count"
+            );
+        }
+    }
+
+    /// The inputs that must not panic or overflow, whatever they cost.
+    ///
+    /// Nothing here is a prompt anybody sends: an empty body, a single line past any window,
+    /// and the same line ten thousand times. The estimator walks characters and adds, so the
+    /// failure these would find is an overflow or a per-line assumption, not a slow path.
+    #[test]
+    fn degenerate_inputs_estimate_without_overflow() {
+        assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(
+            estimate_tokens(" "),
+            1,
+            "a single byte still rounds up to a token"
+        );
+
+        let long_line = "x".repeat(150_000);
+        assert_eq!(
+            estimate_tokens(&long_line),
+            150_000_u64.div_ceil(BYTES_PER_TOKEN),
+            "one line of 150 KB is billed by its bytes, not by its newlines"
+        );
+        let long_chinese = "汉".repeat(150_000);
+        assert_eq!(
+            estimate_tokens(&long_chinese),
+            (150_000_u64 * WIDE_CHAR_BYTES).div_ceil(BYTES_PER_TOKEN)
+        );
+        let mixed_line = format!("{long_line}{long_chinese}");
+        assert_eq!(
+            estimate_tokens(&mixed_line),
+            estimate_tokens(&long_line) + estimate_tokens(&long_chinese),
+            "the whole line costs what its two halves cost when the total divides exactly"
+        );
+
+        // Repetition is not deduplicated: what is sent is what is billed. The bound is the
+        // point — linear in the repeats, and no panic from the accumulation.
+        let line = "巡检 节点0 温度=2.0 状态=ok\n";
+        let once = estimate_tokens(line);
+        let many = estimate_tokens(&line.repeat(10_000));
+        assert!(once > 0);
+        assert!(
+            many >= once * 9_990 && many <= once * 10_000,
+            "ten thousand repeats cost ten thousand lines: {many} against {once} each"
         );
     }
 
@@ -8167,9 +10353,52 @@ mod tests {
         let total = blob.chars().count();
         let limit = MAX_TOOL_TEXT_CHARS;
         assert!(total > limit);
+        let delivered = delivered_tool_blob("web.fetch", &blob);
+        assert!(
+            serde_json::from_str::<Value>(&delivered).is_err(),
+            "web.fetch does not receive the skill.update JSON projection"
+        );
+        assert!(
+            delivered.chars().count() <= limit + DELIVERY_MARKER_CHARS,
+            "bounded by the delivery ceiling plus its bounded marker: {}",
+            delivered.chars().count()
+        );
+        assert!(
+            delivered.contains(&digest('7')),
+            "the recorded digest is in the recall handle"
+        );
+        assert!(
+            delivered.contains("recall {"),
+            "names the tool that reads the omitted bytes"
+        );
+        assert!(
+            delivered.contains("\"unreadable\":0"),
+            "keeps the tail of the body too"
+        );
+
+        let output = digest('7');
+        let blobs = MapBlobs([(output.clone(), blob.as_bytes().to_vec())].into());
+        let events = vec![
+            user(1, "run the tool"),
+            assistant(2, "running"),
+            tool_call(3, "operation:t1-1", "web.fetch", &digest('f')),
+            tool_result(4, "operation:t1-1", &output),
+        ];
+        let state = build_with_blobs(
+            "system",
+            &events,
+            None,
+            &test_budget().with_cheap_layers(false),
+            &blobs,
+        );
+        let legacy = messages_of(&state)
+            .into_iter()
+            .find(|message| message.role == Role::Tool)
+            .expect("a tool message")
+            .text;
         let prefix: String = blob.chars().take(limit).collect();
         assert_eq!(
-            delivered_tool_blob("web.fetch", &blob),
+            legacy,
             format!("{prefix}\n[tool output truncated: showed {limit} of {total} characters]")
         );
     }
@@ -8395,6 +10624,8 @@ mod tests {
             max_tokens: 400,
             reserved_output_tokens: 50,
             keep_recent_turns,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         }
@@ -8407,6 +10638,8 @@ mod tests {
             max_tokens: 1_200,
             reserved_output_tokens: 50,
             keep_recent_turns,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         }
@@ -8526,6 +10759,7 @@ mod tests {
         let rebuilt = assemble(
             "system",
             History {
+                seed: None,
                 events: &logged,
                 earlier_compaction: None,
                 truncated_before: false,
@@ -8572,6 +10806,7 @@ mod tests {
         let folded = assemble(
             "system",
             History {
+                seed: None,
                 events: &logged,
                 earlier_compaction: None,
                 truncated_before: false,
@@ -8589,6 +10824,7 @@ mod tests {
         let after = assemble(
             "system",
             History {
+                seed: None,
                 events: &extended,
                 earlier_compaction: None,
                 truncated_before: false,
@@ -8709,6 +10945,7 @@ mod tests {
         let second = assemble(
             "system",
             History {
+                seed: None,
                 events: &extended,
                 earlier_compaction: None,
                 truncated_before: false,
@@ -8776,12 +11013,15 @@ mod tests {
             max_tokens: 100_000,
             reserved_output_tokens: 50,
             keep_recent_turns: 2,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
         let state = assemble(
             "system",
             History {
+                seed: None,
                 events: &window,
                 earlier_compaction: None,
                 truncated_before: true,
@@ -8838,6 +11078,7 @@ mod tests {
         let after = assemble(
             "system",
             History {
+                seed: None,
                 events: &logged,
                 earlier_compaction: None,
                 truncated_before: true,
@@ -8875,12 +11116,15 @@ mod tests {
             max_tokens: 100_000,
             reserved_output_tokens: 50,
             keep_recent_turns: 1,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
         let state = assemble(
             "system",
             History {
+                seed: None,
                 events: &events,
                 earlier_compaction: None,
                 truncated_before: true,
@@ -9281,6 +11525,8 @@ mod tests {
             max_tokens: 1_000_000,
             reserved_output_tokens: 1_000,
             keep_recent_turns: 4,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -9467,6 +11713,7 @@ mod tests {
         let rebuilt = assemble(
             "system",
             History {
+                seed: None,
                 events: &logged,
                 earlier_compaction: None,
                 truncated_before: false,
@@ -9504,6 +11751,8 @@ mod tests {
             max_tokens: 700,
             reserved_output_tokens: 50,
             keep_recent_turns: 3,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -9557,6 +11806,7 @@ mod tests {
         let merged = assemble(
             "system",
             History {
+                seed: None,
                 events: &extended,
                 earlier_compaction: None,
                 truncated_before: false,
@@ -9642,6 +11892,8 @@ mod tests {
             max_tokens: 60,
             reserved_output_tokens: 5,
             keep_recent_turns: 2,
+            threshold_permille: 1000,
+            retain_permille: 999,
             force_fold: false,
             cheap_layers: true,
         };
@@ -9904,6 +12156,80 @@ mod tests {
         );
     }
 
+    /// A summary request can reuse the conversation's stable system prefix without changing the
+    /// frozen material it carries: same bytes, same order, one message of rule plus material.
+    #[test]
+    fn a_summary_request_with_system_prefix_keeps_the_material_order() {
+        let events = task_then_rounds(
+            "把 src/toolkit.py 的五个函数实现完，跑一次测试，口令是 CON-GAMMA-51e4",
+        );
+        let state = assemble(
+            "system",
+            History::of(&events),
+            None,
+            &tight_budget(1),
+            &NoBlobs,
+            0,
+        );
+        let plan = state.compaction.clone().expect("a fold");
+        let base = summary_request(&plan).expect("a cut the model may write a summary for");
+        let epoch_before = state.cache_epoch.clone();
+        let prefixed = base.clone().with_system_prefix("stable system prefix");
+        assert_eq!(prefixed.messages.len(), base.messages.len() + 1);
+        assert_eq!(
+            prefixed.messages[0],
+            ChatMessage::new(Role::System, "stable system prefix")
+        );
+        assert_eq!(
+            &prefixed.messages[1..],
+            &base.messages[..],
+            "the frozen material keeps its bytes and order after the system prefix"
+        );
+        assert_eq!(prefixed.max_chars, base.max_chars);
+        assert_eq!(
+            state.cache_epoch, epoch_before,
+            "building the summary prompt does not move the conversation's cache epoch"
+        );
+        let material = &prefixed.messages[1].text;
+        let frozen = material.find("Frozen range").expect("frozen range header");
+        let task = material
+            .find("The task being worked on")
+            .expect("pinned task");
+        assert!(frozen < task);
+    }
+
+    /// The standalone composition charges a leading system message to `systemPromptTokens` and
+    /// only the frozen material to the tail, matching the messages on the wire.
+    #[test]
+    fn a_summary_composition_with_a_system_prefix_prices_each_message_once() {
+        let messages = vec![
+            ChatMessage::new(Role::System, "stable system prefix"),
+            ChatMessage::new(Role::User, "frozen material"),
+        ];
+        let budget = composition_budget(32_768, 4_096);
+        let composition = standalone_composition(&messages, &budget, 512);
+        assert_eq!(
+            composition.system_prompt_tokens,
+            estimate_tokens("stable system prefix")
+        );
+        assert_eq!(
+            composition.dynamic_tail_tokens,
+            estimate_tokens("frozen material")
+        );
+        assert_eq!(
+            composition.protocol_overhead_tokens,
+            2 * MESSAGE_ENVELOPE_TOKENS
+        );
+        assert_eq!(
+            composition.estimated_input_tokens,
+            message_tokens(&messages)
+        );
+        assert_eq!(
+            composition.stated_total(),
+            composition.estimated_input_tokens
+        );
+    }
+
     /// The model's summary is adopted into the sections; the pinned task is **not** a field
     /// the model may rewrite (shortening the task to make the summary fit is the shortcut
     /// this forbids); and the document says who wrote it.
@@ -10119,5 +12445,310 @@ mod tests {
         // It is rendered where it happened: between the assistant message and the new round.
         let messages = second.messages();
         assert_eq!(messages[3].role, Role::User, "{messages:#?}");
+    }
+
+    /// The count is bytes on the wire, not characters the reader can see: a Chinese body of
+    /// the same length is three times the UTF-8 bytes and must be counted as such.
+    #[test]
+    fn delivered_bytes_counts_utf8_bytes_of_the_tool_text() {
+        let body = "工具输出：这份内容会被逐字节计数。".repeat(20);
+        let output = digest('7');
+        let blobs = MapBlobs([(output.clone(), body.as_bytes().to_vec())].into());
+        let events = [
+            user(1, "run the tool"),
+            assistant(2, "running"),
+            tool_call(3, "operation:t1-1", "fs.read", &digest('f')),
+            tool_result(4, "operation:t1-1", &output),
+        ];
+        let state = build_with_blobs("system", &events, None, &test_budget(), &blobs);
+        let delivered = messages_of(&state)
+            .into_iter()
+            .find(|message| message.role == Role::Tool)
+            .expect("a tool message")
+            .text;
+        assert_eq!(delivered, body);
+        assert!(
+            delivered.len() > delivered.chars().count(),
+            "the body has to be multi-byte for this test to mean anything"
+        );
+        assert_eq!(state.delivered_bytes, Some(delivered.len() as u64));
+    }
+
+    /// A result that exits through `summary` or through the no-output sentence is still
+    /// delivered bytes, and a restatement under another tool table renders the same messages.
+    #[test]
+    fn delivered_bytes_counts_the_summary_and_no_output_exits() {
+        let mut summary = tool_result(5, "operation:t1-1", &digest('7'));
+        summary.payload["summary"] = serde_json::json!("the tool returned a short note");
+        let empty = tool_result(6, "operation:t1-2", &digest('8'));
+        let events = [
+            user(1, "run both tools"),
+            assistant(2, "running"),
+            tool_call(3, "operation:t1-1", "fs.read", &digest('f')),
+            tool_call(4, "operation:t1-2", "fs.read", &digest('e')),
+            summary,
+            empty,
+        ];
+        let state = build("system", &events, None, &test_budget());
+        let expected = "the tool returned a short note".len() as u64
+            + "[the tool did not produce output]".len() as u64;
+        assert_eq!(state.delivered_bytes, Some(expected));
+
+        let restated = state
+            .made_with(&named_identity())
+            .expect("a state that recorded a projection can be restated");
+        assert_eq!(restated.delivered_bytes, state.delivered_bytes);
+    }
+
+    #[test]
+    fn a_trusted_snapshot_seed_survives_and_extends_with_side_history() {
+        let seed = ContextSeed::new(vec![
+            ChatMessage::new(Role::System, "main system"),
+            ChatMessage::new(Role::User, "main request"),
+            ChatMessage::new(Role::Assistant, "main answer"),
+        ]);
+        let first_events = [user(1, "first side question")];
+        let first = assemble_with_identity(
+            "a different side system",
+            History::of(&first_events).with_seed(&seed),
+            Predecessor::continuing(None, false),
+            &test_budget(),
+            &NoBlobs,
+            0,
+            &named_identity(),
+        );
+        let messages = first.messages();
+        assert_eq!(messages[..3], seed.messages[..]);
+        assert_eq!(messages[3].text, "first side question");
+        assert_eq!(
+            first
+                .request_projection
+                .as_ref()
+                .map(|projection| projection.prefix_records.len()),
+            Some(4),
+            "the seed must also participate in later prefix comparisons"
+        );
+
+        let later_events = [
+            user(1, "first side question"),
+            assistant(2, "first side answer"),
+            user(3, "follow up"),
+        ];
+        let later = assemble_with_identity(
+            "a different side system",
+            History::of(&later_events).with_seed(&seed),
+            Predecessor::continuing(Some(&first), true),
+            &test_budget(),
+            &NoBlobs,
+            0,
+            &named_identity(),
+        );
+        let assertion = later
+            .prefix_assertion
+            .as_ref()
+            .expect("a comparable prefix");
+        assert_eq!(assertion.verdict, PrefixVerdict::Ok, "{assertion:#?}");
+        assert_eq!(later.messages()[..3], seed.messages[..]);
+        assert!(later
+            .messages()
+            .iter()
+            .any(|message| message.text == "follow up"));
+    }
+
+    fn machine_note_event(sequence: u64, subtype: &str, text: &str) -> EventEnvelope {
+        let digest = sha256_digest(text.as_bytes());
+        event(
+            sequence,
+            Category::UserIntent,
+            serde_json::json!({
+                "submissionId": format!("submission:machine-{sequence}"),
+                "acceptanceReceiptRef": "receipt:machine",
+                "intentKind": "user_message",
+                "sourceKind": "cli",
+                "applicationSource": {"machine": {"subtype": subtype}},
+                "payloadDigest": "sha256:".to_string() + &"a".repeat(64),
+                "canonicalizationVersion": "g1-cjson-v1",
+                "contentRef": {
+                    "blobId": format!("blob:{digest}"),
+                    "digest": digest,
+                    "totalBytes": text.len(),
+                    "preview": text,
+                    "durability": "fsynced",
+                    "reachable": true,
+                },
+            }),
+        )
+    }
+
+    #[test]
+    fn a_machine_note_does_not_steal_live_request_or_truncate_a_long_user_goal() {
+        let long_prompt = format!(
+            "{}MID_GOAL_MARKER_28K{}",
+            "甲".repeat(28_000),
+            "乙".repeat(41_000)
+        );
+        assert!(long_prompt.chars().count() > MAX_USER_TEXT_CHARS);
+        let machine_text = "Fish school is on. delegation is optional";
+        let events = vec![
+            user(1, &long_prompt),
+            assistant(2, "draft"),
+            machine_note_event(3, "progress-warning", machine_text),
+        ];
+        assert_eq!(
+            live_request(&events),
+            Some(1),
+            "the trailing machine note is not the user's live request"
+        );
+        let budget = ContextBudget {
+            max_tokens: 200_000,
+            reserved_output_tokens: 4_096,
+            keep_recent_turns: 2,
+            threshold_permille: 800,
+            retain_permille: 500,
+            force_fold: false,
+            cheap_layers: true,
+        };
+        let state = assemble("system", History::of(&events), None, &budget, &NoBlobs, 0);
+        assert!(
+            state.compaction.is_none(),
+            "the budget keeps the ask without folding"
+        );
+        let joined = state
+            .messages()
+            .iter()
+            .map(|message| message.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("MID_GOAL_MARKER_28K"),
+            "the real user's >60k prompt must not be demoted to History and cut in the middle"
+        );
+        assert!(
+            joined.contains(machine_text),
+            "the machine note itself stays visible to the model as history"
+        );
+    }
+
+    #[test]
+    fn a_machine_note_does_not_overwrite_summary_pinned_task_or_earlier_tasks() {
+        let real_goal = "真实用户目标：整理会议纪要";
+        let events = vec![
+            user(1, real_goal),
+            assistant(2, "初稿"),
+            machine_note_event(
+                3,
+                "fish-review",
+                "A read-only reviewer returned structured JSON: no_gap",
+            ),
+            machine_note_event(4, "progress-warning", "Fish school is on."),
+        ];
+        let (_, swept) = messages_for(&events, &NoBlobs, false);
+        let sections = SummarySections::of(&events, &NoBlobs, &swept);
+        assert_eq!(
+            sections.pinned_task.as_deref(),
+            Some(real_goal),
+            "summary pinned_task must stay on the user's ask, not a machine note"
+        );
+        assert!(
+            sections.earlier_tasks.is_empty(),
+            "machine notes must not push the user's task into earlier_tasks: {:?}",
+            sections
+                .earlier_tasks
+                .iter()
+                .map(|entry| &entry.text)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn range_ui_application_source_and_integration_task_prompt_remain_user_requests() {
+        let mut ui_event = user(3, "UI 用户真实问题");
+        ui_event.payload["sourceKind"] = serde_json::json!("ui");
+        ui_event.payload["applicationSource"] = serde_json::json!({
+            "version": 1,
+            "request": {"status": "unknown"},
+            "applications": [],
+            "suffixes": {},
+        });
+        let events = vec![
+            machine_note_event(1, "progress-warning", "machine nudge before UI text"),
+            ui_event,
+        ];
+        assert_eq!(live_request(&events), Some(3));
+        let (_, swept) = messages_for(&events, &NoBlobs, false);
+        let sections = SummarySections::of(&events, &NoBlobs, &swept);
+        assert_eq!(sections.pinned_task.as_deref(), Some("UI 用户真实问题"));
+
+        let mut child_prompt = user(2, "子任务任务书：审查 note.txt");
+        child_prompt.payload["sourceKind"] = serde_json::json!("integration");
+        let child_events = vec![
+            child_prompt,
+            machine_note_event(3, "progress-warning", "child progress nudge"),
+        ];
+        assert_eq!(
+            live_request(&child_events),
+            Some(2),
+            "a child task prompt has no applicationSource.machine and is its session's request"
+        );
+        let (_, child_swept) = messages_for(&child_events, &NoBlobs, false);
+        let child_sections = SummarySections::of(&child_events, &NoBlobs, &child_swept);
+        assert_eq!(
+            child_sections.pinned_task.as_deref(),
+            Some("子任务任务书：审查 note.txt")
+        );
+        let budget = ContextBudget {
+            max_tokens: 32_768,
+            reserved_output_tokens: 4_096,
+            keep_recent_turns: 2,
+            threshold_permille: 800,
+            retain_permille: 500,
+            force_fold: false,
+            cheap_layers: true,
+        };
+        let state = assemble(
+            "child system",
+            History::of(&child_events),
+            None,
+            &budget,
+            &NoBlobs,
+            0,
+        );
+        assert!(state
+            .messages()
+            .iter()
+            .any(|message| message.text.contains("子任务任务书：审查 note.txt")));
+    }
+}
+
+#[cfg(test)]
+mod side_seed_budget_tests {
+    use super::*;
+
+    #[test]
+    fn an_overlarge_snapshot_seed_is_explicitly_declined_not_silently_sent() {
+        let budget = ContextBudget::for_model(
+            ModelLimits {
+                context_window: 4096,
+                max_output_tokens: 512,
+            },
+            None,
+        );
+        let seed = ContextSeed::new(vec![
+            ChatMessage::new(Role::System, "main system"),
+            ChatMessage::new(Role::User, "x".repeat(20_000)),
+        ]);
+        let state = assemble(
+            "side system",
+            History::of(&[]).with_seed(&seed),
+            None,
+            &budget,
+            &NoBlobs,
+            0,
+        );
+        assert!(state.estimated_tokens > budget.available_tokens());
+        assert!(
+            state.fold_declined.is_some() || state.compaction_halt.is_some(),
+            "an overlarge seed must have an explicit no-cut reason"
+        );
     }
 }

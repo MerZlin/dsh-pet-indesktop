@@ -215,6 +215,51 @@ CREATE INDEX IF NOT EXISTS c4_source_original_mismatch_event
     ) WHERE kind = 'c4_source_original_mismatch_v1';
 "#;
 
+/// Lookup of the fork declaration that created a branch.
+///
+/// A fork record lives on the parent branch (`events.branch_id` is the parent's), so
+/// `Store::branch_fork` finds it by `payload.branchId` inside the envelope. Without this
+/// partial expression index that lookup scans every event of the session on every
+/// visibility read; non-branch rows stay out of the index and never evaluate the
+/// expression on insert. Created on every open so existing stores gain it too.
+pub const BRANCH_FORK_SCHEMA_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS branch_fork_declaration_child
+    ON events (session_id, json_extract(envelope,'$.payload.branchId'))
+    WHERE category = 'branch';
+"#;
+
+/// Pending steering accepted for a running turn, before its first admission into the
+/// branch log.
+///
+/// The row is the replayable fact the in-memory queue projects: it carries the target
+/// turn, the turn's user-input generation, the content blob reference and the origin
+/// classification. It is additive for the same reason as the other side tables: an older
+/// build ignores it, and no existing row or column changes meaning.
+pub const PENDING_STEERING_SCHEMA_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS pending_steering (
+    profile_id        TEXT NOT NULL,
+    backend_id        TEXT NOT NULL,
+    session_id        TEXT NOT NULL,
+    branch_id         TEXT NOT NULL,
+    submission_id     TEXT NOT NULL,
+    target_turn_id    TEXT NOT NULL,
+    generation        INTEGER NOT NULL,
+    receipt_id        TEXT NOT NULL,
+    accepted_at       TEXT NOT NULL,
+    payload_digest    TEXT NOT NULL,
+    content_ref       TEXT NOT NULL,
+    source_kind       TEXT NOT NULL,
+    machine_subtype   TEXT,
+    state             TEXT NOT NULL,
+    admitted_event_id TEXT,
+    saved_at          TEXT NOT NULL,
+    PRIMARY KEY (profile_id, backend_id, session_id, branch_id, submission_id)
+);
+
+CREATE INDEX IF NOT EXISTS pending_steering_turn
+    ON pending_steering (session_id, branch_id, target_turn_id, generation, state);
+"#;
+
 pub const IMPORT_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS import_bundles (
     bundle_id        TEXT PRIMARY KEY,
@@ -262,3 +307,47 @@ CREATE TABLE IF NOT EXISTS import_event_map (
 
 CREATE INDEX IF NOT EXISTS import_event_map_event ON import_event_map (event_id);
 "#;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn branch_fork_child_index_is_created_on_reopen() {
+        let root = std::env::temp_dir().join(format!(
+            "pet-schema-branch-fork-index-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let options =
+            || crate::StoreOptions::new(root.join("store"), "profile:schema", "instance:schema", 1);
+        let store = crate::Store::open(options()).expect("fresh store opens");
+        drop(store);
+
+        let db_path = super::db_path(&root.join("store"));
+        let raw = rusqlite::Connection::open(&db_path).expect("raw store connection");
+        raw.execute_batch("DROP INDEX branch_fork_declaration_child")
+            .expect("drop index to simulate a store written before it existed");
+        drop(raw);
+
+        let store = crate::Store::open(options()).expect("existing store reopens");
+        assert!(store
+            .branch_fork("session:schema", "branch:child")
+            .expect("branch fork read")
+            .is_none());
+        drop(store);
+
+        let raw = rusqlite::Connection::open(&db_path).expect("raw store connection");
+        let count: i64 = raw
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                ["branch_fork_declaration_child"],
+                |row| row.get(0),
+            )
+            .expect("index lookup");
+        assert_eq!(count, 1);
+        drop(raw);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

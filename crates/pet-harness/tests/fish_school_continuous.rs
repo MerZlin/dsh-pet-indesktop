@@ -68,7 +68,8 @@ fn connections_document(enabled: bool) -> Value {
                 "credentialRef": "provider/main",
                 "models": [{"id": "main-model", "facts": {
                     "contextWindow": {"value": 131072, "source": "user"},
-                    "maxOutputTokens": {"value": 8192, "source": "user"}
+                    "maxOutputTokens": {"value": 8192, "source": "user"},
+                    "toolCalling": {"state": "supported", "source": "user"}
                 }}],
             },
             {
@@ -79,7 +80,8 @@ fn connections_document(enabled: bool) -> Value {
                 "credentialRef": "provider/work",
                 "models": [{"id": "work-model", "facts": {
                     "contextWindow": {"value": 32768, "source": "user"},
-                    "maxOutputTokens": {"value": 4096, "source": "user"}
+                    "maxOutputTokens": {"value": 4096, "source": "user"},
+                    "toolCalling": {"state": "supported", "source": "user"}
                 }}],
             }
         ],
@@ -98,6 +100,12 @@ fn connections_document(enabled: bool) -> Value {
 }
 
 fn seed_connections(store: &Store, document: Value) -> u64 {
+    for connection in ["conn:main", "conn:work"] {
+        std::env::set_var(
+            pet_harness::provider_factory::credential_env_name(connection),
+            "test-key-for-a-role",
+        );
+    }
     let service = ConfigService::new(store.clone());
     let current = service
         .get(ConfigService::CONNECTIONS)
@@ -129,15 +137,27 @@ struct HeldRunner {
     waiting: Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>>,
     released: Arc<Mutex<Vec<Instant>>>,
     runs: Arc<AtomicUsize>,
+    /// When set, a released `isolated_write` child writes this workspace-relative file in its
+    /// own snapshot and reports it as a changed path, so a parent merge can be observed on disk.
+    write: Option<String>,
 }
 
 impl HeldRunner {
     fn new() -> Arc<HeldRunner> {
+        HeldRunner::with_write(None)
+    }
+
+    fn writing(path: &str) -> Arc<HeldRunner> {
+        HeldRunner::with_write(Some(path.to_string()))
+    }
+
+    fn with_write(write: Option<String>) -> Arc<HeldRunner> {
         Arc::new(HeldRunner {
             started: Arc::new(Mutex::new(Vec::new())),
             waiting: Arc::new(Mutex::new(std::collections::HashMap::new())),
             released: Arc::new(Mutex::new(Vec::new())),
             runs: Arc::new(AtomicUsize::new(0)),
+            write,
         })
     }
 
@@ -177,6 +197,7 @@ struct HeldPlan {
     waiting: Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>>,
     released: Arc<Mutex<Vec<Instant>>>,
     runs: Arc<AtomicUsize>,
+    write: Option<String>,
 }
 
 impl ChildPlan for HeldPlan {
@@ -222,10 +243,25 @@ impl ChildPlan for HeldPlan {
                 };
             }
             self.released.lock().expect("released").push(Instant::now());
+            let mut changed_paths = Vec::new();
+            if let (WorkspaceMode::IsolatedWrite, Some(path)) =
+                (ctx.workspace_mode, self.write.as_deref())
+            {
+                let content = format!("written by {}\n", ctx.instruction);
+                let target = ctx.workspace_root.join(path);
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).expect("child write parent");
+                }
+                std::fs::write(&target, &content).expect("child write");
+                changed_paths.push(pet_harness::tasks::ChangedPath::added(
+                    path,
+                    pet_kernel::canonical::sha256_digest(content.as_bytes()),
+                ));
+            }
             ChildRunOutcome {
                 kind: ResultKind::Committed,
                 summary: "child finished after it was released".to_string(),
-                changed_paths: Vec::new(),
+                changed_paths,
                 artifact_refs: Vec::new(),
                 verification_state: VerificationState::Unverified,
             }
@@ -240,6 +276,7 @@ impl ChildRunner for HeldRunner {
             waiting: Arc::clone(&self.waiting),
             released: Arc::clone(&self.released),
             runs: Arc::clone(&self.runs),
+            write: self.write.clone(),
         })))
     }
 
@@ -274,12 +311,17 @@ fn service_with(
 fn request(task: &str, detach: bool, role: Option<&str>) -> SpawnRequest {
     SpawnRequest {
         task: task.to_string(),
-        workspace_mode: WorkspaceMode::ReadOnly,
+        workspace_mode: if role == Some("executor") {
+            WorkspaceMode::IsolatedWrite
+        } else {
+            WorkspaceMode::ReadOnly
+        },
         allowed_paths: Vec::new(),
         budget: TaskBudget::requests(2),
         deadline_ms: None,
         role_id: role.map(str::to_string),
         detach,
+        origin: Default::default(),
     }
 }
 
@@ -777,6 +819,7 @@ async fn a_detached_child_still_spends_the_shared_pool() {
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: true,
+                origin: Default::default(),
             },
         )
         .await
@@ -822,6 +865,7 @@ fn seed_child_row(store: &Store, turn: &str, session: &str, task_id: &str, detac
             detached,
             wall_clock_ms: None,
             tool_time_ms: None,
+            origin: None,
         })
         .expect("row written");
 }
@@ -871,6 +915,43 @@ async fn the_close_wait_counts_plain_children_but_not_detached_ones() {
         source.still_running(&scope),
         0,
         "one running detached child: the parent pays no wait"
+    );
+}
+
+/// A queued non-detached child is still not settled: the closing wait must hold for it too,
+/// so a reviewer that was accepted into the queue is never silently skipped at delivery.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_close_wait_also_counts_a_queued_plain_child() {
+    use pet_harness::child_results::StoreChildResults;
+    use pet_kernel::ports::{ChildResultSource, ChildTurnScope};
+
+    let root = temp_root("wait-queued");
+    let store = open_store(&root);
+    seed_child_row(
+        &store,
+        "turn:queued",
+        "session:parent",
+        "task:queued",
+        false,
+    );
+    let database = root.join("store").join("harness.sqlite3");
+    let connection = rusqlite::Connection::open(&database).expect("open store");
+    connection
+        .execute(
+            "UPDATE task_children SET state = 'queued' WHERE task_id = 'task:queued'",
+            [],
+        )
+        .expect("queue the child");
+    let scope = ChildTurnScope {
+        turn_id: "turn:queued".to_string(),
+        session_id: "session:parent".to_string(),
+        branch_id: "branch:main".to_string(),
+    };
+    let source = StoreChildResults::new(store.clone());
+    assert_eq!(
+        source.still_running(&scope),
+        1,
+        "a queued child that did not detach still holds the parent's close wait"
     );
 }
 
@@ -1106,6 +1187,7 @@ async fn a_restart_marks_a_running_detached_child_unknown_and_never_reruns_it() 
             detached: true,
             wall_clock_ms: None,
             tool_time_ms: None,
+            origin: None,
         })
         .expect("row written");
 
@@ -1160,6 +1242,7 @@ fn seed_row_in_state(store: &Store, turn: &str, task_id: &str, state: &str) {
             detached: false,
             wall_clock_ms: None,
             tool_time_ms: None,
+            origin: None,
         })
         .expect("row written");
 }
@@ -1214,6 +1297,73 @@ async fn a_restart_settles_what_was_left_unsettled_and_leaves_a_settled_row_alon
         "已收口的行不会被补一条结果：{results:?}"
     );
     assert_eq!(gate.runs(), 0, "结算不是重跑：runner 一次都没进");
+}
+
+#[tokio::test]
+async fn restart_during_resume_does_not_reuse_the_previous_result() {
+    let root = temp_root("restart-resume");
+    let store = open_store(&root);
+    let turn = "turn:resume";
+    let task = "task:resumed";
+    seed_row_in_state(&store, turn, task, "settled");
+    seed_result(&store, turn, task, 1, "previous run");
+    let now = pet_kernel::time::now_rfc3339_millis();
+    assert_eq!(store.task_begin_run(task, 1, &now).unwrap(), Some(2));
+
+    let (service, gate) = service_with(&root, &store, 1, 32);
+    let report = service.reconcile_after_restart_checked().unwrap();
+    assert_eq!(report.unknown, [task], "{report:?}");
+    assert!(report.recovered.is_empty());
+    assert_eq!(durable_row(&store, turn, task).state, "unknown");
+    let results = store.task_results(turn).unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results
+        .iter()
+        .any(|r| r.result_revision == 1 && r.summary == "previous run"));
+    assert!(results
+        .iter()
+        .any(|r| r.result_revision == 2 && r.kind == "unknown"));
+    assert_eq!(gate.runs(), 0);
+}
+
+#[tokio::test]
+async fn detached_settlement_retry_admits_the_next_child_after_parent_end() {
+    let root = temp_root("retry-queue");
+    let store = open_store(&root);
+    seed_connections(&store, connections_document(true));
+    let (service, gate) = service_with(&root, &store, 1, 32);
+    let turn = "turn:retry-queue";
+    let parent = ParentScope::turn(turn, "session:parent", root.join("workspace"), 32);
+    let first = service
+        .spawn(&parent, request("first", true, Some("executor")))
+        .await
+        .unwrap();
+    wait_started(&gate, 1).await;
+    let next = service
+        .spawn(&parent, request("second", true, Some("executor")))
+        .await
+        .unwrap();
+    assert_eq!(next.status, "queued");
+    assert!(service.end_turn(turn).kept);
+    assert_eq!(service.finish_after_terminal(turn).await.continued.len(), 2);
+
+    let raw = refuse_settle_writes(&root);
+    gate.release("first").await;
+    wait_settle_attempt(&service, &first.task_id).await;
+    assert!(service.settlement_failure(&first.task_id).is_some());
+    assert_eq!(durable_row(&store, turn, &next.task_id).state, "queued");
+    assert_eq!(gate.runs(), 1);
+    raw.execute_batch("DROP TRIGGER refuse_task_settle")
+        .unwrap();
+
+    wait_started(&gate, 2).await;
+    assert_eq!(durable_row(&store, turn, &first.task_id).state, "settled");
+    gate.release("second").await;
+    wait_row_state(&store, turn, &next.task_id, "settled").await;
+    let results = store.task_results(turn).unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|r| r.kind == "committed"));
+    assert_eq!(gate.runs(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1465,6 +1615,7 @@ async fn resuming_a_durable_row_from_another_parent_session_is_refused() {
             detached: false,
             wall_clock_ms: None,
             tool_time_ms: None,
+            origin: None,
         })
         .expect("row written");
 
@@ -1946,6 +2097,7 @@ async fn a_new_child_result_counts_as_new_facts_for_the_goal() {
         turn_id: turn.to_string(),
         attempt: 1,
         workspace_digest: "sha256:workspace".to_string(),
+        content_digest: "sha256:workspace".to_string(),
         action_digest: "sha256:same-action".to_string(),
         artifact_digest: "sha256:workspace".to_string(),
         new_facts_digest: facts.to_string(),
@@ -1963,6 +2115,7 @@ async fn a_new_child_result_counts_as_new_facts_for_the_goal() {
         "config:1",
         AcceptanceSpec {
             mode: pet_harness::goals::acceptance::AcceptanceMode::All,
+            judge: pet_harness::goals::acceptance::GoalJudge::Local,
             // A goal needs something a verdict could be checked against; the empty acceptance
             // this fixture used to carry is now refused at creation, and the fold would settle
             // it as "no required criterion" before the repeated-action rule could run.
@@ -1979,6 +2132,7 @@ async fn a_new_child_result_counts_as_new_facts_for_the_goal() {
             max_continuations: Some(20),
             max_work_requests: Some(20),
             max_active_ms: Some(600_000),
+            ..GoalBudget::default()
         },
         true,
     )
@@ -2272,6 +2426,19 @@ async fn a_settlement_whose_run_moved_on_is_a_conflict_and_stays_retryable() {
         )
         .expect("the row is run 1 again");
     }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        service.child(&child.task_id).map(|child| child.phase),
+        Some(ChildPhase::Running),
+        "a generation conflict stops automatic retries instead of spinning on the same record"
+    );
+    assert!(
+        store
+            .task_results("turn:conflict")
+            .expect("results")
+            .is_empty(),
+        "nothing may be published automatically after the background retry stopped"
+    );
     let report = service.cancel_parent("turn:conflict").await;
     assert!(service.settlement_failure(&child.task_id).is_none());
     assert_eq!(report.settled, 1, "{report:?}");
@@ -2726,4 +2893,766 @@ async fn a_queued_resume_cancelled_before_admission_is_this_runs_cancellation() 
     wait_row_state(&store, "turn:queued-cancel", &a.task_id, "settled").await;
     let end = service.end_turn("turn:queued-cancel");
     assert!(!end.kept, "nothing is live after both settled: {end:?}");
+}
+
+// ---------------------------------------------------------------------------
+// ⑨ P1-A：父交付的等待与合并从同一份子状态派生
+// ---------------------------------------------------------------------------
+
+struct DeliveryFixture {
+    root: PathBuf,
+    workspace: PathBuf,
+    store: Store,
+    service: Arc<TaskService>,
+    gate: Arc<HeldRunner>,
+}
+
+fn delivery_fixture(label: &str, write: Option<&str>) -> DeliveryFixture {
+    let root = temp_root(label);
+    let workspace = root.join("workspace");
+    std::fs::create_dir_all(&workspace).expect("workspace");
+    let store = open_store(&root);
+    seed_connections(&store, connections_document(true));
+    let gate = match write {
+        Some(path) => HeldRunner::writing(path),
+        None => HeldRunner::new(),
+    };
+    let as_runner: Arc<dyn ChildRunner> = Arc::clone(&gate) as Arc<dyn ChildRunner>;
+    let service = TaskService::new(TaskConfig::new(4), as_runner, root.join("tasks"))
+        .with_store(store.clone());
+    DeliveryFixture {
+        root,
+        workspace,
+        store,
+        service,
+        gate,
+    }
+}
+
+fn parent_spawn_tool_call(
+    task: &str,
+    workspace_mode: &str,
+    detach: bool,
+) -> pet_providers::ScriptedToolCall {
+    pet_providers::ScriptedToolCall {
+        name: "task.spawn".to_string(),
+        arguments: json!({
+            "task": task,
+            "workspaceMode": workspace_mode,
+            "detach": detach,
+            "budget": {"modelRequests": 2},
+        }),
+        delay_ms: None,
+    }
+}
+
+fn parent_tool_registry(fixture: &DeliveryFixture) -> pet_kernel::ports::ToolRegistry {
+    let bridge: Arc<dyn pet_tools::tasks::TaskControl> =
+        Arc::new(pet_harness::tasks::TaskControlBridge::new(
+            Arc::clone(&fixture.service),
+            pet_harness::tasks::TaskWiring::default(),
+        ));
+    let mut tools = pet_tools::registry(&fixture.workspace);
+    pet_tools::tasks::register_tools(&mut tools, bridge);
+    tools
+}
+
+async fn run_parent_turn(
+    fixture: &DeliveryFixture,
+    provider: Arc<pet_providers::ScriptedProvider>,
+    session: &str,
+    branch: &str,
+    turn: &str,
+    submission: &str,
+    text: &str,
+) -> pet_loop::TurnReport {
+    use pet_harness::child_results::StoreChildResults;
+    use pet_kernel::ports::PermissionMode;
+    use pet_kernel::{AcceptOutcome, DedupKey, Identity};
+    use pet_loop::{
+        ApprovalDecision, LoopConfig, NullDisplay, ProcessVerifier, ScriptedBroker, SharedSteering,
+        TurnControl, TurnRequest,
+    };
+    use pet_permission::PolicyConfig;
+
+    let identity = Identity::new(
+        "profile:f3b",
+        "instance:f3b",
+        1,
+        "backend:local-harness",
+        session,
+        branch,
+    )
+    .with_turn(turn);
+    fixture
+        .store
+        .record_turn_start(&identity, turn, Some(submission))
+        .expect("turn recorded");
+    let mut config = LoopConfig {
+        provider_id: provider.script().provider_id.clone(),
+        model_id: provider.script().model_id.clone(),
+        mode: PermissionMode::Interactive,
+        interactive: true,
+        ui_available: true,
+        ..LoopConfig::default()
+    };
+    config.budget.max_tokens = None;
+    let runner = pet_loop::TurnRunner::new(
+        fixture.store.clone(),
+        Arc::clone(&provider) as Arc<dyn pet_kernel::ports::Provider>,
+        parent_tool_registry(fixture),
+        PolicyConfig::for_workspace(&pet_kernel::paths::display_path(&fixture.workspace), 1)
+            .journal_root(&pet_kernel::paths::display_path(
+                &fixture.root.join("store"),
+            )),
+        Arc::new(ProcessVerifier::new()),
+        config,
+    )
+    .with_child_results(Arc::new(StoreChildResults::new(fixture.store.clone())));
+
+    let payload = serde_json::json!({"text": text});
+    let dedup = DedupKey::from_identity(&identity, submission);
+    let receipt = match fixture
+        .store
+        .accept_submission(
+            &dedup,
+            &payload,
+            &format!("receipt:{}", submission.replace(':', "-")),
+            None,
+        )
+        .expect("accept")
+    {
+        AcceptOutcome::New(receipt) | AcceptOutcome::Duplicate(receipt) => receipt,
+        AcceptOutcome::Conflict { .. } => panic!("conflict in fixture"),
+    };
+    let request = TurnRequest {
+        identity: identity.clone(),
+        submission_id: submission.to_string(),
+        receipt,
+        payload_digest: pet_kernel::canonical::payload_digest(&payload).expect("digest"),
+        intent_kind: pet_kernel::IntentKind::UserMessage,
+        source_kind: None,
+        host_system: None,
+        content: text.to_string(),
+        verification: None,
+        attachments: Vec::new(),
+    };
+    let control = TurnControl {
+        cancel: CancelToken::new(),
+        display: Arc::new(NullDisplay),
+        approvals: Arc::new(ScriptedBroker::new(ApprovalDecision::Allow)),
+        steering: Arc::new(SharedSteering::new()),
+    };
+    runner
+        .run_turn(request, control)
+        .await
+        .expect("the parent turn runs")
+}
+
+fn joined_requests(provider: &pet_providers::ScriptedProvider) -> String {
+    provider
+        .requests()
+        .iter()
+        .flat_map(|request| request.messages.iter().map(|message| message.text.clone()))
+        .collect::<Vec<_>>()
+        .join("\n---\n")
+}
+
+fn turn_terminal_event(store: &Store, turn: &str) -> Option<String> {
+    store
+        .turn(turn)
+        .expect("turn readable")
+        .expect("turn row")
+        .terminal_event_id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parent_turn_delivers_while_a_read_only_detached_child_is_held() {
+    use pet_kernel::event::TerminalState;
+    use pet_providers::{Script, ScriptedProvider, ScriptedTurn};
+
+    let fixture = delivery_fixture("delivery-readonly", None);
+    let turn = "turn:delivery-readonly";
+    fixture
+        .service
+        .begin_turn(turn, fixture.workspace.clone(), Some(32))
+        .expect("the parent ledger");
+    let provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::tool_use(vec![parent_spawn_tool_call("后台只读", "read_only", true)]),
+        ScriptedTurn::text("the parent answered while its detached read-only child was held"),
+    ])));
+
+    let report = run_parent_turn(
+        &fixture,
+        Arc::clone(&provider),
+        "session:parent",
+        "branch:main",
+        turn,
+        "submission:delivery-readonly",
+        "spawn a detached read-only child and deliver",
+    )
+    .await;
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "a running detached child must not fail the parent delivery: {:?}",
+        report.reason_codes
+    );
+    let rows = fixture.store.task_children(turn).expect("children");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let child = &rows[0];
+    assert!(child.detached, "{child:?}");
+    assert_eq!(child.workspace_mode, "read_only", "{child:?}");
+    assert_eq!(
+        child.state, "running",
+        "the barrier keeps it active: {child:?}"
+    );
+    let terminal_before = turn_terminal_event(&fixture.store, turn);
+
+    let finish = fixture.service.finish_after_terminal(turn).await;
+    assert!(finish.cancelled.is_empty(), "{finish:?}");
+    assert_eq!(finish.continued, vec![child.task_id.clone()], "{finish:?}");
+    let end = fixture.service.end_turn(turn);
+    assert!(
+        end.kept,
+        "the detached child still needs the turn's pool: {end:?}"
+    );
+
+    fixture.gate.release("后台只读").await;
+    wait_row_state(&fixture.store, turn, &child.task_id, "settled").await;
+    assert_eq!(
+        turn_terminal_event(&fixture.store, turn),
+        terminal_before,
+        "a late detached result must not rewrite the delivered terminal"
+    );
+
+    let next_provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::text("the next turn reads the receipt"),
+    ])));
+    run_parent_turn(
+        &fixture,
+        Arc::clone(&next_provider),
+        "session:parent",
+        "branch:main",
+        "turn:delivery-readonly-next",
+        "submission:delivery-readonly-next",
+        "what finished?",
+    )
+    .await;
+    let sent = joined_requests(&next_provider);
+    assert!(
+        sent.contains("Results from the subtasks you spawned"),
+        "the late result travels as an existing cross-turn receipt: {sent}"
+    );
+    assert!(sent.contains(&child.task_id), "{sent}");
+    assert!(
+        sent.contains("child finished after it was released"),
+        "{sent}"
+    );
+    assert_eq!(
+        turn_terminal_event(&fixture.store, turn),
+        terminal_before,
+        "collecting the receipt on a later turn leaves the delivered terminal alone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parent_turn_delivers_while_a_write_detached_child_is_held_and_its_late_result_only_reaches_the_next_turn(
+) {
+    use pet_kernel::event::TerminalState;
+    use pet_providers::{Script, ScriptedProvider, ScriptedTurn};
+
+    let fixture = delivery_fixture("delivery-write-detached", Some("detached.txt"));
+    let turn = "turn:delivery-write-detached";
+    fixture
+        .service
+        .begin_turn(turn, fixture.workspace.clone(), Some(32))
+        .expect("the parent ledger");
+    let provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::tool_use(vec![parent_spawn_tool_call(
+            "后台写入",
+            "isolated_write",
+            true,
+        )]),
+        ScriptedTurn::text("the parent answered while its detached write child was held"),
+    ])));
+
+    let report = run_parent_turn(
+        &fixture,
+        Arc::clone(&provider),
+        "session:parent",
+        "branch:main",
+        turn,
+        "submission:delivery-write-detached",
+        "spawn a detached write child and deliver",
+    )
+    .await;
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "a running detached write child must not fail the parent delivery: {:?}",
+        report.reason_codes
+    );
+    let rows = fixture.store.task_children(turn).expect("children");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let child = &rows[0];
+    assert!(child.detached, "{child:?}");
+    assert_eq!(child.workspace_mode, "isolated_write", "{child:?}");
+    assert_eq!(child.state, "running", "{child:?}");
+    assert!(
+        !fixture.workspace.join("detached.txt").exists(),
+        "nothing from a still-running detached child may be merged at delivery"
+    );
+    let terminal_before = turn_terminal_event(&fixture.store, turn);
+
+    let finish = fixture.service.finish_after_terminal(turn).await;
+    assert_eq!(finish.continued, vec![child.task_id.clone()], "{finish:?}");
+    let end = fixture.service.end_turn(turn);
+    assert!(end.kept, "{end:?}");
+
+    fixture.gate.release("后台写入").await;
+    wait_row_state(&fixture.store, turn, &child.task_id, "settled").await;
+    assert!(
+        !fixture.workspace.join("detached.txt").exists(),
+        "the late detached write stays in its own snapshot; no retroactive merge"
+    );
+    let results = fixture.store.task_results(turn).expect("results");
+    let result = results
+        .iter()
+        .find(|row| row.task_id == child.task_id)
+        .expect("the detached child's durable result");
+    assert_eq!(result.kind, "committed", "{result:?}");
+    assert!(
+        result.changed_paths.contains("detached.txt"),
+        "the result really carries the write it made: {result:?}"
+    );
+    assert!(
+        result.consumed_at.is_none(),
+        "a late result is not consumed by the delivered turn: {result:?}"
+    );
+    assert_eq!(
+        turn_terminal_event(&fixture.store, turn),
+        terminal_before,
+        "a late detached result must not rewrite the delivered terminal"
+    );
+
+    let next_provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::text("the next turn reads the receipt"),
+    ])));
+    run_parent_turn(
+        &fixture,
+        Arc::clone(&next_provider),
+        "session:parent",
+        "branch:main",
+        "turn:delivery-write-detached-next",
+        "submission:delivery-write-detached-next",
+        "what finished?",
+    )
+    .await;
+    let sent = joined_requests(&next_provider);
+    assert!(
+        sent.contains("Results from the subtasks you spawned"),
+        "{sent}"
+    );
+    assert!(sent.contains(&child.task_id), "{sent}");
+    assert!(
+        sent.contains("merged into the workspace: no"),
+        "the receipt says the late write was not merged: {sent}"
+    );
+    assert!(
+        !fixture.workspace.join("detached.txt").exists(),
+        "collecting the receipt does not merge the late write either"
+    );
+    assert_eq!(
+        turn_terminal_event(&fixture.store, turn),
+        terminal_before,
+        "collecting the receipt on a later turn leaves the delivered terminal alone"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_parent_turn_merges_a_settled_plain_write_child_while_a_detached_sibling_is_held() {
+    use pet_kernel::event::TerminalState;
+    use pet_providers::{Script, ScriptedProvider, ScriptedTurn};
+
+    let fixture = delivery_fixture("delivery-mixed", Some("result.txt"));
+    let turn = "turn:delivery-mixed";
+    fixture
+        .service
+        .begin_turn(turn, fixture.workspace.clone(), Some(32))
+        .expect("the parent ledger");
+    let release_plain = {
+        let gate = Arc::clone(&fixture.gate);
+        tokio::spawn(async move { gate.release("普通写一胎").await })
+    };
+    let provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::tool_use(vec![
+            parent_spawn_tool_call("普通写一胎", "isolated_write", false),
+            parent_spawn_tool_call("后台写一胎", "isolated_write", true),
+        ]),
+        ScriptedTurn::text("first answer"),
+        ScriptedTurn::text("second answer after the plain child's receipt"),
+    ])));
+
+    let report = run_parent_turn(
+        &fixture,
+        Arc::clone(&provider),
+        "session:parent",
+        "branch:main",
+        turn,
+        "submission:delivery-mixed",
+        "spawn one plain writer and one detached writer, then deliver",
+    )
+    .await;
+    release_plain.await.expect("the plain child was released");
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "the held detached sibling must not fail a delivery that merges the plain child: {:?}",
+        report.reason_codes
+    );
+    let rows = fixture.store.task_children(turn).expect("children");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let plain = rows
+        .iter()
+        .find(|row| !row.detached)
+        .expect("the plain child");
+    let detached = rows
+        .iter()
+        .find(|row| row.detached)
+        .expect("the detached child");
+    assert_eq!(plain.state, "settled", "{plain:?}");
+    assert_eq!(detached.state, "running", "{detached:?}");
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace.join("result.txt")).expect("plain merged"),
+        "written by 普通写一胎\n",
+        "the settled plain write child is a merge candidate even with a detached sibling alive"
+    );
+    let results = fixture.store.task_results(turn).expect("results");
+    let plain_result = results
+        .iter()
+        .find(|row| row.task_id == plain.task_id)
+        .expect("the plain child's result");
+    assert!(
+        plain_result.consumed_at.is_some(),
+        "the plain child's result was consumed by the merge: {plain_result:?}"
+    );
+    let terminal_before = turn_terminal_event(&fixture.store, turn);
+
+    let finish = fixture.service.finish_after_terminal(turn).await;
+    assert_eq!(
+        finish.continued,
+        vec![detached.task_id.clone()],
+        "{finish:?}"
+    );
+    let end = fixture.service.end_turn(turn);
+    assert!(end.kept, "{end:?}");
+
+    fixture.gate.release("后台写一胎").await;
+    wait_row_state(&fixture.store, turn, &detached.task_id, "settled").await;
+    assert_eq!(
+        std::fs::read_to_string(fixture.workspace.join("result.txt")).expect("still merged"),
+        "written by 普通写一胎\n",
+        "the late detached result does not overwrite the merged plain result"
+    );
+    assert_eq!(
+        turn_terminal_event(&fixture.store, turn),
+        terminal_before,
+        "the late detached result leaves the delivered terminal alone"
+    );
+
+    let next_provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::text("the next turn reads the detached receipt"),
+    ])));
+    run_parent_turn(
+        &fixture,
+        Arc::clone(&next_provider),
+        "session:parent",
+        "branch:main",
+        "turn:delivery-mixed-next",
+        "submission:delivery-mixed-next",
+        "what finished?",
+    )
+    .await;
+    let sent = joined_requests(&next_provider);
+    assert!(sent.contains(&detached.task_id), "{sent}");
+    assert!(
+        sent.contains("child finished after it was released"),
+        "{sent}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_user_stop_still_cancels_a_held_detached_child_after_parent_delivery() {
+    use pet_kernel::event::TerminalState;
+    use pet_providers::{Script, ScriptedProvider, ScriptedTurn};
+
+    let fixture = delivery_fixture("delivery-stop", None);
+    let turn = "turn:delivery-stop";
+    fixture
+        .service
+        .begin_turn(turn, fixture.workspace.clone(), Some(32))
+        .expect("the parent ledger");
+    let provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::tool_use(vec![parent_spawn_tool_call("后台待停", "read_only", true)]),
+        ScriptedTurn::text("the parent delivered before the user pressed Stop"),
+    ])));
+    let report = run_parent_turn(
+        &fixture,
+        Arc::clone(&provider),
+        "session:parent",
+        "branch:main",
+        turn,
+        "submission:delivery-stop",
+        "spawn a detached child and deliver",
+    )
+    .await;
+    assert_eq!(report.terminal_state, TerminalState::DeliveredUnverified);
+    let child = fixture
+        .store
+        .task_children(turn)
+        .expect("children")
+        .remove(0);
+    assert!(child.detached && child.state == "running", "{child:?}");
+
+    let finish = fixture.service.finish_after_terminal(turn).await;
+    assert_eq!(finish.continued, vec![child.task_id.clone()], "{finish:?}");
+
+    let stop = fixture.service.cancel_parent(turn).await;
+    assert!(
+        stop.settled >= 1,
+        "a user Stop still settles the detached child: {stop:?}"
+    );
+    let stopped = fixture.service.child(&child.task_id).expect("child");
+    assert!(stopped.phase.is_terminal(), "{stopped:?}");
+    assert_eq!(
+        stopped.result.expect("result").kind,
+        ResultKind::Cancelled,
+        "a user Stop is a cancellation"
+    );
+    wait_row_state(&fixture.store, turn, &child.task_id, "settled").await;
+    assert!(
+        fixture.gate.released().is_empty(),
+        "the stop ends the held child instead of letting it run to completion"
+    );
+    let end = fixture.service.end_turn(turn);
+    assert!(!end.kept, "nothing is left live after the stop: {end:?}");
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn an_unsettled_plain_write_child_still_blocks_prepare_merge() {
+    let root = temp_root("merge-plain-blocked");
+    let store = open_store(&root);
+    seed_connections(&store, connections_document(true));
+    let (service, gate) = service_with(&root, &store, 2, 32);
+    let turn = "turn:plain-blocked";
+    let parent = ParentScope::turn(turn, "session:parent", root.join("workspace"), 32);
+    let receipt = service
+        .spawn(&parent, request("普通写一胎", false, Some("executor")))
+        .await
+        .expect("spawn");
+    wait_phase(&service, &receipt.task_id, ChildPhase::Running).await;
+    let identity = pet_kernel::Identity::new(
+        "profile:f3b",
+        "instance:f3b",
+        1,
+        "backend:local-harness",
+        "session:parent",
+        "branch:main",
+    )
+    .with_turn(turn);
+    // The clock is paused; a delivery-time wait would auto-advance it. The read must not.
+    let before = tokio::time::Instant::now();
+    let error = service
+        .prepare_merge(&identity)
+        .await
+        .expect_err("an unsettled plain write child is still a delivery dependency");
+    let waited = tokio::time::Instant::now() - before;
+    assert_eq!(
+        waited,
+        Duration::ZERO,
+        "prepare_merge reports Pending without opening a second close window"
+    );
+    assert!(
+        error.contains("child tasks have not settled"),
+        "the existing contract is kept for a plain child: {error}"
+    );
+    assert!(
+        matches!(
+            service.merge_readiness(&identity),
+            Ok(pet_harness::tasks::service::MergeReadiness::Pending { .. })
+        ),
+        "the three-way answer names the same unsettled dependency"
+    );
+    assert!(
+        gate.released().is_empty(),
+        "prepare_merge never releases or settles the plain child"
+    );
+    gate.release("普通写一胎").await;
+    wait_row_state(&store, turn, &receipt.task_id, "settled").await;
+}
+
+// ---------------------------------------------------------------------------
+// ⑩ P1-5：最后一个 detached child 的冻结结算在存储恢复后自动重放
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_last_detached_child_refused_settlement_retries_when_the_store_recovers() {
+    use pet_harness::async_inputs::AsyncInputs;
+    use pet_kernel::ports::{AsyncInputSource, AsyncWaitReadiness, AsyncWaitSelector};
+    use pet_kernel::Identity;
+    use pet_tools::background::BackgroundProcesses;
+
+    let root = temp_root("retry-single-detached");
+    let store = open_store(&root);
+    seed_connections(&store, connections_document(true));
+    let (service, gate) = service_with(&root, &store, 2, 32);
+    let turn = "turn:retry-single-detached";
+    let identity = Identity::new(
+        "profile:f3b",
+        "instance:f3b",
+        1,
+        "backend:local-harness",
+        "session:parent",
+        "branch:main",
+    )
+    .with_turn(turn);
+    store
+        .record_turn_start(&identity, turn, None)
+        .expect("turn row recorded");
+    let parent = ParentScope::turn(turn, "session:parent", root.join("workspace"), 32);
+    let child = service
+        .spawn(&parent, request("最后一胎", true, Some("executor")))
+        .await
+        .expect("the last detached child spawns");
+    wait_phase(&service, &child.task_id, ChildPhase::Running).await;
+    wait_started(&gate, 1).await;
+    assert!(
+        service.end_turn(turn).kept,
+        "the running detached child keeps the turn's pool"
+    );
+    let finish = service.finish_after_terminal(turn).await;
+    assert_eq!(finish.continued, vec![child.task_id.clone()], "{finish:?}");
+    assert_eq!(
+        service
+            .ledger(turn)
+            .expect("ledger")
+            .child_reserved(&child.task_id),
+        2,
+        "the spawn's reservation is held until the settlement is written"
+    );
+
+    let inputs = Arc::new(AsyncInputs::new(
+        store.clone(),
+        Arc::clone(&service),
+        Arc::new(BackgroundProcesses::new()),
+    ));
+    let waiting = {
+        let source: Arc<dyn AsyncInputSource> = inputs.async_inputs();
+        let identity = identity.clone();
+        let task_id = child.task_id.clone();
+        tokio::spawn(async move {
+            source
+                .wait(
+                    &identity,
+                    AsyncWaitSelector::Id(task_id),
+                    Duration::from_secs(5),
+                    CancelToken::new(),
+                )
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        !waiting.is_finished(),
+        "wait is blocked while the detached child is still running"
+    );
+
+    let raw = refuse_settle_writes(&root);
+    gate.release("最后一胎").await;
+    wait_settle_attempt(&service, &child.task_id).await;
+
+    let failure = service.settlement_failure(&child.task_id);
+    assert!(
+        failure
+            .as_deref()
+            .unwrap_or_default()
+            .contains("settle refused for this test"),
+        "the store's refusal is the pending settlement's reason: {failure:?}"
+    );
+    assert_eq!(durable_row(&store, turn, &child.task_id).state, "running");
+    assert!(
+        store.task_live_ids().iter().any(|id| id == &child.task_id),
+        "the liveness claim stays held while the row is not written"
+    );
+    assert_eq!(
+        service
+            .ledger(turn)
+            .expect("ledger")
+            .child_reserved(&child.task_id),
+        2,
+        "the reservation stays held while the row is not written"
+    );
+    assert!(store.task_results(turn).expect("results").is_empty());
+    assert!(
+        !waiting.is_finished(),
+        "a refused settlement must not wake wait as if it had finished"
+    );
+
+    raw.execute_batch("DROP TRIGGER refuse_task_settle")
+        .expect("the fault is removed");
+    drop(raw);
+    // No manual `retry_pending_settlements` call: the runner's own Weak/backoff task must
+    // replay the frozen settlement once the store accepts writes again.
+
+    let readiness = tokio::time::timeout(Duration::from_secs(10), waiting)
+        .await
+        .expect("wait wakes after the automatic retry")
+        .expect("the wait task joins");
+    match readiness {
+        AsyncWaitReadiness::Item(item) => {
+            assert_eq!(item.task_id, child.task_id);
+            assert_eq!(item.status, "committed", "{item:?}");
+            assert_eq!(item.receipt, Some(format!("{}@1", child.task_id)));
+            assert!(
+                item.summary
+                    .contains("child finished after it was released"),
+                "{item:?}"
+            );
+        }
+        other => panic!("wait did not receive the settled result: {other:?}"),
+    }
+
+    wait_row_state(&store, turn, &child.task_id, "settled").await;
+    assert!(
+        service.settlement_failure(&child.task_id).is_none(),
+        "the retried record is no longer pending"
+    );
+    let results = store.task_results(turn).expect("results");
+    assert_eq!(
+        results.len(),
+        1,
+        "the automatic retry publishes exactly one result: {results:?}"
+    );
+    assert_eq!(results[0].kind, "committed");
+    assert_eq!(results[0].result_revision, 1);
+    assert!(
+        !store.task_live_ids().iter().any(|id| id == &child.task_id),
+        "the live claim is released with the published record: {:?}",
+        store.task_live_ids()
+    );
+    assert!(
+        service.held_turns().is_empty(),
+        "the finished parent state is reclaimed: {:?}",
+        service.held_turns()
+    );
+    let budget = store
+        .task_budget_audit(turn)
+        .expect("budget audit readable")
+        .expect("the reclaimed turn's budget row");
+    assert_eq!(
+        budget["available"],
+        json!(32),
+        "the reservation came back to the pool with the settlement: {budget}"
+    );
 }

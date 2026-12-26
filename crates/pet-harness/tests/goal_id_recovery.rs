@@ -328,6 +328,246 @@ async fn the_model_can_list_its_goals_and_a_normal_update_still_works() {
     fixture.cleanup();
 }
 
+fn goal_list_tool_result(request: &pet_kernel::ports::ProviderRequest) -> Value {
+    let text = request
+        .messages
+        .iter()
+        .filter(|message| message.role == Role::Tool)
+        .map(|message| message.text.as_str())
+        .find(|text| text.contains("\"goals\""))
+        .expect("the model saw a goal.list result");
+    serde_json::from_str(text.trim())
+        .unwrap_or_else(|error| panic!("goal.list body is JSON ({error}): {text}"))
+}
+
+fn assert_goal_list_description_scope(description: &str) {
+    assert!(
+        description.contains("goal.objective at revision 0")
+            && description.contains("not Goal-service records"),
+        "goal.list description must scope non-record live blocks to revision 0: {description}"
+    );
+    assert!(
+        description.contains("goal.objective at revision >= 1")
+            && description.contains("reflects a Goal-service goal"),
+        "goal.list description must state recorded goal.objective reflects a Goal-service goal: {description}"
+    );
+    assert!(
+        description.contains("Closed goals") && description.contains("after their live block retires"),
+        "goal.list description must state closed goals remain listed after live block retirement: {description}"
+    );
+    assert!(
+        !description.contains("goal.objective / goal.steering.* blocks are derived"),
+        "goal.list description must not blanket-claim every live goal.objective is derived: {description}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_prompt_derived_goal_and_empty_goal_list_state_one_semantics() {
+    let prompt = "Summarize the weekly notes into a two-page brief.";
+    let fixture = Fixture::new(
+        "ordinary-goal-semantics",
+        vec![
+            tool_call("goal.list", json!({})),
+            ScriptedTurn::text("summarized"),
+        ],
+    );
+    fixture.run("turn:t1", "submission:ordinary", prompt).await;
+
+    let request = fixture.request();
+    let live_text = request
+        .messages
+        .iter()
+        .map(|message| message.text.as_str())
+        .find(|text| text.contains("[live context] goal.objective"))
+        .expect("the ordinary prompt's goal block is still carried in live context");
+    let derived_header = live_text
+        .lines()
+        .find(|line| line.contains("[live context] goal.objective"))
+        .expect("derived goal header line");
+    assert!(
+        derived_header.contains("derived from the user message at sequence"),
+        "derived provenance must name the user message, not a record write: {derived_header}"
+    );
+    assert!(
+        derived_header.contains("not a Goal-service goal record"),
+        "derived header must state it is not a Goal-service record: {derived_header}"
+    );
+    assert!(
+        !derived_header.contains("written at sequence"),
+        "{derived_header}"
+    );
+    assert!(
+        live_text.contains(prompt),
+        "the derived block keeps the user's original text verbatim: {live_text}"
+    );
+
+    let declared = request
+        .tools
+        .iter()
+        .find(|tool| tool.name == "goal.list")
+        .expect("goal.list stays declared and callable");
+    assert!(
+        declared.description.contains("Goal-service")
+            && declared.description.contains("[live context]")
+            && declared.description.contains("goal.create"),
+        "goal.list description must separate Goal-service records from live-context restatements: {}",
+        declared.description
+    );
+    assert_goal_list_description_scope(&declared.description);
+
+    let result = goal_list_tool_result(&request);
+    assert_eq!(result["goals"], json!([]), "{result}");
+    assert_eq!(result["count"], json!(0), "{result}");
+    assert_eq!(result["total"], json!(0), "{result}");
+    let note = result["note"]
+        .as_str()
+        .expect("an empty goal.list explains what is empty alongside live-context goal blocks");
+    assert!(
+        note.contains("Goal-service") && note.contains("[live context]"),
+        "empty note must reconcile goal.list with live-context blocks: {note}"
+    );
+    assert!(
+        note.contains("goal.objective at revision 0")
+            && note.contains("goal.objective at revision >= 1")
+            && note.contains("Closed goals")
+            && note.contains("after their live block retires"),
+        "empty note must also scope revision 0 vs >= 1 and closed-goal listing: {note}"
+    );
+
+    fixture.cleanup();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn goal_list_still_serves_real_goal_service_records_without_the_empty_note() {
+    let fixture = fixture_with_goal("nonempty-goal-list").await;
+    let real = fixture.goal_id();
+    let fixture = fixture.with_provider(vec![
+        tool_call("goal.list", json!({})),
+        ScriptedTurn::text("listed"),
+    ]);
+    fixture
+        .run("turn:t2", "submission:list-real", "Keep going.")
+        .await;
+
+    let request = fixture.request();
+    let result = goal_list_tool_result(&request);
+    assert_eq!(result["total"], json!(1), "{result}");
+    assert_eq!(result["goals"][0]["goalId"], json!(real), "{result}");
+    assert!(
+        result.get("note").is_none(),
+        "non-empty results carry no empty note: {result}"
+    );
+
+    let headers: Vec<&str> = request
+        .messages
+        .iter()
+        .flat_map(|message| message.text.lines())
+        .filter(|line| line.contains("[live context] goal.objective"))
+        .collect();
+    let derived_header = headers
+        .iter()
+        .find(|line| line.contains("revision 0;"))
+        .expect("the turn's earlier derived block was also appended");
+    assert!(
+        derived_header.contains("derived from the user message at sequence")
+            && derived_header.contains("not a Goal-service goal record"),
+        "the derived block stays explicitly labelled even beside a recorded goal: {derived_header}"
+    );
+    let recorded_header = headers
+        .iter()
+        .find(|line| line.contains("written by event:live-goal"))
+        .expect("the recorded Goal-service goal block is present");
+    assert!(
+        !recorded_header.contains("not a Goal-service goal record")
+            && !recorded_header.contains("derived from"),
+        "a real Goal-service recorded block is never labelled as a derived non-record: {recorded_header}"
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|line| line.contains("[live context] goal.objective")
+                && line.contains("revision 1;")),
+        "the recorded revision 1 block is still rendered: {headers:?}"
+    );
+
+    fixture.cleanup();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recorded_and_derived_live_blocks_and_retired_goal_match_goal_list_contract() {
+    let fixture = fixture_with_goal("recorded-derived-coexist").await;
+    let real = fixture.goal_id();
+    let fixture = fixture.with_provider(vec![
+        tool_call(
+            "goal.update",
+            json!({"goalId": real, "status": "clear", "evidence": "commitment finished"}),
+        ),
+        tool_call("goal.list", json!({})),
+        ScriptedTurn::text("listed after close"),
+    ]);
+    fixture
+        .run("turn:t2", "submission:close-and-list", "Close it and list.")
+        .await;
+
+    let request = fixture.request();
+    let declared = request
+        .tools
+        .iter()
+        .find(|tool| tool.name == "goal.list")
+        .expect("goal.list declared");
+    assert_goal_list_description_scope(&declared.description);
+
+    let headers: Vec<&str> = request
+        .messages
+        .iter()
+        .flat_map(|message| message.text.lines())
+        .filter(|line| line.contains("goal.objective"))
+        .collect();
+    assert!(
+        headers
+            .iter()
+            .any(|line| line.contains("[live context] goal.objective")
+                && line.contains("revision 0;")),
+        "derived revision 0 goal.objective block is present in context: {headers:?}"
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|line| line.contains("[live context] goal.objective")
+                && line.contains("revision 1;")),
+        "recorded revision >= 1 goal.objective block is present in context: {headers:?}"
+    );
+    assert!(
+        headers
+            .iter()
+            .any(|line| line.contains("goal.objective retired; disregard previous versions")),
+        "closing the goal retired its recorded live block in context: {headers:?}"
+    );
+
+    let result = goal_list_tool_result(&request);
+    assert_eq!(
+        result["total"],
+        json!(1),
+        "closed goal still counted by goal.list: {result}"
+    );
+    assert_eq!(result["count"], json!(1), "{result}");
+    let row = result["goals"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["goalId"] == json!(real)))
+        .expect("closed goal row still listed");
+    assert_eq!(
+        row["status"],
+        json!("cancelled"),
+        "closed goal listed with its closed status: {row}"
+    );
+    assert!(
+        result.get("note").is_none(),
+        "non-empty list carries no empty note: {result}"
+    );
+
+    fixture.cleanup();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn reading_one_goal_gives_the_model_its_state_and_the_ids_to_retry() {
     let fixture = fixture_with_goal("read").await;

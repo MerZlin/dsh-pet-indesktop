@@ -52,6 +52,23 @@ const ABSOLUTE: &str =
     r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?(Z|[+-][0-9]{2}:[0-9]{2})$";
 const TASK_ID: &str = r"^[0-9a-f]{32}$";
 
+/// The most bytes one schedule receipt may weigh, as the descriptor's byte field counts them.
+///
+/// One answer is one delivery, so the receipt takes the crate's inline answer ceiling
+/// ([`crate::EXEC_INLINE_BUDGET_BYTES`]) instead of a second 16 KiB literal: that is the number
+/// `exec.run` already fits its preview block into.
+///
+/// It is the **host reply's** bound, not a delivery page. The RPC layer refuses a
+/// `scheduleHost.respond` frame larger than its own `RESPONSE_BYTES` (16 384, in
+/// `pet_rpc::schedule_host`), so a receipt this tool forwards is already under that bound — and a
+/// `listed` receipt may carry up to 60 task summaries inside it. The `tool_delivery` page
+/// constants are a different quantity: 6 000 is one page of **characters**, and declaring it here
+/// would put the tool's ceiling below a receipt the host is allowed to send. The two bounds are
+/// equal today, and the receipt relies on it: a declared ceiling above the RPC frame bound would
+/// describe a reply the host cannot send, and one below it would cut a receipt the host is
+/// allowed to send whole. Moving either number has to look at the other.
+const RECEIPT_BYTES: u64 = crate::EXEC_INLINE_BUDGET_BYTES as u64;
+
 pub fn parameters(verb: &str) -> Value {
     let obj = |properties: Value, required: Value| json!({"type": "object", "additionalProperties": false, "properties": properties, "required": required});
     match verb {
@@ -64,6 +81,7 @@ pub fn parameters(verb: &str) -> Value {
             let mut schema = obj(
                 json!({
                     "action": {"enum": ["notify", "remember"], "type": "string"},
+                    "scope": {"enum": ["workspace", "global"], "type": "string"},
                     "text": {"type": "string", "minLength": 1, "maxLength": NOTIFY_CHARS},
                     "title": {"type": "string", "minLength": 1, "maxLength": TITLE_CHARS},
                     "when": {"oneOf": [{"type": "integer", "minimum": -MAX_PERIOD, "maximum": MAX_PERIOD}, {"type": "string", "pattern": ABSOLUTE}]},
@@ -76,9 +94,12 @@ pub fn parameters(verb: &str) -> Value {
             );
             schema["oneOf"] = json!([
                 {"required": ["when"], "not": {"required": ["every"]}},
-                {"required": ["every"], "not": {"required": ["when"]}, "properties": {"action": {"const": "notify"}}}
+                {"type": "object", "required": ["every"], "not": {"required": ["when"]}, "properties": {"action": {"const": "notify"}}}
             ]);
-            schema["allOf"] = json!([{"if": {"properties": {"action": {"const": "remember"}}}, "then": {"properties": {"text": {"maxLength": REMEMBER_CHARS}}}}]);
+            schema["allOf"] = json!([
+                {"if": {"type": "object", "properties": {"action": {"const": "remember"}}}, "then": {"type": "object", "properties": {"text": {"maxLength": REMEMBER_CHARS}}}},
+                {"if": {"type": "object", "properties": {"scope": {"const": "global"}}, "required": ["scope"]}, "then": {"type": "object", "properties": {"action": {"const": "notify"}}}}
+            ]);
             schema
         }
         _ => unreachable!("schedule verb"),
@@ -184,9 +205,18 @@ fn valid(verb: &str, args: &Value) -> bool {
                 Some("remember") => REMEMBER_CHARS,
                 _ => return false,
             };
-            fields
-                .keys()
-                .all(|key| matches!(key.as_str(), "action" | "text" | "title" | "when" | "every"))
+            let scope = fields.get("scope");
+            let global = scope.is_some_and(|value| value.as_str() == Some("global"));
+            fields.keys().all(|key| {
+                matches!(
+                    key.as_str(),
+                    "action" | "scope" | "text" | "title" | "when" | "every"
+                )
+            }) && scope.is_none_or(|value| {
+                value
+                    .as_str()
+                    .is_some_and(|name| matches!(name, "workspace" | "global"))
+            }) && !(global && cap != NOTIFY_CHARS)
                 && text(&args["text"], cap)
                 && fields.get("title").is_none_or(|v| text(v, TITLE_CHARS))
                 && match (fields.get("when"), fields.get("every")) {
@@ -204,9 +234,9 @@ impl Tool for Schedule {
         ToolDescriptor {
             name: self.name.into(), implementation_version: "1".into(), effect_class: EffectClass::Read,
             risk_level: RiskLevel::Low, read_only: self.verb == "list", concurrent_safe: false,
-            timeout_ms: self.timeout_ms, max_output_bytes: 16_384, approval_requirement: ApprovalRequirement::None,
+            timeout_ms: self.timeout_ms, max_output_bytes: RECEIPT_BYTES, approval_requirement: ApprovalRequirement::None,
             description: match self.verb {
-                "create" => "Propose a reminder or a one-time workspace memory; the host must confirm it. Do not repeat a request with an unknown outcome.",
+                "create" => "Propose a reminder or a one-time workspace memory; a session without a workspace may only propose a notify reminder with scope \"global\". The host must confirm it. Do not repeat a request with an unknown outcome.",
                 "list" => "List this workspace's scheduled tasks without their bodies.",
                 _ => "Ask the host to cancel future occurrences of a task by its full ID.",
             }.into(), parameters: parameters(self.verb),
@@ -337,6 +367,45 @@ mod tests {
     }
 
     #[test]
+    fn schedule_schemas_declare_types_for_the_strict_provider_subset() {
+        fn check(schema: &Value) {
+            let Some(object) = schema.as_object() else {
+                return;
+            };
+            if object.contains_key("properties") {
+                assert_eq!(object.get("type").and_then(Value::as_str), Some("object"));
+            }
+            if object.contains_key("items") {
+                assert_eq!(object.get("type").and_then(Value::as_str), Some("array"));
+            }
+            if object.contains_key("enum") {
+                assert!(object.contains_key("type"));
+            }
+            for (key, value) in object {
+                match key.as_str() {
+                    "properties" => {
+                        for property in value.as_object().expect("properties").values() {
+                            check(property);
+                        }
+                    }
+                    "items" | "if" | "then" | "else" | "not" | "additionalProperties" => {
+                        check(value);
+                    }
+                    "allOf" | "anyOf" | "oneOf" => {
+                        for branch in value.as_array().expect("schema branches") {
+                            check(branch);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for verb in ["create", "list", "cancel"] {
+            check(&parameters(verb));
+        }
+    }
+
+    #[test]
     fn schema_and_runtime_reject_extra_authority_and_invalid_shapes() {
         for (verb, args, expected) in [
             ("list", json!({}), true),
@@ -382,9 +451,252 @@ mod tests {
                 json!({"action":"notify","text":"water","when":300,"character":"other"}),
                 false,
             ),
+            (
+                "create",
+                json!({"action":"notify","text":"water","when":300,"scope":"global"}),
+                true,
+            ),
+            (
+                "create",
+                json!({"action":"notify","text":"water","every":{"period_s":300},"scope":"global"}),
+                true,
+            ),
+            (
+                "create",
+                json!({"action":"remember","text":"a fact","when":"2027-01-03T07:01+08:00","scope":"global"}),
+                false,
+            ),
+            (
+                "create",
+                json!({"action":"notify","text":"water","when":300,"scope":"team"}),
+                false,
+            ),
         ] {
             assert_eq!(valid(verb, &args), expected, "{verb} {args}");
             assert_eq!(parameters(verb)["additionalProperties"], false);
         }
+    }
+
+    /// A global reminder is a notify-only proposal the host resolves without a workspace: the
+    /// schema stops `remember` from naming that scope on its own, and nothing is rewritten on
+    /// the way out — the host receives the arguments the model wrote.
+    #[tokio::test]
+    async fn a_global_reminder_is_notify_only_and_is_forwarded_verbatim() {
+        use std::sync::Mutex;
+
+        struct Recording(Mutex<Vec<Value>>);
+
+        impl SchedulePort for Recording {
+            fn request<'a>(
+                &'a self,
+                _identity: Identity,
+                _verb: &'static str,
+                arguments: &'a Value,
+                _cancel: CancelToken,
+            ) -> BoxFut<'a, Value> {
+                self.0.lock().expect("port").push(arguments.clone());
+                Box::pin(async {
+                    json!({"status": "created", "task_id": "0123456789abcdef0123456789abcdef"})
+                })
+            }
+        }
+
+        let schema = parameters("create");
+        assert_eq!(
+            schema["properties"]["scope"]["enum"],
+            json!(["workspace", "global"])
+        );
+        assert!(
+            schema["allOf"]
+                .as_array()
+                .is_some_and(|rules| rules.iter().any(|rule| {
+                    rule["if"]["properties"]["scope"]["const"] == json!("global")
+                        && rule["then"]["properties"]["action"]["const"] == json!("notify")
+                })),
+            "the schema must forbid remember under scope=global"
+        );
+        let port = Arc::new(Recording(Mutex::new(Vec::new())));
+        let mut registry = ToolRegistry::default();
+        register(&mut registry, port.clone(), 1_000);
+        let tool = registry.get("schedule.create").expect("registered");
+        let root = crate::test_support::temp_dir("schedule-global");
+        let ctx = crate::test_support::context(&root, "operation:schedule-global");
+        let arguments =
+            json!({"action": "notify", "text": "water the plants", "when": 600, "scope": "global"});
+        let prepared = tool
+            .prepare(&arguments, &ctx)
+            .expect("a valid global proposal");
+        let result = tool.execute(&prepared, ctx, CancelToken::new()).await;
+        assert_eq!(result.outcome, Outcome::Succeeded);
+        let seen = port.0.lock().expect("port");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0], arguments,
+            "the host receives the model's scope unchanged"
+        );
+        drop(seen);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The declared ceiling is the host reply's bound, not a delivery page: it is what the RPC
+    /// layer already refuses to exceed, and it sits above one page because a `listed` receipt
+    /// may carry sixty summaries.
+    /// A tiny JSON Schema evaluator for the keywords the create schema uses, so the tests
+    /// check what the schema accepts instead of inspecting its shape.
+    fn schema_accepts(schema: &Value, instance: &Value) -> bool {
+        match schema.get("type").and_then(Value::as_str) {
+            Some("object") if !instance.is_object() => return false,
+            Some("string") if !instance.is_string() => return false,
+            Some("integer") if !instance.is_i64() => return false,
+            _ => {}
+        }
+        if let Some(object) = instance.as_object() {
+            if let Some(required) = schema.get("required").and_then(Value::as_array) {
+                if !required
+                    .iter()
+                    .all(|key| key.as_str().is_some_and(|key| object.contains_key(key)))
+                {
+                    return false;
+                }
+            }
+            if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+                for (key, value) in object {
+                    match properties.get(key) {
+                        Some(subschema) => {
+                            if !schema_accepts(subschema, value) {
+                                return false;
+                            }
+                        }
+                        None if schema.get("additionalProperties") == Some(&json!(false)) => {
+                            return false
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+        if let Some(text) = instance.as_str() {
+            if schema["minLength"]
+                .as_u64()
+                .is_some_and(|min| (text.chars().count() as u64) < min)
+                || schema["maxLength"]
+                    .as_u64()
+                    .is_some_and(|max| (text.chars().count() as u64) > max)
+            {
+                return false;
+            }
+            if let Some(enumeration) = schema.get("enum").and_then(Value::as_array) {
+                if !enumeration.contains(instance) {
+                    return false;
+                }
+            }
+        }
+        if let Some(number) = instance.as_i64() {
+            if schema["minimum"].as_i64().is_some_and(|min| number < min)
+                || schema["maximum"].as_i64().is_some_and(|max| number > max)
+            {
+                return false;
+            }
+        }
+        if let Some(expected) = schema.get("const") {
+            if instance != expected {
+                return false;
+            }
+        }
+        if let Some(options) = schema["oneOf"].as_array() {
+            let matches = options
+                .iter()
+                .filter(|option| schema_accepts(option, instance))
+                .count();
+            if matches != 1 {
+                return false;
+            }
+        }
+        if let Some(rules) = schema["allOf"].as_array() {
+            for rule in rules {
+                let applies = match rule.get("if") {
+                    Some(condition) => schema_accepts(condition, instance),
+                    None => true,
+                };
+                if applies
+                    && rule
+                        .get("then")
+                        .is_some_and(|then| !schema_accepts(then, instance))
+                {
+                    return false;
+                }
+            }
+        }
+        if let Some(negated) = schema.get("not") {
+            if schema_accepts(negated, instance) {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn scope_defaults_allow_workspace_remember_but_global_stays_notify_only() {
+        let schema = parameters("create");
+        let cases = [
+            (
+                json!({"action":"remember","text":"a fact","when":300}),
+                true,
+            ),
+            (
+                json!({"action":"remember","text":"a fact","when":300,"scope":"global"}),
+                false,
+            ),
+            (
+                json!({"action":"notify","text":"water","when":300,"scope":"global"}),
+                true,
+            ),
+            (
+                json!({"action":"remember","text":"a fact","when":300,"scope":"workspace"}),
+                true,
+            ),
+        ];
+        for (arguments, accepted) in cases {
+            assert_eq!(
+                schema_accepts(&schema, &arguments),
+                accepted,
+                "schema {arguments}"
+            );
+            assert_eq!(valid("create", &arguments), accepted, "runtime {arguments}");
+        }
+    }
+
+    #[test]
+    fn the_declared_receipt_ceiling_is_the_host_reply_bound() {
+        struct Unused;
+
+        impl SchedulePort for Unused {
+            fn request<'a>(
+                &'a self,
+                _identity: Identity,
+                _verb: &'static str,
+                _arguments: &'a Value,
+                _cancel: CancelToken,
+            ) -> BoxFut<'a, Value> {
+                Box::pin(async { json!({"status": "listed"}) })
+            }
+        }
+
+        let mut registry = ToolRegistry::default();
+        register(&mut registry, Arc::new(Unused), 1_000);
+        let descriptor = registry
+            .get("schedule.list")
+            .expect("registered")
+            .descriptor();
+        assert_eq!(
+            descriptor.max_output_bytes,
+            crate::EXEC_INLINE_BUDGET_BYTES as u64,
+            "the descriptor declares the crate's one-answer inline ceiling — the same number \
+             exec.run fits its preview into — not a separately written literal"
+        );
+        assert!(
+            RECEIPT_BYTES > pet_kernel::tool_delivery::TOOL_PAGE_PAYLOAD_CONSERVATIVE_BYTES as u64,
+            "a page-shaped ceiling would sit below a legal 60-summary receipt"
+        );
     }
 }

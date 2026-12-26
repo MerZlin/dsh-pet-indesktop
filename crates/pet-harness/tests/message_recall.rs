@@ -285,6 +285,7 @@ impl Fixture {
         let state = pet_context::assemble(
             "you are a test assistant",
             History {
+                seed: None,
                 events: &history.events,
                 earlier_compaction: history.earlier_compaction.as_ref(),
                 truncated_before: history.truncated_before,

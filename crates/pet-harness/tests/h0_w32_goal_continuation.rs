@@ -38,6 +38,7 @@ async fn continuations_are_reserved_durably_with_bounded_backoff_before_executio
             max_continuations: Some(2),
             max_work_requests: Some(10),
             max_active_ms: Some(10000),
+            ..GoalBudget::default()
         },
         true,
     )
@@ -158,6 +159,7 @@ fn an_over_budget_observation_cannot_claim_success_even_with_passing_evidence() 
             turn_id: "turn:over".into(),
             attempt: 1,
             workspace_digest: "workspace:one".into(),
+            content_digest: "workspace:one".into(),
             action_digest: "action".into(),
             artifact_digest: "artifact".into(),
             new_facts_digest: "facts".into(),
@@ -174,6 +176,7 @@ fn an_over_budget_observation_cannot_claim_success_even_with_passing_evidence() 
                 evidence_ref: "blob:proof".into(),
                 independence: Independence::Machine,
                 passed: true,
+                proof_source: None,
             }],
         })
         .unwrap();

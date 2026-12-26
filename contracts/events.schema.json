@@ -106,6 +106,56 @@
         "properties": {"payload": {"$ref": "#/$defs/payloadQuestionAnswered"}},
         "description": "What became of that question: the person's words verbatim when somebody answered, or the honest reason nobody did (unavailable / expired / cancelled). The answer is a person's statement about a question, never a permission: no grant, approval or policy change is expressible here."
       }
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "plan_revision"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadPlanRevision"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "steering_receipt"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadSteeringReceipt"}}}
+    },
+    {
+      "if": {"required": ["category"], "properties": {"category": {"const": "live_context_block"}}},
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadLiveContextBlock"}}}
+    },
+    {
+      "if": {
+        "required": ["category"],
+        "properties": {"category": {"const": "context_fold_declined"}}
+      },
+      "then": {
+        "properties": {"payload": {"$ref": "#/$defs/payloadContextFoldDeclined"}},
+        "description": "One assembly needed a cut and found none. The record names why (no readable records, no boundary, a boundary that would split a call from its result, or a cut that would not advance) and the numbers the decision used, so \"over budget and never compacted\" stops being an unexplained state. It never replaces the context_compaction record a real cut writes: a decline is a fact about an attempt, not a cut."
+      }
+    },
+    {
+      "if": {
+        "required": ["category"],
+        "properties": {"category": {"const": "side_question_started"}}
+      },
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadSideQuestion"}}}
+    },
+    {
+      "if": {
+        "required": ["category"],
+        "properties": {"category": {"const": "side_question_completed"}}
+      },
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadSideQuestion"}}}
+    },
+    {
+      "if": {
+        "required": ["category"],
+        "properties": {"category": {"const": "side_question_failed"}}
+      },
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadSideQuestion"}}}
+    },
+    {
+      "if": {
+        "required": ["category"],
+        "properties": {"category": {"const": "side_question_cancelled"}}
+      },
+      "then": {"properties": {"payload": {"$ref": "#/$defs/payloadSideQuestion"}}}
     }
   ],
   "description": "Provider-neutral event taxonomy for the authoritative event log. An event has exactly two watermark stages, durable and published: a record only exists at all after its transaction committed, and only a published record may be served to subscribers. There is no accepted stage on an event — acceptance is a lifecycle of the separate submission receipt record (see durability.md §2.1). Streaming display snapshots and progress frames are transport-level and are never events.",
@@ -135,7 +185,15 @@
         "cancel_resolution",
         "question_pending",
         "question_answered",
-        "context_projection"
+        "context_projection",
+        "plan_revision",
+        "steering_receipt",
+        "live_context_block",
+        "context_fold_declined",
+        "side_question_started",
+        "side_question_completed",
+        "side_question_failed",
+        "side_question_cancelled"
       ]
     },
     "eventIdentity": {
@@ -241,6 +299,20 @@
         },
         "payloadDigest": {"$ref": "#/$defs/digest"},
         "canonicalizationVersion": {"const": "g1-cjson-v1"},
+        "attachments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "path", "bytes"],
+            "properties": {
+              "kind": {"const": "image"},
+              "path": {"type": "string", "minLength": 1},
+              "bytes": {"type": "integer", "minimum": 1},
+              "sha256": {"$ref": "#/$defs/digest"}
+            }
+          }
+        },
         "contentRef": {"$ref": "#/$defs/blobRef"},
         "userTextRef": {"$ref": "#/$defs/blobRef"},
         "userTextVersion": {"const": 1},
@@ -399,6 +471,31 @@
             "hitRate": {
               "oneOf": [{"type": "number", "minimum": 0}, {"type": "null"}],
               "description": "cachedInputTokens / inputTokens, null when either side is unknown. A 0 here means a reported miss, never a missing observation."
+            },
+            "previousInputTokens": {
+              "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+              "description": "Full input of the previous comparable Round row (planner/answer), null when there is none or this row is not a Round request. Used to tell a normal append from an unexplained miss."
+            },
+            "cacheMissTokens": {
+              "oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}],
+              "description": "inputTokens - cachedInputTokens when measured usage reported a cached count no larger than the input; null when the cache is unreported or the provider's count exceeds the input (inconsistent with L8 and never saturated into a fabricated full hit)."
+            },
+            "missKind": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "cache_unreported",
+                    "cold_start",
+                    "epoch_break",
+                    "shape_change",
+                    "normal_append",
+                    "server_miss_or_unknown"
+                  ]
+                },
+                {"type": "null"}
+              ],
+              "description": "Observation category for this request's cache miss: cache_unreported (no measured cache), cold_start (first comparable Round request), epoch_break (different prefix epoch), shape_change (non-Round request with no comparable Round prefix), normal_append (same epoch, miss within appended input plus alignment tolerance), server_miss_or_unknown (same epoch, larger miss or uncomputable). An observation, not a server-side diagnosis."
             }
           }
         },
@@ -421,6 +518,46 @@
         "contextComposition": {
           "oneOf": [{"$ref": "#/$defs/contextComposition"}, {"type": "null"}],
           "description": "What this request's prompt was made of, when the producer states it. Optional and additive: a row written before this field existed carries no composition and is still a valid row, which is why an older log needs no migration. It is a **split of one estimate**, not a second usage account: every number in it is bytes-per-token arithmetic, the row's own inputTokens/outputTokens stay the only measurements, and `estimatedInputTokens` is the number the assembler's own estimate stated. A reader that finds a provider report must use it and treat the split as a hypothesis — which is what `measured` inside the composition is for."
+        },
+        "requestShape": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["intent", "reasoningEnabled", "toolsOffered", "shapeChanges"],
+              "properties": {
+                "intent": {
+                  "type": "string",
+                  "enum": ["round", "parent_wrap_up", "finalization", "checkpoint", "summary"],
+                  "description": "The raw request intent the loop asked for: a plain Round, a parent wrap-up, a length/shape finalization, a checkpoint, or a compaction summary. Kept separate from requestKind, which merges the recovery shapes into finalization."
+                },
+                "reasoningEnabled": {
+                  "oneOf": [{"type": "boolean"}, {"type": "null"}],
+                  "description": "Whether the request asked the provider to think, or null when the producer did not know (the interrupted-turn backfill carries no communication facts)."
+                },
+                "toolsOffered": {
+                  "oneOf": [{"type": "boolean"}, {"type": "null"}],
+                  "description": "Whether the request attached the turn's tool declarations, or null when unknown (the interrupted-turn backfill)."
+                },
+                "shapeChanges": {
+                  "type": "array",
+                  "maxItems": 2,
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "reasoning_disabled",
+                      "reasoning_enabled",
+                      "tools_withheld",
+                      "tools_restored"
+                    ]
+                  },
+                  "description": "How a Round request differs from the previous Round row's (reasoningEnabled, toolsOffered): reasoning_disabled/reasoning_enabled and tools_withheld/tools_restored. Empty for non-Round requests, for the first Round request, and for any dimension either side leaves unknown."
+                }
+              }
+            },
+            {"type": "null"}
+          ],
+          "description": "What shape this request had on the wire, so a cache miss can be read against the request that caused it (a reasoning-disabled retry, a tools-withheld finalization, a checkpoint or a summary). Optional and additive: a row written before this field existed omits it (or carries null) and still validates with no migration."
         }
       },
       "description": "The request's own usage row, carried on the message it belongs to. A turn total without rows is a number nobody can decompose."
@@ -642,6 +779,27 @@
           "description": "outcome_unknown means the side effect may or may not have happened. It is never silently retried and never reported as not executed."
         },
         "pairState": {"type": "string", "enum": ["paired", "unpaired_synthetic", "audit_only"]},
+        "toolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "The tool the model asked for when this is an `unpaired_synthetic` result written for a call refused before a `tool_call` record existed (invalid arguments, policy refusal, cancellation, unknown tool). Absent for paired results (their `tool_call` record names the tool) and for older records."
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["targetKind"],
+          "properties": {
+            "targetKind": {
+              "type": "string",
+              "enum": ["file", "directory", "remote", "process", "desktop", "unknown"]
+            },
+            "normalizedTarget": {"type": "string", "maxLength": 4096},
+            "versionState": {"type": "string", "enum": ["present", "absent", "unknown"]},
+            "targetVersion": {"oneOf": [{"$ref": "#/$defs/digest"}, {"type": "null"}]}
+          },
+          "description": "A bounded, safe description of the target a refused call named, when its arguments carried one that can be extracted without recording the arguments themselves or any sensitive value. Present only on `unpaired_synthetic` results that preserve the refused call's known identity; absent when no safe target exists or on older records."
+        },
         "outputRef": {"$ref": "#/$defs/blobRef"},
         "outputDigest": {"$ref": "#/$defs/digest"},
         "summary": {"type": "string", "maxLength": 4096},
@@ -765,6 +923,7 @@
           },
           "description": "The pictures this result recorded (B12/F14). Optional: a build before this field existed never wrote it, and a result that read no picture has nothing to say."
         },
+        "planRevision": {"$ref": "#/$defs/payloadPlanRevision"},
         "artifacts": {
           "type": "object",
           "additionalProperties": false,
@@ -1165,6 +1324,20 @@
           "type": "string",
           "enum": ["user", "policy", "system"],
           "description": "Who asked for the fork. `user` is a person taking a message back; `policy`/`system` are the harness itself. Creation time is the envelope's `recordedAt`, not a second field: two clocks could disagree."
+        },
+        "anchorBranchId": {
+          "$ref": "#/$defs/namespacedId",
+          "description": "The ancestor branch that owns `anchorEventId` when the recalled message was inherited through earlier forks. Optional: records written before inherited-anchor support omit it and sit on a parent-local cut."
+        },
+        "anchorLineagePosition": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The anchor's position in the parent's visible lineage. Present with `anchorBranchId`, and exactly one after `lineageCut`."
+        },
+        "lineageCut": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The last visible lineage position the child inherits when `anchorBranchId` is set; `0` states no inherited record remains before the new head. Present with `anchorBranchId`."
         }
       }
     },
@@ -1335,9 +1508,313 @@
             "length": {"type": "integer", "minimum": 0},
             "outputRef": {"$ref": "#/$defs/blobRef"}
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "taskId", "revision", "program"],
+          "properties": {
+            "kind": {"const": "background_started"},
+            "taskId": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The background process run this fact starts."
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Which run of this task id on this branch this start is. A restart may reuse an in-memory id; the revision keeps receipts distinct."
+            },
+            "program": {
+              "type": "string",
+              "minLength": 1,
+              "description": "What was started, read back without trusting the in-memory process table."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "taskId",
+            "revision",
+            "program",
+            "status",
+            "exitCode",
+            "stopReason",
+            "stdoutRef",
+            "stderrRef"
+          ],
+          "properties": {
+            "kind": {"const": "background_ended"},
+            "taskId": {"type": "string", "minLength": 1},
+            "revision": {"type": "integer", "minimum": 1},
+            "program": {"type": "string", "minLength": 1},
+            "status": {
+              "type": "string",
+              "enum": ["completed", "failed", "cancelled", "unknown"],
+              "description": "The terminal status. `unknown` is the honest answer when the owner process died before recording a terminal; it is never upgraded to completed."
+            },
+            "exitCode": {
+              "oneOf": [{"type": "integer"}, {"type": "null"}],
+              "description": "The process exit code when one was observed; null when the terminal is unknown."
+            },
+            "stopReason": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+            "stdoutRef": {
+              "oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}],
+              "description": "The complete stdout log reference, when one landed. Null states there is no reference."
+            },
+            "stderrRef": {
+              "oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}],
+              "description": "The complete stderr log reference, when one landed. Null states there is no reference."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "taskId", "revision", "stream", "blobRef", "complete", "error"],
+          "properties": {
+            "kind": {"const": "background_output_finalized"},
+            "taskId": {"type": "string", "minLength": 1},
+            "revision": {"type": "integer", "minimum": 1},
+            "stream": {"type": "string", "enum": ["stdout", "stderr"]},
+            "blobRef": {
+              "$ref": "#/$defs/blobRef",
+              "description": "The reference to one finished stream of this run. It is a separate fact because a stream can finish draining after the immutable terminal was written; the projection folds it into the run, so the terminal is never rewritten."
+            },
+            "complete": {
+              "type": "boolean",
+              "description": "Whether the reader reached EOF, or stopped with an error instead."
+            },
+            "error": {
+              "oneOf": [{"type": "string"}, {"type": "null"}],
+              "description": "Why the reader stopped short, when it did. Null when the whole stream was read."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "taskId", "revision"],
+          "properties": {
+            "kind": {"const": "background_accepted"},
+            "taskId": {"type": "string", "minLength": 1},
+            "revision": {"type": "integer", "minimum": 1}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "taskId",
+            "runGeneration",
+            "messageId",
+            "message",
+            "parentTurnId",
+            "sourceKind",
+            "source"
+          ],
+          "properties": {
+            "kind": {"const": "task_guidance"},
+            "taskId": {"type": "string", "minLength": 1},
+            "runGeneration": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The child run generation this guidance targets; a resumed run never receives an earlier generation's guidance."
+            },
+            "messageId": {"$ref": "#/$defs/namespacedId"},
+            "message": {"type": "string", "minLength": 1},
+            "parentTurnId": {"type": "string", "minLength": 1},
+            "sourceKind": {
+              "type": "string",
+              "enum": ["integration"],
+              "description": "Provenance: coordinator guidance is machine-authored integration input, never a real user message or user authorization."
+            },
+            "source": {"type": "string", "enum": ["coordinator"]},
+            "provenance": {
+              "$ref": "#/$defs/eventIdentity",
+              "description": "The sender's own identity (profile, instance, backend, session, branch, turn, operation). Optional: records written before it existed omit the key and stay readable. The envelope is the child branch's fact and names the writing instance, so the sender is only ever stated here."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "taskId", "runGeneration", "messageId"],
+          "properties": {
+            "kind": {"const": "task_guidance_accepted"},
+            "taskId": {"type": "string", "minLength": 1},
+            "runGeneration": {"type": "integer", "minimum": 1},
+            "messageId": {"$ref": "#/$defs/namespacedId"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "taskId",
+            "runGeneration",
+            "responseId",
+            "responseKind",
+            "summary",
+            "message",
+            "parentTurnId",
+            "sourceKind",
+            "source"
+          ],
+          "properties": {
+            "kind": {"const": "task_response"},
+            "taskId": {"type": "string", "minLength": 1},
+            "runGeneration": {"type": "integer", "minimum": 1},
+            "responseId": {"$ref": "#/$defs/namespacedId"},
+            "responseKind": {
+              "type": "string",
+              "enum": ["finding", "blocker", "progress"],
+              "description": "Structured child -> coordinator message kind, distinct from the child's terminal TaskResult."
+            },
+            "summary": {"type": "string", "minLength": 1},
+            "message": {"type": "string", "minLength": 1},
+            "parentTurnId": {"type": "string", "minLength": 1},
+            "sourceKind": {"type": "string", "enum": ["integration"]},
+            "source": {"type": "string", "enum": ["subagent"]},
+            "provenance": {
+              "$ref": "#/$defs/eventIdentity",
+              "description": "The sending child's own identity. Optional: records written before it existed omit the key and stay readable. The response is the parent branch's fact and its envelope names the writing instance, so the child's backend/session/turn is only stated here."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "taskId", "runGeneration", "responseId"],
+          "properties": {
+            "kind": {"const": "task_response_accepted"},
+            "taskId": {"type": "string", "minLength": 1},
+            "runGeneration": {"type": "integer", "minimum": 1},
+            "responseId": {"$ref": "#/$defs/namespacedId"}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "taskId",
+            "resultRevision",
+            "parentTurnId",
+            "resultKind",
+            "summary",
+            "resultRef",
+            "artifactRefs",
+            "verificationState",
+            "baseDigest",
+            "changedPaths",
+            "requestsUsed",
+            "recordedAt",
+            "origin"
+          ],
+          "properties": {
+            "kind": {"const": "task_result"},
+            "taskId": {"type": "string", "minLength": 1},
+            "resultRevision": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Stable revision of this child's result; a resumed run writes the next revision and never overwrites an earlier one."
+            },
+            "parentTurnId": {"type": "string", "minLength": 1},
+            "resultKind": {"type": "string", "minLength": 1},
+            "summary": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+            "resultRef": {"type": "string", "minLength": 1},
+            "artifactRefs": {"type": "string", "minLength": 1},
+            "verificationState": {"type": "string", "minLength": 1},
+            "baseDigest": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+            "changedPaths": {"type": "string", "minLength": 1},
+            "requestsUsed": {"type": "integer", "minimum": 0},
+            "recordedAt": {"type": "string", "minLength": 1},
+            "origin": {"oneOf": [{"type": "string"}, {"type": "null"}]}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "taskId", "resultRevision"],
+          "properties": {
+            "kind": {"const": "task_result_accepted"},
+            "taskId": {"type": "string", "minLength": 1},
+            "resultRevision": {"type": "integer", "minimum": 1}
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "requestId", "receipt"],
+          "properties": {
+            "kind": {"const": "async_consumed"},
+            "requestId": {
+              "$ref": "#/$defs/namespacedId",
+              "description": "The logical model request whose served reply consumed this receipt; the consumption fact is written in the same transaction and publish batch as that reply's model_message, after it."
+            },
+            "receipt": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The exact receipt identity the request carried (taskId@revision, exec:, guidance:, or reply: form). The consuming scope is the event's own session/branch/turn identity and replays through branch lineage cuts."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "evaluatorId",
+            "goalId",
+            "goalRevision",
+            "parentTurnId",
+            "subjectDigest",
+            "verdict",
+            "evidenceRef",
+            "evidenceDigest"
+          ],
+          "properties": {
+            "kind": {"const": "evaluator_verdict"},
+            "evaluatorId": {
+              "$ref": "#/$defs/namespacedId",
+              "description": "The evaluation itself: `evaluator:<instance>-<goal>-rev-<n>`. What the judge was (provider, model) and what its request was allowed to contain (no tools, one message, none of the producing conversation) are stated in the evidence record the verdict references, not repeated here."
+            },
+            "goalId": {"$ref": "#/$defs/namespacedId"},
+            "goalRevision": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "The goal revision this verdict is about. The binding is part of the record: a verdict for revision 3 is not an answer about revision 4, and a reader that accepted it for one would be letting an old conclusion vouch for new work."
+            },
+            "parentTurnId": {
+              "$ref": "#/$defs/namespacedId",
+              "description": "The finished turn whose work was judged."
+            },
+            "subjectDigest": {
+              "$ref": "#/$defs/digest",
+              "description": "The workspace digest of the tree the evaluator read. Together with `goalRevision` it names exactly what was judged; a verdict whose digest no longer describes the tree is stale, not reusable."
+            },
+            "verdict": {
+              "type": "string",
+              "enum": ["pass", "fail", "unknown"],
+              "description": "`unknown` is a real answer, not a soft `pass`: the material did not let the evaluator decide."
+            },
+            "evidenceRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512,
+              "description": "`blob:<sha256>` of the full evaluation record — the material digest, the criteria, the findings, the answer verbatim and the isolation facts. The reference is what makes the verdict checkable instead of a sentence."
+            },
+            "evidenceDigest": {"$ref": "#/$defs/digest"}
+          }
         }
       ],
-      "description": "The lane's own audit records: the facts written under `category: \"branch\"` that are not the fork declaration itself. Each names its `kind`, and each is a closed object, because a reader of one of these records reads the fields it states and nothing else. An unknown `kind` is refused: a record nobody declares is a record nobody reads."
+      "description": "The lane's own audit records: the facts written under `category: \"branch\"` that are not the fork declaration itself — an approval question's route, a delegated approval's decision, a background process's retention and its stream references, durable parent/child task messages, and one goal's independent evaluation verdict. Each names its `kind`, and each is a closed object, because a reader of one of these records reads the fields it states and nothing else. An unknown `kind` is refused: a record nobody declares is a record nobody reads."
     },
     "payloadQuestionPending": {
       "type": "object",
@@ -1409,6 +1886,152 @@
           "description": "Why nobody answered, in words a model can act on."
         }
       }
+    },
+    "payloadPlanRevision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "planId",
+        "revision",
+        "baseRevision",
+        "snapshotDigest",
+        "changed",
+        "removedIds",
+        "replacedIds"
+      ],
+      "properties": {
+        "planId": {"$ref": "#/$defs/namespacedId"},
+        "revision": {"type": "integer", "minimum": 1},
+        "baseRevision": {"type": "integer", "minimum": 0},
+        "snapshotDigest": {"$ref": "#/$defs/digest"},
+        "changed": {"type": "boolean"},
+        "removedIds": {"type": "array", "items": {"type": "string"}},
+        "replacedIds": {"type": "array", "items": {"type": "string"}},
+        "createdByTurn": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]}
+      }
+    },
+    "payloadSteeringReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["submissionId", "acceptedAt", "status"],
+      "properties": {
+        "submissionId": {"$ref": "#/$defs/namespacedId"},
+        "acceptedAt": {"$ref": "#/$defs/timestamp"},
+        "targetTurnId": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]},
+        "status": {"type": "string", "enum": ["accepted", "drained", "deferred", "undelivered"]},
+        "reason": {"oneOf": [{"type": "string"}, {"type": "null"}]}
+      }
+    },
+    "payloadLiveContextBlock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["key", "value", "revision"],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable, namespaced name (`goal.objective`, `constraint.acceptance`, `plan.current`). A newer record for the same key replaces the older one; it never appends a second copy to the prompt."
+        },
+        "value": {
+          "type": "string",
+          "description": "The text re-stated verbatim on every request. A compaction may not summarise it: the block is an input to the assembly, not a record the cut covers."
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "One bump per replacement of this key. Newest wins by (revision, sequence), so a derived block with revision 0 can never displace a recorded one."
+        },
+        "retired": {
+          "type": "boolean",
+          "description": "Withdraws the key. The earlier records stay in the log, which is what makes retirement a fact instead of a deletion. Absent means not retired."
+        }
+      }
+    },
+    "payloadContextFoldDeclined": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reason",
+        "need",
+        "overBudget",
+        "fromSequence",
+        "floorSequence",
+        "estimatedTokens",
+        "windowTokens",
+        "reservedOutputTokens"
+      ],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": ["no_events", "no_boundary", "would_split_pair", "cut_would_not_advance"],
+          "description": "Why no cut was legal: there was nothing readable to cut (`no_events`), no turn start or closed round lies above the previous cut (`no_boundary`), every candidate boundary would separate a call from its result (`would_split_pair`), or the only cut available starts at or before the cut already made (`cut_would_not_advance`)."
+        },
+        "need": {
+          "type": "string",
+          "enum": ["manual", "budget", "overflow", "branch"],
+          "description": "What the cut was for, in the vocabulary `context_compaction.reason` already uses: the prompt did not fit (`budget`) or the window dropped records the summary does not cover (`overflow`)."
+        },
+        "overBudget": {
+          "type": "boolean",
+          "description": "True when the prompt plus its reserved answer did not fit the window, i.e. the assembly was asking for a cut because it was over budget rather than because the window had a floor. A caller that sees this with an assembly still over the window must not send it."
+        },
+        "fromSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Where this assembly's own fold may start: the previous cut's kept-from sequence, or 1."
+        },
+        "floorSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The oldest record this assembly could still read."
+        },
+        "estimatedTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "What this build's estimator said the prompt weighed when the cut was refused."
+        },
+        "windowTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "The window the decision was measured against, already narrowed when the caller narrowed it."
+        },
+        "reservedOutputTokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "What was reserved for the answer out of that window."
+        }
+      }
+    },
+    "payloadSideQuestion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sideQuestionId", "questionPreview", "status", "cache", "durationMs"],
+      "properties": {
+        "sideQuestionId": {"$ref": "#/$defs/namespacedId"},
+        "sideConversationId": {"$ref": "#/$defs/namespacedId"},
+        "sideSessionId": {"$ref": "#/$defs/namespacedId"},
+        "sideBranchId": {"$ref": "#/$defs/namespacedId"},
+        "seedSnapshotRef": {"$ref": "#/$defs/blobRef"},
+        "resultRef": {"oneOf": [{"$ref": "#/$defs/blobRef"}, {"type": "null"}]},
+        "questionPreview": {"type": "string", "maxLength": 512},
+        "answerPreview": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "error": {"oneOf": [{"type": "string"}, {"type": "null"}]},
+        "status": {"type": "string", "enum": ["started", "completed", "failed", "cancelled"]},
+        "usage": {"oneOf": [{"type": "object"}, {"type": "null"}]},
+        "cache": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["usedSnapshot"],
+          "properties": {
+            "usedSnapshot": {"type": "boolean"},
+            "sourceTurnId": {"oneOf": [{"$ref": "#/$defs/namespacedId"}, {"type": "null"}]},
+            "cacheReadTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+            "cacheWriteTokens": {"oneOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]}
+          }
+        },
+        "durationMs": {"type": "integer", "minimum": 0}
+      },
+      "description": "One `/btw` side-question observability record. Side-channel data only: it never appears as a user/model message, and compact, goal accounting, todo projection and checkpoint creation ignore it."
     },
     "payloadVerificationEvidence": {
       "type": "object",
@@ -1830,7 +2453,12 @@
           "description": "The closed per-request ledger of this turn. Optional for records written by a build that had no such ledger, so old stores stay readable."
         },
         "pendingItems": {"type": "array", "items": {"type": "string", "maxLength": 512}},
-        "finalizationAttempts": {"type": "integer", "minimum": 0, "maximum": 1}
+        "finalizationAttempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "Number of bounded finalization/continuation attempts this turn consumed (0..=3)."
+        }
       },
       "allOf": [
         {

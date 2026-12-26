@@ -9,6 +9,19 @@
 //!   sequence is above the branch floor and below the branch's newest turn, and its
 //!   turn is either absent or terminal. Everything else stays, because "the policy
 //!   said so" is not a reason to drop a record recovery still needs.
+//! * **An owed async fact is settled only when its consumer says so.** A background
+//!   run with no terminal is open work; a terminal with no `background_accepted`, a
+//!   `task_guidance` with no `task_guidance_accepted`, and a `task_response` with no
+//!   `task_response_accepted` are facts the model has not been shown yet. The policy
+//!   window governs history, not the inbox: those rows stay however old they are, and
+//!   so does the acceptance marker of a fact that still exists (pruning the marker
+//!   alone would silently turn a consumed fact back into an unconsumed one). A fork
+//!   child records acceptance on itself while the inherited fact stays on its parent,
+//!   so a marker is paired with facts across the whole session; the fact itself stays
+//!   on its own branch, because another descendant may still owe it. A
+//!   `background_started` whose terminal survives may go — the terminal restates the
+//!   `taskId`/`revision`/`program` the association needs — but an open started row
+//!   never may.
 //! * **The floor is a fact, not an inference.** What was removed is written to
 //!   `retention_floors` in the same transaction as the delete, so sequence
 //!   allocation, open-time gap detection and cursor refusals keep working across a
@@ -20,11 +33,16 @@
 //!   returns "expired records remain" so the timer runs it again).
 //! * **The pass runs on the single writer**, so it can never delete a row an append
 //!   is committing, and two passes can never interleave.
-//! * **Collection is ordered against readers.** `Store::prune` claims each digest it
-//!   wants to collect and `Store::read_referenced_blob` holds a read lease on the
-//!   digest it is serving, so a read that has already passed its reference check
-//!   cannot have the bytes removed under it — the collection waits, or the read is
-//!   answered from the post-collection log as `Unreferenced`.
+//! * **Collection is ordered against readers and uncommitted writers.**
+//!   `Store::prune` claims each digest it wants to collect and
+//!   `Store::read_referenced_blob` holds a read lease on the digest it is serving, so
+//!   a read that has already passed its reference check cannot have the bytes removed
+//!   under it — the collection waits, or the read is answered from the post-collection
+//!   log as `Unreferenced`. A `pending` steering row's `content_ref` is a live
+//!   reference (recovery still has to read its text), and a caller-held
+//!   `BlobPut` owns its digest from writing the bytes until the handle ends, so
+//!   the collection re-checks that protection before removing; a put nobody owns
+//!   is exactly as collectable as the log says it is.
 //!
 //! Upstream references this follows:
 //!
@@ -43,12 +61,15 @@
 //!   arbitrarily many deadlines. The non-terminal-turn rule below is that rule
 //!   applied to turns.
 
+use std::collections::{HashMap, HashSet};
+
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::{classify_sqlite, StoreError};
 use pet_kernel::canonical::is_digest;
+use pet_kernel::event::Category;
 use pet_kernel::time::{format_rfc3339_millis, now_rfc3339_millis};
 
 /// What the retention window promises, in the units the contract advertises.
@@ -280,7 +301,10 @@ pub fn prune(
         };
         outcome.pruned_rows += deleted.rows;
         outcome.pruned_import_refs += deleted.import_refs;
-        budget -= deleted.rows;
+        // Paired markers ride along with the fact that owns them, so a pass can remove
+        // up to one extra row per selected fact; the remaining branches simply see an
+        // exhausted budget rather than an underflow.
+        budget = budget.saturating_sub(deleted.rows);
         envelopes.extend(deleted.envelopes);
         last_audit = deleted.audit_id;
         outcome.branches.push(BranchPrune {
@@ -311,6 +335,10 @@ struct BranchCandidate {
     /// The newest `context_compaction` event id of this branch (empty when none): the
     /// one record context assembly may still read by category, so it is never pruned.
     keep_event_id: String,
+    /// Branch-lane facts a reader still needs: open runs, unconsumed terminals and
+    /// messages, and the acceptance markers of facts that still exist — as the JSON
+    /// array bound to `:protected_ids`.
+    protected_json: String,
     /// Published rows above the floor — the size the run of this branch is measured by.
     live: u64,
     protected_from: u64,
@@ -341,6 +369,7 @@ fn branch_candidates(connection: &Connection) -> Result<Vec<BranchCandidate>, St
         .collect::<Result<Vec<_>, rusqlite::Error>>()
         .map_err(|error| classify_sqlite(&error))?;
     let mut out = Vec::new();
+    let mut session_indexes: HashMap<String, SessionLaneIndex> = HashMap::new();
     for (session_id, branch_id, live) in rows {
         let floor = floors
             .get(&(session_id.clone(), branch_id.clone()))
@@ -354,6 +383,18 @@ fn branch_candidates(connection: &Connection) -> Result<Vec<BranchCandidate>, St
         let has_fork = has_fork(connection, &session_id, &branch_id)?;
         let fork_anchor_ids = fork_anchor_ids(connection, &session_id, &branch_id)?;
         let keep_event_id = newest_compaction(connection, &session_id, &branch_id)?;
+        if !session_indexes.contains_key(&session_id) {
+            let built = SessionLaneIndex::build(connection, &session_id)?;
+            session_indexes.insert(session_id.clone(), built);
+        }
+        let session_index = &session_indexes[&session_id];
+        let protected_ids =
+            protected_lane_event_ids(connection, &session_id, &branch_id, session_index)?;
+        let protected_json = serde_json::to_string(&protected_ids).map_err(|error| {
+            StoreError::IllegalState(format!(
+                "the protected lane ids of {session_id}/{branch_id} do not serialize: {error}"
+            ))
+        })?;
         out.push(BranchCandidate {
             session_id,
             branch_id,
@@ -363,6 +404,7 @@ fn branch_candidates(connection: &Connection) -> Result<Vec<BranchCandidate>, St
             protected_from,
             has_fork,
             keep_event_id,
+            protected_json,
         });
     }
     Ok(out)
@@ -439,6 +481,370 @@ fn has_fork(
     ).map_err(|error| classify_sqlite(&error))
 }
 
+/// One fact a lane record states or consumes.
+///
+/// Every lane class has one receipt identity, and both the replayable `async_consumed` fact and
+/// the legacy `*_accepted` marker name it. Keeping one type for all four classes is what makes
+/// the retention pairing rule single-sourced instead of four nearly equal copies.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum FactRef {
+    TaskResult {
+        task_id: String,
+        revision: u64,
+    },
+    Exec {
+        task_id: String,
+        revision: u64,
+    },
+    Guidance {
+        message_id: String,
+        generation: u64,
+    },
+    Response {
+        response_id: String,
+        generation: u64,
+    },
+}
+
+impl FactRef {
+    fn receipt(&self) -> String {
+        match self {
+            FactRef::TaskResult { task_id, revision } => format!("{task_id}@{revision}"),
+            FactRef::Exec { task_id, revision } => format!("exec:{task_id}@{revision}"),
+            FactRef::Guidance {
+                message_id,
+                generation,
+            } => format!("guidance:{message_id}@{generation}"),
+            FactRef::Response {
+                response_id,
+                generation,
+            } => format!("reply:{response_id}@{generation}"),
+        }
+    }
+
+    fn from_receipt(text: &str) -> Option<FactRef> {
+        fn split(rest: &str) -> Option<(String, u64)> {
+            let (id, revision) = rest.rsplit_once('@')?;
+            if id.is_empty() {
+                return None;
+            }
+            let revision = revision.parse::<u64>().ok()?;
+            Some((id.to_string(), revision))
+        }
+        if let Some(rest) = text.strip_prefix("exec:") {
+            let (task_id, revision) = split(rest)?;
+            Some(FactRef::Exec { task_id, revision })
+        } else if let Some(rest) = text.strip_prefix("guidance:") {
+            let (message_id, generation) = split(rest)?;
+            Some(FactRef::Guidance {
+                message_id,
+                generation,
+            })
+        } else if let Some(rest) = text.strip_prefix("reply:") {
+            let (response_id, generation) = split(rest)?;
+            Some(FactRef::Response {
+                response_id,
+                generation,
+            })
+        } else {
+            let (task_id, revision) = split(text)?;
+            Some(FactRef::TaskResult { task_id, revision })
+        }
+    }
+}
+
+fn payload_u64(payload: &Value, key: &str) -> Option<u64> {
+    payload.get(key).and_then(Value::as_u64)
+}
+
+fn payload_name(payload: &Value, key: &str) -> Option<String> {
+    payload.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+/// The fact a lane record states, keyed by its kind.
+fn fact_from_payload(kind: &str, payload: &Value) -> Option<FactRef> {
+    match kind {
+        "task_result" => Some(FactRef::TaskResult {
+            task_id: payload_name(payload, "taskId")?,
+            revision: payload_u64(payload, "resultRevision")?,
+        }),
+        "background_ended" => Some(FactRef::Exec {
+            task_id: payload_name(payload, "taskId")?,
+            revision: payload_u64(payload, "revision")?,
+        }),
+        "task_guidance" => Some(FactRef::Guidance {
+            message_id: payload_name(payload, "messageId")?,
+            generation: payload_u64(payload, "runGeneration")?,
+        }),
+        "task_response" => Some(FactRef::Response {
+            response_id: payload_name(payload, "responseId")?,
+            generation: payload_u64(payload, "runGeneration")?,
+        }),
+        _ => None,
+    }
+}
+
+/// One branch-lane row, reduced to the keys its fact is paired by.
+struct LaneEventRow {
+    event_id: String,
+    kind: String,
+    task_id: Option<String>,
+    revision: Option<i64>,
+    result_revision: Option<i64>,
+    run_generation: Option<i64>,
+    message_id: Option<String>,
+    response_id: Option<String>,
+    receipt: Option<String>,
+}
+
+impl LaneEventRow {
+    fn fact_ref(&self) -> Option<FactRef> {
+        let count =
+            |value: Option<i64>| value.filter(|value| *value >= 0).map(|value| value as u64);
+        match self.kind.as_str() {
+            "task_result" => Some(FactRef::TaskResult {
+                task_id: self.task_id.clone()?,
+                revision: count(self.result_revision)?,
+            }),
+            "background_ended" => Some(FactRef::Exec {
+                task_id: self.task_id.clone()?,
+                revision: count(self.revision)?,
+            }),
+            "task_guidance" => Some(FactRef::Guidance {
+                message_id: self.message_id.clone()?,
+                generation: count(self.run_generation)?,
+            }),
+            "task_response" => Some(FactRef::Response {
+                response_id: self.response_id.clone()?,
+                generation: count(self.run_generation)?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn acceptance_ref(&self) -> Option<FactRef> {
+        let count =
+            |value: Option<i64>| value.filter(|value| *value >= 0).map(|value| value as u64);
+        match self.kind.as_str() {
+            "task_result_accepted" => Some(FactRef::TaskResult {
+                task_id: self.task_id.clone()?,
+                revision: count(self.result_revision)?,
+            }),
+            "background_accepted" => Some(FactRef::Exec {
+                task_id: self.task_id.clone()?,
+                revision: count(self.revision)?,
+            }),
+            "task_guidance_accepted" => Some(FactRef::Guidance {
+                message_id: self.message_id.clone()?,
+                generation: count(self.run_generation)?,
+            }),
+            "task_response_accepted" => Some(FactRef::Response {
+                response_id: self.response_id.clone()?,
+                generation: count(self.run_generation)?,
+            }),
+            _ => None,
+        }
+    }
+
+    fn consumption_ref(&self) -> Option<FactRef> {
+        match self.kind.as_str() {
+            "async_consumed" => self.receipt.as_deref().and_then(FactRef::from_receipt),
+            _ => self.acceptance_ref(),
+        }
+    }
+
+    fn exec_key(&self) -> Option<(String, u64)> {
+        let revision = self.revision.filter(|value| *value >= 0)? as u64;
+        Some((self.task_id.clone()?, revision))
+    }
+}
+
+const LANE_QUERY_COLUMNS: &str = "event_id, \
+    COALESCE(json_extract(envelope,'$.payload.kind'),''), \
+    CAST(json_extract(envelope,'$.payload.taskId') AS TEXT), \
+    CAST(json_extract(envelope,'$.payload.revision') AS INTEGER), \
+    CAST(json_extract(envelope,'$.payload.resultRevision') AS INTEGER), \
+    CAST(json_extract(envelope,'$.payload.runGeneration') AS INTEGER), \
+    CAST(json_extract(envelope,'$.payload.messageId') AS TEXT), \
+    CAST(json_extract(envelope,'$.payload.responseId') AS TEXT), \
+    CAST(json_extract(envelope,'$.payload.receipt') AS TEXT)";
+
+fn lane_row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<LaneEventRow> {
+    Ok(LaneEventRow {
+        event_id: row.get(0)?,
+        kind: row.get(1)?,
+        task_id: row.get(2)?,
+        revision: row.get(3)?,
+        result_revision: row.get(4)?,
+        run_generation: row.get(5)?,
+        message_id: row.get(6)?,
+        response_id: row.get(7)?,
+        receipt: row.get(8)?,
+    })
+}
+
+/// The lane fact and run keys a session's branches hold, for cross-branch pairing.
+///
+/// A fact and its consumption are not always on the same branch: a fork child consumes what it
+/// inherited and records the consumption on the child, while the fact stays on the parent. The
+/// child's record is a necessary reference for *its* lineage view, so it must survive while the
+/// parent still holds the fact.
+#[derive(Default)]
+struct SessionLaneIndex {
+    facts: HashSet<FactRef>,
+    run_keys: HashSet<(String, u64)>,
+}
+
+impl SessionLaneIndex {
+    /// Aggregates every branch of one session in a single pass.
+    fn build(connection: &Connection, session_id: &str) -> Result<SessionLaneIndex, StoreError> {
+        let mut index = SessionLaneIndex::default();
+        let sql = format!(
+            "SELECT {LANE_QUERY_COLUMNS} FROM events \
+             WHERE session_id=?1 AND category=?2 \
+               AND COALESCE(json_extract(envelope,'$.payload.kind'),'') IN \
+                   ('background_started','background_ended','task_guidance', \
+                    'task_response','task_result') \
+             ORDER BY branch_id, sequence"
+        );
+        let mut statement = connection
+            .prepare(&sql)
+            .map_err(|error| classify_sqlite(&error))?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![session_id, crate::recovery::category_name(Category::Branch)],
+                lane_row_from_sql,
+            )
+            .map_err(|error| classify_sqlite(&error))?
+            .collect::<Result<Vec<_>, rusqlite::Error>>()
+            .map_err(|error| classify_sqlite(&error))?;
+        for row in rows {
+            match row.kind.as_str() {
+                "background_started" => {
+                    if let Some(key) = row.exec_key() {
+                        index.run_keys.insert(key);
+                    }
+                }
+                "background_ended" => {
+                    if let Some(fact) = row.fact_ref() {
+                        index.facts.insert(fact);
+                    }
+                    if let Some(key) = row.exec_key() {
+                        index.run_keys.insert(key);
+                    }
+                }
+                _ => {
+                    if let Some(fact) = row.fact_ref() {
+                        index.facts.insert(fact);
+                    }
+                }
+            }
+        }
+        Ok(index)
+    }
+
+    /// Whether the session still holds the thing a consumption record names.
+    ///
+    /// An exec receipt can be consumed while its only inherited fact is an open
+    /// `background_started` (an orphan the child projected as `unknown`): the terminal was
+    /// never written on any branch, so the start's run key is the fact's real source.
+    fn holds(&self, fact: &FactRef) -> bool {
+        match fact {
+            FactRef::Exec { task_id, revision } => {
+                self.facts.contains(fact) || self.run_keys.contains(&(task_id.clone(), *revision))
+            }
+            _ => self.facts.contains(fact),
+        }
+    }
+}
+
+/// The event ids of this branch's lane facts and their consumption records that are still owed.
+///
+/// One pairing rule covers task results, exec terminals, guidance and responses:
+///
+/// * a **fact** stays while it is unconsumed on its own branch; consumption is either the
+///   legacy acceptance marker or an `async_consumed` receipt for the same fact;
+/// * a **consumption record** (any `*_accepted` marker or `async_consumed`) stays while the
+///   fact it names still exists anywhere in the session, because a fork child records its
+///   acceptance on itself while the fact stays on the parent — including an exec orphan whose
+///   source fact is an open `background_started` run key;
+/// * an open run (`background_started` with no terminal on the branch) stays, and a late
+///   `background_output_finalized` log reference stays while its run fact still exists.
+fn protected_lane_event_ids(
+    connection: &Connection,
+    session_id: &str,
+    branch_id: &str,
+    session_index: &SessionLaneIndex,
+) -> Result<Vec<String>, StoreError> {
+    let sql = format!(
+        "SELECT {LANE_QUERY_COLUMNS} FROM events \
+         WHERE session_id=?1 AND branch_id=?2 AND category=?3 \
+           AND COALESCE(json_extract(envelope,'$.payload.kind'),'') IN \
+               ('background_started','background_ended','background_accepted', \
+                'background_output_finalized', \
+                'task_result','task_result_accepted', \
+                'task_guidance','task_guidance_accepted', \
+                'task_response','task_response_accepted', \
+                'async_consumed') \
+         ORDER BY sequence"
+    );
+    let mut statement = connection
+        .prepare(&sql)
+        .map_err(|error| classify_sqlite(&error))?;
+    let rows = statement
+        .query_map(
+            rusqlite::params![
+                session_id,
+                branch_id,
+                crate::recovery::category_name(Category::Branch)
+            ],
+            lane_row_from_sql,
+        )
+        .map_err(|error| classify_sqlite(&error))?
+        .collect::<Result<Vec<_>, rusqlite::Error>>()
+        .map_err(|error| classify_sqlite(&error))?;
+
+    let mut branch_ended: HashSet<(String, u64)> = HashSet::new();
+    let mut branch_consumed: HashSet<FactRef> = HashSet::new();
+    for row in &rows {
+        if row.kind == "background_ended" {
+            if let Some(key) = row.exec_key() {
+                branch_ended.insert(key);
+            }
+        }
+        if let Some(fact) = row.consumption_ref() {
+            branch_consumed.insert(fact);
+        }
+    }
+
+    let mut protected = Vec::new();
+    for row in &rows {
+        let keep = match row.kind.as_str() {
+            "background_started" => row
+                .exec_key()
+                .is_none_or(|key| !branch_ended.contains(&key)),
+            "background_output_finalized" => row
+                .exec_key()
+                .is_none_or(|key| session_index.run_keys.contains(&key)),
+            "background_ended" | "task_result" | "task_guidance" | "task_response" => row
+                .fact_ref()
+                .is_none_or(|fact| !branch_consumed.contains(&fact)),
+            "background_accepted"
+            | "task_result_accepted"
+            | "task_guidance_accepted"
+            | "task_response_accepted"
+            | "async_consumed" => row
+                .consumption_ref()
+                .is_some_and(|fact| session_index.holds(&fact)),
+            _ => false,
+        };
+        if keep {
+            protected.push(row.event_id.clone());
+        }
+    }
+    Ok(protected)
+}
+
 fn protected_from(
     connection: &Connection,
     session_id: &str,
@@ -465,7 +871,9 @@ fn protected_from(
 /// has to be there for a restart or a live reader to stay correct:
 ///
 /// * `published_at IS NOT NULL` — an unpublished record belongs to a committing batch.
-/// * `sequence > :floor` — already-pruned history is not counted twice.
+/// * `sequence > :floor` (or an unconsumed-and-since-settled lane fact that survived
+///   below it) — already-pruned history is not counted twice; the exception is the
+///   lane-fact rule two bullets down.
 /// * `sequence < :protected_from` — nothing owned by a live turn is touched.
 /// * the `turns` subquery — a turn that has not reached a terminal is still owed, even
 ///   when it somehow sits below `:protected_from`.
@@ -474,13 +882,27 @@ fn protected_from(
 ///   out of any recent-events window (`pet-loop/src/lib.rs:1340`), so pruning it would
 ///   silently drop the summary the prompt rests on: exactly the "prune broke a live
 ///   turn" failure this pass must not have.
-const ELIGIBLE_SQL: &str = "published_at IS NOT NULL AND sequence > :floor \
+/// * `event_id NOT IN (json_each(:protected_ids))` — the branch-lane facts a reader has
+///   not consumed (`protected_lane_event_ids`). `json_each` is an uncorrelated table, so
+///   the list is materialised once per statement instead of being re-parsed per row.
+/// * the lane-fact exception on the floor — a protected lane fact can survive while the
+///   floor moves past it (a cap pass collects newer eligible rows around it). Once it is
+///   consumed it must still be collectable, so a lane fact that is *not* protected is
+///   eligible even below the floor. Deleting it cannot move the floor backwards and it
+///   cannot leave a hole above the floor, so the floor's meaning is unchanged.
+const ELIGIBLE_SQL: &str = "published_at IS NOT NULL \
+     AND (sequence > :floor OR (category = 'branch' AND \
+          COALESCE(json_extract(envelope,'$.payload.kind'), '') IN \
+              ('background_started','background_ended','background_accepted', \
+               'background_output_finalized','task_result','task_result_accepted', \
+               'task_guidance','task_guidance_accepted', \
+               'task_response','task_response_accepted','async_consumed'))) \
      AND sequence < :protected_from \
      AND event_id <> :keep_event \
+     AND event_id NOT IN (SELECT value FROM json_each(:protected_ids)) \
      AND NOT (category = 'branch' AND COALESCE(json_extract(envelope,'$.payload.reason'), '') IN ('undo','retry')) \
      AND (turn_id IS NULL OR turn_id NOT IN \
           (SELECT turn_id FROM turns WHERE terminal_state IS NULL))";
-
 fn prune_branch(
     connection: &mut Connection,
     branch: &BranchCandidate,
@@ -502,6 +924,7 @@ fn prune_branch(
                 ":protected_from": bindable(branch.protected_from),
                 ":cutoff": cutoff,
                 ":keep_event": branch.keep_event_id,
+                ":protected_ids": branch.protected_json,
             },
             |row| row.get(0),
         )
@@ -566,6 +989,7 @@ fn prune_branch(
                     ":floor": branch.floor as i64,
                     ":protected_from": bindable(branch.protected_from),
                     ":keep_event": branch.keep_event_id,
+                    ":protected_ids": branch.protected_json,
                     ":cutoff": cutoff,
                     ":take": take,
                 },
@@ -587,6 +1011,7 @@ fn prune_branch(
                     ":floor": branch.floor as i64,
                     ":protected_from": bindable(branch.protected_from),
                     ":keep_event": branch.keep_event_id,
+                    ":protected_ids": branch.protected_json,
                     ":take": take,
                 },
                 to_row,
@@ -599,11 +1024,15 @@ fn prune_branch(
     if rows.is_empty() {
         return Ok(None);
     }
-    let deleted = rows.len() as u64;
+    let selected = rows.len() as u64;
     let through = rows
         .last()
         .map(|(_, sequence, _, _)| *sequence)
         .unwrap_or(0) as u64;
+    // A pass may collect a settled lane fact below the existing floor. That does not make
+    // the floor the pass reports lower than the branch's floor: `write_floor` takes the
+    // maximum, and pairing bounds deletions by the floor the branch really has afterwards.
+    let floor_after = through.max(branch.floor);
     // One transaction for the whole per-branch action: the rows, their import-mapping
     // rows, the floor AND the audit entry. Committing the delete on its own would leave
     // a window where the head is gone but the floor is not — and a store whose head is
@@ -614,7 +1043,9 @@ fn prune_branch(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|error| classify_sqlite(&error))?;
     let mut import_refs = 0u64;
-    for (row_id, _, _, event_id) in &rows {
+    let mut paired = 0u64;
+    let mut task_watermark = 0u64;
+    for (row_id, _, envelope, event_id) in &rows {
         transaction
             .execute("DELETE FROM events WHERE row_id = ?1", [row_id])
             .map_err(|error| classify_sqlite(&error))?;
@@ -628,12 +1059,22 @@ fn prune_branch(
                 [event_id],
             )
             .map_err(|error| classify_sqlite(&error))? as u64;
+        paired += delete_acceptance_with_fact(&transaction, branch, envelope, floor_after)?;
+        observe_background_task_id(envelope, &mut task_watermark);
     }
+    // A collected `bg-<n>` record must not be free for reuse. A store written before the
+    // counter existed has no stored value, so its first prune is the moment the counter
+    // learns how far the id space really went.
+    crate::raise_background_task_watermark(&transaction, task_watermark)?;
+    // Paired markers are real deletions too. Each is one dependent row of a selected
+    // fact, so a branch action removes at most twice the rows it selected; counting them
+    // keeps the outcome and the next branch's budget honest.
+    let deleted = selected + paired;
     let branch_prune = BranchPrune {
         session_id: branch.session_id.clone(),
         branch_id: branch.branch_id.clone(),
         pruned_rows: deleted,
-        floor_sequence: through,
+        floor_sequence: floor_after,
     };
     let detail = json!({
         "policy": policy.as_json(),
@@ -641,7 +1082,7 @@ fn prune_branch(
         "branchId": branch.branch_id,
         "prunedRows": deleted,
         "prunedImportRefs": import_refs,
-        "floorSequence": through,
+        "floorSequence": floor_after,
         "reason": "policy_retention",
     });
     let audit_id = record_prune_audit(&transaction, &detail)?;
@@ -652,11 +1093,216 @@ fn prune_branch(
     let envelopes = rows.into_iter().map(|(_, _, text, _)| text).collect();
     Ok(Some(BranchDelete {
         rows: deleted,
-        through,
+        through: floor_after,
         envelopes,
         import_refs,
         audit_id,
     }))
+}
+
+/// Raises `highest` to the `bg-<n>` id a deleted lane record names.
+///
+/// Started, terminal and acceptance records all name the task; any of them is evidence
+/// the id space reached that number, so the pruned record is reported to the counter.
+fn observe_background_task_id(envelope: &str, highest: &mut u64) {
+    let Ok(stored) = serde_json::from_str::<Value>(envelope) else {
+        return;
+    };
+    let Some(payload) = stored.get("payload") else {
+        return;
+    };
+    let Some(kind) = payload.get("kind").and_then(Value::as_str) else {
+        return;
+    };
+    if !matches!(
+        kind,
+        "background_started"
+            | "background_ended"
+            | "background_accepted"
+            | "background_output_finalized"
+    ) {
+        return;
+    }
+    let Some(task_id) = payload.get("taskId").and_then(Value::as_str) else {
+        return;
+    };
+    if let Some(number) = crate::background_task_number(task_id) {
+        *highest = (*highest).max(number);
+    }
+}
+
+/// Deletes the acceptance marker of a fact row when the fact itself leaves.
+///
+/// The marker's only meaning is "this fact was consumed". `protected_lane_event_ids`
+/// keeps it while the fact exists, so pairing the two here is what lets a consumed fact
+/// and its marker leave in one pass instead of stranding the marker below the floor this
+/// pass establishes, where `sequence > :floor` could never select it again.
+///
+/// Only markers at or below `through` are removed. A marker written after the fact (a
+/// later acceptance) sits above the floor the pass is about to write, so it stays
+/// eligible on its own and no hole is created above the floor.
+fn delete_acceptance_with_fact(
+    connection: &Connection,
+    branch: &BranchCandidate,
+    envelope: &str,
+    through: u64,
+) -> Result<u64, StoreError> {
+    let Ok(stored) = serde_json::from_str::<Value>(envelope) else {
+        return Ok(0);
+    };
+    let Some(payload) = stored.get("payload") else {
+        return Ok(0);
+    };
+    let Some(kind) = payload.get("kind").and_then(Value::as_str) else {
+        return Ok(0);
+    };
+    let fact = fact_from_payload(kind, payload);
+    // `marker` is the legacy acceptance kind, `field` the payload key that pairs it with the
+    // fact, `revision_field` the key holding the revision (`resultRevision` for task results),
+    // and `revision` the revision the pair must share (-1 for kinds that do not carry one).
+    // Every literal is selected from fixed strings, never from the payload.
+    let (marker, field, revision_field, pair, revision) = match kind {
+        "background_ended" => {
+            let Some(task_id) = payload.get("taskId").and_then(Value::as_str) else {
+                return Ok(0);
+            };
+            let Some(revision) = payload.get("revision").and_then(Value::as_u64) else {
+                return Ok(0);
+            };
+            (
+                "background_accepted",
+                "taskId",
+                "revision",
+                task_id.to_string(),
+                revision as i64,
+            )
+        }
+        "task_result" => {
+            let Some(task_id) = payload.get("taskId").and_then(Value::as_str) else {
+                return Ok(0);
+            };
+            let Some(revision) = payload.get("resultRevision").and_then(Value::as_u64) else {
+                return Ok(0);
+            };
+            (
+                "task_result_accepted",
+                "taskId",
+                "resultRevision",
+                task_id.to_string(),
+                revision as i64,
+            )
+        }
+        "task_guidance" => {
+            let Some(message_id) = payload.get("messageId").and_then(Value::as_str) else {
+                return Ok(0);
+            };
+            (
+                "task_guidance_accepted",
+                "messageId",
+                "runGeneration",
+                message_id.to_string(),
+                payload
+                    .get("runGeneration")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as i64)
+                    .unwrap_or(-1),
+            )
+        }
+        "task_response" => {
+            let Some(response_id) = payload.get("responseId").and_then(Value::as_str) else {
+                return Ok(0);
+            };
+            (
+                "task_response_accepted",
+                "responseId",
+                "runGeneration",
+                response_id.to_string(),
+                payload
+                    .get("runGeneration")
+                    .and_then(Value::as_u64)
+                    .map(|value| value as i64)
+                    .unwrap_or(-1),
+            )
+        }
+        // A started row, an acceptance marker or an ordinary record has no marker to pair.
+        _ => return Ok(0),
+    };
+    let sql = format!(
+        "SELECT event_id FROM events \
+         WHERE session_id=?1 AND branch_id=?2 AND category=?3 \
+         AND COALESCE(json_extract(envelope,'$.payload.kind'),'')=?4 \
+         AND CAST(json_extract(envelope,'$.payload.{field}') AS TEXT)=?5 \
+         AND (?6 < 0 OR CAST(json_extract(envelope,'$.payload.{revision_field}') AS INTEGER)=?6) \
+         AND sequence <= ?7"
+    );
+    let markers = connection
+        .prepare(&sql)
+        .map_err(|error| classify_sqlite(&error))?
+        .query_map(
+            rusqlite::params![
+                branch.session_id,
+                branch.branch_id,
+                crate::recovery::category_name(Category::Branch),
+                marker,
+                pair,
+                revision,
+                through as i64,
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(|error| classify_sqlite(&error))?
+        .collect::<Result<Vec<_>, rusqlite::Error>>()
+        .map_err(|error| classify_sqlite(&error))?;
+    let mut deleted = 0u64;
+    for event_id in markers {
+        deleted += connection
+            .execute("DELETE FROM events WHERE event_id = ?1", [&event_id])
+            .map_err(|error| classify_sqlite(&error))? as u64;
+        connection
+            .execute(
+                "DELETE FROM import_event_map WHERE event_id = ?1",
+                [&event_id],
+            )
+            .map_err(|error| classify_sqlite(&error))?;
+    }
+    // A replayable consumption record naming the same fact leaves with it when it sits at or
+    // below the floor this pass establishes; a later one stays eligible on its own next pass.
+    if let Some(fact) = fact {
+        let receipt = fact.receipt();
+        let consumed_sql = "SELECT event_id FROM events \
+             WHERE session_id=?1 AND branch_id=?2 AND category=?3 \
+               AND COALESCE(json_extract(envelope,'$.payload.kind'),'')='async_consumed' \
+               AND CAST(json_extract(envelope,'$.payload.receipt') AS TEXT)=?4 \
+               AND sequence <= ?5";
+        let records = connection
+            .prepare(consumed_sql)
+            .map_err(|error| classify_sqlite(&error))?
+            .query_map(
+                rusqlite::params![
+                    branch.session_id,
+                    branch.branch_id,
+                    crate::recovery::category_name(Category::Branch),
+                    receipt,
+                    through as i64,
+                ],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(|error| classify_sqlite(&error))?
+            .collect::<Result<Vec<_>, rusqlite::Error>>()
+            .map_err(|error| classify_sqlite(&error))?;
+        for event_id in records {
+            deleted += connection
+                .execute("DELETE FROM events WHERE event_id = ?1", [&event_id])
+                .map_err(|error| classify_sqlite(&error))? as u64;
+            connection
+                .execute(
+                    "DELETE FROM import_event_map WHERE event_id = ?1",
+                    [&event_id],
+                )
+                .map_err(|error| classify_sqlite(&error))?;
+        }
+    }
+    Ok(deleted)
 }
 
 /// What one branch's delete removed (rows, new floor, envelopes, import refs).
@@ -728,6 +1374,7 @@ fn has_eligible(
                         ":floor": branch.floor as i64,
                         ":protected_from": bindable(branch.protected_from),
                         ":keep_event": branch.keep_event_id,
+                        ":protected_ids": branch.protected_json,
                     },
                     |row| row.get(0),
                 )
@@ -745,6 +1392,7 @@ fn has_eligible(
                         ":floor": branch.floor as i64,
                         ":protected_from": bindable(branch.protected_from),
                         ":keep_event": branch.keep_event_id,
+                        ":protected_ids": branch.protected_json,
                         ":cutoff": cutoff,
                     },
                     |row| row.get(0),

@@ -152,22 +152,17 @@ impl std::fmt::Display for UndeclaredLimits {
 
 impl std::error::Error for UndeclaredLimits {}
 
-/// The output ceiling this build derives when no source states one: a **conservative share** of
-/// the window, so that one answer plus its tool calls fit, and capped so a million-token window
-/// does not hand out a hundred thousand tokens of answer.
+/// The output ceiling this build derives when no source states one: a share of the window,
+/// so that one answer plus its tool calls fit without any global fixed cap truncating a long
+/// output. A declared `maxOutputTokens` is always respected as-is; when none is declared, the
+/// answer ceiling is `window / DERIVED_OUTPUT_DIVISOR`, clamped only into `1..=window`.
 ///
-/// The two numbers are the ones the product already used for the same job (a quarter of the
-/// window, at most 8192), kept here so there is exactly one derivation in the build instead of
-/// one on each side of the process boundary. A caller that wants a different ceiling states it;
-/// nothing else may.
+/// A caller that wants a different ceiling states it; nothing else may.
 pub const DERIVED_OUTPUT_DIVISOR: u64 = 4;
-pub const DERIVED_OUTPUT_CEILING: u64 = 8_192;
 
 /// The derived output ceiling for `window`.
 pub fn derived_output(window: u64) -> u64 {
-    (window / DERIVED_OUTPUT_DIVISOR)
-        .clamp(1, DERIVED_OUTPUT_CEILING)
-        .min(window.max(1))
+    (window / DERIVED_OUTPUT_DIVISOR).clamp(1, window.max(1))
 }
 
 /// The resolution: the window from the first source that states one, the ceiling from the first
@@ -695,16 +690,17 @@ mod tests {
         assert_eq!(resolved.output, OutputResolution::DerivedFromWindow);
     }
 
-    /// The derivation itself: a conservative share of the window, floored at one token and capped
-    /// so a million-token window does not hand out a hundred thousand tokens of answer.
+    /// The derivation itself: a quarter of the window, floored at one token and bounded only by
+    /// the window — there is no global 8 192 ceiling cutting a larger model's output.
     #[test]
     fn the_derived_output_is_a_stated_share_of_the_window() {
         assert_eq!(
             derived_output(131_072),
-            8_192,
-            "the cap binds at 32k and above"
+            32_768,
+            "a quarter of the window, with no 8192 ceiling"
         );
         assert_eq!(derived_output(32_768), 8_192);
+        assert_eq!(derived_output(1_048_576), 262_144);
         assert_eq!(derived_output(4_000), 1_000, "a quarter of the window");
         assert_eq!(derived_output(4), 1, "never zero");
         assert_eq!(derived_output(1), 1);
@@ -718,10 +714,25 @@ mod tests {
         }
     }
 
-    /// A declared output stays declared, and it may come from a different source than the window:
-    /// the endpoint states the window, the product states the ceiling.
+    /// A declared output stays declared as-is — including the product DeepSeek catalog's
+    /// 393 216-token declaration, which no 8 192 ceiling may clamp — and it may come from a
+    /// different source than the window: the endpoint states the window, the product states the
+    /// ceiling.
     #[test]
     fn a_declared_output_is_kept_and_says_where_it_came_from() {
+        let deepseek = resolve(
+            "deepseek-flash",
+            Declarations {
+                product: stated(1_048_576, 393_216),
+                ..Declarations::default()
+            },
+        )
+        .expect("resolved");
+        assert_eq!(deepseek.limits.max_output_tokens, 393_216);
+        assert_eq!(
+            deepseek.output,
+            OutputResolution::Declared(LimitSource::ProductModelConfig)
+        );
         let resolved = resolve(
             "deepseek-v4",
             Declarations {

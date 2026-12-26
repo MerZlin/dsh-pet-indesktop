@@ -518,7 +518,7 @@ fn concurrent_turns_from_two_clients_all_finalize() {
     let script_path = script(&root);
     let profile = profile_for("finalize");
     let server = spawn_server(&root, &script_path, &profile);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut a = Client::connect(&pipe_name, &profile);
     let mut b = Client::connect(&pipe_name, &profile);
     let total = rounds();
@@ -600,7 +600,7 @@ fn a_cancelled_turn_does_not_disturb_the_other_clients_finalize() {
     let script_path = script(&root);
     let profile = profile_for("cancel");
     let server = spawn_server(&root, &script_path, &profile);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut a = Client::connect(&pipe_name, &profile);
     let mut b = Client::connect(&pipe_name, &profile);
     let payload = json!({"text": "一边取消一边完成", "verification": verification(&root)});
@@ -659,7 +659,7 @@ fn a_disconnect_mid_turn_does_not_lose_the_other_clients_terminal() {
     let script_path = script(&root);
     let profile = profile_for("disconnect");
     let server = spawn_server(&root, &script_path, &profile);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut a = Client::connect(&pipe_name, &profile);
     let payload = json!({"text": "另一端断线", "verification": verification(&root)});
 
@@ -723,7 +723,7 @@ fn a_restart_after_concurrent_turns_finds_nothing_to_recover() {
     let payload = json!({"text": "并发之后重启", "verification": verification(&root)});
     {
         let server = spawn_server(&root, &script_path, &profile);
-        let pipe_name = pet_rpc::pipe_name_for(&profile);
+        let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
         let mut a = Client::connect(&pipe_name, &profile);
         let mut b = Client::connect(&pipe_name, &profile);
         for round in 0..rounds().min(20) {
@@ -828,7 +828,7 @@ fn a_turn_without_a_terminal_is_reported_by_this_files_verdict() {
     let script_path = script(&root);
     let profile = profile_for("mutation");
     let server = spawn_server(&root, &script_path, &profile);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut a = Client::connect(&pipe_name, &profile);
     let session = "session:mutation-0".to_string();
     let subscription = a.attach(&session, false);
@@ -1146,7 +1146,7 @@ fn turn_with_a_held_write_lock(label: &str, release: LockRelease) -> LockedTurn 
     // submission is refused as a `submission_conflict` (measured, not guessed).
     let profile = profile_for(label);
     let server = spawn_server(&root, &script_path, &profile);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut client = Client::connect(&pipe_name, &profile);
     let session = "session:wl-0".to_string();
     // The service releases this subscription when the connection goes away; the probe

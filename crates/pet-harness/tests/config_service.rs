@@ -8,8 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use pet_harness::config_service::{
-    Activation, ConfigError, ConfigService, LegacySettings, LegacyValue, LiveState, ModelRef,
-    PatchReply, PatchRequest, RuntimeFacts, RuntimeInputs,
+    apply_stated_wall_clock, configured_wall_clock_ms, stated_wall_clock_ms, Activation,
+    ConfigError, ConfigService, LegacySettings, LegacyValue, LiveState, ModelRef, PatchReply,
+    PatchRequest, RuntimeFacts, RuntimeInputs,
 };
 use pet_permission::{ExecTier, PolicyConfig};
 use pet_store::{Store, StoreOptions};
@@ -1149,4 +1150,99 @@ fn the_snapshot_records_which_model_the_process_is_really_using() {
         "the snapshot must not claim the configured model is the one running"
     );
     assert_ne!(matched.digest, mismatched.digest);
+}
+
+/// `budgets.maxWallClockSeconds` is a budget like the other two: what the panel saves is the
+/// ceiling the *next* turn runs under, read from the document rather than fixed at launch.
+///
+/// The two halves of the contract are here. A save lands between two turns, so the next read
+/// must see it — that is what makes a saved ceiling bound anything at all. And a turn already
+/// running holds its own copy of the configuration: the save cannot retroactively rewrite a
+/// deadline that is already being counted down.
+#[test]
+fn a_saved_wall_clock_bounds_the_next_turn_and_not_the_one_already_running() {
+    let root = temp_root("wall-clock");
+    let (store, service) = service(&root);
+    seed(&service);
+    assert_eq!(
+        configured_wall_clock_ms(&store),
+        Some(1_800_000),
+        "the seeded document states 1800 seconds"
+    );
+
+    // The turn about to start takes the stored number — as a *statement*, or the loop would
+    // treat it as the build default and never enforce it.
+    let mut running = pet_loop::LoopConfig::default();
+    assert!(apply_stated_wall_clock(
+        &mut running,
+        configured_wall_clock_ms(&store)
+    ));
+    assert_eq!(running.wall_clock_limit_ms(), Some(1_800_000));
+
+    let reply = service
+        .patch(
+            PatchRequest {
+                namespace: ConfigService::EXECUTION.to_string(),
+                expected_revision: Some(1),
+                patch: json!({"budgets": {"maxWallClockSeconds": 90}}),
+                mutation_id: "mutation:wall-clock".to_string(),
+            },
+            &LiveState::idle(),
+        )
+        .expect("a narrower ceiling is a legal save");
+    let PatchReply::Committed(committed) = reply else {
+        panic!("the save must commit");
+    };
+    assert_eq!(committed.revision, 2);
+    assert_eq!(
+        configured_wall_clock_ms(&store),
+        Some(90_000),
+        "the next turn reads the newest document"
+    );
+    assert_eq!(
+        running.wall_clock_limit_ms(),
+        Some(1_800_000),
+        "the turn already running keeps the ceiling it started with"
+    );
+}
+
+/// A ceiling that cannot survive seconds→milliseconds is refused where it is written, so no
+/// document in the store can state a number the turn would have to read as "nothing stated".
+#[test]
+fn a_wall_clock_too_large_to_be_milliseconds_is_refused_at_the_write_entry() {
+    let root = temp_root("wall-clock-overflow");
+    let (store, service) = service(&root);
+    seed(&service);
+
+    assert_eq!(
+        stated_wall_clock_ms(&json!({"budgets": {"maxWallClockSeconds": i64::MAX}})),
+        None,
+        "the reader never invents a deadline for a number it cannot convert"
+    );
+
+    let refused = service
+        .patch(
+            PatchRequest {
+                namespace: ConfigService::EXECUTION.to_string(),
+                expected_revision: Some(1),
+                patch: json!({"budgets": {"maxWallClockSeconds": i64::MAX}}),
+                mutation_id: "mutation:wall-clock-overflow".to_string(),
+            },
+            &LiveState::idle(),
+        )
+        .expect_err("a ceiling that wraps must not be saved");
+    match refused {
+        ConfigError::Invalid(errors) => assert!(
+            errors
+                .iter()
+                .any(|error| error.path == "budgets.maxWallClockSeconds"),
+            "the refusal names the field: {errors:?}"
+        ),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+    assert_eq!(
+        configured_wall_clock_ms(&store),
+        Some(1_800_000),
+        "a refused save leaves the document exactly as it was"
+    );
 }

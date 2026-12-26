@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use pet_kernel::ports::ParentBudgetFacts;
 use serde::{Deserialize, Serialize};
 
 use crate::tasks::model::TaskId;
@@ -103,10 +104,16 @@ impl SpendLedger {
         self.reserved_by_child.get(task_id).copied().unwrap_or(0)
     }
 
+    /// Requests still held for children that have not settled. Derived from the one per-child
+    /// map so the ledger, refusal facts and the task-list projection cannot drift apart.
+    pub fn reserved_total(&self) -> u64 {
+        self.reserved_by_child.values().sum::<u64>()
+    }
+
     /// Everything the pool has committed: what was spent plus what is still held for
     /// children that have not finished. This is the number that must never exceed the limit.
     pub fn committed(&self) -> u64 {
-        self.spent + self.reserved_by_child.values().sum::<u64>()
+        self.spent + self.reserved_total()
     }
 
     /// What a new child could still be given.
@@ -303,6 +310,34 @@ impl BudgetPool {
             parent_spent: Some(self.parent_spent),
             spent_by_child: self.spent_by_child.clone(),
             reserved_by_child: self.reserved_by_child.clone(),
+        }
+    }
+
+    /// The facts a refused dispatch carries back to the loop: the explicit request limit,
+    /// parent/child spend, child reservations, the wrap-up slot, and the duty state's
+    /// pending/queued child counts supplied by the task service.
+    pub(crate) fn refusal_facts(
+        &self,
+        requested: u64,
+        accounting_overflow: bool,
+        pending_children: u64,
+        queued_children: u64,
+    ) -> ParentBudgetFacts {
+        ParentBudgetFacts {
+            owner: self.owner.clone(),
+            work_request_limit: self.bound.work_limit(),
+            pool_request_limit: self.limit(),
+            parent_spent: self.parent_spent,
+            child_spent: self.spent_by_child.values().copied().sum(),
+            child_reserved: self.reserved_total(),
+            spent_by_child: self.spent_by_child.clone(),
+            reserved_by_child: self.reserved_by_child.clone(),
+            parent_wrap_up: self.parent_wrap_up,
+            pending_children,
+            queued_children,
+            requested,
+            available: self.available().unwrap_or(0),
+            accounting_overflow,
         }
     }
 }

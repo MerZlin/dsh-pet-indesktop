@@ -2024,9 +2024,8 @@ impl ApprovalBroker for AcpApprovals {
                         Some("allow") => ApprovalDecision::Allow,
                         _ => ApprovalDecision::Deny,
                     },
-                    // No answer (client gone, never implemented the method, or too slow): deny.
-                    // An approval nobody gave is not an approval.
-                    Ok(Err(_)) | Err(_) => ApprovalDecision::Deny,
+                    Ok(Err(_)) => ApprovalDecision::Deny,
+                    Err(_) => ApprovalDecision::Expired,
                 }
             };
             ApprovalReply {
@@ -2089,6 +2088,50 @@ mod tests {
         );
         identity.turn_id = Some("turn:acp2-test".to_string());
         identity
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn permission_timeout_expires_but_a_closed_channel_denies() {
+        let (out, mut frames) = mpsc::unbounded_channel();
+        let broker = AcpApprovals {
+            session_id: identity().session_id,
+            out,
+            pending: Pending::default(),
+            next_request: Arc::new(AtomicU64::new(1)),
+        };
+        let request = || pet_loop::ApprovalRequest {
+            identity: identity(),
+            request_id: "request:permission".into(),
+            operation_id: "operation:write".into(),
+            approval_revision: 1,
+            expires_at: "2026-12-18T00:02:00Z".into(),
+            target_digest: "digest".into(),
+            summary: "write".into(),
+            notification_id: "notification:permission".into(),
+            tool_name: "fs.write".into(),
+            normalized_target: "out.txt".into(),
+            delegation: None,
+        };
+        let mut reply = broker.request(request());
+        assert!(futures_util::FutureExt::now_or_never(&mut reply).is_none());
+        let frame = frames.recv().await.unwrap();
+        assert_eq!(frame["method"], "session/request_permission");
+        tokio::time::advance(Duration::from_secs(119)).await;
+        assert!(futures_util::FutureExt::now_or_never(&mut reply).is_none());
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(reply.await.decision, ApprovalDecision::Expired);
+        assert!(broker.pending.lock().unwrap().is_empty());
+
+        let mut reply = broker.request(request());
+        assert!(futures_util::FutureExt::now_or_never(&mut reply).is_none());
+        broker.pending.lock().unwrap().clear();
+        assert_eq!(reply.await.decision, ApprovalDecision::Deny);
+        drop(frames);
+        assert_eq!(
+            broker.request(request()).await.decision,
+            ApprovalDecision::Deny
+        );
+        assert!(broker.pending.lock().unwrap().is_empty());
     }
 
     fn open_store(label: &str) -> pet_store::Store {

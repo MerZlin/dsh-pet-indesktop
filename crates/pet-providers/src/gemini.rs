@@ -160,6 +160,9 @@ pub struct GeminiConfig {
     /// Name of the environment variable holding the key. The value is read at construction
     /// and never stored in this struct.
     pub api_key_env: String,
+    /// Whole-request HTTP timeout in milliseconds. `0` (the default) means no
+    /// whole-request timeout: a live stream is bounded by the loop's stream-idle
+    /// watchdog and explicit turn wall clock, never by a hidden client total timeout.
     pub request_timeout_ms: u64,
     /// The model's declared window facts. There is no default: a request built from an
     /// invented window is the failure this type exists to prevent.
@@ -182,7 +185,7 @@ impl GeminiConfig {
             base_url: base_url.trim_end_matches('/').to_string(),
             model_id: model_id.to_string(),
             api_key_env: "GEMINI_API_KEY".to_string(),
-            request_timeout_ms: 120_000,
+            request_timeout_ms: 0,
             limits,
             max_stream_line_bytes: crate::openai::DEFAULT_MAX_STREAM_LINE_BYTES,
             max_stream_bytes: crate::openai::DEFAULT_MAX_STREAM_BYTES,
@@ -1426,6 +1429,7 @@ impl ResponseState {
             }
             // A declared truncation is not a protocol failure, but a pruned call is still
             // something that happened: name it rather than dropping it silently.
+            sink.on_pruned_tool_calls(unreadable.len());
             for reason in &unreadable {
                 eprintln!("pet-providers: pruned under finishReason=MAX_TOKENS: {reason}");
             }

@@ -148,7 +148,7 @@ impl Fixture {
                 // Neither spend ceiling may fire: this fixture is about reading the numbers
                 // while the turn runs, not about being stopped by them.
                 max_tokens: None,
-                max_model_requests: MAX_MODEL_REQUESTS,
+                max_model_requests: Some(MAX_MODEL_REQUESTS),
                 max_wall_clock_ms: MAX_WALL_CLOCK_MS,
             },
             // The reading has to state the ceiling this turn really runs under, and an

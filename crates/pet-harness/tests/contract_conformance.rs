@@ -6,6 +6,7 @@
 //! `contracts/ipc.schema.json` are the files the G1 work froze, and they are used
 //! here unmodified.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -688,6 +689,115 @@ fn a_task_resume_request_and_receipt_match_the_ipc_schema() {
     assert_valid(&validator, &frame, "a running resume's receipt");
 }
 
+/// The Harness IPC error frame has one producer (`RpcFault::to_value`) and one schema
+/// declaration. Every real frame carries `errorName`; the schema must require it, keep
+/// the error object closed, and pair each code with its exact name from the §12 table.
+/// This test checks the full field set and the complete code/name table, not one sample.
+#[test]
+fn the_rpc_error_schema_requires_error_name_and_pairs_it_with_the_code_table() {
+    let schema = load_schema("ipc.schema.json");
+    let error = &schema["$defs"]["rpcError"]["properties"]["error"];
+    assert_eq!(
+        error["additionalProperties"],
+        json!(false),
+        "the error object stays closed; errorName is declared, not an open bag"
+    );
+    let properties: BTreeSet<&str> = error["properties"]
+        .as_object()
+        .expect("error properties")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        properties,
+        BTreeSet::from(["code", "errorName", "message", "data"]),
+        "the error frame carries exactly code/errorName/message and optional data"
+    );
+    let required: BTreeSet<&str> = error["required"]
+        .as_array()
+        .expect("error required")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        required,
+        BTreeSet::from(["code", "errorName", "message"]),
+        "errorName is required on every error frame, just like code and message"
+    );
+
+    let names: BTreeSet<String> = schema["$defs"]["errorName"]["enum"]
+        .as_array()
+        .expect("errorName enum")
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    let codes: BTreeSet<i64> = schema["$defs"]["errorCode"]["enum"]
+        .as_array()
+        .expect("errorCode enum")
+        .iter()
+        .filter_map(Value::as_i64)
+        .collect();
+    assert_eq!(names.len(), codes.len());
+
+    let doc = std::fs::read_to_string(contracts_dir().join("ipc-v1.md"))
+        .expect("read contracts/ipc-v1.md");
+    let section = doc
+        .split("## 12. 错误码")
+        .nth(1)
+        .expect("§12 error table")
+        .split("## 13.")
+        .next()
+        .expect("§12 ends before §13");
+    let mut doc_pairs: Vec<(i64, String)> = Vec::new();
+    for line in section.lines() {
+        let line = line.trim();
+        if !line.starts_with('|') {
+            continue;
+        }
+        let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+        if cells.len() != 4 {
+            continue;
+        }
+        let Ok(code) = cells[0].trim_matches('`').parse::<i64>() else {
+            continue;
+        };
+        let name = cells[1].trim_matches('`').to_string();
+        doc_pairs.push((code, name));
+    }
+    assert_eq!(
+        doc_pairs.len(),
+        codes.len(),
+        "§12 table and errorCode enum must list the same set of codes"
+    );
+    let doc_codes: BTreeSet<i64> = doc_pairs.iter().map(|(code, _)| *code).collect();
+    let doc_names: BTreeSet<String> = doc_pairs.iter().map(|(_, name)| name.clone()).collect();
+    assert_eq!(doc_codes, codes);
+    assert_eq!(doc_names, names);
+
+    let pairing: Vec<(i64, String)> = error["allOf"]
+        .as_array()
+        .expect("code -> errorName pairing")
+        .iter()
+        .map(|branch| {
+            let code = branch["if"]["properties"]["code"]["const"]
+                .as_i64()
+                .expect("pairing code");
+            let name = branch["then"]["properties"]["errorName"]["const"]
+                .as_str()
+                .expect("pairing name")
+                .to_string();
+            (code, name)
+        })
+        .collect();
+    let expected: BTreeSet<(i64, String)> = doc_pairs.iter().cloned().collect();
+    let actual: BTreeSet<(i64, String)> = pairing.into_iter().collect();
+    assert_eq!(
+        actual, expected,
+        "every error code pairs with its own §12 errorName in the schema"
+    );
+}
+
 /// The history fixture is the evidence file for `session.list` and `blob.read`, so
 /// its frames are checked against the shipped schema rather than trusted: every
 /// valid frame must validate as a whole frame, and every invalid frame must be
@@ -1017,6 +1127,7 @@ fn the_goal_card_declares_only_the_acceptance_mode_the_engine_judges() {
             "deliveredWindows": [],
             "acceptance": {
                 "mode": mode,
+                "judge": "local",
                 "criteria": [{
                     "id": "check:output",
                     "statement": "the verifier passes",
@@ -1031,7 +1142,16 @@ fn the_goal_card_declares_only_the_acceptance_mode_the_engine_judges() {
         })
     };
 
-    assert_valid(&card, &body("all"), "goalCard(all)");
+    let mut local = body("all");
+    assert_valid(&card, &local, "goalCard(local)");
+    local["acceptance"]["judge"] = json!("evaluator");
+    assert_valid(&card, &local, "goalCard(evaluator)");
+    local["acceptance"]["judge"] = json!("unknown");
+    let errors: Vec<String> = card
+        .iter_errors(&local)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(!errors.is_empty(), "unknown judge values must be rejected");
     let errors: Vec<String> = card
         .iter_errors(&body("any"))
         .map(|error| error.to_string())
@@ -1040,4 +1160,140 @@ fn the_goal_card_declares_only_the_acceptance_mode_the_engine_judges() {
         !errors.is_empty(),
         "mode `any` must not validate against the declared contract"
     );
+}
+
+/// A refused call's `unpaired_synthetic` result is schema-valid with its optional identity
+/// fields, and still carries no `tool_call` record or forged `effectClass`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_call_result_with_identity_validates_against_the_events_schema() {
+    let root = temp_root("refused-identity");
+    let workspace = root.join("workspace");
+    let store = Store::open(StoreOptions::new(
+        root.join("store"),
+        "profile:conformance",
+        "instance:conformance",
+        1,
+    ))
+    .expect("store opens");
+    let overlong_tool = "x".repeat(200);
+    let provider = Arc::new(ScriptedProvider::new(Script::new(vec![
+        ScriptedTurn::tool_use(vec![
+            ScriptedToolCall {
+                name: "fs.write".to_string(),
+                // Missing content: refused at prepare, before a tool_call exists.
+                arguments: json!({"path": "src/refused.txt"}),
+                delay_ms: None,
+            },
+            ScriptedToolCall {
+                name: overlong_tool.clone(),
+                // An unknown tool with an overlong name: the record must truncate it
+                // to the schema's 128-char bound instead of failing validation.
+                arguments: json!({}),
+                delay_ms: None,
+            },
+        ]),
+        ScriptedTurn::text("answered after the refusal"),
+    ])));
+    let policy = PolicyConfig::for_workspace(&display(&workspace), 1);
+    let runner = TurnRunner::new(
+        store.clone(),
+        provider,
+        pet_tools::registry(&workspace),
+        policy,
+        Arc::new(ProcessVerifier::new()),
+        LoopConfig {
+            provider_id: "test-scripted".to_string(),
+            model_id: "test-model".to_string(),
+            mode: PermissionMode::Interactive,
+            interactive: true,
+            ui_available: true,
+            ..LoopConfig::default()
+        },
+    );
+    let identity = Identity::new(
+        "profile:conformance",
+        "instance:conformance",
+        1,
+        "backend:local-harness",
+        "session:conformance",
+        "branch:main",
+    )
+    .with_turn("turn:conformance");
+    let payload = json!({"text": "write the file"});
+    let dedup = DedupKey::from_identity(&identity, "submission:conformance-refused");
+    let receipt = match store
+        .accept_submission(&dedup, &payload, "receipt:conformance-refused", None)
+        .expect("accept")
+    {
+        pet_kernel::AcceptOutcome::New(receipt) => receipt,
+        other => panic!("unexpected acceptance: {other:?}"),
+    };
+    let request = pet_loop::TurnRequest {
+        identity: identity.clone(),
+        submission_id: "submission:conformance-refused".to_string(),
+        receipt,
+        payload_digest: pet_kernel::canonical::payload_digest(&payload).expect("digest"),
+        intent_kind: pet_kernel::IntentKind::UserMessage,
+        source_kind: None,
+        host_system: None,
+        content: "write the file".to_string(),
+        attachments: Vec::new(),
+        verification: None,
+    };
+    let control = TurnControl {
+        cancel: CancelToken::new(),
+        display: Arc::new(pet_loop::NullDisplay),
+        approvals: Arc::new(ScriptedBroker::new(ApprovalDecision::Allow)),
+        steering: Arc::new(SharedSteering::new()),
+    };
+    runner.run_turn(request, control).await.expect("turn runs");
+
+    let events_validator = validator(load_schema("events.schema.json"));
+    let events = store
+        .read_all_events("session:conformance", "branch:main")
+        .expect("events");
+    let results: Vec<_> = events
+        .iter()
+        .filter(|event| event.category == pet_kernel::Category::ToolResult)
+        .collect();
+    assert_eq!(results.len(), 2, "two refused calls, two synthetic results");
+    let result = &results[0];
+    assert_eq!(result.payload["pairState"], json!("unpaired_synthetic"));
+    assert_eq!(result.payload["outcome"], json!("not_started"));
+    assert_eq!(result.payload["errorClass"], json!("invalid_input"));
+    assert_eq!(result.payload["toolName"], json!("fs.write"));
+    assert_eq!(result.payload["target"]["targetKind"], json!("file"));
+    assert_eq!(
+        result.payload["target"]["normalizedTarget"],
+        json!("src/refused.txt")
+    );
+    let overlong = &results[1];
+    assert_eq!(overlong.payload["pairState"], json!("unpaired_synthetic"));
+    assert_eq!(overlong.payload["outcome"], json!("not_started"));
+    assert_eq!(overlong.payload["errorClass"], json!("invalid_input"));
+    assert_eq!(
+        overlong.payload["toolName"]
+            .as_str()
+            .map(str::chars)
+            .map(Iterator::count),
+        Some(128),
+        "an overlong tool name is char-safe truncated to the schema limit: {}",
+        overlong.payload["toolName"]
+    );
+    assert!(overlong.payload.get("target").is_none());
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.category == pet_kernel::Category::ToolCall),
+        "a refused call writes no tool_call record"
+    );
+    for event in &events {
+        let value = serde_json::to_value(event).expect("event serializes");
+        assert_valid(
+            &events_validator,
+            &value,
+            &format!("event {} ({:?})", event.event_id, event.category),
+        );
+    }
+    let _ = std::fs::remove_dir_all(&root);
 }

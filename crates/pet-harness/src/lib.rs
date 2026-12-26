@@ -17,10 +17,17 @@ use turn_lifecycle::TurnLifecycle;
 
 pub mod acp;
 pub mod artifacts;
+pub mod async_inputs;
+pub mod background_journal;
+mod branch_resolution;
 pub mod child_results;
+pub mod compact;
 pub mod config_service;
+pub mod delivery_probe;
 pub mod document_worker;
+mod fish_review;
 pub mod goals;
+mod hooks_wiring;
 pub mod import;
 pub mod mcp_source;
 pub mod memory_inject;
@@ -33,7 +40,10 @@ pub mod recall_source;
 pub mod review;
 pub mod rewind_service;
 mod schedule_receipt;
+pub mod side_conversation;
+pub mod side_question;
 pub mod skills_source;
+pub mod task_messages;
 pub mod tasks;
 
 #[path = "harness/tool_table.rs"]
@@ -89,6 +99,9 @@ pub struct HarnessConfig {
     pub limits: pet_rpc::Limits,
     pub loop_config: LoopConfig,
     pub verifier_timeout_ms: Option<u64>,
+    /// The shared budget for independent reviewer/evaluator requests and reviewer children:
+    /// optional absolute deadline, progress-aware idle allowance and optional output cap.
+    pub review_budget: crate::review::ReviewBudget,
     /// Which executable answers `verify-artifacts` for goal acceptance.
     ///
     /// `None` means "this same executable", which is what a shipped harness is: the goal
@@ -97,13 +110,14 @@ pub struct HarnessConfig {
     /// harness binary here instead of the judgement silently reading "no verdict".
     pub artifact_verifier_exe: Option<PathBuf>,
     pub policy: PolicyConfig,
-    /// Offer the test surface (`test.sleep`) instead of the production tool set.
+    /// Offer the test surface (`test.sleep`, `test.gate`) instead of the production tool set.
     ///
-    /// `pet-tools` keeps `test.sleep` out of `registry()` (H0-B14/F15), so a test that
-    /// needs a tool held open for a cancel has to ask for it explicitly. This flag is
-    /// that ask, and it is a **construction** fact on purpose: an environment variable
-    /// would let the test surface appear in a production process with nothing on the
-    /// command line to show for it — which is the shape B14 removed.
+    /// `pet-tools` keeps the probes out of `registry()` (H0-B14/F15), so a test that
+    /// needs a tool held open for a cancel — or held until the test itself releases it —
+    /// has to ask for it explicitly. This flag is that ask, and it is a **construction**
+    /// fact on purpose: an environment variable would let the test surface appear in a
+    /// production process with nothing on the command line to show for it — which is the
+    /// shape B14 removed.
     pub test_tools: bool,
     /// How long `turn.recall` waits for the turn it stopped to be proven stopped.
     ///
@@ -162,6 +176,24 @@ pub struct HarnessConfig {
     /// `HG-U-TASKS` in the runtime snapshot. Values above four are clamped
     /// by [`crate::tasks::TaskConfig`], because a fan-out nobody bounded is not a feature.
     pub task_children: usize,
+    /// Idle drain allowance for subtask cancellation, in milliseconds (default 20 s). Every
+    /// progress signal resets it; a parent's explicit wall clock remains the hard ceiling.
+    pub task_cancel_drain_idle_ms: u64,
+    /// Whether this launch registers the builtin `StepCeilingGuard` as a runtime hook.
+    ///
+    /// Off by default: the loop enforces the same ceiling inline, so a launch that states
+    /// nothing keeps the turn exactly as it was (no registration, no hook machinery). On,
+    /// the guard is installed for each session by `hooks_wiring`; it enforces the same rule
+    /// the inline check enforces, so a turn that reaches the ceiling ends with the same
+    /// terminal and the same events either way.
+    pub step_ceiling_hook: bool,
+    /// Whether a fish-school parent turn whose changed candidate was not already covered by a
+    /// model-spawned reviewer whose result the model received gets an automatic reviewer.
+    ///
+    /// On by default: the user's fish-school switch is the only switch that matters in a
+    /// deployment. A test that turns the school on solely to resolve reviewer roles for the
+    /// goal evaluator can state `false` without losing role lookup.
+    pub fish_auto_review: bool,
 }
 
 /// The result of one manual reconcile, plus what happened to the branch claim.
@@ -298,7 +330,7 @@ impl pet_loop::RuntimeSnapshotSource for HarnessRuntimeSource {
                 self.runtime.connection_id.as_deref(),
             ),
             limits: json!({
-                "maxTurnRequests": self.loop_config.request_limit().unwrap_or(0),
+                "maxTurnRequests": self.loop_config.request_limit(),
                 "maxTurnTokens": self.loop_config.budget.max_tokens,
                 "maxFrameBytes": self.max_frame_bytes,
                 "maxPendingApprovals": self.max_pending_approvals,
@@ -381,6 +413,7 @@ impl HarnessConfig {
             limits: pet_rpc::Limits::default(),
             loop_config,
             verifier_timeout_ms: None,
+            review_budget: crate::review::ReviewBudget::default(),
             artifact_verifier_exe: None,
             policy: PolicyConfig::for_workspace_with_declaration(&workspace_text, 1, declared),
             test_tools: false,
@@ -399,6 +432,9 @@ impl HarnessConfig {
             // a flag nobody passed must not silently turn it off.
             memory_enabled: true,
             task_children: crate::tasks::DEFAULT_PARALLEL_CHILDREN,
+            task_cancel_drain_idle_ms: crate::tasks::SUBTASK_CANCEL_DRAIN.as_millis() as u64,
+            step_ceiling_hook: false,
+            fish_auto_review: true,
         }
     }
 }
@@ -554,28 +590,66 @@ impl Harness {
         self.inner.config.root.join(BUDGET_TOP_UP_LEDGER_FILE)
     }
 
-    /// Every granted top-up this store root has recorded, oldest first.
+    /// Every row of the top-up ledger, or the reason the ledger cannot be trusted.
     ///
-    /// A line this build cannot parse is a fact about the ledger, not a reason to pretend
-    /// the round is un-topped-up: it is kept (and warned about) so the person who reads
-    /// the file sees it, and the chain rule treats an unreadable line as a grant that may
-    /// exist rather than one that does not.
-    pub fn budget_top_ups(&self) -> Vec<pet_loop::BudgetTopUpGrant> {
+    /// A missing file is an empty ledger — nothing was ever granted. Every other read
+    /// failure, a line that is not JSON, and a row this build cannot decode are errors:
+    /// a ledger that cannot be read is not an empty ledger, and treating it as one would
+    /// let a round spend a second top-up it may already have used.
+    fn read_budget_top_ups(&self) -> Result<Vec<pet_loop::BudgetTopUpGrant>, String> {
         let path = self.budget_top_up_ledger_path();
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Vec::new();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(format!(
+                    "the budget top-up ledger at {} could not be read: {error}",
+                    pet_kernel::paths::display_path(&path)
+                ));
+            }
         };
         let mut grants = Vec::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            match serde_json::from_str::<Value>(line) {
-                Ok(value) => match pet_loop::BudgetTopUpGrant::from_value(&value) {
-                    Ok(grant) => grants.push(grant),
-                    Err(error) => eprintln!("pet-harness: unreadable budget top-up row: {error}"),
-                },
-                Err(error) => eprintln!("pet-harness: unreadable budget top-up line: {error}"),
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let unreadable = |error: String| {
+                format!(
+                    "the budget top-up ledger at {} has an unreadable line {}: {error}",
+                    pet_kernel::paths::display_path(&path),
+                    index + 1
+                )
+            };
+            let value: Value =
+                serde_json::from_str(line).map_err(|error| unreadable(error.to_string()))?;
+            let grant = pet_loop::BudgetTopUpGrant::from_value(&value).map_err(unreadable)?;
+            grants.push(grant);
+        }
+        Ok(grants)
+    }
+
+    fn ledger_read_fault(error: String) -> RpcFault {
+        RpcFault::new(
+            RpcCode::InternalError,
+            format!("the budget top-up was not granted: {error}"),
+        )
+        .with_data(json!({"reason": "ledger_unreadable"}))
+    }
+
+    /// Every granted top-up this store root has recorded, oldest first.
+    ///
+    /// This accessor is for inspection. The granting decision reads the ledger through
+    /// [`Self::read_budget_top_ups`], which fails closed instead of treating an
+    /// unreadable file or row as an empty ledger.
+    pub fn budget_top_ups(&self) -> Vec<pet_loop::BudgetTopUpGrant> {
+        match self.read_budget_top_ups() {
+            Ok(grants) => grants,
+            Err(error) => {
+                eprintln!("pet-harness: {error}");
+                Vec::new()
             }
         }
-        grants
     }
 
     /// The earlier grant this round's chain already has, if any.
@@ -583,12 +657,36 @@ impl Harness {
     /// The chain is keyed on the round the person originally asked for: a grant for the
     /// root turn and a grant that paid for *this* stopped turn are the same fact — the
     /// round had its one top-up.
-    fn prior_budget_top_up(&self, stopped_turn_id: &str) -> Option<pet_loop::BudgetTopUpGrant> {
-        self.budget_top_ups().into_iter().find(|grant| {
+    ///
+    /// A grant is only spent once its granted turn has a start row in `turns`. This is the
+    /// same recovery rule [`crate::goals::recovery`] applies to a goal reservation: a
+    /// write that never bought a turn is refundable, while a turn row means the turn was
+    /// admitted, terminal or not. Without it a crash between the fsynced grant and
+    /// `record_turn_start` left the ledger naming a turn that never existed, and every
+    /// retry was refused as `already_granted`.
+    fn prior_budget_top_up(
+        &self,
+        stopped_turn_id: &str,
+    ) -> Result<Option<pet_loop::BudgetTopUpGrant>, RpcFault> {
+        let grants = self
+            .read_budget_top_ups()
+            .map_err(Self::ledger_read_fault)?;
+        for grant in grants.into_iter().filter(|grant| {
             grant.root_turn_id == stopped_turn_id
                 || grant.stopped_turn_id == stopped_turn_id
                 || grant.granted_turn_id == stopped_turn_id
-        })
+        }) {
+            if self
+                .inner
+                .store
+                .turn(&grant.granted_turn_id)
+                .map_err(store_error)?
+                .is_some()
+            {
+                return Ok(Some(grant));
+            }
+        }
+        Ok(None)
     }
 
     /// Decides one top-up ask against the stopped round's durable record and the ledger,
@@ -634,7 +732,7 @@ impl Harness {
             terminal_state: &terminal_state,
             reason_codes: &codes,
         };
-        let prior = self.prior_budget_top_up(&ask.stopped_turn_id);
+        let prior = self.prior_budget_top_up(&ask.stopped_turn_id)?;
         let grant = pet_loop::decide_budget_top_up(
             &stopped,
             granted_turn_id,
@@ -693,7 +791,23 @@ impl Harness {
         identity: &Identity,
         grant: Option<&pet_loop::BudgetTopUpGrant>,
     ) -> Result<TurnRunner, String> {
+        // Every parent turn — the one-shot `run_once` and the RPC submission — is built
+        // here, so this is where the launch's builtins are installed for the turn's session:
+        // once, before the runner that reads the registry exists.
+        self.inner.hooks.install_builtins(&identity.session_id);
         let mut config = self.inner.config.loop_config.clone();
+        config.fish_school_enabled = self.inner.tasks.fish_school_enabled();
+        // Top-up turns deliberately run without the task table.
+        config.fish_review =
+            (config.fish_school_enabled && self.inner.config.fish_auto_review && grant.is_none())
+                .then(|| fish_review::port(Arc::clone(&self.inner.tasks)));
+        // The settings document's ceiling bounds this turn unless the launch stated one for
+        // it, and it is folded in *before* a granted top-up so the grant adds on top of the
+        // ceiling instead of being swallowed by it.
+        config_service::apply_stated_wall_clock(
+            &mut config,
+            config_service::configured_wall_clock_ms(&self.inner.store),
+        );
         if let Some(grant) = grant {
             config.budget = config.budget.topped_up(grant);
         }
@@ -725,7 +839,11 @@ impl Harness {
             request_limit,
             wall_clock_ms,
         )?;
-        Ok(ParentBudgetedProvider::wrap(inner, pool))
+        Ok(ParentBudgetedProvider::wrap(
+            inner,
+            pool,
+            Arc::clone(&self.inner.tasks),
+        ))
     }
 
     fn attach_parent_pool(
@@ -742,6 +860,12 @@ impl Harness {
         )?;
         Ok(runner.with_provider(provider))
     }
+}
+
+/// The one `last_text` key `FanoutDisplay` writes streamed answer text under and
+/// `display_snapshot` reads back. Keep in sync with `FanoutDisplay`'s `assistant_text` arm.
+pub(crate) fn assistant_display_key(session_id: &str) -> String {
+    format!("{session_id}:assistant_text")
 }
 
 /// The key the task service files a parent turn under.
@@ -772,18 +896,41 @@ fn task_pool_key(identity: &Identity) -> String {
 /// What it does **not** do is keep a second counter. `pet-loop` already owns the turn's
 /// request ceiling and reports `budget_user_limit` from it; this wrapper owns only the
 /// shared pool, and it refuses a request only when the pool — including what children have
-/// reserved — has nothing left.
+/// reserved — has nothing left. On a refusal of an explicit finite pool it attaches the
+/// pool's [`pet_kernel::ports::ParentBudgetFacts`] to the error so the loop can close the
+/// turn as `budget_exhausted` with a real snapshot; an unbounded default pool never refuses.
+/// Turns a pool refusal into the provider error the loop classifies, with the refusal-time
+/// parent facts frozen in the same critical section as the charge.
+fn parent_budget_refusal_error(
+    error: &crate::tasks::BudgetError,
+    facts: Option<pet_kernel::ports::ParentBudgetFacts>,
+) -> ProviderError {
+    let accounting_overflow = error.accounting_overflow;
+    let class = if accounting_overflow {
+        ProviderErrorClass::RequestRejected
+    } else {
+        ProviderErrorClass::ParentBudgetExhausted
+    };
+    let mut refusal = ProviderError::new(class, format!("parent budget: {}", error.message()));
+    if let Some(facts) = facts {
+        refusal = refusal.with_parent_budget(facts);
+    }
+    refusal
+}
+
 struct ParentBudgetedProvider {
     inner: Arc<dyn Provider>,
     pool: Arc<Mutex<crate::tasks::BudgetPool>>,
+    tasks: Arc<crate::tasks::TaskService>,
 }
 
 impl ParentBudgetedProvider {
     fn wrap(
         inner: Arc<dyn Provider>,
         pool: Arc<Mutex<crate::tasks::BudgetPool>>,
+        tasks: Arc<crate::tasks::TaskService>,
     ) -> Arc<dyn Provider> {
-        Arc::new(ParentBudgetedProvider { inner, pool })
+        Arc::new(ParentBudgetedProvider { inner, pool, tasks })
     }
 }
 
@@ -837,27 +984,23 @@ impl ParentBudgetedProvider {
     ) -> BoxFut<'a, Result<ProviderOutcome, ProviderError>> {
         Box::pin(async move {
             let pool = Arc::clone(&self.pool);
+            let tasks = Arc::clone(&self.tasks);
             pet_kernel::ports::with_model_dispatch_authority(
                 self.inner.dispatch_accounting(),
                 cancel.clone(),
                 request.attempts_remaining,
                 move || {
-                    let mut pool = pool.lock().expect("budget pool");
-                    let charge = if wrap_up {
-                        pool.charge_parent_wrap_up()
-                    } else {
-                        pool.charge_parent()
-                    };
-                    charge.map_err(|error| {
-                        Box::new(ProviderError::new(
-                            if error.accounting_overflow {
-                                ProviderErrorClass::RequestRejected
-                            } else {
-                                ProviderErrorClass::ParentBudgetExhausted
-                            },
-                            format!("parent budget: {}", error.message()),
-                        ))
-                    })
+                    // The charge and, on refusal, the frozen ParentBudgetFacts come from one
+                    // service critical section (parents -> pool). Reading the facts after
+                    // releasing the pool let a child settle and refund in between, turning a
+                    // genuine zero-balance refusal into a contradictory "2 left".
+                    match tasks.charge_parent_pool(&pool, wrap_up) {
+                        Ok(()) => Ok(()),
+                        Err(failure) => {
+                            let (error, facts) = failure.into_parts();
+                            Err(Box::new(parent_budget_refusal_error(&error, facts)))
+                        }
+                    }
                 },
                 || self.inner.stream(request, sink, cancel),
             )
@@ -950,6 +1093,8 @@ struct HarnessInner {
     /// neutral act — the entries would vanish from `exec.list` while their processes kept
     /// running.
     background: Arc<pet_tools::background::BackgroundProcesses>,
+    /// One async input source for task receipts, exec terminals, and the blocking wait entry.
+    async_inputs: Arc<async_inputs::AsyncInputs>,
     /// Which sessions the host has put in plan mode (H0-W76). Read by the turn's policy and
     /// by the runtime snapshot, so "not offered" and "refused" are one answer.
     plan: Arc<PlanSessions>,
@@ -959,6 +1104,45 @@ struct HarnessInner {
     /// turn (its provider charges that turn's pool), so a memory held by a runner would be
     /// per-turn memory and the first request of every turn would have nothing to compare.
     context_memory: Arc<pet_loop::ContextMemory>,
+    /// The loop's runtime hook points, wired once per process.
+    ///
+    /// One registry for every runner this harness builds (a rebuild must not forget a host's
+    /// registration), and registrations are keyed by session inside it, so one session's hook
+    /// cannot act on another's turn.
+    hooks: hooks_wiring::HookWiring,
+    /// The latest cache-safe main request per (session, branch), captured before each round
+    /// request leaves for the provider. `/btw` reuses it without touching the conversation.
+    side_snapshots: side_question::SnapshotStore,
+    /// In-flight `/btw` side questions keyed by sideQuestionId: independent cancel tokens
+    /// and their exact (session, branch) ownership, plus a bounded finished ledger.
+    side_questions: side_question::RegistryHandle,
+    /// Serialises history clear/delete against side-question terminal decisions and event
+    /// publication, so no terminal event can cross a cleanup watermark.
+    side_history: side_question::HistoryGateHandle,
+    /// Manual compactions and recall/fork reservations in flight, keyed by `session:branch`
+    /// (recall/fork uses a NUL-delimited auxiliary key on the same branch), mapping to the
+    /// operation id. Held for the whole operation so a second compact answers `alreadyRunning`
+    /// and no turn can start on the same branch until the cut is durable, cancelled, or the
+    /// declaration is committed; releases notify waiters through the table's watch version.
+    compacting: compact::CompactionTable,
+}
+
+/// The live durable fanout for facts published outside the turn loop's own emit path.
+///
+/// Holding the fanout **cell** rather than the harness keeps the journal free of an ownership
+/// cycle while still delivering every journal-published event to whatever transport is
+/// attached. The notifier is invoked under the branch publication gate, so its delivery order
+/// is the sequence order.
+fn durable_published_notifier(
+    fanout: &Arc<Mutex<Option<Arc<dyn Fanout>>>>,
+) -> crate::background_journal::PublishedNotifier {
+    let fanout = Arc::clone(fanout);
+    Arc::new(move |event: &EventEnvelope| {
+        let attached = fanout.lock().ok().and_then(|cell| cell.clone());
+        if let Some(fanout) = attached {
+            fanout.durable(event);
+        }
+    })
 }
 
 #[derive(Clone)]
@@ -983,6 +1167,7 @@ impl Harness {
             config.limits.retention_seconds,
         ));
         let store = Store::open(options)?;
+        pet_store::tasks::remember_harness_backend(&store, &config.backend_id)?;
         // The store owns the epoch: take the one it granted so the service info,
         // the recovery identity and every event agree on a monotonic number.
         config.instance_epoch = store.instance_epoch();
@@ -1001,13 +1186,26 @@ impl Harness {
         let task_parts: Arc<Mutex<Option<crate::tasks::TaskRunnerParts>>> =
             Arc::new(Mutex::new(None));
         let tasks = crate::tasks::TaskService::new(
-            crate::tasks::TaskConfig::new(config.task_children),
+            crate::tasks::TaskConfig::new(config.task_children)
+                .with_cancel_drain_idle_ms(config.task_cancel_drain_idle_ms),
             Arc::new(crate::tasks::TurnChildRunner::new(Arc::clone(&task_parts))),
             config.root.join("tasks"),
         )
         .with_store(store.clone());
         let tool_table = ToolTable::new(&tasks, &config);
         let background = Arc::new(pet_tools::background::BackgroundProcesses::new());
+        crate::background_journal::recover_open_execs(&store).map_err(StoreError::IllegalState)?;
+        let fanout: Arc<Mutex<Option<Arc<dyn Fanout>>>> = Arc::new(Mutex::new(None));
+        let published_notifier = durable_published_notifier(&fanout);
+        tasks.set_published_notifier(Arc::clone(&published_notifier));
+        let async_inputs = Arc::new(
+            async_inputs::AsyncInputs::new(
+                store.clone(),
+                Arc::clone(&tasks),
+                Arc::clone(&background),
+            )
+            .with_published_notifier(Arc::clone(&published_notifier)),
+        );
         let tools = ToolTable::tools_for(
             &store,
             &config.workspace,
@@ -1021,7 +1219,9 @@ impl Harness {
                 },
                 tasks: tool_table.task_control(),
                 background: Arc::clone(&background),
-                offer_goals: true,
+                async_inputs: Some(async_inputs.async_inputs()),
+                published: Some(published_notifier),
+                offer_goals: ToolTable::offer_goals(&config, true),
             },
         );
         let policy = Harness::policy_with_declared_endpoints(&config);
@@ -1036,6 +1236,12 @@ impl Harness {
         let live_policy: Arc<dyn pet_loop::LivePolicy> = Arc::new(source);
         // H0-W76: one plan table for the process, read by the runner and by the snapshot.
         let plan: Arc<PlanSessions> = Arc::new(PlanSessions::default());
+        // The hook registry this process's turns consult. Built here so the first runner and
+        // every rebuilt one share it; a launch that stated nothing gets an empty one, which
+        // is what keeps a hookless turn byte-for-byte the one this loop sent before hooks.
+        let hooks = hooks_wiring::HookWiring::build(&config);
+        let side_snapshots: side_question::SnapshotStore =
+            Arc::new(Mutex::new(side_question::SnapshotCache::new()));
         let runner = Arc::new(
             TurnRunner::new(
                 store.clone(),
@@ -1059,10 +1265,14 @@ impl Harness {
             // … and it asks the same table whether the user is still in plan mode, so a
             // write is refused in layer A rather than executed and apologised for.
             .with_plan_source(Arc::clone(&plan) as Arc<dyn pet_loop::PlanSource>)
-            .with_child_results(Arc::new(crate::child_results::StoreChildResults::new(
+            .with_child_results(async_inputs.child_results())
+            .with_async_inputs(async_inputs.async_inputs())
+            .with_rewind(Arc::new(rewind_service::RewindService(store.clone())))
+            .with_hooks(Arc::clone(hooks.registry()))
+            .with_request_observer(side_question::SnapshotObserver::into_observer(
+                Arc::clone(&side_snapshots),
                 store.clone(),
-            )))
-            .with_rewind(Arc::new(rewind_service::RewindService(store.clone()))),
+            )),
         );
         let harness = Harness {
             inner: Arc::new(HarnessInner {
@@ -1072,7 +1282,7 @@ impl Harness {
                 provider: provider.clone(),
                 runner,
                 mcp,
-                fanout: Arc::new(Mutex::new(None)),
+                fanout,
                 settlement: Settlement::default(),
                 turn_lifecycle: TurnLifecycle::default(),
                 goal_claims: goals::conversation::GoalClaims::default(),
@@ -1083,8 +1293,14 @@ impl Harness {
                 task_parts,
                 tool_table,
                 background,
+                async_inputs,
                 plan,
                 context_memory: pet_loop::ContextMemory::new(),
+                hooks,
+                side_snapshots,
+                side_questions: Arc::new(Mutex::new(side_question::Registry::default())),
+                side_history: Arc::new(side_question::HistoryGate::default()),
+                compacting: compact::CompactionTable::new(),
             }),
         };
         Harness::refresh_task_parts(&harness.inner);
@@ -1113,7 +1329,24 @@ impl Harness {
         //
         // A store that refuses a read or a write fails the **open**: returning a healthy harness
         // over an unsettled record is how rows keep saying `running` while nothing is.
-        harness.inner.tasks.reconcile_after_restart_checked()?;
+        let restarted = harness.inner.tasks.reconcile_after_restart_checked()?;
+        // Every review that is still `pending` now has no writer. This process holds the
+        // store's single-writer lease, so a second harness or `doctor` is refused at
+        // `Store::open` before it can reach this line; the child rows this review may have
+        // been waiting on were just reconciled above; and this process' live registry is empty.
+        //
+        // Enumerating the bindings themselves — rather than only the child rows that pass
+        // settled — is what also covers the shapes that list cannot name: a reviewer that
+        // wrote its own result before its binding was, a child a previous open retired while
+        // that open died before retiring the binding, and a binding whose child row never
+        // existed at all. `kept_live` names the rows the pass refused to settle; those are the
+        // only children whose review may still be answered, so they keep their binding.
+        let mut live: Vec<String> = restarted.kept_live;
+        live.extend(harness.inner.store.task_live_ids());
+        harness
+            .inner
+            .store
+            .task_retire_pending_evaluators(&live, &pet_kernel::time::now_rfc3339_millis())?;
         // A goal continuation commits its budget reservation and turn row together. If a
         // previous process died after that commit and before the fold, turn the leftover
         // into a visible blocked reason instead of leaving `spent > consumed` forever.
@@ -1204,7 +1437,9 @@ impl Harness {
                 },
                 tasks: tasks.clone(),
                 background: Arc::clone(&inner.background),
-                offer_goals,
+                async_inputs: Some(inner.async_inputs.async_inputs()),
+                published: Some(durable_published_notifier(&inner.fanout)),
+                offer_goals: ToolTable::offer_goals(&inner.config, offer_goals),
             },
         );
         let live_policy: Arc<dyn pet_loop::LivePolicy> =
@@ -1254,13 +1489,22 @@ impl Harness {
             // while the parent is still working, instead of arriving after a terminal that
             // will not change. The source owns what is eligible, how it is rendered and when
             // it counts as read.
-            .with_child_results(Arc::new(crate::child_results::StoreChildResults::new(
-                inner.store.clone(),
-            )))
+            .with_child_results(inner.async_inputs.child_results())
+            .with_async_inputs(inner.async_inputs.async_inputs())
             .with_rewind(Arc::new(rewind_service::RewindService(inner.store.clone())))
             // The prefix guard's cross-turn half: every runner this harness builds shares the
             // process's memory, so turn N+1's first request is compared against turn N's last.
             .with_context_memory(Arc::clone(&inner.context_memory))
+            // The process's hook registry, so a host registration made on the harness is what
+            // this turn's runner consults. Empty until something is registered for the turn's
+            // session, in which case the loop answers "no hooks" with one lookup.
+            .with_hooks(Arc::clone(inner.hooks.registry()))
+            // Every main round request is copied here before it leaves, so `/btw` can reuse
+            // the cache-safe prefix without touching the conversation.
+            .with_request_observer(side_question::SnapshotObserver::into_observer(
+                Arc::clone(&inner.side_snapshots),
+                inner.store.clone(),
+            ))
     }
 
     /// Rebuilds the runner from the current configuration. The runner is cheap to
@@ -1286,6 +1530,8 @@ impl Harness {
         let persona_id = inner.config.persona_id.clone();
         let mcp = inner.mcp.clone();
         let background = Arc::clone(&inner.background);
+        let async_inputs = Arc::clone(&inner.async_inputs);
+        let published = durable_published_notifier(&inner.fanout);
         let tools: Arc<dyn Fn(&std::path::Path) -> pet_kernel::ports::ToolRegistry + Send + Sync> =
             Arc::new(move |workspace: &std::path::Path| {
                 // The same builder the parent used, with **no** task control: a child has no
@@ -1303,6 +1549,8 @@ impl Harness {
                         },
                         tasks: None,
                         background: Arc::clone(&background),
+                        async_inputs: Some(async_inputs.async_inputs()),
+                        published: Some(Arc::clone(&published)),
                         offer_goals: false,
                     },
                 )
@@ -1333,6 +1581,10 @@ impl Harness {
             })),
             tools,
             context_memory: Some(Arc::clone(&inner.context_memory)),
+            request_observer: Some(side_question::SnapshotObserver::into_observer(
+                Arc::clone(&inner.side_snapshots),
+                inner.store.clone(),
+            )),
         };
         if let Some(slot) = inner.task_parts.lock().ok().as_mut() {
             **slot = Some(parts);
@@ -1398,6 +1650,18 @@ impl Harness {
         Arc::clone(&self.inner.background)
     }
 
+    /// The runtime hook registry every turn of this harness consults.
+    ///
+    /// This is the assembly port: a host registers a handler for one session here
+    /// (`HookRegistry::register`) and the next turn of that session calls it. The same
+    /// registry is handed to every runner the harness builds, so a provider swap or a
+    /// configuration rebuild does not forget a registration. A harness whose launch
+    /// enabled no builtin starts with an empty registry, which is the behaviour every
+    /// turn had before this surface was wired.
+    pub fn hooks(&self) -> Arc<pet_loop::HookRegistry> {
+        Arc::clone(self.inner.hooks.registry())
+    }
+
     /// Stops a turn's child tasks — the sequence a user Stop (or a process that has to give up
     /// the turn) runs.
     ///
@@ -1439,9 +1703,13 @@ impl Harness {
     /// One constructor rather than `GoalService::new(store)` at each call site: acceptance
     /// spawns `verify-artifacts` to recompute an artifact's digest, and the executable that
     /// answers it is a property of this harness, not of whoever happened to build a service.
+    /// The workspace travels with it for the same reason: a later attestation or resume has to
+    /// re-read the files a verdict vouched for, and a service built here that could not look at
+    /// them would refuse every honest click with "the verdict is not accepted".
     pub fn goal_service(&self) -> crate::goals::GoalService {
         crate::goals::GoalService::new(self.inner.store.clone())
             .with_artifact_verifier(self.inner.config.artifact_verifier())
+            .with_workspace_root(self.inner.config.workspace.clone())
     }
 
     /// P1-16: an independent review of a finished turn (or of one goal attempt).
@@ -1464,7 +1732,194 @@ impl Harness {
         if let Some(goal_id) = goal_id {
             subject = subject.for_goal(goal_id);
         }
-        review::review_turn(&self.inner.provider, &self.inner.store, &subject, cancel).await
+        review::review_turn_with_budget(
+            &self.inner.provider,
+            &self.inner.store,
+            &subject,
+            cancel,
+            &self.inner.config.review_budget,
+        )
+        .await
+    }
+
+    /// Answers one `/btw` side question.
+    ///
+    /// This is a one-shot provider request over the latest cache-safe main request
+    /// snapshot (or a fresh context build before the first main request). Every tool call
+    /// is denied with `side_question_tools_denied`; nothing enters the main conversation,
+    /// compaction, goals or review, and the caller's cancel token stops only this request.
+    ///
+    /// `branch_id` is optional: when omitted, the shared branch resolver accepts a session
+    /// with exactly one branch, refuses several branches with `branch_required`, and uses
+    /// the default branch for a session with no history yet. Snapshots are keyed by
+    /// `(session, branch)` and events are always written to the target branch.
+    pub async fn ask_side_question(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        cancel: CancelToken,
+    ) -> Result<side_question::SideQuestionResult, RpcFault> {
+        if !pet_kernel::is_namespaced_id(session_id) {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestion requires a namespaced sessionId",
+            )
+            .with_data(json!({"reason": "invalid_session_id"})));
+        }
+        if let Some(branch) = branch_id {
+            if !pet_kernel::is_namespaced_id(branch) {
+                return Err(RpcFault::new(
+                    RpcCode::InvalidParams,
+                    "session.sideQuestion branchId must be a namespaced id",
+                )
+                .with_data(json!({"reason": "invalid_branch_id"})));
+            }
+        }
+        side_question::precheck_capacity(self, session_id, branch_id, None)?;
+        let resolved = crate::branch_resolution::resolve_branch(
+            self,
+            session_id,
+            branch_id,
+            "ask a side question on one branch",
+        )?;
+        let branch =
+            resolved.unwrap_or_else(|| crate::branch_resolution::DEFAULT_BRANCH.to_string());
+        Ok(side_question::ask_side_question(self, session_id, &branch, question, cancel).await)
+    }
+
+    /// Prepares one `/btw` side question synchronously (identifier validation, branch
+    /// resolution, independent cancel token registration) and returns the boxed run.
+    ///
+    /// Registration happens before this returns, so a cancel frame processed immediately
+    /// after the request frame always finds the active entry.
+    pub fn begin_side_question(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        requested_id: Option<&str>,
+    ) -> Result<pet_rpc::server::SideQuestionStart, RpcFault> {
+        if !pet_kernel::is_namespaced_id(session_id) {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestion requires a namespaced sessionId",
+            )
+            .with_data(json!({"reason": "invalid_session_id"})));
+        }
+        if let Some(branch) = branch_id {
+            if !pet_kernel::is_namespaced_id(branch) {
+                return Err(RpcFault::new(
+                    RpcCode::InvalidParams,
+                    "session.sideQuestion branchId must be a namespaced id",
+                )
+                .with_data(json!({"reason": "invalid_branch_id"})));
+            }
+        }
+        if let Some(id) = requested_id {
+            if !pet_kernel::is_namespaced_id(id) {
+                return Err(RpcFault::new(
+                    RpcCode::InvalidParams,
+                    "session.sideQuestion sideQuestionId must be a namespaced id",
+                )
+                .with_data(json!({"reason": "invalid_side_question_id"})));
+            }
+        }
+        side_question::precheck_capacity(self, session_id, branch_id, requested_id)?;
+        let resolved = crate::branch_resolution::resolve_branch(
+            self,
+            session_id,
+            branch_id,
+            "ask a side question on one branch",
+        )?;
+        let branch =
+            resolved.unwrap_or_else(|| crate::branch_resolution::DEFAULT_BRANCH.to_string());
+        let token = CancelToken::new();
+        let prepared = side_question::prepare_side_question(
+            self,
+            session_id,
+            &branch,
+            question,
+            token,
+            requested_id,
+        )?;
+        let side_question_id = prepared.side_question_id.clone();
+        let registration_id = prepared.registration_id;
+        let harness = self.clone();
+        let run: BoxFut<'static, Result<Value, RpcFault>> = Box::pin(async move {
+            let result = side_question::run_side_question(&harness, prepared).await;
+            let mut value = serde_json::to_value(&result)
+                .map_err(|error| RpcFault::new(RpcCode::InternalError, error.to_string()))?;
+            value["kind"] = json!("sideQuestion");
+            Ok(value)
+        });
+        Ok(pet_rpc::server::SideQuestionStart {
+            session_id: session_id.to_string(),
+            branch_id: branch,
+            side_question_id,
+            registration_id,
+            run,
+        })
+    }
+
+    pub fn begin_side_conversation(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        requested_id: Option<&str>,
+        resume: bool,
+    ) -> Result<pet_rpc::server::SideQuestionStart, RpcFault> {
+        if !pet_kernel::is_namespaced_id(session_id) {
+            return Err(RpcFault::new(RpcCode::InvalidParams, "invalid session id"));
+        }
+        if requested_id.is_some_and(|id| !pet_kernel::is_namespaced_id(id)) {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "invalid side conversation id",
+            ));
+        }
+        let branch = crate::branch_resolution::resolve_branch(
+            self,
+            session_id,
+            branch_id,
+            "start a read-only side conversation",
+        )?
+        .unwrap_or_else(|| crate::branch_resolution::DEFAULT_BRANCH.to_string());
+        side_conversation::begin(self, session_id, &branch, question, requested_id, resume)
+    }
+
+    /// Cancels one in-flight `/btw` side question by id with strict ownership checks.
+    pub fn cancel_side_question(
+        &self,
+        session_id: &str,
+        side_question_id: &str,
+        branch_id: Option<&str>,
+    ) -> Result<side_question::SideQuestionCancelResult, RpcFault> {
+        if !pet_kernel::is_namespaced_id(session_id) {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestionCancel requires a namespaced sessionId",
+            )
+            .with_data(json!({"reason": "invalid_session_id"})));
+        }
+        if !pet_kernel::is_namespaced_id(side_question_id) {
+            return Err(RpcFault::new(
+                RpcCode::InvalidParams,
+                "session.sideQuestionCancel requires a namespaced sideQuestionId",
+            )
+            .with_data(json!({"reason": "invalid_side_question_id"})));
+        }
+        if let Some(branch) = branch_id {
+            if !pet_kernel::is_namespaced_id(branch) {
+                return Err(RpcFault::new(
+                    RpcCode::InvalidParams,
+                    "session.sideQuestionCancel branchId must be a namespaced id",
+                )
+                .with_data(json!({"reason": "invalid_branch_id"})));
+            }
+        }
+        side_question::cancel_side_question(self, session_id, side_question_id, branch_id)
     }
 
     pub fn recovery(&self) -> Option<pet_loop::RecoveryOutcome> {
@@ -1530,6 +1985,12 @@ impl Harness {
         *self.inner.fanout.lock().expect("fanout lock") = Some(fanout);
     }
 
+    /// The RPC server owns its backend. Release the reverse reference at host teardown.
+    pub fn detach_fanout(&self) {
+        let old = self.inner.fanout.lock().expect("fanout lock").take();
+        drop(old);
+    }
+
     fn fanout(&self) -> Option<Arc<dyn Fanout>> {
         self.inner.fanout.lock().expect("fanout lock").clone()
     }
@@ -1576,6 +2037,9 @@ impl Harness {
         goal_id: &str,
         remaining_ms: Option<u64>,
     ) -> Result<TurnRunner, String> {
+        // A continuation is a turn too: the launch's builtins are installed for its session
+        // before the runner that reads them exists.
+        self.inner.hooks.install_builtins(&identity.session_id);
         let mut config = self.inner.config.loop_config.clone();
         // Only a stated goal budget is a wall clock. With no ceiling the turn keeps the
         // launch's own rule (and its progress/request gates) instead of inventing one.
@@ -1585,6 +2049,14 @@ impl Harness {
                 .map_or(remaining_ms, |wall| wall.min(remaining_ms));
             config.wall_clock_explicit = true;
         }
+        // One rule for both statements: a ceiling stated for *this* turn — the launch's
+        // `--max-wall-clock-ms` or the goal's own remaining bound above — wins, and only a
+        // turn nobody stated one for takes the settings document's, which becomes a real
+        // statement the loop enforces rather than a number sitting in the same field.
+        config_service::apply_stated_wall_clock(
+            &mut config,
+            config_service::configured_wall_clock_ms(&self.inner.store),
+        );
         config.provider_refuses_before_dispatch = true;
         let mut runner = Harness::build_runner(
             &self.inner,
@@ -1593,12 +2065,17 @@ impl Harness {
             self.inner.tool_table.task_control(),
             false,
         );
-        goals::model_tools::register(
-            runner.tools_mut(),
-            self.store(),
-            &self.config().workspace_id,
-            Some(goal_id),
-        );
+        // A goal continuation may read and submit its own goal, but only through a table that
+        // could run a tool at all: `ToolTable::offer_goals` is the one decision about that,
+        // and the operator's tools switch is part of it.
+        if ToolTable::offer_goals(&self.inner.config, true) {
+            goals::model_tools::register(
+                runner.tools_mut(),
+                self.store(),
+                &self.config().workspace_id,
+                Some(goal_id),
+            );
+        }
         let inner = self.parent_budget_provider(
             identity,
             runner.request_limit(),
@@ -1612,7 +2089,14 @@ impl Harness {
         })))
     }
 
-    /// Runs one turn to completion in the calling task. Used by `run` and tests.
+    /// Runs one turn to completion on a task of its own. Used by `run` and tests.
+    ///
+    /// Dropping the returned future **detaches** that task: it does not stop the turn. The turn
+    /// keeps running to its terminal, runs the review it asked for, and settles and reclaims its
+    /// children and its pool; a caller that wants the turn stopped sends a stop through the cancel
+    /// port. That is the contract every existing caller relies on (the CLI and the tests use this
+    /// future as a handle they may abandon while the record still settles), and the alternative —
+    /// drop means stop — would make abandoning a slow turn silently change what it did.
     pub async fn run_once(
         &self,
         identity: Identity,
@@ -1668,6 +2152,9 @@ impl Harness {
         let _ = settlement::test_boundary::reach("preinstall", &request.identity);
         let (receipt, top_up, claim) = {
             let mut claims = self.inner.settlement.branch(&key);
+            if let Some(fault) = crate::compact::submission_refusal(self, &identity) {
+                return Err(fault.message);
+            }
             {
                 let admission = self
                     .inner
@@ -1732,7 +2219,20 @@ impl Harness {
                 return Err(error);
             }
         };
+        // This turn owns its end from here — its children's sweep and its own pool, in that
+        // order — on the normal path and from `Drop` if the run errors, panics, or this future is
+        // dropped/aborted. A review started after the terminal needs the dispatch the sweep
+        // closes, so the sweep may only run once the review has returned.
+        let lifetime = crate::settlement::OrdinaryTurnLifetime::new(
+            self.inner.tasks.clone(),
+            task_pool_key(&identity),
+        );
         let request = TurnRequest { receipt, ..request };
+        // The token the claim was installed with, captured here — before the terminal — because
+        // the review this turn may start runs after the terminal, when the claim is sealed and
+        // the branch may already belong to the next turn. A lookup at that point could hand the
+        // review a token nobody signals, or a newer turn's.
+        let turn_cancel = control.cancel.clone();
         let commit = self.inner.settlement.commit_port(&request.identity);
         let outcome = std::panic::AssertUnwindSafe(runner.run_turn_with_commit(
             request,
@@ -1752,13 +2252,16 @@ impl Harness {
                     false,
                     "one-shot runner panicked".into(),
                 );
-                self.inner.tasks.end_turn(&task_pool_key(&identity));
+                // The pool is ended by `lifetime`'s `Drop` as this unwinds: one guard owns both
+                // halves, so the panic cannot leave the pool behind.
                 std::panic::resume_unwind(panic);
             }
         };
         match &outcome {
             Ok(report) => {
-                if let Err(error) = goals::review::finish_parent(self, &identity, report).await {
+                if let Err(error) =
+                    goals::review::finish_parent(self, &identity, report, turn_cancel).await
+                {
                     eprintln!("goal fold {}: {error}", report.turn_id);
                 }
             }
@@ -1766,9 +2269,10 @@ impl Harness {
                 Settlement::finish_settlement_late(self.clone(), &identity, error.to_string());
             }
         }
-        // The terminal is durable by now, so the turn's pool is only still needed by a child
-        // that is running: `end_turn` keeps it exactly for those and reclaims it otherwise.
-        self.inner.tasks.end_turn(&task_pool_key(&identity));
+        // The review (if any) has returned — or the run failed: either way this is the turn's one
+        // end. The sweep runs first, then the pool is ended; `end_turn` keeps it exactly for a
+        // child that is still running. A panic above reaches the same two calls from `Drop`.
+        let _ = lifetime.finish();
         drop(claim);
         outcome.map_err(|error| error.to_string())
     }
@@ -1845,6 +2349,8 @@ impl Harness {
                 status: "accepted".to_string(),
                 result_ref: None,
                 turn_id: None,
+                delivery_status: None,
+                plan_revision: None,
             },
             payload_digest: digest,
             intent_kind,
@@ -1892,18 +2398,38 @@ fn application_source(payload: &Value) -> Option<(Value, String)> {
     Some((source, payload.get("text")?.as_str()?.to_owned()))
 }
 
+/// This turn's own user text, which a `goal.create` basis may be audited against.
+///
+/// Two things count as the request's own bytes, and only these two:
+///
+/// * the host's declaration (`context.structured.originalUserText`), for a client that keeps
+///   the send gesture's snapshot apart from the host layers it submits;
+/// * the submission's `text`, when the submission carries **no host layers at all** — no
+///   `context` and nothing that a flattened surface would start with. A one-shot `run` task
+///   file is exactly this shape: the task file is the request, so its text is the person's
+///   words and there is no background for a quote to hide in. This is the same shape rule
+///   `goals::provenance` already trusts for a `contentRef` anchor on the CLI transports.
+///
+/// Everything else stays `None`, which the goal tool refuses with "no original user text":
+/// a UI submission that carries host layers and did not declare which part is the request
+/// has no provable anchor, and admitting part of a flattened surface as the original is how
+/// a previous reply would authorize a new goal.
 fn original_user_text<'a>(
     payload: &'a Value,
     request: &TurnRequest,
 ) -> Result<Option<&'a str>, String> {
+    let ordinary = request.source_kind == Some(pet_kernel::SourceKind::Ui)
+        && request.intent_kind == pet_kernel::IntentKind::UserMessage
+        && payload.get("goalContinuation").is_none();
     let structured = &payload["context"]["structured"];
     let Some(declaration) = structured.get("originalUserText") else {
-        return Ok(None);
+        return Ok(if ordinary {
+            request_only_text(payload)
+        } else {
+            None
+        });
     };
-    if request.source_kind != Some(pet_kernel::SourceKind::Ui)
-        || request.intent_kind != pet_kernel::IntentKind::UserMessage
-        || payload.get("goalContinuation").is_some()
-    {
+    if !ordinary {
         return Err("originalUserText is only accepted on ordinary UI user submissions".into());
     }
     let Some(text) = declaration["text"].as_str() else {
@@ -1916,6 +2442,20 @@ fn original_user_text<'a>(
         return Err("invalid originalUserText version or content".into());
     }
     Ok(Some(text))
+}
+
+/// The submission's `text` when nothing was layered around it.
+///
+/// `None` for a submission that carries a `context` object (the host kept its layers
+/// somewhere, and `text` may be their flattened copy) and for a text that starts with a
+/// host-surface marker (a pre-H0 host that submitted the surface as one string).
+fn request_only_text(payload: &Value) -> Option<&str> {
+    if !matches!(payload.get("context"), None | Some(Value::Null)) {
+        return None;
+    }
+    let text = payload.get("text")?.as_str()?;
+    (!text.trim().is_empty() && !crate::goals::provenance::carries_host_surface(text))
+        .then_some(text)
 }
 
 fn intent_kind_from_payload(payload: &Value) -> Result<pet_kernel::IntentKind, String> {
@@ -2426,9 +2966,9 @@ impl Harness {
             // out (only terminal turns are eligible), and it is also off the critical
             // path because the terminal has already been published.
             if !goal_attempt {
-                if let Some(turn_id) = &event.identity.turn_id {
-                    Settlement::settle_child_tasks(&self.inner.tasks, turn_id);
-                }
+                // The turn's own finishing sweep is not decided here: an ordinary turn owns it
+                // from before the run (`Settlement::OrdinaryTurnLifetime`), so a review this turn
+                // starts gets an open dispatch, and an error or an aborted future still closes it.
                 Settlement::prune_retention(&self.inner.store);
             }
         }
@@ -2509,10 +3049,14 @@ impl DisplaySink for ChildDisplay {
     fn durable(&self, event: &EventEnvelope) {
         // The child's own record is the only honest source for "what is it doing": a step is
         // what its turn wrote down, not what a screen guessed. A repeated step writes nothing.
+        let tasks = self.tasks.upgrade();
         if let Some(note) = progress_step(event) {
-            if let Some(tasks) = self.tasks.upgrade() {
+            if let Some(tasks) = tasks.as_ref() {
                 tasks.record_progress(&event.identity.session_id, &note);
             }
+        }
+        if let Some(tasks) = tasks {
+            tasks.notify_changes();
         }
         if let Some(fanout) = self.fanout() {
             fanout.durable(event);
@@ -2949,10 +3493,10 @@ impl Backend for Harness {
                     "cannot invalidate running history",
                 ));
             }
-            let committed = self
-                .inner
-                .store
-                .invalidate_history_memory(identity, mode)
+            let committed =
+                side_question::coordinate_history_cleanup(self, &identity.session_id, || {
+                    self.inner.store.invalidate_history_memory(identity, mode)
+                })
                 .map_err(store_error)?;
             self.inner.context_memory.forget(&identity.session_id);
             return Ok(committed);
@@ -3139,6 +3683,67 @@ impl Backend for Harness {
         });
         Ok(reply)
     }
+    fn compact_session<'a>(
+        &'a self,
+        session_id: &'a str,
+        branch_id: Option<&'a str>,
+    ) -> BoxFut<'a, Result<Value, RpcFault>> {
+        crate::compact::rpc_compact(self, session_id, branch_id)
+    }
+    fn begin_side_question(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        side_question_id: Option<&str>,
+    ) -> Result<pet_rpc::server::SideQuestionStart, RpcFault> {
+        Harness::begin_side_question(self, session_id, branch_id, question, side_question_id)
+    }
+    fn begin_side_conversation(
+        &self,
+        session_id: &str,
+        branch_id: Option<&str>,
+        question: &str,
+        side_question_id: Option<&str>,
+        resume: bool,
+    ) -> Result<pet_rpc::server::SideQuestionStart, RpcFault> {
+        Harness::begin_side_conversation(
+            self,
+            session_id,
+            branch_id,
+            question,
+            side_question_id,
+            resume,
+        )
+    }
+    fn side_question_cancel(
+        &self,
+        session_id: &str,
+        side_question_id: &str,
+        branch_id: Option<&str>,
+    ) -> Result<Value, RpcFault> {
+        let result = self.cancel_side_question(session_id, side_question_id, branch_id)?;
+        let mut value = serde_json::to_value(&result)
+            .map_err(|error| RpcFault::new(RpcCode::InternalError, error.to_string()))?;
+        value["kind"] = json!("sideQuestionCancel");
+        Ok(value)
+    }
+    fn side_question_cancel_registration(
+        &self,
+        session_id: &str,
+        side_question_id: &str,
+        branch_id: Option<&str>,
+        registration_id: u64,
+    ) -> Result<(), RpcFault> {
+        side_question::cancel_side_question_registration(
+            self,
+            session_id,
+            side_question_id,
+            branch_id,
+            registration_id,
+        );
+        Ok(())
+    }
     fn rewind_read(&self, identity: &Identity, turn: &str) -> Result<Value, RpcFault> {
         let service = rewind_service::RewindService(self.inner.store.clone());
         // `availability` is the top-level answer a page needs: whether this turn can
@@ -3245,6 +3850,71 @@ impl Backend for Harness {
             bind_schedule_host,
         )?;
         receipt.turn_id = turn_id;
+        if payload.get("intentKind").and_then(Value::as_str) != Some("steering") {
+            return Ok(receipt);
+        }
+        let history = self
+            .inner
+            .store
+            .read_all_events(&identity.session_id, &identity.branch_id)
+            .map_err(store_error)?;
+        let store = &self.inner.store;
+        let key = DedupKey::from_identity(identity, submission_id);
+        let durable = store
+            .steering_receipt(&identity.session_id, &identity.branch_id, submission_id)
+            .map_err(store_error)?;
+        let pending = store.pending_steering(&key).map_err(store_error)?;
+        if let Some(row) = &pending {
+            if row.receipt_id != receipt.receipt_id || row.payload_digest != receipt.payload_digest
+            {
+                return Err(RpcFault::new(
+                    RpcCode::InternalError,
+                    "steering archive does not match admission",
+                ));
+            }
+            receipt.turn_id = Some(row.target_turn_id.clone());
+        }
+        // A flush may have resolved the row between the two reads. Never let an
+        // earlier accepted event override that terminal state.
+        let state = pending.as_ref().map(|row| row.state.as_str());
+        let (status, reason) = match durable.as_ref() {
+            Some(record) if record.status != "accepted" => {
+                receipt.turn_id = record.target_turn_id.clone().or(receipt.turn_id);
+                (record.status.as_str(), record.reason.as_deref())
+            }
+            _ => match state {
+                Some(pet_store::PENDING_STEERING_DRAINED) => ("drained", None),
+                Some(pet_store::PENDING_STEERING_DEFERRED) => (
+                    "deferred",
+                    Some(pet_loop::recovery::deferred_steering_reason()),
+                ),
+                Some(pet_store::PENDING_STEERING_PENDING) => ("accepted", None),
+                None if receipt.result_ref.is_none() && receipt.turn_id.is_some() => {
+                    ("accepted", None)
+                }
+                _ => {
+                    return Err(RpcFault::new(
+                        RpcCode::InternalError,
+                        "missing durable steering delivery state",
+                    ));
+                }
+            },
+        };
+        receipt.delivery_status = Some(json!({"status": status, "reason": reason}));
+        if let Some(event) = history.iter().rev().find(|event| {
+            event.category == pet_kernel::event::Category::PlanRevision
+                && receipt.turn_id.as_deref() == event.identity.turn_id.as_deref()
+        }) {
+            receipt.plan_revision = Some(json!({
+                "planId": event.payload["planId"],
+                "revision": event.payload["revision"],
+                "baseRevision": event.payload["baseRevision"],
+                "changed": event.payload["changed"],
+                "removedIds": event.payload["removedIds"],
+                "replacedIds": event.payload["replacedIds"],
+                "createdByTurn": event.payload.get("createdByTurn").cloned().unwrap_or(Value::Null),
+            }));
+        }
         Ok(receipt)
     }
 
@@ -3422,7 +4092,7 @@ impl Backend for Harness {
     }
 
     fn display_snapshot(&self, session: &str, branch: &str) -> Option<Value> {
-        let key = format!("{session}:assistant_text");
+        let key = assistant_display_key(session);
         let text = self
             .inner
             .last_text
@@ -3672,7 +4342,7 @@ impl HarnessTaskPort {
     /// The parts of a `task.*` request the port needs: the parent turn, the parent session and
     /// the child. The protocol layer already refused a request without a turn or a task id; this
     /// only re-reads the two fields it passed.
-    fn claim(params: &Value) -> Result<(String, String, String), RpcFault> {
+    fn claim(params: &Value) -> Result<(String, String, String, String), RpcFault> {
         let identity = params
             .get("identity")
             .cloned()
@@ -3687,7 +4357,39 @@ impl HarnessTaskPort {
             .and_then(|value| value.as_str())
             .ok_or_else(|| RpcFault::new(RpcCode::InvalidParams, "taskId is required"))?;
         let turn = identity.turn_id.clone().unwrap_or_default();
-        Ok((turn, identity.session_id.clone(), task_id.to_string()))
+        Ok((
+            turn,
+            identity.session_id.clone(),
+            identity.branch_id.clone(),
+            task_id.to_string(),
+        ))
+    }
+
+    fn visible_result(
+        &self,
+        session: &str,
+        branch: &str,
+        task_id: &str,
+    ) -> Result<Option<pet_store::TaskResultRow>, RpcFault> {
+        let results = self
+            .store
+            .task_results_in_scope(session, branch)
+            .map_err(store_error)?;
+        Ok(results
+            .into_iter()
+            .filter(|row| row.task_id == task_id)
+            .max_by_key(|row| row.result_revision))
+    }
+
+    fn result_not_visible(task_id: &str) -> RpcFault {
+        RpcFault::new(
+            RpcCode::InvalidParams,
+            format!("task `{task_id}` has no durable result visible on this branch yet"),
+        )
+        .with_data(json!({
+            "reason": "result_not_visible",
+            "taskId": task_id,
+        }))
     }
 }
 
@@ -3724,9 +4426,17 @@ impl pet_rpc::TaskPort for HarnessTaskPort {
             }));
         }
         // The projection is the service's, not this file's: `tree()` already states every
-        // child's phase, its result revision and the step it last reported. Recomputing any of
-        // it here would be a second answer to the same question.
+        // child's phase, its result revision and the step it last reported. The result rows
+        // are aligned with the branch's visible history so a clear boundary, retention or an
+        // unpublished lane event hides the same result the model tools hide.
         let mut tree = self.tasks.tree(&turn);
+        crate::tasks::stored::align_tree_results(
+            &self.store,
+            &identity.session_id,
+            &identity.branch_id,
+            &mut tree,
+        )
+        .map_err(Self::fault)?;
         tree["kind"] = json!("taskList");
         // The alias `tree()` keeps for its in-tree readers is not republished on a new method:
         // one number, one name.
@@ -3737,12 +4447,12 @@ impl pet_rpc::TaskPort for HarnessTaskPort {
     }
 
     fn read(&self, params: &Value) -> Result<Value, RpcFault> {
-        let (turn, session, task_id) = Self::claim(params)?;
+        let (turn, session, branch, task_id) = Self::claim(params)?;
         let parent_turn = self.store.turn(&turn).map_err(store_error)?;
-        if parent_turn.as_ref().is_some_and(|parent| {
-            parent.session_id != session
-                || params["identity"]["branchId"].as_str() != Some(parent.branch_id.as_str())
-        }) {
+        if parent_turn
+            .as_ref()
+            .is_some_and(|parent| parent.session_id != session || parent.branch_id != branch)
+        {
             return Err(Self::fault(crate::tasks::TaskError::NotYourChild {
                 task_id,
                 parent_turn_id: turn,
@@ -3760,28 +4470,43 @@ impl pet_rpc::TaskPort for HarnessTaskPort {
                         turn_id: &turn,
                         session_id: &session,
                     };
-                    if let Some(view) = crate::tasks::durable_child(&self.store, &parent, &task_id)
-                        .map_err(Self::fault)?
+                    if let Some(mut view) =
+                        crate::tasks::durable_child(&self.store, &parent, &task_id)
+                            .map_err(Self::fault)?
                     {
+                        let terminal =
+                            matches!(view["phase"].as_str(), Some("settled") | Some("unknown"));
+                        if terminal && view["result"].is_null() {
+                            return Err(Self::result_not_visible(&task_id));
+                        }
+                        view["kind"] = json!("taskRead");
                         return Ok(view);
                     }
                 }
                 return Err(Self::fault(error));
             }
         }
-        self.tasks
-            .child_view(&task_id)
-            .map(|view| {
-                let mut view = view;
-                view["kind"] = json!("taskRead");
-                view
-            })
-            .ok_or_else(|| {
-                RpcFault::new(
-                    RpcCode::InternalError,
-                    "the child vanished while it was read",
-                )
-            })
+        let mut view = self.tasks.child_view(&task_id).ok_or_else(|| {
+            RpcFault::new(
+                RpcCode::InternalError,
+                "the child vanished while it was read",
+            )
+        })?;
+        let visible = self.visible_result(&session, &branch, &task_id)?;
+        let terminal = matches!(view["phase"].as_str(), Some("settled") | Some("unknown"));
+        match visible {
+            Some(row) => {
+                let child_session = view["childSessionId"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                view["result"] = crate::tasks::stored::result_view(&row, &child_session);
+            }
+            None if terminal => return Err(Self::result_not_visible(&task_id)),
+            None => view["result"] = Value::Null,
+        }
+        view["kind"] = json!("taskRead");
+        Ok(view)
     }
 
     fn cancel<'a>(
@@ -3789,17 +4514,42 @@ impl pet_rpc::TaskPort for HarnessTaskPort {
         params: &'a Value,
     ) -> pet_kernel::ports::BoxFut<'a, Result<Value, RpcFault>> {
         Box::pin(async move {
-            let (turn, session, task_id) = Self::claim(params)?;
+            let (turn, session, _branch, task_id) = Self::claim(params)?;
             let reason = params
                 .get("reason")
                 .and_then(|value| value.as_str())
                 .unwrap_or("user_stop")
                 .to_string();
-            let outcome = self
+            let outcome = match self
                 .tasks
                 .cancel_child(&turn, &session, &task_id, &reason)
                 .await
-                .map_err(Self::fault)?;
+            {
+                Ok(outcome) => outcome,
+                // An id that names nothing is a **business answer**, not a fault: the contract
+                // says `accepted=false, reason=unknown_task`, and a client that had to catch
+                // `-32602` here would treat a fact about the id as a broken call. Ownership is
+                // still a fault (it is a claim about the caller), so everything else keeps the
+                // mapping below.
+                Err(crate::tasks::TaskError::UnknownTask(task_id)) => {
+                    return Ok(json!({
+                        "kind": "taskCancel",
+                        "taskId": task_id,
+                        "accepted": false,
+                        "reason": "unknown_task",
+                        // No state exists to report, so the phase is the one member the enum has
+                        // for "nothing here": `unknown`. `reason` is what says why.
+                        "phase": "unknown",
+                        "settled": false,
+                        "drained": false,
+                        "quiescent": false,
+                        "pending": false,
+                        "processesStillRunning": [],
+                        "note": "there is no child task by that id in this profile: nothing was stopped",
+                    }));
+                }
+                Err(other) => return Err(Self::fault(other)),
+            };
             let mut value = serde_json::to_value(&outcome).unwrap_or_else(|_| json!({}));
             value["kind"] = json!("taskCancel");
             Ok(value)
@@ -3817,7 +4567,7 @@ impl pet_rpc::TaskPort for HarnessTaskPort {
         params: &'a Value,
     ) -> pet_kernel::ports::BoxFut<'a, Result<Value, RpcFault>> {
         Box::pin(async move {
-            let (turn, session, task_id) = Self::claim(params)?;
+            let (turn, session, branch, task_id) = Self::claim(params)?;
             let prompt = params
                 .get("prompt")
                 .and_then(Value::as_str)
@@ -3825,10 +4575,10 @@ impl pet_rpc::TaskPort for HarnessTaskPort {
                 .trim()
                 .to_string();
             let parent = self.store.turn(&turn).map_err(store_error)?;
-            if parent.as_ref().is_some_and(|parent| {
-                parent.session_id != session
-                    || params["identity"]["branchId"].as_str() != Some(parent.branch_id.as_str())
-            }) {
+            if parent
+                .as_ref()
+                .is_some_and(|parent| parent.session_id != session || parent.branch_id != branch)
+            {
                 return Err(Self::fault(crate::tasks::TaskError::NotYourChild {
                     task_id,
                     parent_turn_id: turn,
@@ -4066,7 +4816,9 @@ impl pet_rpc::ConfigPort for HarnessConfigPort {
                 },
                 tasks: harness.inner.tool_table.task_control(),
                 background: Arc::clone(&harness.inner.background),
-                offer_goals: true,
+                async_inputs: Some(harness.inner.async_inputs.async_inputs()),
+                published: Some(durable_published_notifier(&harness.inner.fanout)),
+                offer_goals: ToolTable::offer_goals(config, true),
             },
         );
         // The stored execution document is part of the policy: without applying it here the
@@ -4092,7 +4844,7 @@ impl pet_rpc::ConfigPort for HarnessConfigPort {
             registry_revision,
             live_model: Self::live_model(harness),
             limits: json!({
-                "maxTurnRequests": config.loop_config.request_limit().unwrap_or(0),
+                "maxTurnRequests": config.loop_config.request_limit(),
                 "maxTurnTokens": config.loop_config.budget.max_tokens,
                 "maxFrameBytes": config.limits.max_frame_bytes,
                 "maxPendingApprovals": config.limits.max_pending_approvals,
@@ -4526,5 +5278,194 @@ mod tests {
         );
         assert!(unreadable.policy.capability_declaration_error.is_some());
         assert!(unreadable.policy.disabled_capabilities.none_disabled());
+    }
+
+    struct PoolChargeRunner {
+        started: std::sync::Arc<tokio::sync::Semaphore>,
+        release: std::sync::Arc<tokio::sync::Semaphore>,
+    }
+
+    struct PoolChargePlan {
+        started: std::sync::Arc<tokio::sync::Semaphore>,
+        release: std::sync::Arc<tokio::sync::Semaphore>,
+    }
+
+    impl crate::tasks::ChildRunner for PoolChargeRunner {
+        fn run(
+            &self,
+            _ctx: crate::tasks::ChildRunContext,
+            _cancel: CancelToken,
+        ) -> BoxFut<'_, crate::tasks::ChildRunOutcome> {
+            Box::pin(
+                async move { crate::tasks::ChildRunOutcome::failed("unpinned runner is not used") },
+            )
+        }
+
+        fn pin(
+            &self,
+            _facts: &crate::tasks::ChildSpawnFacts,
+        ) -> Result<Option<Box<dyn crate::tasks::ChildPlan>>, crate::tasks::TaskError> {
+            Ok(Some(Box::new(PoolChargePlan {
+                started: std::sync::Arc::clone(&self.started),
+                release: std::sync::Arc::clone(&self.release),
+            })))
+        }
+    }
+
+    impl crate::tasks::ChildPlan for PoolChargePlan {
+        fn identity(&self) -> Option<crate::tasks::ChildIdentity> {
+            Some(crate::tasks::ChildIdentity {
+                provider: "test-pool".to_string(),
+                model_id: "test-pool-model".to_string(),
+                connection_id: None,
+                protocol: None,
+            })
+        }
+
+        fn into_run(
+            self: Box<Self>,
+            ctx: crate::tasks::ChildRunContext,
+            _cancel: CancelToken,
+        ) -> BoxFut<'static, crate::tasks::ChildRunOutcome> {
+            Box::pin(async move {
+                ctx.pool
+                    .lock()
+                    .expect("budget pool")
+                    .charge(&ctx.task_id)
+                    .expect("the child charges one request from its reservation");
+                self.started.add_permits(1);
+                let _ = self.release.acquire().await;
+                crate::tasks::ChildRunOutcome {
+                    kind: crate::tasks::ResultKind::Committed,
+                    summary: "child finished".to_string(),
+                    changed_paths: Vec::new(),
+                    artifact_refs: Vec::new(),
+                    verification_state: crate::tasks::VerificationState::Unverified,
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn parent_charge_refusal_freezes_facts_before_a_child_refund() {
+        let root = std::env::temp_dir().join(format!(
+            "pet-harness-f7-budget-{}-{}",
+            std::process::id(),
+            pet_kernel::time::now_epoch_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let started = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let release = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
+        let service = crate::tasks::TaskService::new(
+            crate::tasks::TaskConfig::new(1),
+            std::sync::Arc::new(PoolChargeRunner {
+                started: std::sync::Arc::clone(&started),
+                release: std::sync::Arc::clone(&release),
+            }),
+            root.join("tasks"),
+        );
+        let pool = service
+            .begin_turn_with_wall_clock("turn:budget", &workspace, Some(5), None)
+            .expect("turn budget");
+        {
+            let mut guard = pool.lock().expect("budget pool");
+            guard.charge_parent().expect("parent request 1");
+            guard.charge_parent().expect("parent request 2");
+        }
+        let (changes_tx, mut changes_rx) = tokio::sync::mpsc::unbounded_channel();
+        service.observe_changes(std::sync::Arc::new(move || {
+            let _ = changes_tx.send(());
+        }));
+        let parent =
+            crate::tasks::ParentScope::turn("turn:budget", "session:parent", &workspace, 5);
+        let receipt = service
+            .spawn(
+                &parent,
+                crate::tasks::SpawnRequest {
+                    task: "one charged request".to_string(),
+                    workspace_mode: crate::tasks::WorkspaceMode::ReadOnly,
+                    allowed_paths: Vec::new(),
+                    budget: crate::tasks::TaskBudget::requests(3),
+                    deadline_ms: None,
+                    role_id: None,
+                    detach: false,
+                    origin: Default::default(),
+                },
+            )
+            .await
+            .expect("child spawns");
+        let _ = started.acquire().await.expect("child started");
+        assert_eq!(
+            pool.lock().expect("budget pool").available(),
+            Some(0),
+            "parent 2 + child spent 1 + child reserved 2 fills the work ceiling of 5"
+        );
+
+        let budget_seam =
+            pet_kernel::failpoint::arm("tasks.budget.after_charge_failure_before_facts");
+        let settle_seam = pet_kernel::failpoint::arm("tasks.settlement.before_decide");
+        let charge_service = std::sync::Arc::clone(&service);
+        let charge_pool = std::sync::Arc::clone(&pool);
+        let attempt = tokio::task::spawn_blocking(move || {
+            charge_service.charge_parent_pool(&charge_pool, false)
+        });
+        assert!(
+            budget_seam.wait_hit(std::time::Duration::from_secs(5)),
+            "the refusal paused between charge failure and facts"
+        );
+        // The child ends and reaches settlement while the refusal still holds parents -> pool.
+        release.add_permits(1);
+        assert!(
+            settle_seam.wait_hit(std::time::Duration::from_secs(5)),
+            "the child reached settlement and tried to refund"
+        );
+        settle_seam.release();
+        budget_seam.release();
+        let (error, facts) = attempt
+            .await
+            .expect("charge task joins")
+            .expect_err("the pool is empty at the refusal")
+            .into_parts();
+        assert!(error.exhausted(), "{error:?}");
+        assert!(!error.accounting_overflow, "{error:?}");
+        assert_eq!(error.requested, 1);
+        let facts = facts.expect("refusal carries frozen parent facts");
+        assert_eq!(
+            facts.available, 0,
+            "facts are frozen at refusal time, not after the child refunded: {facts:?}"
+        );
+        assert_eq!(facts.child_reserved, 2, "{facts:?}");
+        assert_eq!(facts.child_spent, 1, "{facts:?}");
+        assert_eq!(facts.parent_spent, 2, "{facts:?}");
+        let refusal = parent_budget_refusal_error(&error, Some(facts));
+        assert_eq!(refusal.class, ProviderErrorClass::ParentBudgetExhausted);
+        let carried = refusal.parent_budget.expect("refusal carries parent facts");
+        assert_eq!(carried.available, 0, "{carried:?}");
+
+        loop {
+            if service
+                .child(&receipt.task_id)
+                .is_some_and(|child| child.phase.is_terminal())
+            {
+                break;
+            }
+            tokio::time::timeout(std::time::Duration::from_secs(5), changes_rx.recv())
+                .await
+                .expect("child settlement wakes observers")
+                .expect("observer channel stays open");
+        }
+        let ledger = pool.lock().expect("budget pool").ledger();
+        assert_eq!(ledger.child_spent(&receipt.task_id), 1, "{ledger:?}");
+        assert_eq!(ledger.child_reserved(&receipt.task_id), 0, "{ledger:?}");
+        assert_eq!(ledger.parent_spent, Some(2), "{ledger:?}");
+        assert_eq!(ledger.spent, 3, "{ledger:?}");
+        assert_eq!(
+            pool.lock().expect("budget pool").available(),
+            Some(2),
+            "the real ledger shows the child's unused reservation back"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

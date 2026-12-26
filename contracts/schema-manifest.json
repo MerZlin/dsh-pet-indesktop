@@ -15,7 +15,7 @@
       "title": "G1-1 Identity and Submission Acceptance"
     },
     {
-      "canonicalSha256": "97dbc776ec57970f6865ab002db2cd7d255cb3d1ca9c8ae945498b129e61882e",
+      "canonicalSha256": "1b39bfc8e8239194428354d59fd491231c4c246d4c08f230a000426291928401",
       "docs": [
         "durability.md",
         "budget.md"
@@ -25,7 +25,7 @@
       ],
       "id": "events",
       "schemaFile": "events.schema.json",
-      "schemaSha256": "db3305ee4dc5f748b8ee326d41157dda12cdfd03611d417135f6b206d0ef144f",
+      "schemaSha256": "8723af0c67e2bf4d20bea0182c4cfb71274c1b553109ced16dffe2a0d498a14b",
       "sourceFile": "crates/pet-types/src/contracts/events.rs",
       "title": "G1-2 neutral durable event envelope"
     },
@@ -42,7 +42,7 @@
       "title": "G1-2 VerificationResult"
     },
     {
-      "canonicalSha256": "71a35486ccd7a96d266ca5b7f842c45a75e17d1fee20055856a5b735c2bfca39",
+      "canonicalSha256": "424b112f2fcc715dcc5a66658cbfcb180585de057a6bc901ce3847b9b33d3875",
       "docs": [
         "ipc-v1.md"
       ],
@@ -51,7 +51,7 @@
       ],
       "id": "ipc",
       "schemaFile": "ipc.schema.json",
-      "schemaSha256": "09a2b6bf2830e138f9cf03c6e90fd0df5f83626cf09fb42c7a40f649f875fcbf",
+      "schemaSha256": "b22488238ba914cc8dd62600128171ab8b4f420a4fbf8e1bd88981978cc61332",
       "sourceFile": "crates/pet-types/src/contracts/ipc.rs",
       "title": "G1-3 IPC v1 frame contract (JSON-RPC 2.0 over NDJSON)"
     },
@@ -100,7 +100,7 @@
       "title": "G1-6 External Agent Backend boundary: three chains, read-only projection, capability provenance"
     },
     {
-      "canonicalSha256": "bcefe4d9286428d96e32fb9b19d0c249d60d632d123477a3bf7f8f9400b11bf7",
+      "canonicalSha256": "bc090b0a8dd53a024d1ca9f20aecab7217bbc2b525dd4fb0f7cbee8bf26fcfd3",
       "docs": [
         "turn-lifecycle.md"
       ],
@@ -109,7 +109,7 @@
       ],
       "id": "turn-lifecycle",
       "schemaFile": "turn-lifecycle.schema.json",
-      "schemaSha256": "d947d7e7bb9411c374bebec67e30a10d1d88a94ad0e844c8c4eb5ed28fdc58f9",
+      "schemaSha256": "d7e541640bca460c955004b9803d73bf7ea8a98c0c94b955e3eb794e6c012463",
       "sourceFile": "crates/pet-types/src/contracts/turn_lifecycle.rs",
       "title": "G1-7 turn terminal, cancel resolution, finalization, budget and undo records"
     },

@@ -9,7 +9,7 @@ use pet_rpc::{RpcCode, RpcFault};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::runner::{goal_facts_digest, nobody_answered, proposes_completion};
+use super::runner::{goal_facts_digest, nobody_answered, proposes_completion, record_goal_blocks};
 use super::service::workspace_digest;
 use super::{
     check, Criterion, CriterionKind, GoalDecision, GoalService, GoalStatus, TurnObservation,
@@ -124,6 +124,13 @@ impl Continuation {
             return Err("goal continuation budget is exhausted".into());
         }
         let turn_id = request.identity.turn_id.clone().ok_or("missing turn")?;
+        // Every goal turn restates the goal and the acceptance it is judged against, verbatim,
+        // above the conversation. The scheduler writes those blocks in `run_goal_inner`; an
+        // ordinary `session.submit` continuation — the path a person's page takes — never
+        // reaches that runner, so it was the one goal turn without them. Admission is where
+        // this turn becomes a goal turn, and the identity is the session's own branch, which is
+        // the branch the assembler reads.
+        record_goal_blocks(harness.store(), &request.identity, &goal, revision)?;
         let now = pet_kernel::time::now_epoch_millis().min(u128::from(u64::MAX)) as u64;
         goal.continuation_attempts
             .push(super::fold::ContinuationAttempt {
@@ -208,6 +215,7 @@ impl GoalTurn {
         harness: &Harness,
         identity: &Identity,
         report: &TurnReport,
+        turn_cancel: pet_kernel::CancelToken,
     ) -> Result<(), String> {
         let (revision, mut goal) = self.service.read(&self.goal_id)?.ok_or("unknown goal")?;
         if goal.status != GoalStatus::Active || goal.revision != self.criterion_revision {
@@ -240,7 +248,9 @@ impl GoalTurn {
             );
         }
         let workspace = &harness.config().workspace;
-        let digest = self.service.workspace_state(workspace)?.digest;
+        let state = self.service.workspace_state(workspace)?;
+        let digest = state.digest;
+        let content_digest = state.content_digest;
         let checks = self
             .verifier
             .as_ref()
@@ -252,6 +262,7 @@ impl GoalTurn {
             turn_id: report.turn_id.clone(),
             attempt: self.attempt,
             workspace_digest: digest.clone(),
+            content_digest,
             action_digest: pet_kernel::canonical::sha256_digest(report.answer.as_bytes()),
             artifact_digest: digest.clone(),
             new_facts_digest: goal_facts_digest(harness.store(), identity, &report.answer, &digest),
@@ -262,12 +273,56 @@ impl GoalTurn {
             model_done: proposes_completion(&report.answer),
             evidence: vec![],
         };
-        let review = super::review::requests(harness.store(), identity, report)?
+        let review = match super::review::requests(harness.store(), identity, report)?
             .remove(&self.goal_id)
-            .map(|criterion_revision| super::review::ReviewRequest {
-                criterion_revision,
-                count_turn: true,
-            });
+        {
+            Some(criterion_revision) => Some(
+                super::review::independent(
+                    harness,
+                    identity,
+                    &digest,
+                    super::review::ReviewAsk {
+                        goal: &goal,
+                        criterion_revision,
+                        parent_turn_id: &report.turn_id,
+                        count_turn: true,
+                        judge: goal.acceptance.judge,
+                        // The continuation's own stop token, captured before its terminal: a
+                        // lookup here would find the claim sealed (and possibly replaced) and
+                        // hand this review a token nobody signals. The continuation pauses
+                        // rather than cancels, which is the page's own semantics for a stopped
+                        // continuation.
+                        cancel: turn_cancel.clone(),
+                        stopped: super::review::ReviewStop::Pause,
+                    },
+                )
+                .await?,
+            ),
+            // A goal the host handed to the independent evaluator — or a Local goal whose
+            // current revision already entered an effective coverage review — does not fall
+            // back to skipping the review when the producer never asked: the request is
+            // started here, against the tree this turn left, under the goal's declared judge,
+            // exactly as the goal runner does. A goal whose required remainder is only
+            // attestations has nothing to send.
+            None if goal.review_coverage_required() => Some(
+                super::review::independent(
+                    harness,
+                    identity,
+                    &digest,
+                    super::review::ReviewAsk {
+                        goal: &goal,
+                        criterion_revision: goal.revision,
+                        parent_turn_id: &report.turn_id,
+                        count_turn: true,
+                        judge: goal.acceptance.judge,
+                        cancel: turn_cancel.clone(),
+                        stopped: super::review::ReviewStop::Pause,
+                    },
+                )
+                .await?,
+            ),
+            None => None,
+        };
         self.service
             .judge_observation(
                 &self.goal_id,
@@ -303,6 +358,7 @@ impl Verifier for GoalVerifier {
                     &ctx.workspace_root,
                     &ctx.target,
                     format!("{}-check-{}", ctx.verification_id, index + 1),
+                    ctx.cancel.clone(),
                 )
                 .await?;
                 outcomes.insert(criterion.id.clone(), check::evidence(&outcome));
@@ -379,7 +435,7 @@ impl DisplaySink for GoalDisplay {
 #[cfg(test)]
 mod tests {
     use super::Continuation;
-    use crate::goals::{AcceptanceSpec, GoalBudget, GoalRecord, GoalService};
+    use crate::goals::{AcceptanceSpec, GoalBudget, GoalRecord, GoalService, GoalStatus};
     use crate::{Harness, HarnessConfig};
     use serde_json::json;
 
@@ -587,6 +643,7 @@ mod tests {
             turn_id: turn_id.into(),
             attempt: 1,
             workspace_digest: "workspace:unchanged".into(),
+            content_digest: "workspace:unchanged".into(),
             action_digest: action.into(),
             artifact_digest: "workspace:unchanged".into(),
             new_facts_digest: "facts:unchanged".into(),
@@ -653,7 +710,7 @@ mod tests {
             goal.progress_window
         );
         assert!(
-            goal.idle_turns >= crate::goals::fold::STAGNATION_TURNS,
+            goal.idle_turns >= goal.stagnation_repeats(),
             "the window was cleared by an automatic continuation: idle={} window={:?}",
             goal.idle_turns,
             goal.progress_window
@@ -703,5 +760,396 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// One continuation fixture: the store, the reviewer role, and the goal the page continues.
+    struct ContinuationFixture {
+        root: std::path::PathBuf,
+        harness: crate::Harness,
+        goal_id: String,
+        identity: pet_kernel::Identity,
+    }
+
+    /// A continuation turn's own reviewer endpoint.
+    ///
+    /// `Some(answer)` answers once with that verdict; `None` holds the request open and reports
+    /// the moment it arrived, so a stop can be sent while the review is waiting.
+    fn reviewer_endpoint(
+        answer: Option<&str>,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<()>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("reviewer endpoint");
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (asked, asked_rx) = std::sync::mpsc::channel();
+        let body = answer.map(|answer| {
+            let payload = json!({"verdict": answer, "evidence": "the material was read in full"});
+            format!(
+                "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                json!({"choices":[{"index":0,"delta":{"content":payload.to_string()}}]}),
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+            )
+        });
+        let handle = std::thread::spawn(move || {
+            use std::io::Read;
+            let (mut stream, _) = listener.accept().expect("reviewer request");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let count = stream.read(&mut chunk).expect("read the reviewer request");
+                if count == 0 {
+                    return;
+                }
+                request.extend_from_slice(&chunk[..count]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let header_end = request
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+                .unwrap()
+                + 4;
+            let content_length = String::from_utf8_lossy(&request[..header_end])
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            while request.len() < header_end + content_length {
+                let count = stream.read(&mut chunk).expect("read the reviewer body");
+                if count == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..count]);
+            }
+            let _ = asked.send(());
+            match body {
+                Some(body) => {
+                    write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+                    )
+                    .expect("write the reviewer answer");
+                }
+                None => {
+                    // Hold the answer until the stopped client drops the connection.
+                    let mut sink = [0u8; 256];
+                    let _ = stream.read(&mut sink);
+                }
+            }
+        });
+        (endpoint, asked_rx, handle)
+    }
+
+    fn continuation_fixture(label: &str, endpoint: &str, submit: bool) -> ContinuationFixture {
+        use crate::config_service::{ConfigService, LiveState, PatchReply, PatchRequest};
+        use crate::{Harness, HarnessConfig};
+        use pet_providers::{Script, ScriptedProvider, ScriptedToolCall, ScriptedTurn};
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!(
+            "pet-goal-continuation-{label}-{}-{}",
+            std::process::id(),
+            pet_kernel::time::now_epoch_millis()
+        ));
+        let workspace = root.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let mut config = HarnessConfig::new(root.join("store"), &workspace);
+        config.workspace_id = "workspace:continuation-review".into();
+        config.workflow = crate::ApprovalPolicy::Allow;
+        // `fs.write` and `goal.update` are side-effecting tools; the broker below allows them.
+        config.loop_config.mode = pet_kernel::ports::PermissionMode::Interactive;
+        config.loop_config.interactive = true;
+        config.loop_config.ui_available = true;
+        let mut turns = Vec::new();
+        if submit {
+            turns.push(ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "goal.update".into(),
+                arguments: json!({"goalId": "goal:continuation-review", "status": "submit_review", "evidence": "audit only"}),
+                delay_ms: None,
+            }]));
+        }
+        turns.push(ScriptedTurn::text("The report is ready."));
+        let provider = Arc::new(ScriptedProvider::new(Script::new(turns)));
+        let harness = Harness::open(config).unwrap().with_provider(provider);
+
+        // The reviewer role, exactly as a deployment configures it.
+        let connection = "conn:continuation-review";
+        let key_name = crate::provider_factory::credential_env_name(connection);
+        std::env::set_var(&key_name, "reviewer-test-key");
+        let config_service = ConfigService::new(harness.store().clone());
+        let document = json!({
+            "connections": [{
+                "connectionId": connection,
+                "label": "reviewer",
+                "protocol": "openai_chat",
+                "baseUrl": endpoint,
+                "credentialRef": "reviewer-test",
+                "models": [{"id":"reviewer-model", "facts": {
+                    "contextWindow":{"value":32768,"source":"user"},
+                    "maxOutputTokens":{"value":4096,"source":"user"},
+                    "toolCalling":{"state":"supported","source":"user"}
+                }}]
+            }],
+            "assistantModelRef":{"connectionId":connection,"modelId":"reviewer-model"},
+            "sessionModelRefs":{},
+            "fishSchool":{"enabled":true,"roles":[{
+                "roleId":"reviewer","name":"Reviewer","kind":"reviewer",
+                "modelRef":{"connectionId":connection,"modelId":"reviewer-model"},
+                "enabled":true,"instructions":"review independently"
+            }]}
+        });
+        let current = config_service
+            .get(ConfigService::CONNECTIONS)
+            .expect("read config");
+        let reply = config_service
+            .patch(
+                PatchRequest {
+                    namespace: ConfigService::CONNECTIONS.into(),
+                    expected_revision: current.map(|row| row.revision),
+                    patch: document,
+                    mutation_id: "mutation:continuation-review".into(),
+                },
+                &LiveState::idle(),
+            )
+            .expect("save reviewer config");
+        assert!(matches!(reply, PatchReply::Committed(_)));
+
+        // A pinned rubric is the material the evaluator reads; its verdict is the criterion's
+        // proof, exactly as an artifact would be for a file-based goal.
+        let rubric = harness
+            .store()
+            .put_blob(b"The report must state what was delivered and why.")
+            .expect("the rubric is durable");
+        let acceptance: AcceptanceSpec = serde_json::from_value(json!({
+            "mode": "all",
+            "judge": "evaluator",
+            "criteria": [{
+                "id": "quality",
+                "statement": "the report answers the request",
+                "required": true,
+                "kind": "rubric",
+                "evidence": {
+                    "rubricRef": format!("blob:{}", rubric.digest),
+                    "judgeRef": "judge:test",
+                    "rubricSha": rubric.digest,
+                },
+                "independence": "machine",
+            }],
+        }))
+        .expect("acceptance");
+        let goal = GoalRecord::create(
+            "goal:continuation-review",
+            "deliver the report",
+            "workspace:continuation-review",
+            "config:continuation-review",
+            acceptance,
+            GoalBudget {
+                max_continuations: Some(2),
+                ..GoalBudget::default()
+            },
+            true,
+        )
+        .expect("goal");
+        GoalService::new(harness.store().clone())
+            .save(goal, None, "create:continuation-review")
+            .unwrap();
+        ContinuationFixture {
+            root,
+            harness: harness.clone(),
+            goal_id: "goal:continuation-review".into(),
+            identity: harness
+                .instance_identity()
+                .with_turn("turn:continuation-review"),
+        }
+    }
+
+    /// Runs one continuation turn through the real entry points and finishes it.
+    fn run_continuation(
+        fixture: &ContinuationFixture,
+        cancel: pet_kernel::CancelToken,
+    ) -> tokio::task::JoinHandle<Result<(), String>> {
+        use pet_loop::{
+            ApprovalDecision, NullDisplay, ScriptedBroker, SharedSteering, TurnControl,
+        };
+        use std::sync::Arc;
+
+        let harness = fixture.harness.clone();
+        let identity = fixture.identity.clone();
+        let goal_id = fixture.goal_id.clone();
+        tokio::spawn(async move {
+            let payload = json!({"text": "continue the goal", "sourceKind": "ui"});
+            let mut request = harness
+                .turn_request(&identity, "submission:continuation-review", &payload)
+                .expect("request");
+            // The turn may only run once its intent owns an admitted acceptance.
+            let dedup =
+                pet_kernel::DedupKey::from_identity(&identity, "submission:continuation-review");
+            request.receipt = match harness
+                .store()
+                .accept_submission(
+                    &dedup,
+                    &payload,
+                    &pet_store::derive_receipt_id(&dedup),
+                    None,
+                )
+                .expect("the submission is accepted")
+            {
+                pet_kernel::AcceptOutcome::New(receipt)
+                | pet_kernel::AcceptOutcome::Duplicate(receipt) => receipt,
+                pet_kernel::AcceptOutcome::Conflict { .. } => panic!("submission conflict"),
+            };
+            let steering = Arc::new(SharedSteering::new());
+            let turn_id = identity.turn_id.clone().expect("the turn names itself");
+            {
+                let key = format!("{}:{}", identity.session_id, identity.branch_id);
+                let mut running = harness.inner.settlement.branch(&key);
+                running.install(crate::settlement::RunningTurn::new(
+                    turn_id,
+                    cancel.clone(),
+                    Some(Arc::clone(&steering)),
+                    None,
+                ));
+            }
+            let expected_revision = GoalService::new(harness.store().clone())
+                .read(&goal_id)
+                .expect("read")
+                .expect("goal")
+                .0;
+            let turn = Continuation {
+                goal_id: goal_id.clone(),
+                expected_revision,
+            }
+            .admit(&harness, &mut request)
+            .expect("the continuation is admitted");
+            let runner = turn.runner(&harness, &identity).expect("runner");
+            let commit = harness.inner.settlement.commit_port(&identity);
+            // The token the claim was installed with: the review must inherit this one, or the
+            // stop this fixture sends reaches the turn and not the reviewer it started.
+            let turn_cancel = cancel.clone();
+            let control = TurnControl {
+                cancel,
+                display: Arc::new(NullDisplay),
+                approvals: Arc::new(ScriptedBroker::new(ApprovalDecision::Allow)),
+                steering,
+            };
+            let report = runner
+                .run_turn_with_commit(request, control, None, None, Some(&commit))
+                .await
+                .expect("the continuation turn runs");
+            // The deployment's publisher makes the turn visible; `finish` reads the published
+            // records to find the review the producer asked for.
+            let through = harness
+                .store()
+                .durable_high_watermark(&identity.session_id, &identity.branch_id)
+                .expect("watermark");
+            harness
+                .store()
+                .publish_through(&identity.session_id, &identity.branch_id, through)
+                .expect("publish");
+            turn.finish(&harness, &identity, &report, turn_cancel).await
+        })
+    }
+
+    /// A continued goal's review is started with the **continuation's own** stop token.
+    ///
+    /// The page path used to hand `independent` a fresh token, so the user's stop could not
+    /// reach the reviewer it started. Here the stop lands while the reviewer is still waiting:
+    /// the review must end `unknown`, the goal must take the continuation's stop semantics
+    /// (`paused`), and the DONE it never got must not be left as a reusable pass.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_continuation_review_pauses_the_goal_and_keeps_no_pass() {
+        let (endpoint, asked, reviewer) = reviewer_endpoint(None);
+        let fixture = continuation_fixture("stopped-review", &endpoint, true);
+        let cancel = pet_kernel::CancelToken::new();
+        let run = run_continuation(&fixture, cancel.clone());
+        asked
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("the reviewer was asked");
+        cancel.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+        tokio::time::timeout(std::time::Duration::from_secs(60), run)
+            .await
+            .expect("the stopped continuation returns instead of waiting out the reviewer")
+            .expect("the continuation task did not panic")
+            .expect("the continuation finishes with its review stopped");
+
+        let (_, goal) = GoalService::new(fixture.harness.store().clone())
+            .read(&fixture.goal_id)
+            .expect("read")
+            .expect("goal");
+        assert_eq!(
+            goal.status,
+            GoalStatus::Paused,
+            "the continuation's stop semantics decide the status: {}",
+            goal.next_action
+        );
+        assert!(
+            goal.last_review.is_none(),
+            "the review that never answered left no pass behind"
+        );
+        assert!(
+            goal.evidence.iter().all(|item| !item.passed),
+            "a stopped continuation's evidence is not a judged result: {:?}",
+            goal.evidence
+        );
+        reviewer.join().expect("the reviewer thread finished");
+        let _ = std::fs::remove_dir_all(&fixture.root);
+    }
+
+    /// A continuation that never submitted for review is still reviewed: the acceptance names
+    /// the evaluator, so the request is started here exactly as the goal runner does it.
+    ///
+    /// Red before the fix: no request meant `review=None`, the gate kept the goal `active`, and
+    /// no verdict was ever asked for — the page could continue forever without a verdict.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_continuation_that_did_not_submit_still_gets_a_verdict() {
+        for (label, answer, verdict, completes) in [
+            ("no-submit-done", "DONE", "done", true),
+            ("no-submit-continue", "CONTINUE", "continue", false),
+        ] {
+            let (endpoint, asked, reviewer) = reviewer_endpoint(Some(answer));
+            let fixture = continuation_fixture(label, &endpoint, false);
+            let run = run_continuation(&fixture, pet_kernel::CancelToken::new());
+            asked
+                .recv_timeout(std::time::Duration::from_secs(60))
+                .expect("the reviewer was asked even though the producer never submitted");
+            tokio::time::timeout(std::time::Duration::from_secs(60), run)
+                .await
+                .expect("the continuation returns")
+                .expect("the continuation task did not panic")
+                .expect("the continuation finishes");
+            let (_, goal) = GoalService::new(fixture.harness.store().clone())
+                .read(&fixture.goal_id)
+                .expect("read")
+                .expect("goal");
+            assert_eq!(
+                goal.status == GoalStatus::Completed,
+                completes,
+                "{label}: the verdict decides, not the missing submit: {}",
+                goal.next_action
+            );
+            let reviewed = goal.last_review.as_ref().expect("a verdict is on record");
+            assert_eq!(
+                reviewed.verdict.as_str(),
+                if completes { "pass" } else { "fail" },
+                "{label}"
+            );
+            let bindings = fixture
+                .harness
+                .store()
+                .task_evaluator_bindings("turn:continuation-review")
+                .expect("bindings");
+            assert_eq!(bindings.len(), 1, "{label}: one review");
+            assert_eq!(bindings[0].state, "settled", "{label}");
+            assert_eq!(bindings[0].verdict.as_deref(), Some(verdict), "{label}");
+            reviewer.join().expect("the reviewer thread finished");
+            let _ = std::fs::remove_dir_all(&fixture.root);
+        }
     }
 }

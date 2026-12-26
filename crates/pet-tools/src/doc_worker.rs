@@ -52,12 +52,13 @@ const DOC_WORKER_STDERR_LIMIT_BYTES: usize = 8 * 1024;
 /// and a helper that never reads stdin would block the write, so the write stays bounded.
 const DOC_WORKER_REQUEST_LIMIT_BYTES: usize = 64 * 1024;
 
-/// The deadline a declaration gets when it does not name one.
+/// The inactivity window a declaration gets when it does not name one.
 pub const DOC_WORKER_DEFAULT_TIMEOUT_MS: u64 = 8_000;
 
-/// The deadline a declaration may ask for at most. A long scanned document needs minutes; a
-/// bound nobody enforces is not a bound.
-pub const DOC_WORKER_MAX_TIMEOUT_MS: u64 = 120_000;
+/// The largest inactivity window a declaration may ask for, a sanity ceiling rather than a total
+/// duration cap: a worker that keeps sending progress frames or output is not stopped by
+/// wall-clock time. A caller that needs an absolute bound passes an explicit deadline instead.
+pub const DOC_WORKER_MAX_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// How many pages one request may ask for.
 pub const DOC_WORKER_MAX_PAGES_PER_BATCH: usize = 20;
@@ -103,7 +104,8 @@ pub struct DocumentWorker {
     pub capabilities: WorkerCapabilities,
     /// How many pages one request may carry.
     pub max_pages: usize,
-    /// The helper's own deadline. The tool's deadline is separate and always at least this.
+    /// The helper's inactivity window: it is stopped only after this long with no progress frame
+    /// and no stdout growth. The tool's explicit deadline, when given, is separate.
     pub timeout_ms: u64,
 }
 
@@ -422,10 +424,25 @@ impl DocWorkerFailure {
 /// Blocking on purpose, like the host bridge: one short-lived process per call, and the caller
 /// is a tool `execute` that already owns a cancel token. Doing it on a tokio worker would only
 /// add a thread that cannot kill a child tree.
+///
+/// The worker's `timeout_ms` is an inactivity window: every progress frame or new stdout byte
+/// resets it, so a long parse that keeps reporting progress is never stopped for spending time.
+/// The call ends only when the helper answers, exits, is cancelled, or goes quiet past the idle
+/// window. A caller with an absolute bound uses [`call_with_deadline`].
 pub fn call(
     worker: &DocumentWorker,
     request: &DocumentRequest,
     cancel: &CancelToken,
+) -> Result<DocumentReply, DocWorkerFailure> {
+    call_with_deadline(worker, request, cancel, None)
+}
+
+/// [`call`] with an optional absolute deadline for the whole worker run.
+pub fn call_with_deadline(
+    worker: &DocumentWorker,
+    request: &DocumentRequest,
+    cancel: &CancelToken,
+    explicit_deadline: Option<Duration>,
 ) -> Result<DocumentReply, DocWorkerFailure> {
     if cancel.is_cancelled() {
         return Err(DocWorkerFailure::cancelled(
@@ -447,22 +464,76 @@ pub fn call(
             line.len()
         )));
     }
+    let explicit_at = match explicit_deadline {
+        Some(deadline) => Some(explicit_deadline_at(deadline)?),
+        None => None,
+    };
+    let mut session = WorkerSession::open(worker)?;
+    match session.request(worker, request, cancel, explicit_at) {
+        Ok(mut reply) => {
+            let exit = session.finish();
+            reply.process_exit = exit.or(Some(0));
+            Ok(reply)
+        }
+        Err(failure) => {
+            session.stop();
+            Err(failure)
+        }
+    }
+}
 
-    // The process itself — nothing inherited, the whole tree in a Job Object before it runs,
-    // bounded readers, kill-then-drain — is `child_wire`'s, the same code an MCP server's
-    // stdio connection uses (W15-D4). What stays here is this protocol: one request line in,
-    // `progress` lines, one `reply`.
-    let mut wire = match ChildWire::open(
-        &worker.command,
-        None,
-        &[],
-        DOC_WORKER_REPLY_LIMIT_BYTES,
-        DOC_WORKER_STDERR_LIMIT_BYTES,
-        DOC_WORKER_REQUEST_LIMIT_BYTES,
-    ) {
-        Ok(wire) => wire,
-        Err(fault) => {
-            return Err(if fault.started {
+/// Converts a caller's deadline into an `Instant` without panicking on overflow, and refuses
+/// values outside the declared `timeoutMs` range before anything is spawned.
+fn explicit_deadline_at(deadline: Duration) -> Result<Instant, DocWorkerFailure> {
+    let limit = Duration::from_millis(DOC_WORKER_MAX_TIMEOUT_MS);
+    let at = if deadline > limit {
+        None
+    } else {
+        Instant::now().checked_add(deadline)
+    };
+    at.ok_or_else(|| DocWorkerFailure {
+        class: ErrorClass::InvalidInput,
+        reason: format!(
+            "doc.read: the explicit deadline timeoutMs={} is outside 1..={} ms or cannot be \
+             represented on this system's clock; no worker was started",
+            deadline.as_millis(),
+            DOC_WORKER_MAX_TIMEOUT_MS
+        ),
+        started: false,
+    })
+}
+
+/// One live worker process kept across the batches of a single read.
+///
+/// The helper protocol is line-delimited (`serve_stdio` reads one request per line), so a
+/// paged read sends every batch as another request line to the same process instead of
+/// spawning and parsing the document again for each batch. Closing stdin and reaping (or
+/// stopping on a timeout) happens exactly once when the session ends.
+pub(crate) struct WorkerSession {
+    wire: ChildWire,
+    closed: bool,
+}
+
+impl WorkerSession {
+    pub(crate) fn open(worker: &DocumentWorker) -> Result<WorkerSession, DocWorkerFailure> {
+        if worker.command.is_empty() {
+            return Err(DocWorkerFailure::not_started(
+                "the document worker declaration has an empty command; there is nothing to run",
+            ));
+        }
+        match ChildWire::open(
+            &worker.command,
+            None,
+            &[],
+            DOC_WORKER_REPLY_LIMIT_BYTES,
+            DOC_WORKER_STDERR_LIMIT_BYTES,
+            DOC_WORKER_REQUEST_LIMIT_BYTES,
+        ) {
+            Ok(wire) => Ok(WorkerSession {
+                wire,
+                closed: false,
+            }),
+            Err(fault) => Err(if fault.started {
                 DocWorkerFailure {
                     class: ErrorClass::InternalError,
                     reason: fault.reason,
@@ -473,110 +544,160 @@ pub fn call(
                     "the document worker could not be started: {}",
                     fault.reason
                 ))
-            })
-        }
-    };
-    let started_at = wire.age();
-    let _ = started_at;
-    // The request goes first: a helper that waits for a line before answering would otherwise
-    // never answer. A bounded request means this write cannot fill the pipe and block, which is
-    // what keeps it safe to write before reading.
-    let wrote = wire.write_line(&line);
-    // One request, then end of input: the helper's loop ends there, so it exits on its own and
-    // its exit code stays its own fact rather than a record of having been killed.
-    wire.close_stdin();
-
-    let deadline = Instant::now() + Duration::from_millis(worker.timeout_ms);
-    let mut progress: Vec<Value> = Vec::new();
-    let mut reply_line: Option<Vec<u8>> = None;
-    let mut interrupted = wrote.err();
-
-    while interrupted.is_none() && reply_line.is_none() {
-        match wire.read_frame(deadline, cancel) {
-            Ok(Some(frame)) => {
-                if frame.is_empty() {
-                    // An empty line is not a frame; it is not an error either.
-                    continue;
-                }
-                let Ok(value) = serde_json::from_slice::<Value>(&frame) else {
-                    progress.push(json!({"unreadableFrame": true}));
-                    continue;
-                };
-                match value.get("type").and_then(Value::as_str) {
-                    Some("reply") => reply_line = Some(frame),
-                    _ => progress.push(value),
-                }
-            }
-            Ok(None) => break,
-            Err(fault) => interrupted = Some(fault),
+            }),
         }
     }
 
-    // Whatever happened, the helper is settled and both pipes are drained before an answer is
-    // built: a reader left waiting is a thread the process never gets back. A helper that
-    // answered is given its chance to exit on its own, so `processExit` stays its own fact.
-    if reply_line.is_some() && interrupted.is_none() {
-        wire.finish();
-    } else {
-        wire.stop();
-    }
-    let elapsed_ms = wire.age().as_millis() as u64;
-    let exit_code = wire.exit_code();
-    let stderr = wire.stderr_tail_text(600);
-
-    if let Some(fault) = interrupted {
-        let detail = if stderr.is_empty() {
-            String::new()
-        } else {
-            format!(" Its own last words: {stderr}")
-        };
-        return Err(match fault {
-            WireFault::Cancelled(_) => DocWorkerFailure::cancelled(format!(
-                "doc.read: the turn was cancelled while the document worker was reading; the \
-                 worker and everything it started were stopped, and no text is reported.{detail}"
-            )),
-            WireFault::Timeout(_) => DocWorkerFailure::timed_out(format!(
-                "doc.read: the document worker did not answer within {} ms ({elapsed_ms} ms \
-                 elapsed) and was stopped.{detail}",
-                worker.timeout_ms
-            )),
-            WireFault::Write(reason) | WireFault::Closed(reason) => DocWorkerFailure {
+    pub(crate) fn request(
+        &mut self,
+        worker: &DocumentWorker,
+        request: &DocumentRequest,
+        cancel: &CancelToken,
+        explicit_at: Option<Instant>,
+    ) -> Result<DocumentReply, DocWorkerFailure> {
+        if cancel.is_cancelled() {
+            self.stop();
+            return Err(DocWorkerFailure::cancelled(
+                "the turn was cancelled while the document worker was reading; the worker \
+                 and everything it started were stopped, and no text is reported.",
+            ));
+        }
+        let request_id = request_id(&request.path, &request.sha256, &request.pages);
+        let body = request.to_json(&request_id, worker);
+        let line = serde_json::to_vec(&body).unwrap_or_default();
+        if line.len() > DOC_WORKER_REQUEST_LIMIT_BYTES {
+            self.stop();
+            return Err(DocWorkerFailure {
                 class: ErrorClass::InternalError,
                 reason: format!(
-                    "doc.read: the document worker could not be spoken to: {reason}.{detail}"
+                    "doc.read: the document request is {} bytes, over the \
+                     {DOC_WORKER_REQUEST_LIMIT_BYTES}-byte protocol limit; it cannot be sent",
+                    line.len()
                 ),
                 started: true,
-            },
-        });
+            });
+        }
+        let request_started = self.wire.age();
+        // The request goes first: a helper that waits for a line before answering would otherwise
+        // never answer. A bounded request means this write cannot fill the pipe and block, which is
+        // what keeps it safe to write before reading. Stdin stays open between batches so the
+        // same helper process answers the next request line.
+        let wrote = self.wire.write_line(&line);
+        let idle = Duration::from_millis(worker.timeout_ms);
+        let mut progress: Vec<Value> = Vec::new();
+        let mut reply_line: Option<Vec<u8>> = None;
+        let mut interrupted = wrote.err();
+
+        while interrupted.is_none() && reply_line.is_none() {
+            match self.wire.read_frame_with_idle(idle, explicit_at, cancel) {
+                Ok(Some(frame)) => {
+                    if frame.is_empty() {
+                        // An empty line is not a frame; it is not an error either.
+                        continue;
+                    }
+                    let Ok(value) = serde_json::from_slice::<Value>(&frame) else {
+                        progress.push(json!({"unreadableFrame": true}));
+                        continue;
+                    };
+                    match value.get("type").and_then(Value::as_str) {
+                        Some("reply") => reply_line = Some(frame),
+                        _ => progress.push(value),
+                    }
+                }
+                Ok(None) => break,
+                Err(fault) => interrupted = Some(fault),
+            }
+        }
+
+        if !(reply_line.is_some() && interrupted.is_none()) {
+            self.stop();
+        }
+        let elapsed_ms = self.wire.age().saturating_sub(request_started).as_millis() as u64;
+        let exit_code = self.wire.exit_code();
+        let stderr = self.wire.stderr_tail_text(600);
+
+        if let Some(fault) = interrupted {
+            let detail = if stderr.is_empty() {
+                String::new()
+            } else {
+                format!(" Its own last words: {stderr}")
+            };
+            return Err(match fault {
+                WireFault::Cancelled(_) => DocWorkerFailure::cancelled(format!(
+                    "doc.read: the turn was cancelled while the document worker was reading; the \
+                     worker and everything it started were stopped, and no text is reported.\
+                     {detail}"
+                )),
+                WireFault::Timeout(reason) => DocWorkerFailure::timed_out(format!(
+                    "doc.read: the document worker: {reason} ({elapsed_ms} ms elapsed).{detail}"
+                )),
+                WireFault::Write(reason) | WireFault::Closed(reason) => DocWorkerFailure {
+                    class: ErrorClass::InternalError,
+                    reason: format!(
+                        "doc.read: the document worker could not be spoken to: {reason}.{detail}"
+                    ),
+                    started: true,
+                },
+            });
+        }
+
+        let Some(line) = reply_line else {
+            let said = if stderr.is_empty() {
+                "It wrote nothing to stderr.".to_string()
+            } else {
+                format!("Its own last words: {stderr}")
+            };
+            return Err(DocWorkerFailure::external(format!(
+                "doc.read: the document worker exited with {}{} and answered no reply. {said}{}",
+                exit_code
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "<no exit code>".to_string()),
+                if self.wire.tree_unavailable().is_some() {
+                    " (its process tree could not be enumerated on this platform)"
+                } else {
+                    ""
+                },
+                if self.wire.stdout_bytes().is_empty() {
+                    ""
+                } else {
+                    " (it did write something to stdout, but not a protocol reply)"
+                }
+            )));
+        };
+        let mut reply = parse_reply(&line, elapsed_ms)?;
+        reply.process_exit = None;
+        reply.progress = progress;
+        Ok(reply)
     }
 
-    let Some(line) = reply_line else {
-        let said = if stderr.is_empty() {
-            "It wrote nothing to stderr.".to_string()
-        } else {
-            format!("Its own last words: {stderr}")
-        };
-        return Err(DocWorkerFailure::external(format!(
-            "doc.read: the document worker exited with {}{} and answered no reply. {said}{}",
-            exit_code
-                .map(|code| code.to_string())
-                .unwrap_or_else(|| "<no exit code>".to_string()),
-            if wire.tree_unavailable().is_some() {
-                " (its process tree could not be enumerated on this platform)"
-            } else {
-                ""
-            },
-            if wire.stdout_bytes().is_empty() {
-                ""
-            } else {
-                " (it did write something to stdout, but not a protocol reply)"
-            }
-        )));
-    };
-    let mut reply = parse_reply(&line, elapsed_ms)?;
-    reply.process_exit = exit_code.or(Some(0));
-    reply.progress = progress;
-    Ok(reply)
+    /// Closes the helper's stdin so it exits on its own and reaps it. The exit code stays the
+    /// helper's own fact rather than a record of having been killed.
+    pub(crate) fn finish(&mut self) -> Option<i32> {
+        if self.closed {
+            return self.wire.exit_code();
+        }
+        self.wire.close_stdin();
+        self.wire.finish();
+        self.closed = true;
+        self.wire.exit_code()
+    }
+
+    /// Stops the whole tree and drains both pipes. Repeated calls are harmless.
+    pub(crate) fn stop(&mut self) -> Option<i32> {
+        if !self.closed {
+            self.wire.stop();
+            self.closed = true;
+        }
+        self.wire.exit_code()
+    }
+}
+
+impl Drop for WorkerSession {
+    fn drop(&mut self) {
+        if !self.closed {
+            self.wire.stop();
+        }
+    }
 }
 
 fn parse_reply(line: &[u8], elapsed_ms: u64) -> Result<DocumentReply, DocWorkerFailure> {

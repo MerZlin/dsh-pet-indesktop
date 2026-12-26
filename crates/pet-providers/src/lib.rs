@@ -23,11 +23,12 @@ pub mod anthropic;
 pub mod auth;
 pub mod capabilities;
 pub mod fault;
-pub mod fixture;
 pub mod gemini;
 pub mod limits;
 pub mod matching;
 pub mod openai;
+pub mod provider_record;
+pub mod provider_replay;
 pub mod replay;
 pub mod responses;
 pub mod retry;
@@ -41,12 +42,6 @@ pub use capabilities::{
     resolve as resolve_capabilities, CapabilitySource, DeclaredCapabilities, ResolvedCapabilities,
 };
 pub use fault::StreamFault;
-pub use fixture::{
-    FixtureCodec, FixtureError, FixtureProvider, FixtureRecorder, NormalizationKind,
-    NormalizationSite, RecordedExchange, RecordedFailure, RecordedRequest, RecordedRequestIn,
-    RecordedResponse, RecordedResponseIn, ReplayDecision, ResponseFraming, WireFixture,
-    FIXTURE_FORMAT_VERSION,
-};
 pub use gemini::{GeminiConfig, GeminiProvider, GeminiThinking};
 pub use limits::{
     derived_output, resolve, resolve_model_metadata, Declarations, DeclaredLimits, LimitSource,

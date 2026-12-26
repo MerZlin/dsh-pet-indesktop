@@ -280,11 +280,17 @@ async fn an_empty_body_is_not_an_empty_answer() {
     // The degenerate truncation: zero bytes and zero `[DONE]`. Nothing said a message
     // existed, so nothing may be reported as one — an empty answer is a claim about
     // the model, and this stream never made it.
-    let fixture = Fixture::start(String::new()).await;
-    let (outcome, _sink) = stream(&fixture).await;
+    use pet_providers::transport::{with_retry_waiter, RetryWaiter};
 
-    assert_truncation_error(&outcome.expect_err("0 bytes is not an answer"));
-    assert_eq!(fixture.requests(), 1);
+    let fixture = Fixture::start(String::new()).await;
+    let waiter = RetryWaiter::new(|_| Box::pin(std::future::ready(())));
+    let (outcome, sink) = with_retry_waiter(waiter, stream(&fixture)).await;
+    let error = outcome.expect_err("0 bytes is not an answer");
+    assert_truncation_error(&error);
+    let expected = if cfg!(feature = "retry") { 6 } else { 1 };
+    assert_eq!(error.attempts, expected);
+    assert_eq!(fixture.requests(), expected as usize);
+    assert!(sink.text.is_empty() && sink.tool_calls.is_empty());
 }
 
 #[tokio::test]

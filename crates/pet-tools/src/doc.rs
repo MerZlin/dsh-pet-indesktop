@@ -18,24 +18,26 @@
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde_json::{json, Value};
 
 use pet_kernel::canonical::sha256_digest;
-use pet_kernel::event::{EffectClass, ErrorClass, Outcome, RiskLevel, VersionState};
+use pet_kernel::event::{EffectClass, ErrorClass, Outcome, RiskLevel, TargetKind, VersionState};
 use pet_kernel::ports::{
     ApprovalRequirement, BoxFut, MismatchClass, PreparedCall, RecheckOutcome, Tool, ToolContext,
     ToolDescriptor, ToolError, ToolExecution,
 };
 use pet_kernel::CancelToken;
 
-use crate::doc_worker::{DocumentReply, DocumentRequest, DocumentWorker};
+use crate::doc_worker::{DocumentReply, DocumentRequest, DocumentWorker, WorkerCapabilities};
 use crate::read_ledger;
 use crate::{
     absolute_argument, build_prepared, ensure_inside_workspace, observe_file, operation_id,
-    write_atomically, DELIVERED_TOOL_TEXT_CHARS,
+    write_atomically_checked, ConditionalWriteError, DELIVERED_TOOL_TEXT_CHARS,
 };
 
 pub const DOC_READ_VERSION: &str = "1";
@@ -2005,10 +2007,9 @@ fn plan_insert_image(
     package: &[u8],
     layout: &Layout,
     anchor_text: &str,
-    image_path: &str,
+    image: &ImageFile,
     arguments: &Value,
 ) -> Result<Plan, String> {
-    let image = load_image(image_path)?;
     let image_arguments = image_arguments(arguments).map_err(|error| error.message)?;
     let (width_px, height_px) = image_size((image.width, image.height), image_arguments.size)?;
     let anchor = body_anchor(layout, anchor_text)?;
@@ -2086,7 +2087,7 @@ fn plan_insert_image(
         }),
         package: PackagePatch {
             replaced,
-            added: vec![(media_part, image.bytes)],
+            added: vec![(media_part, image.bytes.clone())],
         },
     })
 }
@@ -2350,13 +2351,93 @@ pub struct DocRead {
     worker_problem: Option<String>,
 }
 
-/// The deadline `doc.read` declares when a killable worker is behind it.
+/// The timeout `doc.read` declares when no worker is behind it.
 ///
-/// The point of the worker is that this number can be large: a five-page scan at the user's
-/// measured 2.9–3.4 s per page plus one cold start is tens of seconds, and the old 10 s ceiling
-/// on an **unkillable** parse is exactly why the old path could not offer it. Without a worker
-/// the old bound stands, because nothing in this process can stop a parse that overruns it.
-const DOC_READ_WORKER_TIMEOUT_MS: u64 = 120_000;
+/// Without a worker the old bound stands, because nothing in this process can stop a parse that
+/// overruns it. With a worker, the descriptor reports the largest declared worker inactivity
+/// window: each batch is bounded by that window (reset by progress frames and output growth),
+/// not by a fixed whole-document ceiling.
+const DOC_READ_INPROCESS_TIMEOUT_MS: u64 = 10_000;
+
+/// The explicit deadline a caller may attach to a worker-backed read, if it named `timeoutMs`.
+///
+/// A value this platform's clock cannot represent (including `u64::MAX`) is refused as an
+/// invalid argument instead of overflowing `Instant + Duration` later or being dropped.
+fn doc_worker_deadline(arguments: &Value) -> Result<Option<Duration>, ToolError> {
+    match arguments.get("timeoutMs") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64() {
+            Some(ms) if (1..=crate::doc_worker::DOC_WORKER_MAX_TIMEOUT_MS).contains(&ms) => {
+                let deadline = Duration::from_millis(ms);
+                if Instant::now().checked_add(deadline).is_none() {
+                    return Err(ToolError::invalid_input(format!(
+                        "timeoutMs {ms} is too large to be represented as an absolute deadline on \
+                         this system; pass a smaller whole number of milliseconds"
+                    )));
+                }
+                Ok(Some(deadline))
+            }
+            _ => Err(ToolError::invalid_input(format!(
+                "timeoutMs must be a whole number of milliseconds in \
+                 1..={} as an explicit deadline for the worker-backed read; it is {value}",
+                crate::doc_worker::DOC_WORKER_MAX_TIMEOUT_MS
+            ))),
+        },
+    }
+}
+
+/// The optional worker continuation cursor: `worker.nextPage` from a previous partial answer.
+fn worker_next_page(arguments: &Value) -> Result<Option<u64>, ToolError> {
+    match arguments.get("nextPage") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64() {
+            Some(page) if page >= 1 => Ok(Some(page)),
+            _ => Err(ToolError::invalid_input(format!(
+                "nextPage must be a positive whole page number (the previous partial answer's \
+                 worker.nextPage); it is {value}"
+            ))),
+        },
+    }
+}
+
+/// A partial worker read that has delivered all received pages and can continue at `next_page`.
+#[derive(Clone, Debug)]
+struct PendingWorkerCursor {
+    revision: String,
+    base_char: usize,
+    next_page: u64,
+}
+
+fn pending_worker_cursors() -> &'static Mutex<BTreeMap<String, PendingWorkerCursor>> {
+    static PENDING: OnceLock<Mutex<BTreeMap<String, PendingWorkerCursor>>> = OnceLock::new();
+    PENDING.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn pending_worker_cursor(key: &str) -> Option<PendingWorkerCursor> {
+    let map = pending_worker_cursors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    map.get(key).cloned()
+}
+
+fn set_pending_worker_cursor(key: &str, cursor: Option<PendingWorkerCursor>) {
+    let mut map = pending_worker_cursors()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    match cursor {
+        Some(cursor) => {
+            if map.len() >= 256 && !map.contains_key(key) {
+                if let Some(oldest) = map.keys().next().cloned() {
+                    map.remove(&oldest);
+                }
+            }
+            map.insert(key.to_string(), cursor);
+        }
+        None => {
+            map.remove(key);
+        }
+    }
+}
 
 impl DocRead {
     /// The reader with the host's declared document backends.
@@ -2369,6 +2450,14 @@ impl DocRead {
 
     /// Reads one document through the first declared worker that claims its format.
     ///
+    /// The worker is driven page-batch by page-batch (an empty first request lets the worker
+    /// choose the first batch, then its `nextPage` cursor names each following batch, sized to
+    /// the worker's `max_pages`). Each batch's inactivity window resets on progress, so a
+    /// document that takes minutes is fine as long as the worker keeps moving. If a later batch
+    /// goes quiet after pages have already been received, those pages are returned with a
+    /// partial reason instead of failing the whole read; only a batch that yields no page at
+    /// all is a failure.
+    ///
     /// Returns the problems of every attempt when no worker answered: the caller then reads the
     /// file in this process (what it always did) and reports why the worker was not used. A
     /// broken declaration must cost the user nothing but a line of diagnosis.
@@ -2378,7 +2467,27 @@ impl DocRead {
         path: &str,
         sha256: &str,
         cancel: &CancelToken,
-    ) -> Result<(DocumentWorker, DocumentReply), WorkerReadFailure> {
+        explicit_deadline: Option<Duration>,
+        resume_from: Option<u64>,
+    ) -> Result<WorkerRead, WorkerReadFailure> {
+        let started = Instant::now();
+        let explicit_at = match explicit_deadline {
+            Some(deadline) => {
+                Some(
+                    started
+                        .checked_add(deadline)
+                        .ok_or_else(|| WorkerReadFailure {
+                            ran: true,
+                            problems: vec![format!(
+                        "timeoutMs {} is too large to be represented as an absolute deadline on \
+                         this system; no worker was started",
+                        deadline.as_millis()
+                    )],
+                        })?,
+                )
+            }
+            None => None,
+        };
         let mut problems: Vec<String> = Vec::new();
         let mut ran = false;
         if let Some(problem) = &self.worker_problem {
@@ -2391,20 +2500,8 @@ impl DocRead {
             .cloned()
             .collect();
         for worker in candidates {
-            let request = DocumentRequest {
-                operation: "read_pages".to_string(),
-                path: path.to_string(),
-                sha256: sha256.to_string(),
-                pages: Vec::new(),
-                // `auto`: a page with no text layer is rendered and recognised. The user asked
-                // for the document to be read, which is the intent OCR serves; asking again per
-                // page would make them answer the same question every five pages.
-                ocr: "auto".to_string(),
-                dpi: 150,
-                max_pixels_per_page: 8_000_000,
-            };
-            match crate::doc_worker::call(&worker, &request, cancel) {
-                Ok(reply) => {
+            match read_worker_batches(&worker, path, sha256, cancel, explicit_at, resume_from) {
+                Ok((reply, partial_reason)) => {
                     if format == "docx" && reply.document.is_none() {
                         problems.push(format!(
                             "the {} worker answered a .docx with no document structure \
@@ -2421,7 +2518,11 @@ impl DocRead {
                         ));
                         continue;
                     }
-                    return Ok((worker, reply));
+                    return Ok(WorkerRead {
+                        worker,
+                        reply,
+                        partial_reason,
+                    });
                 }
                 Err(failure) => {
                     if failure.started {
@@ -2447,6 +2548,198 @@ impl DocRead {
     }
 }
 
+/// The result of driving one worker across its page batches.
+struct WorkerRead {
+    worker: DocumentWorker,
+    reply: DocumentReply,
+    partial_reason: Option<String>,
+}
+
+/// Drives one declared worker over a document in page batches, accumulating pages.
+///
+/// The first request names no pages so the worker chooses the first batch; its `nextPage`
+/// cursor then names the start of each following batch, which is sized to `worker.max_pages`.
+/// All batches share one live [`crate::doc_worker::WorkerSession`] so the helper process is
+/// started (and parses) once rather than per batch; stdin is closed and the process reaped on
+/// normal completion, or its tree stopped on timeout/cancel. A caller resuming a partial read
+/// passes `resume_from` so the first request starts at that cursor instead of page one.
+/// The returned reason is `Some` only when the worker stopped making progress after at least
+/// one page had been received: the accumulated pages are still usable and the caller returns
+/// them with `hasMore`/a cursor.
+fn read_worker_batches(
+    worker: &DocumentWorker,
+    path: &str,
+    sha256: &str,
+    cancel: &CancelToken,
+    explicit_at: Option<Instant>,
+    resume_from: Option<u64>,
+) -> Result<(DocumentReply, Option<String>), crate::doc_worker::DocWorkerFailure> {
+    let mut combined = DocumentReply {
+        status: "ok".to_string(),
+        pages: Vec::new(),
+        worker_version: String::new(),
+        capabilities: WorkerCapabilities::default(),
+        next_page: None,
+        elapsed_ms: 0,
+        process_exit: None,
+        progress: Vec::new(),
+        document: None,
+    };
+    let mut next_pages: Vec<u64> = match resume_from {
+        Some(cursor) => {
+            let end = cursor.saturating_add(worker.max_pages as u64);
+            if end > cursor {
+                (cursor..end).collect()
+            } else {
+                vec![cursor]
+            }
+        }
+        None => Vec::new(),
+    };
+    let mut session: Option<crate::doc_worker::WorkerSession> = None;
+    loop {
+        if cancel.is_cancelled() {
+            if let Some(active) = session.as_mut() {
+                active.stop();
+            }
+            return Err(crate::doc_worker::DocWorkerFailure {
+                class: ErrorClass::Cancelled,
+                reason: "the turn was cancelled before the document worker was started".to_string(),
+                started: true,
+            });
+        }
+        if let Some(deadline) = explicit_at {
+            let expired = match deadline.checked_duration_since(Instant::now()) {
+                Some(remaining) => remaining.is_zero(),
+                None => true,
+            };
+            if expired {
+                let reason = format!(
+                    "the explicit deadline expired before the worker could read the next page \
+                     batch ({} pages already received)",
+                    combined.pages.len()
+                );
+                if !combined.pages.is_empty() && !cancel.is_cancelled() {
+                    combined.status = "partial".to_string();
+                    combined.next_page = next_pages.first().copied();
+                    if let Some(active) = session.as_mut() {
+                        combined.process_exit = active.stop().or(combined.process_exit);
+                    }
+                    return Ok((combined, Some(reason)));
+                }
+                if let Some(active) = session.as_mut() {
+                    active.stop();
+                }
+                return Err(crate::doc_worker::DocWorkerFailure {
+                    class: ErrorClass::Timeout,
+                    reason: format!("doc.read: {reason}"),
+                    started: true,
+                });
+            }
+        }
+        let request = DocumentRequest {
+            operation: "read_pages".to_string(),
+            path: path.to_string(),
+            sha256: sha256.to_string(),
+            pages: next_pages.clone(),
+            // `auto`: a page with no text layer is rendered and recognised. The user asked
+            // for the document to be read, which is the intent OCR serves; asking again per
+            // page would make them answer the same question every five pages.
+            ocr: "auto".to_string(),
+            dpi: 150,
+            max_pixels_per_page: 8_000_000,
+        };
+        if session.is_none() {
+            session = Some(crate::doc_worker::WorkerSession::open(worker)?);
+        }
+        let active = session.as_mut().expect("session was just opened");
+        match active.request(worker, &request, cancel, explicit_at) {
+            Ok(reply) => {
+                let before = combined.pages.len();
+                for page in reply.pages {
+                    if !combined
+                        .pages
+                        .iter()
+                        .any(|existing| existing.page == page.page)
+                    {
+                        combined.pages.push(page);
+                    }
+                }
+                combined.status = reply.status;
+                combined.worker_version = reply.worker_version;
+                combined.capabilities = reply.capabilities;
+                if reply.document.is_some() {
+                    combined.document = reply.document;
+                }
+                combined.elapsed_ms = combined.elapsed_ms.saturating_add(reply.elapsed_ms);
+                combined.progress = reply.progress;
+                match reply.next_page {
+                    None => {
+                        combined.next_page = None;
+                        let exit = session.as_mut().and_then(|active| active.finish());
+                        combined.process_exit = exit.or(Some(0));
+                        return Ok((combined, None));
+                    }
+                    Some(0) => {
+                        if let Some(active) = session.as_mut() {
+                            active.stop();
+                        }
+                        return Err(crate::doc_worker::DocWorkerFailure {
+                            class: ErrorClass::ExternalError,
+                            reason: format!(
+                                "doc.read: the {} worker answered nextPage 0, but page numbers \
+                                 are 1-based",
+                                worker.label
+                            ),
+                            started: true,
+                        });
+                    }
+                    Some(next) => {
+                        if combined.pages.len() == before {
+                            if let Some(active) = session.as_mut() {
+                                active.stop();
+                            }
+                            return Err(crate::doc_worker::DocWorkerFailure {
+                                class: ErrorClass::ExternalError,
+                                reason: format!(
+                                    "doc.read: the {} worker answered nextPage {next} without \
+                                     adding a page; the batch made no progress",
+                                    worker.label
+                                ),
+                                started: true,
+                            });
+                        }
+                        combined.next_page = Some(next);
+                        let end = next.saturating_add(worker.max_pages as u64);
+                        next_pages = if end > next {
+                            (next..end).collect()
+                        } else {
+                            vec![next]
+                        };
+                    }
+                }
+            }
+            Err(failure) => {
+                if failure.class == ErrorClass::Timeout
+                    && !combined.pages.is_empty()
+                    && !cancel.is_cancelled()
+                {
+                    combined.status = "partial".to_string();
+                    combined.next_page = request.pages.first().copied();
+                    if let Some(active) = session.as_mut() {
+                        combined.process_exit = active.stop().or(combined.process_exit);
+                    }
+                    return Ok((combined, Some(failure.reason)));
+                }
+                if let Some(active) = session.as_mut() {
+                    active.stop();
+                }
+                return Err(failure);
+            }
+        }
+    }
+}
+
 /// Why a worker read did not happen, and whether any worker actually ran.
 ///
 /// The distinction is the whole point: a declaration this build cannot start costs the user
@@ -2467,24 +2760,24 @@ impl Tool for DocRead {
             risk_level: RiskLevel::Low,
             read_only: true,
             concurrent_safe: true,
-            timeout_ms: if self.workers.is_empty() {
-                10_000
-            } else {
-                DOC_READ_WORKER_TIMEOUT_MS
-            },
+            timeout_ms: self
+                .workers
+                .iter()
+                .map(|worker| worker.timeout_ms)
+                .max()
+                .unwrap_or(DOC_READ_INPROCESS_TIMEOUT_MS),
             max_output_bytes: 128 * 1024,
             approval_requirement: ApprovalRequirement::None,
             description:
-                "Read a .docx (paragraphs and tables), a .pdf, or a UTF-8 .txt/.md/.log file. Reports \
-                          the source format and whether the text was structured. Long documents \
-                          come back in pages: pass `startChar` and `maxChars`, and use \
-                          `nextStartChar`/`hasMore` from the answer to continue. A PDF is read \
-                          page by page; `pages[]` names the basis of every page \
-                          (`text_layer` / `ocr_text` / `empty_page` / `unreadable`), and a page \
-                          whose text was recognised also names the rendered image it came from. \
-                          When the document backend has no renderer or OCR, a scanned page \
-                          comes back as `textEmpty: true` with `ocr.available: false` and a \
-                          reason — never as an empty document."
+                "Read .docx (paragraphs/tables), .pdf, or UTF-8 .txt/.md/.log; reports source \
+                          format and structure. Long documents page via `startChar`/`maxChars`, \
+                          continue with `nextStartChar`/`hasMore`. PDFs read page by page: \
+                          `pages[]` gives each page basis \
+                          (`text_layer`/`ocr_text`/`empty_page`/`unreadable`); recognized pages \
+                          name rendered image. Without renderer/OCR, scanned pages return \
+                          `textEmpty: true`, `ocr.available: false` and reason — never empty. \
+                          Worker reads page batches under inactivity window reset on progress; \
+                          `timeoutMs` sets deadline; received pages return `hasMore` if stalled."
                     .to_string(),
             parameters: json!({
                 "type": "object",
@@ -2494,17 +2787,21 @@ impl Tool for DocRead {
                     "startChar": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Character offset to start this page at. Omit for the \
-                                        first page; afterwards pass the `nextStartChar` the \
-                                        previous answer reported."
+                        "description": "Character offset; omit for first page, then pass \
+                                        previous `nextStartChar`."
                     },
                     "maxChars": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "How many characters this page may hold. Omit for the \
-                                        default page size. A page is also capped at what one \
-                                        answer can carry unchanged, so `chars` in the answer may \
-                                        be smaller than what was asked for."
+                        "description": "Max chars this page; omit for default. Capped at \
+                                        one-answer size, so `chars` may be smaller."
+                    },
+                    "timeoutMs": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Optional absolute deadline for worker read, ms; else \
+                                        batches use worker inactivity window, reset on \
+                                        progress/output."
                     }
                 }
             }),
@@ -2515,6 +2812,8 @@ impl Tool for DocRead {
         let path = absolute_argument(arguments, "path", ctx)?;
         format_of(&path)?;
         page_request(arguments)?;
+        worker_next_page(arguments)?;
+        doc_worker_deadline(arguments)?;
         // A read takes the workspace fence (the permission layer denies it as
         // `HG-READ-SCOPE`); refusing here names the reason.
         ensure_inside_workspace(&path, ctx)?;
@@ -2585,6 +2884,44 @@ impl Tool for DocRead {
             };
             let byte_len = bytes.len();
             let revision = sha256_digest(&bytes);
+            let explicit_deadline = match doc_worker_deadline(&prepared.arguments) {
+                Ok(deadline) => deadline,
+                Err(error) => return failed(error.message, ErrorClass::InvalidInput),
+            };
+            let mut page = match page_request(&prepared.arguments) {
+                Ok(page) => page,
+                Err(error) => {
+                    return failed(error.message, ErrorClass::InvalidInput);
+                }
+            };
+            let requested_next_page = match worker_next_page(&prepared.arguments) {
+                Ok(cursor) => cursor,
+                Err(error) => return failed(error.message, ErrorClass::InvalidInput),
+            };
+            let pending_key = crate::read_ledger::key(&ctx, &observation.normalized);
+            let pending_cursor =
+                pending_worker_cursor(&pending_key).filter(|cursor| cursor.revision == revision);
+            let start_char_given = !matches!(
+                prepared.arguments.get("startChar"),
+                None | Some(Value::Null)
+            );
+            let resume_cursor = match requested_next_page {
+                Some(cursor) => {
+                    if !start_char_given {
+                        if let Some(pending) = pending_cursor
+                            .as_ref()
+                            .filter(|pending| pending.next_page == cursor)
+                        {
+                            page.start = pending.base_char;
+                        }
+                    }
+                    Some(cursor)
+                }
+                None => pending_cursor
+                    .as_ref()
+                    .filter(|pending| pending.base_char == page.start)
+                    .map(|pending| pending.next_page),
+            };
             let format_label = match &format {
                 Format::Pdf => "pdf",
                 Format::Docx => "docx",
@@ -2614,6 +2951,8 @@ impl Tool for DocRead {
                         &path,
                         &digest,
                         &token,
+                        explicit_deadline,
+                        resume_cursor,
                     )
                 })
                 .await;
@@ -2645,17 +2984,25 @@ impl Tool for DocRead {
             } else {
                 None
             };
-            let (format_name, structured, text, paragraphs, tables) = if let Some((_, reply)) =
+            let (format_name, structured, text, paragraphs, tables) = if let Some(worker_read) =
                 worker_read.as_ref()
             {
+                let reply = &worker_read.reply;
                 let document = reply.document.clone().unwrap_or(Value::Null);
+                let mut text = reply.text();
+                if matches!(resume_cursor, Some(cursor) if cursor > 1) {
+                    // `DocumentReply::text` joins pages with a blank line; resuming at a later
+                    // page still starts after the separator that follows the last delivered page,
+                    // so the first resumed character sits at the caller's ordinary char cursor.
+                    text.insert_str(0, "\n\n");
+                }
                 (
                     format_label,
                     document
                         .get("structured")
                         .and_then(Value::as_bool)
                         .unwrap_or(matches!(format, Format::Docx)),
-                    reply.text(),
+                    text,
                     document
                         .get("paragraphs")
                         .and_then(Value::as_u64)
@@ -2727,23 +3074,45 @@ impl Tool for DocRead {
                     }
                 }
             };
-            let mut page = match page_request(&prepared.arguments) {
-                Ok(page) => page,
-                Err(error) => {
-                    return failed(error.message, ErrorClass::InvalidInput);
-                }
+            let resumed = worker_read.is_some() && resume_cursor.is_some();
+            let resume_base = if resumed { page.start } else { 0 };
+            let resumed_prefix_chars = if matches!(resume_cursor, Some(cursor) if cursor > 1) {
+                2
+            } else {
+                0
             };
-            let total_chars = text.chars().count();
-            // A PDF whose text layer is empty is what a scanned page looks like. That is a
-            // different fact from a short document, and the answer carries it as one.
-            let text_empty = matches!(format, Format::Pdf) && text.trim().is_empty();
+            let mut local_page = if resumed {
+                Page {
+                    start: 0,
+                    limit: page.limit,
+                }
+            } else {
+                page
+            };
+            let local_total_chars = text.chars().count();
+            let total_chars = resume_base + local_total_chars;
             // What the worker did, page by page. Every page names its own basis and, when the
             // text was recognised, the digest of the image it was recognised from — so a number
             // delivered from a scan can be traced to a page and a picture.
             let budget = self.descriptor().max_output_bytes as usize;
+            let worker_partial = worker_read
+                .as_ref()
+                .map(|read| read.partial_reason.is_some())
+                .unwrap_or(false);
+            let worker_has_more = worker_read.as_ref().is_some_and(|read| {
+                read.partial_reason.is_some() || read.reply.next_page.is_some()
+            });
+            // A PDF whose text layer is empty is what a scanned page looks like. That is a
+            // different fact from a short document, and the answer carries it as one. A partial
+            // worker read whose first received page is empty still has pages to come, so it is
+            // returned with its cursor instead of being judged an empty document.
+            let text_empty =
+                matches!(format, Format::Pdf) && text.trim().is_empty() && !worker_has_more;
             let (mut pages_report, page_starts_report, ocr_report, worker_report) =
                 match worker_read.as_ref() {
-                    Some((worker, reply)) => {
+                    Some(worker_read) => {
+                        let worker = &worker_read.worker;
+                        let reply = &worker_read.reply;
                         let mut pages = Vec::with_capacity(reply.pages.len());
                         for evidence in &reply.pages {
                             pages.push(json!({
@@ -2761,7 +3130,12 @@ impl Tool for DocRead {
                         let starts: Vec<Value> = reply
                             .page_starts()
                             .into_iter()
-                            .map(|(page, at)| json!({"page": page, "startChar": at}))
+                            .map(|(page, at)| {
+                                json!({
+                                    "page": page,
+                                    "startChar": resume_base + resumed_prefix_chars + at
+                                })
+                            })
                             .collect();
                         let recognised = reply.recognised_pages();
                         let unreadable = reply.unreadable_pages();
@@ -2801,7 +3175,9 @@ impl Tool for DocRead {
                                 "render": reply.capabilities.render,
                                 "ocr": reply.capabilities.ocr,
                             },
-                                "nextPage": reply.next_page,
+                            "nextPage": reply.next_page,
+                            "partial": worker_read.partial_reason.is_some(),
+                            "partialReason": worker_read.partial_reason,
                             "problems": worker_problems,
                         });
                         (Some(pages), starts, ocr, worker_facts)
@@ -2839,14 +3215,18 @@ impl Tool for DocRead {
             // recomputes where the next one starts, so the answer stays usable.
             let mut blocks_checked = false;
             let (report, output) = loop {
-                let (page_text, next_start) = match page_of(&text, page) {
+                let (page_text, next_start) = match page_of(&text, local_page) {
                     Ok(page) => page,
                     Err(message) => return failed(message, ErrorClass::InvalidInput),
                 };
                 let returned_chars = page_text.chars().count();
                 // `truncated` keeps its old meaning — "this is not the whole document" —
-                // and `hasMore` says the same thing in the direction of paging.
-                let truncated = next_start < total_chars;
+                // and `hasMore` says the same thing in the direction of paging. A partial
+                // worker read is also "not the whole document" even when the received pages
+                // fully fit the delivered window, so its cursor points at the end of what was
+                // received rather than claiming the document ended there.
+                let truncated = next_start < local_total_chars
+                    || (worker_partial && next_start == local_total_chars);
                 let report = json!({
                     "path": observation.normalized,
                     "format": format_name,
@@ -2856,8 +3236,12 @@ impl Tool for DocRead {
                     "bytes": byte_len,
                     "chars": returned_chars,
                     "totalChars": total_chars,
-                    "startChar": page.start,
-                    "nextStartChar": if truncated { Some(next_start) } else { None },
+                    "startChar": resume_base + local_page.start,
+                    "nextStartChar": if truncated {
+                        Some(resume_base + next_start)
+                    } else {
+                        None
+                    },
                     "hasMore": truncated,
                     "truncated": truncated,
                     "text": page_text,
@@ -2921,13 +3305,29 @@ impl Tool for DocRead {
                 let next_limit = (by_bytes.min(by_chars) as usize)
                     .min(returned_chars - 1)
                     .max(1);
-                page = Page {
-                    start: page.start,
+                local_page = Page {
+                    start: local_page.start,
                     limit: next_limit,
                 };
             };
             let returned_chars = report["chars"].as_u64().unwrap_or_default();
             let truncated = report["hasMore"].as_bool().unwrap_or(false);
+            let report_next = report["nextStartChar"].as_u64();
+            let delivered_received_end =
+                truncated && report_next == Some((resume_base + local_total_chars) as u64);
+            let pending_cursor = if worker_partial && delivered_received_end {
+                worker_read
+                    .as_ref()
+                    .and_then(|read| read.reply.next_page)
+                    .map(|next_page| PendingWorkerCursor {
+                        revision: revision.clone(),
+                        base_char: resume_base + local_total_chars,
+                        next_page,
+                    })
+            } else {
+                None
+            };
+            set_pending_worker_cursor(&pending_key, pending_cursor);
             // The revision the read records is the whole file's digest, which is
             // what doc.replace later compares against to catch a stale edit.
             read_ledger::remember_revision(
@@ -2936,14 +3336,24 @@ impl Tool for DocRead {
                 revision.clone(),
                 truncated,
             );
+            let delivered_start = report["startChar"].as_u64().unwrap_or_default();
             let mut execution = ToolExecution::succeeded(
                 format!(
                     "read {format_name} {} ({returned_chars} of {total_chars} chars, from \
                      {}); structured={structured}",
-                    observation.normalized, page.start,
+                    observation.normalized, delivered_start,
                 ),
                 output,
             );
+            if let Some(reason) = worker_read
+                .as_ref()
+                .and_then(|read| read.partial_reason.as_ref())
+            {
+                execution.summary.push_str(&format!(
+                    "; partial worker read: {reason} — returning the pages received so far \
+                     with a continuation cursor"
+                ));
+            }
             if text_empty {
                 // Not a successful read of an empty document: the extraction found no text
                 // layer, and this tool cannot say what the pages hold. The structured facts
@@ -3326,6 +3736,14 @@ const FILL_CELL_BY_COORDINATES_EXAMPLE: &str = r#"{"path":"C:/work/report.docx",
 
 pub struct DocReplace;
 
+/// Resolves and fences `imagePath` with the same path rules as any other input target, and
+/// returns the physical path the operating system will read.
+fn resolve_image_path(arguments: &Value, ctx: &ToolContext) -> Result<String, ToolError> {
+    let path = absolute_argument(arguments, "imagePath", ctx)?;
+    ensure_inside_workspace(&path, ctx)?;
+    Ok(crate::resolve_physical(&path))
+}
+
 impl Tool for DocReplace {
     fn rewind_targets(
         &self,
@@ -3337,6 +3755,54 @@ impl Tool for DocReplace {
             .clone()
             .map(|target| vec![target])
             .ok_or_else(|| ToolError::invalid_input("no document target observed"))
+    }
+
+    fn auxiliary_targets(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, ToolError> {
+        match DocOperation::from_arguments(&prepared.arguments)? {
+            DocOperation::InsertImage => {
+                let image_path = resolve_image_path(&prepared.arguments, ctx)?;
+                Ok(vec![pet_kernel::ports::TargetObservation {
+                    normalized: image_path,
+                    target_kind: TargetKind::File,
+                    version_state: VersionState::Unknown,
+                    version: None,
+                    object_identity: None,
+                }])
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    fn observe_auxiliary_targets(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+        expected: &[pet_kernel::ports::TargetObservation],
+    ) -> Result<Vec<pet_kernel::ports::TargetObservation>, ToolError> {
+        match DocOperation::from_arguments(&prepared.arguments)? {
+            DocOperation::InsertImage => {
+                let image_path = resolve_image_path(&prepared.arguments, ctx)?;
+                let authorized_path = match expected {
+                    [only] if only.target_kind == TargetKind::File => only.normalized.as_str(),
+                    _ => "<none>",
+                };
+                if expected.len() != 1
+                    || expected[0].target_kind != TargetKind::File
+                    || expected[0].normalized.as_str() != image_path.as_str()
+                {
+                    return Err(ToolError::invalid_input(format!(
+                        "the auxiliary image moved from its authorized path {authorized_path} to \
+                         {image_path}; refusing before reading it"
+                    )));
+                }
+                Ok(vec![observe_file(&image_path)])
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 
     fn descriptor(&self) -> ToolDescriptor {
@@ -3351,28 +3817,17 @@ impl Tool for DocReplace {
             max_output_bytes: 4 * 1024,
             approval_requirement: ApprovalRequirement::OnMutation,
             description: format!(
-                "Edit a .docx the session has read, four ways: replace existing text (matching \
-                 across run boundaries), insert new paragraphs after an anchor paragraph, fill \
-                 an empty table cell, or insert a real picture after an anchor paragraph. A cell \
-                 is named either by the label beside it — {by_label} — or by its coordinates — \
-                 {by_coordinates} — never both and never neither. With `labelOffset: 0`, \
-                 fillCell appends to the label cell itself. insertImage writes the standard \
-                 DrawingML paragraph plus the media part and the relationship that make it a \
-                 picture, not a paste of image bytes: a document that has been asked for a figure \
-                 needs this call, and text cannot stand in for it. Every other part of the package \
-                 is copied through byte for byte. For a repeated phrase, choose one match with \
-                 `occurrence` from the structured text doc.read reports, or use `all: true` to \
-                 replace every match. The count restarts at 1 on every call, so nothing advances \
-                 to the next match by itself. Keeping one copy of the old text in each replacement \
-                 (for example, to add a line below it) leaves that match in place, so each place \
-                 needs its own number. The JSON body reports the selection and pre-edit total in \
-                 `matchSummary`. Independent edits belong in one response, not one round trip each. A \
-                 text replacement that drops the runs of two or more spaces a field line is \
-                 aligned with is refused, with nothing written: that covers the whole line sent \
-                 back and the field's spaced-out blank sent back as a value. Name the part that \
-                 changes instead (`年` -> `2026年`); when the line really is being re-laid-out, \
-                 say so with `reflow: true`, and `reflow.removedRuns` in the JSON body reports \
-                 the removed runs for the first affected field line.",
+                "Edit a read .docx four ways: replace text (across runs), insert paragraphs after \
+                 anchor, fill empty cell, insert real picture after anchor. Cell by label — \
+                 {by_label} — or coordinates — {by_coordinates} — never both/neither. \
+                 insertImage writes real DrawingML + media + relationship (not pasted bytes); \
+                 text can't substitute. Other parts copy verbatim. Repeated phrases: `occurrence` \
+                 (from doc.read) or `all: true`; count restarts at 1 each call, never advances; \
+                 keeping old text leaves the match. Field fill writes value only, never the whole \
+                 line. `matchSummary` reports selection + pre-edit total. Independent edits: one \
+                 response. Dropping two+ alignment spaces is refused, nothing written: name \
+                 changed part (`年` -> `2026年`), or `reflow: true`; `reflow.removedRuns` lists \
+                 removed runs for first affected field line.",
                 by_label = FILL_CELL_BY_LABEL_EXAMPLE,
                 by_coordinates = FILL_CELL_BY_COORDINATES_EXAMPLE,
             ),
@@ -3384,178 +3839,122 @@ impl Tool for DocReplace {
                     "operation": {
                         "type": "string",
                         "enum": ["replaceText", "insertParagraphs", "fillCell", "insertImage"],
-                        "description": "Default replaceText (replace existing text). \
-                                        replaceText swaps exactly what `oldText` names for \
-                                        `newText` and touches nothing else: filling a field \
-                                        means `oldText` names the field or the blank beside \
-                                        its label and `newText` carries only the value, never \
-                                        the whole line — a line sent back is a line retyped, \
-                                        and the spacing that aligned it goes with it. A \
-                                        replacement that drops the runs of two or more spaces \
-                                        a field line is aligned with — the whole line sent \
-                                        back, or its spaced-out blank sent back as a value — \
-                                        is refused with nothing written: name the part that \
-                                        changes instead (`年` -> `2026年`), or send `reflow: \
-                                        true` when the whole line really is being re-laid-out \
-                                        and `reflow.removedRuns` reports the runs removed \
-                                        from the first affected field line. Two \
-                                        independent fields, or two lines, go out as two calls \
-                                        in one response, not one round trip each. \
-                                        insertParagraphs writes new paragraphs under \
-                                        `anchorText`. fillCell writes into one empty table \
-                                        cell (or appends to the label cell if `labelOffset` is 0). \
-                                        It takes **either** `label` (the text of the neighbouring \
-                                        cell) **or** `table` + `row` + `column` together — never \
-                                        both, never neither. \
-                                        insertImage puts a real picture under `anchorText`: \
-                                        the bytes come from `imagePath`, the size from \
-                                        `width`/`height` or from the image's own header. Text \
-                                        cannot stand in for a figure, and an image call is \
-                                        what a report that needs one has to make."
+                        "description": "Default `replaceText` swaps `oldText` for `newText`. \
+                                        Field fill: `newText` is only the value, never the whole \
+                                        line (reposting loses alignment spacing); dropping two+ \
+                                        alignment spaces is refused, nothing written — name only \
+                                        changed part, or `reflow: true`. Independent edits: one \
+                                        response. `insertParagraphs` adds under `anchorText`; \
+                                        `fillCell` fills an empty cell via `label` or \
+                                        `table`+`row`+`column` (never both/neither); \
+                                        `insertImage` adds picture after `anchorText`."
                     },
                     "oldText": {
                         "type": "string",
-                        "description": "replaceText only: exact text to replace, as doc.read \
-                                        reported it. May span several runs but not several \
-                                        paragraphs. Without `occurrence` or `all: true`, the \
-                                        text must match exactly once; the tool never implicitly \
-                                        picks the first of several matches."
+                        "description": "replaceText only: exact text as doc.read reported; \
+                                        spans runs, not paragraphs. Without `occurrence`/`all: \
+                                        true`, matches once; never first implicitly."
                     },
                     "anchorText": {
                         "type": "string",
-                        "description": "insertParagraphs and insertImage: the exact text of the \
-                                        paragraph to insert after. doc.read reports one \
-                                        paragraph per line. It has to be one body paragraph — a \
-                                        paragraph inside a table cell is not an anchor, because \
-                                        the document's own paragraph count would not change."
+                        "description": "insertParagraphs/insertImage: exact anchor paragraph \
+                                        text (one per line in doc.read); body paragraph only \
+                                        (not table cell)."
                     },
                     "imagePath": {
                         "type": "string",
-                        "description": "insertImage only: an absolute path inside the workspace \
-                                        to a real PNG or JPEG. The format is decided by the \
-                                        bytes and never by the extension, so a `.png` that holds \
-                                        a JPEG is inserted as a JPEG and a `.png` that holds \
-                                        anything else is refused. The bytes are written into \
-                                        the package unchanged."
+                        "description": "insertImage only: absolute path inside the workspace \
+                                        to real PNG/JPEG; format from bytes not extension \
+                                        (`.png` holding JPEG inserts JPEG; else refused)."
                     },
                     "width": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": DOC_PAGE_IMAGE_MAX_EDGE_PX,
-                        "description": "insertImage only, in pixels at 96 dpi: the width the \
-                                        picture is placed at. Omit it and the image's own width \
-                                        is used; give only one of `width`/`height` and the other \
-                                        follows the image's aspect ratio. A picture larger than \
-                                        the space a page leaves for a figure (600 x 800 px) with \
-                                        no size given is scaled down to fit it, keeping its \
-                                        shape; a given size is never changed."
+                        "description": "insertImage only, px at 96 dpi: width. Omit for image \
+                                        width; give one of `width`/`height`, other follows aspect \
+                                        ratio. Unsized image over figure space (600 x 800 px) \
+                                        scales down keeping shape; given size fixed."
                     },
                     "height": {
                         "type": "integer",
                         "minimum": 1,
                         "maximum": DOC_PAGE_IMAGE_MAX_EDGE_PX,
-                        "description": "insertImage only, in pixels at 96 dpi: the height the \
-                                        picture is placed at. See `width`."
+                        "description": "insertImage only: height in pixels at 96 dpi; see `width`."
                     },
                     "alt": {
                         "type": "string",
-                        "description": "insertImage only: the alternate text carried by the \
-                                        drawing, for a reader that cannot see the picture. \
-                                        Written as it is given, escaped for the XML attribute."
+                        "description": "insertImage only: alternate text on drawing, XML-escaped."
                     },
                     "inheritStyle": {
                         "type": "boolean",
-                        "description": "insertParagraphs only: copy the anchor's paragraph style \
-                                        and numbering as well. Default false, because inserting \
-                                        body text under a heading must not produce another \
-                                        heading. Alignment, spacing and indentation are always \
-                                        copied."
+                        "description": "insertParagraphs only: copy anchor style/numbering \
+                                        too; default false (body under heading stays body). \
+                                        Alignment/spacing/indentation always copied."
                     },
                     "table": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "fillCell only, together with `row` and `column` and \
-                                        without `label`: the 0-based table index in document \
-                                        order."
+                        "description": "fillCell only with `row`/`column`, no `label`: 0-based \
+                                        table index."
                     },
                     "row": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "fillCell only: the 0-based row inside that table. \
-                                        Required together with `table` and `column`."
+                        "description": "fillCell only: 0-based row; with `table`/`column`."
                     },
                     "column": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "fillCell only: the 0-based cell inside that row. \
-                                        Required together with `table` and `row`."
+                        "description": "fillCell only: 0-based column; with `table`/`row`."
                     },
                     "label": {
                         "type": "string",
-                        "description": "fillCell only: the text of an existing cell; the target \
-                                        is `labelOffset` cells to its right in the same row. \
-                                        Use this instead of `table`/`row`/`column`, not both."
+                        "description": "fillCell only: text of an existing cell; target is \
+                                        `labelOffset` cells right in the same row. Use instead of \
+                                        `table`/`row`/`column`, not both."
                     },
                     "labelOffset": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "fillCell only, default 1. 0 appends to the label's own \
-                                        cell."
+                        "description": "fillCell only, default 1; 0 appends to label cell."
                     },
                     "newText": {
                         "type": "string",
-                        "description": "The text to write, character for character: nothing is \
-                                        trimmed or collapsed on the way in, so a space typed \
-                                        here is a space the document gets. A \\n becomes a line \
-                                        break inside the paragraph for replaceText and \
-                                        fillCell, and a new paragraph for insertParagraphs. \
-                                        Filling a field means the value alone goes here, never \
-                                        the whole line: the label, the runs of spaces that \
-                                        align it and every word `oldText` did not name stay \
-                                        exactly as they were, and a line retyped with its \
-                                        spacing merged changes formatting the caller never \
-                                        asked to change. Independent edits — two fields of a \
-                                        line, several lines — go out as several calls in one \
-                                        response."
+                        "description": "Written character for character (no trim/collapse; \
+                                        typed spaces arrive). `\\n` = paragraph line break \
+                                        (replaceText/fillCell) or new paragraph \
+                                        (insertParagraphs). Field fill: value only, never \
+                                        whole line — label, spaces, text outside `oldText` \
+                                        stay; merged spacing alters formatting. Independent \
+                                        edits: one response."
                     },
                     "occurrence": {
                         "type": "integer",
                         "minimum": 1,
-                        "description": "replaceText only: which match to replace, counted from 1 \
-                                        in document order. The count is recomputed against the \
-                                        document as it is now, so it does not advance past the \
-                                        matches an earlier call already replaced. With three \
-                                        matches, if each replacement removes one and creates no \
-                                        new matches, three calls of `occurrence: 1` write the first \
-                                        match, then the first of the two left, then the last. If \
-                                        `newText` still contains `oldText` once and the edit \
-                                        preserves the match order — for example, adding a line \
-                                        beneath the matched text — the count does not shrink. \
-                                        Three places then need `occurrence: 1`, `2` and `3`. Pick \
-                                        the number from the structured paragraphs doc.read reports. \
-                                        The JSON body field `matchSummary` says `replaced occurrence \
-                                        N of M`, where M is the pre-edit total, and states how many \
-                                        other matches were left unchanged when there are any. \
-                                        Independent edits go out together in one response. Do not \
-                                        combine `occurrence` with `all: true`."
+                        "description": "replaceText only: 1-based match in document order, \
+                                        recomputed against current document, never advances past \
+                                        replaced matches: with 3 matches, edits removing one and \
+                                        creating none make `occurrence: 1` hit first, then first \
+                                        of two left, then last. If `newText` still contains \
+                                        `oldText` once and order holds (e.g. line added below), \
+                                        the count does not shrink: three places need `occurrence: \
+                                        1`, `2` and `3`. Numbers from doc.read's structured text. \
+                                        `matchSummary`: `replaced occurrence N of M` (M = \
+                                        pre-edit total). Never with `all: true`."
                     },
                     "all": {
                         "type": "boolean",
-                        "description": "replaceText only: set to true to replace every match. \
-                                        Do not combine with `occurrence`. The JSON body field \
-                                        `matchSummary` gives the replaced range and the pre-edit \
-                                        total, e.g. `replaced occurrences 1-3 of 3`, or \
-                                        `replaced occurrence 1 of 1` for a single match."
+                        "description": "replaceText only: true replaces all matches, never with \
+                                        `occurrence`. `matchSummary`: range/total (e.g. \
+                                        `replaced occurrences 1-3 of 3`)."
                     },
                     "reflow": {
                         "type": "boolean",
-                        "description": "replaceText only: the whole field line really is being \
-                                        re-laid-out, so the replacement may take the runs of \
-                                        alignment whitespace with it. Off by default, because a \
-                                        fill must not retype the line it fills. When the edit \
-                                        removes alignment whitespace, `reflow.removedRuns` in the \
-                                        JSON body reports the runs for the first affected field \
-                                        line; `reflow` is null if no such loss is detected."
+                        "description": "replaceText only: intentional re-layout; may remove \
+                                        alignment spaces; default off; `reflow.removedRuns` \
+                                        lists removed runs of first affected field line, else \
+                                        null."
                     }
                 },
                 "allOf": [
@@ -3565,6 +3964,7 @@ impl Tool for DocReplace {
                     },
                     {
                         "if": {
+                            "type": "object",
                             "required": ["operation"],
                             "properties": {"operation": {"const": "fillCell"}}
                         },
@@ -3578,6 +3978,7 @@ impl Tool for DocReplace {
                     },
                     {
                         "if": {
+                            "type": "object",
                             "required": ["operation"],
                             "properties": {"operation": {"const": "insertParagraphs"}}
                         },
@@ -3585,6 +3986,7 @@ impl Tool for DocReplace {
                     },
                     {
                         "if": {
+                            "type": "object",
                             "required": ["operation"],
                             "properties": {"operation": {"const": "replaceText"}}
                         },
@@ -3592,6 +3994,7 @@ impl Tool for DocReplace {
                     },
                     {
                         "if": {
+                            "type": "object",
                             "required": ["operation"],
                             "properties": {"operation": {"const": "insertImage"}}
                         },
@@ -3648,15 +4051,11 @@ impl Tool for DocReplace {
                 if anchor.trim().is_empty() {
                     return Err(ToolError::invalid_input("anchorText must not be empty"));
                 }
-                let image_path = absolute_argument(arguments, "imagePath", ctx)?;
-                // The picture is an input, but it is still a file this tool reads: it
-                // obeys the same fence as every target, on its physical path.
-                ensure_inside_workspace(&image_path, ctx)?;
-                let size = image_arguments(arguments)?.size;
-                // Read and sniff it now: a bad image is refused before approval is asked
-                // for and before the document is touched, not halfway through the write.
-                let image = load_image(&image_path).map_err(ToolError::invalid_input)?;
-                image_size((image.width, image.height), size).map_err(ToolError::invalid_input)?;
+                // Resolve and fence the path only. The image bytes are read at execute, after
+                // the permission layer and the child scope have checked this auxiliary target;
+                // reading here would consume a forbidden file before anyone could refuse it.
+                let _image_path = resolve_image_path(arguments, ctx)?;
+                let _ = image_arguments(arguments)?.size;
                 if !matches!(arguments.get("newText"), None | Some(Value::Null)) {
                     return Err(ToolError::invalid_input(
                         "insertImage writes a picture, not text: `newText` has no place in this \
@@ -3739,6 +4138,28 @@ impl Tool for DocReplace {
         ctx: ToolContext,
         cancel: CancelToken,
     ) -> BoxFut<'a, ToolExecution> {
+        self.run(prepared, ctx, cancel, None)
+    }
+
+    fn execute_auxiliary_anchored<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        ctx: ToolContext,
+        cancel: CancelToken,
+        authorized_auxiliary: &'a [pet_kernel::ports::TargetObservation],
+    ) -> BoxFut<'a, ToolExecution> {
+        self.run(prepared, ctx, cancel, Some(authorized_auxiliary))
+    }
+}
+
+impl DocReplace {
+    fn run<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        ctx: ToolContext,
+        cancel: CancelToken,
+        authorized_auxiliary: Option<&'a [pet_kernel::ports::TargetObservation]>,
+    ) -> BoxFut<'a, ToolExecution> {
         Box::pin(async move {
             if cancel.is_cancelled() {
                 return ToolExecution::not_started(ErrorClass::Cancelled, "cancelled before start");
@@ -3750,6 +4171,36 @@ impl Tool for DocReplace {
                 Ok(operation) => operation,
                 Err(error) => return failed(error.message, error.class),
             };
+            let image_path = if matches!(operation, DocOperation::InsertImage) {
+                match resolve_image_path(&prepared.arguments, &ctx) {
+                    Ok(path) => Some(path),
+                    Err(error) => return failed(error.message, error.class),
+                }
+            } else {
+                None
+            };
+            // Compare the freshly resolved physical path with the authorized path before any
+            // content (the document or the image) is read.
+            if let Some(path) = image_path.as_deref() {
+                if let Some(authorized) = authorized_auxiliary {
+                    let expected = match authorized {
+                        [only] if only.target_kind == TargetKind::File => {
+                            Some(only.normalized.as_str())
+                        }
+                        _ => None,
+                    };
+                    if expected != Some(path) {
+                        return failed(
+                            format!(
+                                "the image path changed after it was authorized ({} -> {path}); \
+                                 nothing was written",
+                                expected.unwrap_or("<none>")
+                            ),
+                            ErrorClass::InvalidInput,
+                        );
+                    }
+                }
+            }
             let new_text = prepared
                 .arguments
                 .get("newText")
@@ -3826,6 +4277,42 @@ impl Tool for DocReplace {
             } else {
                 None
             };
+            let image = if matches!(operation, DocOperation::InsertImage) {
+                let path = image_path
+                    .as_deref()
+                    .expect("insertImage resolves imagePath during prepare");
+                match load_image(path) {
+                    Ok(image) => Some(image),
+                    Err(message) => return failed(message, ErrorClass::InvalidInput),
+                }
+            } else {
+                None
+            };
+            if let Some(image) = &image {
+                if let Some(authorized) = authorized_auxiliary {
+                    let path = image_path.as_deref().unwrap_or_default();
+                    let expected = authorized.first();
+                    let matches_authorized = expected.is_some_and(|expected| {
+                        expected.version.as_deref() == Some(image.sha256.as_str())
+                    });
+                    if !matches_authorized {
+                        let authorized_path = expected
+                            .map(|expected| expected.normalized.as_str())
+                            .unwrap_or("<none>");
+                        let authorized_version = expected
+                            .and_then(|expected| expected.version.as_deref())
+                            .unwrap_or("unstated");
+                        return failed(
+                            format!(
+                                "the image changed after it was authorized ({authorized_path} :: \
+                                 {authorized_version} -> {path} :: {}); nothing was written",
+                                image.sha256
+                            ),
+                            ErrorClass::InvalidInput,
+                        );
+                    }
+                }
+            }
             let plan = match plan_operation(
                 &xml,
                 &package,
@@ -3833,6 +4320,7 @@ impl Tool for DocReplace {
                 operation,
                 &prepared.arguments,
                 &new_text,
+                image.as_ref(),
             ) {
                 Ok(plan) => plan,
                 Err(message) => return failed(message, ErrorClass::InvalidInput),
@@ -3970,8 +4458,34 @@ impl Tool for DocReplace {
                     }
                 }
             }
-            if let Err(error) = write_atomically(Path::new(&observation.normalized), &rebuilt) {
-                return failed(format!("write failed: {error}"), ErrorClass::ExternalError);
+            if let Err(error) = write_atomically_checked(
+                Path::new(&observation.normalized),
+                &rebuilt,
+                &record.revision,
+            ) {
+                let (summary, class) = match error {
+                    ConditionalWriteError::Conflict { actual, .. } => {
+                        let actual = actual
+                            .as_deref()
+                            .map(|digest| digest[..19.min(digest.len())].to_string())
+                            .unwrap_or_else(|| "absent".to_string());
+                        (
+                            format!(
+                                "{} changed while it was being written ({} -> {}); the newer \
+                                 version was preserved and nothing was written. Read it again \
+                                 before replacing text.",
+                                observation.normalized,
+                                &record.revision[..19.min(record.revision.len())],
+                                actual
+                            ),
+                            ErrorClass::InvalidInput,
+                        )
+                    }
+                    ConditionalWriteError::Io(error) => {
+                        (format!("write failed: {error}"), ErrorClass::ExternalError)
+                    }
+                };
+                return failed(summary, class);
             }
             // Read back from disk and re-parse: the report describes the file
             // that exists, not the bytes that were meant to be written.
@@ -4142,6 +4656,7 @@ fn plan_operation(
     operation: DocOperation,
     arguments: &Value,
     new_text: &str,
+    image: Option<&ImageFile>,
 ) -> Result<Plan, String> {
     match operation {
         DocOperation::ReplaceText => {
@@ -4244,11 +4759,10 @@ fn plan_operation(
                 .get("anchorText")
                 .and_then(|value| value.as_str())
                 .ok_or_else(|| "anchorText must be a string".to_string())?;
-            let image_path = arguments
-                .get("imagePath")
-                .and_then(|value| value.as_str())
-                .ok_or_else(|| "imagePath must be a string".to_string())?;
-            plan_insert_image(xml, package, layout, anchor, image_path, arguments)
+            let image = image.ok_or_else(|| {
+                "the image must be loaded before the image is planned".to_string()
+            })?;
+            plan_insert_image(xml, package, layout, anchor, image, arguments)
         }
     }
 }
@@ -4958,6 +5472,87 @@ mod tests {
             std::fs::read(&path).expect("bytes"),
             before,
             "the other writer's package must survive"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A docx rewrite derived from the approved package must not overwrite a third-party
+    /// package saved in the before-publish window: the shared conditional publisher re-checks
+    /// the approved revision after staging and preserves the newer version on conflict.
+    #[test]
+    fn doc_replace_conflict_in_the_before_publish_window_preserves_the_third_party_package() {
+        let dir = temp_dir("docreplace-publish-race");
+        let path = copy_fixture("report.docx", &dir);
+        let ctx = context(&dir, "operation:docreplace-race");
+        assert_eq!(run_read(&path, &ctx).outcome, Outcome::Succeeded);
+        let prepared = DocReplace
+            .prepare(
+                &json!({
+                    "path": normalized(&path),
+                    "oldText": "待补完的实验数据",
+                    "newText": "已完成的三组数据"
+                }),
+                &ctx,
+            )
+            .expect("prepare doc.replace");
+        let third_party = std::fs::read(fixture("duplicate.docx")).expect("third-party docx");
+        assert_ne!(
+            third_party,
+            std::fs::read(&path).expect("original package"),
+            "the third-party package has to differ from the read one"
+        );
+
+        let seam = pet_kernel::failpoint::arm(pet_kernel::failpoint::WRITE_BEFORE_PUBLISH);
+        let thread_path = path.clone();
+        let thread_ctx = ctx.clone();
+        let worker = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime");
+            runtime.block_on(DocReplace.execute(&prepared, thread_ctx, CancelToken::new()))
+        });
+        let hit = seam.wait_hit(std::time::Duration::from_secs(10));
+        if !hit {
+            seam.release();
+        }
+        assert!(hit, "doc.replace reached the before-publish window");
+        std::fs::write(&thread_path, &third_party).expect("third-party package save");
+        seam.release();
+        let execution = worker.join().expect("doc.replace thread");
+
+        assert_eq!(
+            execution.outcome,
+            Outcome::Failed,
+            "a changed package revision must be refused: {}",
+            execution.summary
+        );
+        assert_eq!(execution.error_class, Some(ErrorClass::InvalidInput));
+        assert!(
+            execution.summary.contains("changed")
+                || execution.summary.contains("conflict")
+                || execution.summary.contains("revision")
+                || execution.summary.contains("preserved"),
+            "the answer must state the conflict: {:?}",
+            execution.summary
+        );
+        assert!(!execution.side_effect_started, "{execution:?}");
+        assert_eq!(
+            std::fs::read(&path).expect("package on disk"),
+            third_party,
+            "the third-party package must survive byte for byte"
+        );
+        let staging: Vec<String> = std::fs::read_dir(&dir)
+            .expect("dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| {
+                name.starts_with(&format!(".{}", "report.docx")) && name.contains(".tmp-")
+            })
+            .collect();
+        assert!(
+            staging.is_empty(),
+            "a refused conditional publish leaves no staging file: {staging:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

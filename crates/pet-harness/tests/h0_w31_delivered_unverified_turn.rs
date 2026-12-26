@@ -1737,3 +1737,129 @@ async fn an_edit_failure_that_is_not_a_refusal_keeps_the_turn_failed() {
         fixture.cleanup();
     }
 }
+
+fn pending_strings(payload: &serde_json::Value) -> Vec<String> {
+    payload["pendingItems"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .collect()
+}
+
+fn assert_no_submission_verification_homework(payloads: &[&serde_json::Value]) {
+    for payload in payloads {
+        for item in pending_strings(payload) {
+            let lowered = item.to_lowercase();
+            assert!(
+                !lowered.contains("pass `verification`") && !lowered.contains("in the submission"),
+                "pendingItems must not push user/submission to pass verification: {item}"
+            );
+        }
+        if let Some(reasons) = payload["reasonCodes"].as_array() {
+            for reason in reasons {
+                let detail = reason["detail"].as_str().unwrap_or("");
+                let lowered = detail.to_lowercase();
+                assert!(
+                    !lowered.contains("pass `verification`")
+                        && !lowered.contains("in the submission"),
+                    "reason detail must not push user/submission to pass verification: {detail}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn criterionless_clean_pending_states_fact_without_verification_homework() {
+    const ANSWER: &str = "已完成单文件页面并通过本地自检。";
+    let fixture = Fixture::new("no-criterion-wording", vec![ScriptedTurn::text(ANSWER)]);
+    let report = fixture
+        .run(fixture.request("做一个页面", None), CancelToken::new())
+        .await;
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "clean criterionless turn stays delivered_unverified: {:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.reason_codes[0].code, "delivered_without_criteria");
+    let terminal = fixture.terminal();
+    assert_eq!(terminal["terminalState"], "delivered_unverified");
+    let deliveries = fixture.of_category(Category::Delivery);
+    let mut refs: Vec<&serde_json::Value> = vec![&terminal];
+    refs.extend(deliveries.iter());
+    assert_no_submission_verification_homework(&refs);
+
+    let pending = pending_strings(&terminal);
+    let joined = pending.join("\n");
+    assert!(
+        joined.contains("no independent criterion") && joined.contains("no verification spec"),
+        "pendingItems honestly state no independent criterion judged this turn: {pending:?}"
+    );
+    fixture.cleanup();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn criterionless_blocker_pending_names_real_blocker_first_without_homework() {
+    let fixture = Fixture::new(
+        "blocker-wording",
+        vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "test.failed".into(),
+                arguments: json!({}),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("命令失败了，我先如实说明结果。"),
+        ],
+    )
+    .with_tools(vec![Arc::new(SettledTool {
+        name: "test.failed",
+        effect_class: EffectClass::Read,
+        outcome: Outcome::Failed,
+        error_class: None,
+        summary: "the command exited 1",
+        side_effect_started: true,
+        exit_code: None,
+        touch: None,
+    })]);
+    let report = fixture
+        .run(fixture.request("跑一下检查", None), CancelToken::new())
+        .await;
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::Failed,
+        "real delivery blocker keeps failed terminal: {:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.reason_codes[0].code, "verification_inconclusive");
+    let terminal = fixture.terminal();
+    let deliveries = fixture.of_category(Category::Delivery);
+    let mut refs: Vec<&serde_json::Value> = vec![&terminal];
+    refs.extend(deliveries.iter());
+    assert_no_submission_verification_homework(&refs);
+
+    let pending = pending_strings(&terminal);
+    assert!(!pending.is_empty(), "blocker must appear in pendingItems");
+    let first = &pending[0];
+    let blocker_pos = first.find("test.failed ended failed");
+    assert!(
+        blocker_pos.is_some(),
+        "first pendingItem names the real blocker, not a missing-verification lead: {first}"
+    );
+    if let Some(spec_pos) = first.find("no verification spec") {
+        assert!(
+            blocker_pos.unwrap() < spec_pos,
+            "blocker is named before no-criterion context: {first}"
+        );
+    }
+    let detail = report.reason_codes[0].detail.as_deref().unwrap_or_default();
+    if let (Some(bp), Some(sp)) = (
+        detail.find("test.failed ended failed"),
+        detail.find("no verification spec"),
+    ) {
+        assert!(bp < sp, "reason detail leads with blocker: {detail}");
+    }
+    fixture.cleanup();
+}

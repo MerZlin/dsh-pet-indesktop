@@ -237,8 +237,9 @@ impl Fixture {
     }
 
     fn offered_tools(&self) -> Vec<String> {
-        self.provider
-            .last_request()
+        let requests = self.provider.requests();
+        requests
+            .first()
             .expect("the model was called at least once")
             .tools
             .iter()

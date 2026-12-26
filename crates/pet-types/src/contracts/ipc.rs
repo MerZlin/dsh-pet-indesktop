@@ -22,6 +22,47 @@ pub fn build() -> Node {
                 .describe("Wire shapes for one NDJSON frame of the Harness IPC. This schema pins structure only: method-to-result pairing, numeric relationships between cursor and high watermark, supersede arithmetic, retention policy and budget accounting are rule-level obligations listed in contracts/ipc-v1.md and exercised by fixtures/ipc/. The durable-event payload is deliberately NOT redefined here: a durable frame wraps the G1-2 envelope unchanged, so a second definition cannot drift away from events.schema.json.")
         ,
         {
+            // The one Rust table of (errorName, code) pairs: `rpcError`'s enum,
+            // its required field and its code->name pairing all derive from this list,
+            // and `RpcCode::name` in pet-rpc is the producer that every frame carries.
+            let error_pairs: [(&str, i64); 25] = [
+                ("parse_error", -32700),
+                ("invalid_request", -32600),
+                ("method_not_found", -32601),
+                ("invalid_params", -32602),
+                ("internal_error", -32603),
+                ("version_mismatch", -32001),
+                ("protocol_violation", -32002),
+                ("hello_required", -32003),
+                ("hello_already_done", -32004),
+                ("feature_unsupported", -32005),
+                ("cursor_expired", -32010),
+                ("epoch_changed", -32012),
+                ("cursor_from_future", -32013),
+                ("backpressure", -32020),
+                ("connection_quota_exceeded", -32022),
+                ("session_quota_exceeded", -32023),
+                ("subscription_quota_exceeded", -32025),
+                ("approval_quota_exceeded", -32026),
+                ("frame_too_large", -32030),
+                ("parse_depth_exceeded", -32031),
+                ("framing_error", -32032),
+                ("unauthorized", -32041),
+                ("not_attached", -32042),
+                ("approval_already_resolved", -32043),
+                ("instance_mismatch", -32051),
+            ];
+            let error_names: Vec<&str> = error_pairs.iter().map(|(name, _)| *name).collect();
+            let error_name_pairing: Vec<Node> = error_pairs
+                .iter()
+                .map(|(name, code)| {
+                    when(
+                        properties_only([("code", const_int(*code))]).required(["code"]),
+                        properties_only([("errorName", const_str(name))])
+                            .required(["errorName"]),
+                    )
+                })
+                .collect();
             let mut defs = vec![
                 ("namespacedId", string()
             .min_len(3)
@@ -230,8 +271,19 @@ pub fn build() -> Node {
                 ("acceptedAt", def_ref("timestamp")),
                 ("payloadDigest", def_ref("digest")),
                 ("status", const_str("accepted")),
-                ("deliveryStatus", one_of(vec![string(), null_type()])),
-                ("planRevision", one_of(vec![integer().min(0), null_type()])),
+                ("deliveryStatus", object([
+                    ("status", enum_strs(&["accepted", "drained", "deferred", "undelivered"]).typed(TypeName::String)),
+                    ("reason", one_of(vec![string(), null_type()])),
+                ]).required(["status"]).closed()),
+                ("planRevision", object([
+                    ("planId", def_ref("namespacedId")),
+                    ("revision", integer().min(1)),
+                    ("baseRevision", integer().min(0)),
+                    ("changed", boolean()),
+                    ("removedIds", array_of(string())),
+                    ("replacedIds", array_of(string())),
+                    ("createdByTurn", one_of(vec![def_ref("namespacedId"), null_type()])),
+                ]).required(["planId", "revision", "baseRevision", "changed", "removedIds", "replacedIds", "createdByTurn"]).closed()),
                 ("resultRef", string()
                 .min_len(1)
                 .max_len(512)),
@@ -784,6 +836,119 @@ pub fn build() -> Node {
                 ("duplicate", boolean()),
             ]).required(["kind", "turnId", "duplicate"]).closed()),
             // ------------------------------------------------------------------
+            // session.compact — manual `/compact` over the durable compaction path.
+            // ------------------------------------------------------------------
+            ("sessionCompactParams", object([
+                ("sessionId", def_ref("namespacedId")),
+                ("branchId", def_ref("namespacedId")
+                .describe("Optional explicit branch. When omitted, a session with exactly one branch resolves to it; a session with several branches is refused with -32602 (data.reason=\"branch_required\") instead of guessing.")),
+            ]).required(["sessionId"]).closed()),
+            ("sessionCompactResult", object([
+                ("kind", const_str("sessionCompact")),
+                ("sessionId", def_ref("namespacedId")),
+                ("branchId", def_ref("namespacedId")),
+                ("status", enum_strs(&["completed", "alreadyRunning", "empty", "cancelled"])
+                    .typed(TypeName::String)
+                    .describe("`completed` = one durable manual context_compaction record was written; `alreadyRunning` = another compaction holds this session/branch (nothing queued); `empty` = no conversation history or no legal boundary to fold; `cancelled` = the caller's token stopped this compaction before any cut was recorded.")),
+                ("summaryRef", def_ref("blobRef")),
+                ("eventId", def_ref("namespacedId")),
+                ("sequence", integer().min(1)),
+                ("contextRevision", integer().min(0)),
+                ("reason", enum_strs(&["manual", "budget", "overflow", "branch"])
+                    .typed(TypeName::String)),
+                ("eventRange", object([
+                    ("fromSequence", integer().min(1)),
+                    ("toSequence", integer().min(1)),
+                ]).required(["fromSequence", "toSequence"]).closed()),
+                ("summarySource", enum_strs(&["mechanical", "model"])
+                    .typed(TypeName::String)),
+                ("summaryFallback", string()),
+                ("detail", string()
+                    .describe("A human-readable explanation for `empty`, `alreadyRunning` or `cancelled`; absent for `completed`.")),
+            ]).required(["kind", "sessionId", "status"]).closed()
+            .describe("One manual compaction's structured outcome. Completed cuts include the durable event/revision and summary reference; a completed result never carries an error, and an error never pretends to be completed.")),
+            // ------------------------------------------------------------------
+            // session.sideQuestion — the `/btw` one-shot read-only side question.
+            // ------------------------------------------------------------------
+            ("sideQuestionParams", object([
+                ("sessionId", def_ref("namespacedId")),
+                ("branchId", def_ref("namespacedId")
+                .describe("Optional explicit branch. When omitted, the session's unique current history head resolves to it (a recall/fork declaration counts as the new head even before that branch has local events); a session whose branches resolve to several distinct heads is refused with -32602 (data.reason=\"branch_required\") instead of guessing; a session with no history falls back to branch:main for the first-turn fresh build.")),
+                ("question", string()
+                .min_len(1)
+                .describe("The side question. Empty or whitespace-only input is refused by the command center before any RPC; the method itself requires a non-empty question.")),
+                ("sideQuestionId", def_ref("namespacedId")
+                .describe("Optional caller-supplied id so a client can cancel before the response arrives. Refused with -32602 (data.reason=\"side_question_conflict\") while active or retained in the bounded finished ledger; omitted means the server generates one.")),
+            ]).required(["sessionId", "question"]).closed()
+            .describe("One `/btw` side question request. At most 4 side questions may be active per connection and 8 across the harness; beyond that the request is refused locally with -32020 backpressure (data.reason=\"side_question_backpressure\", data.scope=\"connection\" or \"harness\", plus limit/active) before registration, without affecting the main turn. A request whose identity matches a live pre-cancel tombstone (same sessionId, branchId and sideQuestionId; or any branch when the cancel omitted branchId) settles as cancelled without calling the model and without occupying an active slot, with the same result shape and durable events as a normal cancellation; its id remains reserved in the finished ledger so an immediate duplicate still conflicts.")),
+            ("sideConversationParams", all_of(vec![
+                def_ref("sideQuestionParams"),
+                object([
+                    ("resume", boolean()
+                    .describe("True only for an explicit continuation of an earlier completed side conversation. False starts a new independent side conversation. A resume reuses that conversation's durable history and read-only tool context; it never relaxes the old side-question id conflict rules.")),
+                ]),
+            ])
+            .describe("One explicit new or continued `/btw` read-only side conversation.")),
+            ("sideQuestionUsage", object([
+                ("inputTokens", integer().min(0)),
+                ("outputTokens", integer().min(0)),
+                ("cachedInputTokens", one_of(vec![integer().min(0), null_type()])),
+                ("cacheWriteTokens", one_of(vec![integer().min(0), null_type()])),
+                ("reasoningTokens", one_of(vec![integer().min(0), null_type()])),
+                ("source", enum_strs(&["provider_missing", "provider_reported", "provider_stream_final"]).typed(TypeName::String)),
+                ("missing", one_of(vec![
+                    object([("reason", string().min_len(1))]).required(["reason"]).closed(),
+                    null_type(),
+                ])),
+                ("raw", Node::default()),
+            ]).required(["inputTokens", "outputTokens"]).closed()),
+            ("sideQuestionCache", object([
+                ("usedSnapshot", boolean()
+                .describe("True when the request reused the latest cache-safe main request snapshot; false on the first-turn fresh build.")),
+                ("sourceTurnId", one_of(vec![def_ref("namespacedId"), null_type()])),
+                ("cacheReadTokens", one_of(vec![integer().min(0), null_type()])),
+                ("cacheWriteTokens", one_of(vec![integer().min(0), null_type()])),
+            ]).required(["usedSnapshot"]).closed()),
+            ("sideQuestionResult", object([
+                ("kind", const_str("sideQuestion")),
+                ("sideQuestionId", def_ref("namespacedId")),
+                ("status", enum_strs(&["completed", "failed", "cancelled"]).typed(TypeName::String)),
+                ("question", string().min_len(1)),
+                ("answer", string()),
+                ("error", string()),
+                ("usage", one_of(vec![def_ref("sideQuestionUsage"), null_type()])),
+                ("cache", def_ref("sideQuestionCache")),
+                ("sideSessionId", def_ref("namespacedId")),
+                ("sideBranchId", def_ref("namespacedId")),
+                ("history", array_of(object([
+                    ("question", string()),
+                    ("answer", string()),
+                    ("error", string()),
+                    ("status", enum_strs(&["completed", "failed", "cancelled"]).typed(TypeName::String)),
+                ]).required(["question", "status"]).closed())),
+            ]).required(["kind", "sideQuestionId", "status", "question", "cache"]).closed()
+            .describe("One `/btw` side question's structured outcome. It never enters the main conversation transcript.")),
+            ("sideQuestionCancelParams", object([
+                ("sessionId", def_ref("namespacedId")),
+                ("sideQuestionId", def_ref("namespacedId")),
+                ("branchId", def_ref("namespacedId")
+                .describe("Optional explicit branch ownership check. When present it must equal the branch the side question was registered on; a mismatch is refused with -32602 (data.reason=\"side_question_mismatch\"). For an id that is not registered yet, the given branch scopes the pre-cancel tombstone to that branch; when omitted the tombstone matches the next request for that session and id on any branch, while explicit branch tombstones never affect another branch.")),
+            ]).required(["sessionId", "sideQuestionId"]).closed()),
+            ("sideQuestionCancelResult", object([
+                ("kind", const_str("sideQuestionCancel")),
+                ("sessionId", def_ref("namespacedId")),
+                ("sideQuestionId", def_ref("namespacedId")),
+                ("branchId", def_ref("namespacedId")),
+                ("status", enum_strs(&["cancel_requested", "already_finished", "not_found"])
+                    .typed(TypeName::String)
+                    .describe("`cancel_requested`: the side question was still running and its own cancel token was signalled; `already_finished`: the id already has a single authoritative terminal status — it is finalizing (the terminal status is decided but the final event is still being published) or retained in the bounded finished ledger — and carries that finalStatus; a cancel never changes a finalized status; `not_found`: no active or finished registration exists (never existed, evicted, or a restarted process). For an unknown id the cancel still records a bounded pre-cancel tombstone for that session/branch/id (or any branch when branchId is omitted); the next matching sideQuestion settles cancelled once without calling the provider or occupying an active slot, while a different branch/session, a different registration after the tombstone is consumed, or an id reused after FIFO eviction is unaffected.")),
+                ("cancelRequested", boolean()),
+                ("alreadyRequested", boolean()
+                    .describe("True when a repeated cancel hits an active side question whose token was already signalled.")),
+                ("finalStatus", enum_strs(&["completed", "failed", "cancelled"]).typed(TypeName::String)),
+            ]).required(["kind", "sessionId", "sideQuestionId", "status", "cancelRequested", "alreadyRequested"]).closed()
+            .describe("Outcome of cancelling one side question. Cancellation only changes a still-running request; after the single authoritative terminal decision it observes already_finished with finalStatus. Never claims success for an unknown or already-finished request.")),
+            // ------------------------------------------------------------------
             // background.list / read / retain / stop — the page's view of the services
             // this deployment is running. No method here takes a turnId: a page may be
             // reopened long after the turn that started a service, and reading it must
@@ -848,10 +1013,10 @@ pub fn build() -> Node {
                 ("userActionEventRef", one_of(vec![def_ref("namespacedId"), null_type()])
                 .describe("The durable record of the last control decision about this service. It is the reference to the user's own act, so the view never has to describe an action it cannot point at.")),
                 ("deadlineAt", one_of(vec![def_ref("timestamp"), null_type()])
-                .describe("The explicit deadline still in force, if the caller named one. Retaining lifts the implicit deadline; it never lifts an explicit one.")),
+                .describe("The explicit deadline still in force, if the caller named one. Without an explicit `lifetimeMs` no wall-clock deadline exists (`null`); a retain never lifts an explicit one.")),
                 ("deadlineScope", enum_strs(&["explicit", "session_end"]).typed(TypeName::String)),
                 ("lifetimeEnforced", boolean()
-                .describe("Whether the implicit lifetime is still counting down against this service. A retain lifts it (`false`); an explicit `lifetimeMs` is never lifted, so that service reports `true` with a `deadlineAt` still in force. Without this the view would say \"running\" while a timer nobody can see is counting down to kill it.")),
+                .describe("Whether a wall-clock lifetime is armed for this service. It is `true` only when the caller declared an explicit `lifetimeMs` (never lifted by a retain); without one there is no timer (`false`). Without this the view would say \"running\" while a timer nobody can see is counting down to kill it.")),
                 ("cancelArmed", boolean()
                 .describe("Whether the owning turn's cancel token still reaches this process. True for ordinary turn ownership; a retain disarms it (`false`), which is what makes \"kept running\" mean \"this turn's cancel will not stop it\".")),
                 ("keepAlive", def_ref("backgroundKeepAlive")),
@@ -862,7 +1027,8 @@ pub fn build() -> Node {
                 ("cwd", string()),
                 ("startedAt", def_ref("timestamp")),
                 ("ageMs", integer().min(0)),
-                ("lifetimeMs", integer().min(1)),
+                ("lifetimeMs", one_of(vec![integer().min(1), null_type()])
+                .describe("The explicit lifetime in milliseconds when the caller declared one; `null` when no wall-clock timer is armed and the process lives until its owner ends or the user stops it.")),
                 ("exitCode", one_of(vec![integer(), null_type()])),
                 ("activeProcesses", one_of(vec![integer().min(0), null_type()])
                 .describe("`null` when the tree cannot be enumerated: unknown, never zero.")),
@@ -914,6 +1080,13 @@ pub fn build() -> Node {
                 ("deadlineScope", enum_strs(&["explicit", "session_end"]).typed(TypeName::String)),
                 ("userActionEventRef", one_of(vec![def_ref("namespacedId"), null_type()])),
             ]).required(["kind", "taskId", "ownerScope", "ownerSessionId", "revision", "state", "duplicate", "deadlineScope"]).closed()),
+            ("taskTokenUsage", one_of(vec![object([
+                ("inputTokens", integer().min(0)),
+                ("cachedInputTokens", one_of(vec![integer().min(0), null_type()])),
+                ("outputTokens", integer().min(0)),
+                ("reasoningTokens", one_of(vec![integer().min(0), null_type()])),
+            ]).required(["inputTokens", "outputTokens"]).closed(), null_type()])
+            .describe("Measured across all runs, including resumes. Cached and reasoning counts are subsets of input and output respectively; null when not fully reported. A null usage means at least one run is unavailable or incomplete.")),
             ("taskRoleSnapshot", object([
                 ("roleId", one_of(vec![string().min_len(1), null_type()])
                 .describe("The role the parent named at spawn. `null` = no role was named, or the row is old enough that nobody recorded one — the two are indistinguishable on purpose, and neither may be filled in from the current role directory.")),
@@ -970,9 +1143,19 @@ pub fn build() -> Node {
                 .describe("The ceiling of the pool the parent and its children share: the work limit plus the one tool-less wrap-up the loop allows. Stated apart from `workRequestLimit` so neither can be read as the other.")),
                 ("budgetMode", enum_strs(&["finite", "unbounded", "unknown"]).typed(TypeName::String)),
                 ("available", one_of(vec![integer().min(0), null_type()])),
+                ("reservedRequestsTotal", one_of(vec![integer().min(0), null_type()])
+                .describe("Total requests the ledger still holds for children that have not settled: the sum of `ledger.reservedByChild`. `null` when no ledger is known. It is the committed reservation, not spent tokens or requests.")),
+                ("pendingChildren", one_of(vec![integer().min(0), null_type()])
+                .describe("Children that have not reached a terminal phase (spawned, running, or queued — queued children are not settled). The same count the pool refusal facts report. `null` when this process does not hold the turn and only the durable rows are known.")),
+                ("queuedChildren", one_of(vec![integer().min(0), null_type()])
+                .describe("Children waiting for a concurrency slot; a subset of `pendingChildren` and of the queue admission order. `null` when the live turn state is not held here.")),
                 ("ledger", one_of(vec![object_bare(), null_type()])
                 .describe("The pool's ledger as the service reports it (`limit`, `spent`, `parentSpent`, `spentByChild`, `reservedByChild`).")),
+                ("childrenUsage", def_ref("taskTokenUsage")
+                .describe("Sum across all children, null if the list or any child usage is unavailable.")),
                 ("children", array_of(object([
+                    ("usage", def_ref("taskTokenUsage")),
+                    ("usageUnavailableReason", one_of(vec![string(), null_type()])),
                     ("taskId", def_ref("namespacedId")),
                     ("parentTurnId", def_ref("namespacedId")),
                     ("childSessionId", def_ref("namespacedId")),
@@ -980,6 +1163,9 @@ pub fn build() -> Node {
                     .typed(TypeName::String)),
                     ("phase", enum_strs(&["spawned", "queued", "running", "settled", "unknown"])
                     .typed(TypeName::String)),
+                    ("origin", enum_strs(&["model_task_spawn", "auto_reviewer", "goals_evaluator", "unknown"])
+                    .typed(TypeName::String)
+                    .describe("How the child was started, recorded at spawn: `model_task_spawn` for `task.spawn`, `auto_reviewer` for the harness's automatic whole-delivery reviewer, `goals_evaluator` for an internal goals evaluator. A resume keeps the original value; a row that predates the field reads `unknown` and is never guessed from prompt text or role id.")),
                     ("detached", boolean()
                     .describe("The detach authorization recorded at spawn (F3B C1): the user's fish school was on, so the parent's **normal** end neither waits for nor cancels this child. It is what lets a reader tell a child still `queued`/`running` under a finished turn (background work that is admitted as slots free) from a child nobody will collect (unreported). A user Stop still stops it like any other child.")),
                     ("reservedRequests", integer().min(0)),
@@ -1042,6 +1228,8 @@ pub fn build() -> Node {
             .closed()),
             ("taskReadResult", object([
                 ("kind", const_str("taskRead")),
+                ("usage", def_ref("taskTokenUsage")),
+                ("usageUnavailableReason", one_of(vec![string(), null_type()])),
                 ("taskId", def_ref("namespacedId")),
                 ("parentTurnId", def_ref("namespacedId")),
                 ("childSessionId", def_ref("namespacedId")),
@@ -1053,6 +1241,9 @@ pub fn build() -> Node {
                 .typed(TypeName::String)),
                 ("phase", enum_strs(&["spawned", "queued", "running", "settled", "unknown"])
                 .typed(TypeName::String)),
+                ("origin", enum_strs(&["model_task_spawn", "auto_reviewer", "goals_evaluator", "unknown"])
+                .typed(TypeName::String)
+                .describe("How the child was started, recorded at spawn; a resume keeps the original value, and an old row reads `unknown` rather than a guess. The same field `task.list` carries.")),
                 ("detached", boolean()
                 .describe("The detach authorization recorded at spawn: the parent's normal end neither waits for nor cancels this child, and a queued one is admitted as slots free. The same bit `task.list` carries.")),
                 ("reservedRequests", integer().min(0)),
@@ -1107,25 +1298,37 @@ pub fn build() -> Node {
                 .describe("Whether a stop was actually issued. A refusal is this false plus a reason — a business answer, never an error code a client would retry.")),
                 ("reason", enum_strs(&["cancel_requested", "already_settled", "unknown_task"])
                 .typed(TypeName::String)
-                .describe("`cancel_requested` = accepted; `already_settled` = nothing to stop (a terminal child); `unknown_task` = nothing by that id. A child owned by another turn is refused at the fault level (-32042 not_attached) instead, because that is a claim about the caller, not a fact about the child.")),
+                .describe("`cancel_requested` = accepted; `already_settled` = nothing to stop (a terminal child); `unknown_task` = nothing by that id (the phase is then `unknown`, because there is no state to report). A child owned by another turn is refused at the fault level (-32042 not_attached) instead, because that is a claim about the caller, not a fact about the child.")),
                 ("phaseBefore", enum_strs(&["spawned", "queued", "running", "settled", "unknown"])
                 .typed(TypeName::String)),
                 ("phase", enum_strs(&["spawned", "queued", "running", "settled", "unknown"])
                 .typed(TypeName::String)),
                 ("cancelRequested", boolean()),
                 ("settled", boolean()
-                .describe("True when the child holds a terminal record after this call. A stop that could not be confirmed still terminates the row: a child left looking 'running' after the user pressed stop is the fake busy this surface exists to end.")),
+                .describe("True only when the child holds a terminal record after this call. It is **not** inferred from the stop being accepted: a settlement whose durable write or publication was refused leaves the child non-terminal, and this stays false.")),
                 ("drained", boolean()
-                .describe("True only when the child settled **itself** inside the drain bound. False is the timeout path: the service recorded what it could prove and said so.")),
+                .describe("True only when the child settled **itself** inside the drain bound and its settlement was published. False is either the timeout path or the unpublished-settlement path, and `pending` says which.")),
                 ("quiescent", boolean()
-                .describe("True only when the child is terminal AND no process it registered can still prove it is running. Never inferred from `settled`.")),
+                .describe("True only when the child is terminal, its settlement is published (not `pending`), AND no process it registered can still prove it is running — read from the registry at the moment of this answer, never inferred from `settled`. A terminal row whose process survives is reported here as non-quiescent.")),
+                ("pending", boolean()
+                .describe("True when the cancel was requested but the child's settlement was not published: its cancellation is real, its terminal record is not (yet), and its reservation stays on the turn's books. `quiescence_pending` in `note` says the same thing in words. False means `settled`/`quiescent` are the finished answer.")),
                 ("processesStillRunning", array_of(string().max_len(512))
                 .max_items(64)
-                .describe("The processes this child registered that cannot prove they stopped, as `<taskId>: <description>` lines. Empty is a claim the registry can back; a non-empty list means `quiescent` is false and the child's side effects may still be happening.")),
+                .describe("The processes this child registered that cannot prove they stopped, as `<taskId>: <description>` lines, read when this answer was formed. Empty is a claim the registry can back; a non-empty list means `quiescent` is false and the child's side effects may still be happening.")),
                 ("note", string()
                 .describe("One sentence the UI may show verbatim: what happened, and what could not be proven.")),
             ])
-            .required(["kind", "taskId", "accepted", "reason", "phase", "settled", "drained", "quiescent"])
+            .required([
+                "kind",
+                "taskId",
+                "accepted",
+                "reason",
+                "phase",
+                "settled",
+                "drained",
+                "quiescent",
+                "pending",
+            ])
             .closed()),
             ("taskResumeParams", object([
                 ("identity", def_ref("identity")
@@ -1251,8 +1454,8 @@ pub fn build() -> Node {
                 .describe("Which turn's ledger to read. Omitted means the branch's newest terminal, which is what a panel wants right after a turn finishes. A turnId that belongs to another session or branch is not served.")),
                 ("limitRows", integer()
                 .min(1)
-                .max(64)
-                .describe("Ceiling on returned request rows. The producer already bounds a turn to the loop's request budget; this is the reader's own ceiling, so a caller can never be handed an unbounded array.")),
+                .max(4096)
+                .describe("Ceiling on returned request rows (default 64). Up to 4096 lets a client read a long turn's whole ledger; the bounds still cap one reply, and a caller can never be handed an unbounded array.")),
             ])
             .required(["identity"])
             .closed()),
@@ -1262,7 +1465,7 @@ pub fn build() -> Node {
                 ("requests", array_of(
                     object_bare(),
                 )
-                .max_items(64)
+                .max_items(4096)
                 .describe("The turn's per-request ledger rows, in booking order, each one an events-contract `usageBlock` (validated against that schema, not restated here). The rows are the fact; no total is returned, because a total that cannot be decomposed is exactly what context.md L1 forbids.")),
                 ("usageComplete", boolean()
                 .describe("True iff every logical request's latest attempt carried a provider report (context.md L9). False means some row is an explicit `provider_missing`, not that rows are missing from this reply.")),
@@ -1501,6 +1704,9 @@ pub fn build() -> Node {
                 def_ref("recallResult"),
                 def_ref("rewindReadResult"),
                 def_ref("rewindRestoreResult"),
+                def_ref("sessionCompactResult"),
+                def_ref("sideQuestionResult"),
+                def_ref("sideQuestionCancelResult"),
                 def_ref("taskListResult"),
                 def_ref("taskReadResult"),
                 def_ref("taskCancelResult"),
@@ -1588,7 +1794,7 @@ pub fn build() -> Node {
                 def_ref("goalSubmitWindowRefused"),
             ])
             .describe("Results are discriminated by kind. Which method may answer with which kind is a rule (ipc-v1.md R6), not something JSON Schema can tie to the request.")),
-            ("methodName", enum_strs(&["hello", "session.submit", "session.attach", "session.detach", "session.list", "history.memorySources", "history.invalidate", "event.fetch", "blob.read", "approval.respond", "question.respond", "scheduleHost.respond", "scheduleHost.publishReceipt", "scheduleHost.maintainProjection", "operation.reconcile", "turn.cancel", "turn.recall", "rewind.read", "rewind.restore", "task.list", "task.read", "task.cancel", "task.resume", "background.list", "background.read", "background.retain", "background.stop", "lease.acquire", "lease.renew", "lease.release", "lease.status", "diagnostics.query", "usage.query", "config.schema", "config.get", "config.validate", "config.patch", "runtime.describe", "memory.query", "memory.read", "memory.mutate", "memory.lookupScheduled", "memory.import", "memory.observeFiles", "goal.list", "goal.read", "goal.create", "goal.update", "goal.pause", "goal.resume", "goal.submitWindow",
+            ("methodName", enum_strs(&["hello", "session.submit", "session.attach", "session.detach", "session.list", "session.compact", "session.sideQuestion", "session.sideConversation", "session.sideQuestionCancel", "history.memorySources", "history.invalidate", "event.fetch", "blob.read", "approval.respond", "question.respond", "scheduleHost.respond", "scheduleHost.publishReceipt", "scheduleHost.maintainProjection", "operation.reconcile", "turn.cancel", "turn.recall", "rewind.read", "rewind.restore", "task.list", "task.read", "task.cancel", "task.resume", "background.list", "background.read", "background.retain", "background.stop", "lease.acquire", "lease.renew", "lease.release", "lease.status", "diagnostics.query", "usage.query", "config.schema", "config.get", "config.validate", "config.patch", "runtime.describe", "memory.query", "memory.read", "memory.mutate", "memory.lookupScheduled", "memory.import", "memory.observeFiles", "goal.list", "goal.read", "goal.create", "goal.update", "goal.pause", "goal.resume", "goal.submitWindow",
                 "goal.attestManual", "ping", "server.shutdown"])
             .typed(TypeName::String)
             .describe("Closed method catalog for ipc/1. Unknown methods get -32601 and the connection stays open.")),
@@ -1907,6 +2113,42 @@ pub fn build() -> Node {
                 ),
                 when(
                     properties_only([
+                        ("method", const_str("session.compact")),
+                    ])
+                    .required(["method"]),
+                    properties_only([
+                        ("params", def_ref("sessionCompactParams")),
+                    ]),
+                ),
+                when(
+                    properties_only([
+                        ("method", const_str("session.sideQuestion")),
+                    ])
+                    .required(["method"]),
+                    properties_only([
+                        ("params", def_ref("sideQuestionParams")),
+                    ]),
+                ),
+                when(
+                    properties_only([
+                        ("method", const_str("session.sideConversation")),
+                    ])
+                    .required(["method"]),
+                    properties_only([
+                        ("params", def_ref("sideConversationParams")),
+                    ]),
+                ),
+                when(
+                    properties_only([
+                        ("method", const_str("session.sideQuestionCancel")),
+                    ])
+                    .required(["method"]),
+                    properties_only([
+                        ("params", def_ref("sideQuestionCancelParams")),
+                    ]),
+                ),
+                when(
+                    properties_only([
                         ("method", const_str("blob.read")),
                     ])
                     .required(["method"]),
@@ -1927,16 +2169,21 @@ pub fn build() -> Node {
                 ("id", def_ref("rpcIdOrNull")),
                 ("error", object([
                     ("code", def_ref("errorCode")),
+                    ("errorName", def_ref("errorName")),
                     ("message", string()
                     .min_len(1)
                     .max_len(256)),
                     ("data", object_bare()),
                 ])
-                .required(["code", "message"])
-                .closed()),
+                .required(["code", "errorName", "message"])
+                .closed()
+                .and_all_of(error_name_pairing)),
             ])
             .required(["jsonrpc", "id", "error"])
             .closed()),
+            ("errorName", enum_strs(&error_names)
+            .typed(TypeName::String)
+            .describe("The stable machine name of the error code, from RpcCode::name() in pet-rpc and the §12 table. Every Harness IPC error frame carries it as a required field; it is paired with its numeric `code` by the rpcError schema, so a client may branch on either without parsing `message`. ACP error frames are outside this contract.")),
             ("errorCode", enum_ints(&[-32700, -32600, -32601, -32602, -32603, -32001, -32002, -32003, -32004, -32005, -32010, -32012, -32013, -32020, -32022, -32023, -32025, -32026, -32030, -32031, -32032, -32041, -32042, -32043, -32051])
             .typed(TypeName::Integer)
             .describe("Standard JSON-RPC codes plus the ipc/1 reserved range -32000..-32099. The numeric meaning table lives in ipc-v1.md §12, and it lists exactly the codes this build produces: a code with no producer was withdrawn: `-32021`/`-32024`/`-32040` with the budgets they belonged to, and `-32011`/`-32014`/`-32044`/`-32050` because nothing ever produced them. `xtask check` compares this enum with the doc table.")),
@@ -2544,6 +2791,9 @@ pub fn build() -> Node {
                         ("consumedTurns", integer().min(0)),
                         ("deliveredWindows", array_of(string().min_len(1))),
                         ("acceptance", object([
+                            ("judge", enum_strs(&["local", "evaluator"]).describe(
+                                "`local` is the compatibility default for clients and goals that omit this field; `evaluator` requests a read-only reviewer child.",
+                            )),
                             ("mode", enum_strs(&["all"]).describe(
                                 "The acceptance mode. `all` is the only value the engine judges: \
                                  every `required` criterion must have passing evidence of its \

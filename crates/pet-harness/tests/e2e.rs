@@ -261,7 +261,7 @@ async fn pipe_end_to_end_submit_approve_verify_complete() {
     let _server = spawn_serve(&root, &script_path, &[]);
 
     let profile = profile_for(&root);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut client = PipeClient::connect(&pipe_name).await.expect("connect");
     let hello = client.call("hello", hello_params()).await;
     assert_eq!(hello["result"]["kind"], "hello", "{hello}");
@@ -622,7 +622,7 @@ async fn a_killed_turn_is_settled_on_restart_without_model_calls() {
     );
 
     let profile = profile_for(&root);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut client = PipeClient::connect(&pipe_name).await.expect("connect");
     let hello = client.call("hello", hello_params()).await;
     assert_eq!(hello["result"]["kind"], "hello");
@@ -740,7 +740,7 @@ async fn a_kill_while_awaiting_approval_starts_nothing_and_settles_once() {
     let mut server = spawn_serve(&root, &script_path, &["--approval", "ask"]);
 
     let profile = profile_for(&root);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
     let mut client = PipeClient::connect(&pipe_name).await.expect("connect");
     let hello = client.call("hello", hello_params()).await;
     let epoch = epoch_of(&hello);

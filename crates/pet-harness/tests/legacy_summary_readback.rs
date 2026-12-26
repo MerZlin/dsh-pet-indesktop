@@ -195,6 +195,18 @@ fn has_user_text(frame: &Value, needle: &str) -> bool {
         })
 }
 
+fn outside_live_goal(frame: &Value, needle: &str) -> bool {
+    frame["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|message| message["content"].as_str())
+        .any(|text| {
+            text.contains(needle)
+                && !(text.starts_with("[live context:") && text.contains("goal.objective"))
+        })
+}
+
 fn read_request(mut stream: TcpStream) -> (TcpStream, String) {
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 4_096];
@@ -526,13 +538,16 @@ fn a_polluted_stored_summary_is_withheld_after_a_real_restart() {
         "{}",
         restart.summary_ref
     );
-    // The folded records were not re-sent verbatim: the summary is what replaced them.
-    let whole = serde_json::to_string(frame).expect("frame json");
+    // The folded record may survive only as the original goal in a live block; it must
+    // not be replayed as an ordinary historical message beside the summary.
     assert!(
-        !whole.contains(SEEDED_REQUEST),
-        "the folded seed turn was replayed next to its own summary"
+        !outside_live_goal(frame, SEEDED_REQUEST),
+        "the folded seed turn was replayed outside goal.objective"
     );
-    assert!(whole.contains(AFTER_RESTART), "the new request is missing");
+    assert!(
+        frame.to_string().contains(AFTER_RESTART),
+        "the new request is missing"
+    );
     let _ = std::fs::remove_dir_all(&restart.root);
 }
 
@@ -688,6 +703,8 @@ fn a_second_cut_does_not_reinherit_a_withheld_summary() {
         max_tokens: 131_072,
         reserved_output_tokens: 4_096,
         keep_recent_turns: 1,
+        threshold_permille: 1000,
+        retain_permille: 999,
         // The reactive half: what an endpoint's overflow verdict sets.
         force_fold: true,
         cheap_layers: true,
@@ -956,8 +973,8 @@ fn legacy_wrappers_never_replay_unproven_background() {
         assert!(frames[0].to_string().contains(user), "{shape}");
         for (i, frame) in frames.iter().enumerate() {
             assert!(
-                !frame.to_string().contains(MARKER),
-                "{shape} leaked on frame {i}"
+                !outside_live_goal(frame, MARKER),
+                "{shape} leaked outside goal.objective on frame {i}"
             );
         }
         let _ = std::fs::remove_dir_all(&root);

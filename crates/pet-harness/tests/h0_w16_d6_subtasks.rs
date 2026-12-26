@@ -30,7 +30,7 @@ use pet_harness::tasks::{
     apply_merge, plan_merge, AuditKind, BudgetPool, ChangedPath, ChildMergeInput, ChildRunContext,
     ChildRunOutcome, ChildRunner, ConflictKind, ParentChanges, ParentFinish, ParentPhase,
     ParentScope, RegisteredProcess, ResultKind, SpawnRequest, TaskConfig, TaskRunnerParts,
-    TaskService, TurnChildRunner, VerificationState, WorkspaceMode,
+    TaskService, TurnChildRunner, VerificationState, WorkspaceMode, SUBTASK_CANCEL_DRAIN,
 };
 use pet_kernel::event::{EffectClass, TargetKind, VersionState};
 use pet_kernel::ports::{
@@ -407,7 +407,7 @@ fn child_runner_parts(
     // has already approved (`--approval allow`), which is the same sentence `ApprovalPolicy::Allow`
     // expresses one layer up; a NonInteractive parent's asks are denied for the child too, and that
     // inheritance is the design, not a workaround.
-    loop_config.budget.max_model_requests = 8;
+    loop_config.budget.max_model_requests = Some(8);
     loop_config.budget.max_wall_clock_ms = 60_000;
     loop_config.wall_clock_explicit = true;
     runner.set_parts(TaskRunnerParts {
@@ -421,6 +421,7 @@ fn child_runner_parts(
         display: None,
         tools,
         context_memory: None,
+        request_observer: None,
     });
     (runner, parts)
 }
@@ -475,6 +476,7 @@ async fn the_barrier_proves_two_children_run_at_the_same_time() {
                     deadline_ms: None,
                     role_id: None,
                     detach: false,
+                    origin: Default::default(),
                 },
             )
             .await
@@ -535,6 +537,7 @@ async fn one_child_at_a_time_can_not_trip_the_barrier() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -550,6 +553,7 @@ async fn one_child_at_a_time_can_not_trip_the_barrier() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await;
@@ -597,6 +601,17 @@ fn the_default_is_two_children_and_the_user_setting_stops_at_four() {
     assert_eq!(TaskConfig::new(0).max_children(), 0);
     assert!(TaskConfig::new(0).is_off(), "0 is the off switch");
     assert!(!TaskConfig::default_for().is_off());
+    assert_eq!(
+        TaskConfig::default_for().cancel_drain_idle(),
+        SUBTASK_CANCEL_DRAIN,
+        "the cancel-drain default is 20 s of idle; tests/later calls may override it"
+    );
+    assert_eq!(
+        TaskConfig::new(2)
+            .with_cancel_drain_idle_ms(75)
+            .cancel_drain_idle(),
+        Duration::from_millis(75)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -623,6 +638,7 @@ async fn a_child_can_not_spawn_another_child() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await;
@@ -669,14 +685,18 @@ fn a_read_only_child_is_offered_no_writer_at_all() {
     });
     let shared =
         pet_harness::tasks::child_tool_table(&factory, &workspace, WorkspaceMode::ReadOnly);
-    for withheld in pet_harness::tasks::READ_ONLY_WITHHELD {
+    for withheld in pet_harness::tasks::READ_ONLY_WITHHELD
+        .iter()
+        .copied()
+        .chain(["exec.start", "exec.stop"])
+    {
         assert!(
             !shared.names().iter().any(|name| name == withheld),
             "{withheld} must not be offered to a read-only child: {:?}",
             shared.names()
         );
     }
-    for kept in ["fs.read", "fs.list", "fs.search", "fs.glob"] {
+    for kept in ["fs.read", "fs.list", "fs.search", "fs.glob", "exec.list"] {
         assert!(
             shared.names().iter().any(|name| name == kept),
             "{kept} is a reader and has to stay: {:?}",
@@ -698,15 +718,9 @@ fn a_read_only_child_is_offered_no_writer_at_all() {
     let twice = pet_harness::tasks::read_only_table(pet_harness::tasks::read_only_table(shared));
     assert_eq!(
         twice.names().len(),
-        pet_harness::tasks::read_only_table(pet_tools::registry_with_host(
-            &workspace,
-            pet_tools::HostWiring {
-                tasks: None,
-                ..Default::default()
-            },
-        ))
-        .names()
-        .len()
+        pet_harness::tasks::child_tool_table(&factory, &workspace, WorkspaceMode::ReadOnly)
+            .names()
+            .len()
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -948,6 +962,7 @@ async fn two_children_can_not_each_spend_the_whole_pool() {
                     deadline_ms: None,
                     role_id: None,
                     detach: false,
+                    origin: Default::default(),
                 },
             )
             .await;
@@ -1142,6 +1157,7 @@ async fn cancelling_the_parent_stops_dispatch_cancels_children_and_reports_quiet
                     deadline_ms: None,
                     role_id: None,
                     detach: false,
+                    origin: Default::default(),
                 },
             )
             .await
@@ -1201,6 +1217,7 @@ async fn cancelling_the_parent_stops_dispatch_cancels_children_and_reports_quiet
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await;
@@ -1239,6 +1256,7 @@ async fn a_process_that_will_not_die_makes_the_report_not_quiescent() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -1275,6 +1293,7 @@ async fn a_parent_can_only_leave_children_running_with_the_users_yes() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -1343,6 +1362,7 @@ async fn a_restart_marks_an_unsettled_child_unknown_and_never_reruns_it() {
             wall_clock_ms: None,
             tool_time_ms: None,
             detached: false,
+            origin: None,
         })
         .expect("the durable record");
 
@@ -1408,6 +1428,7 @@ async fn a_restart_keeps_a_result_recorded_before_the_process_died() {
             wall_clock_ms: None,
             tool_time_ms: None,
             detached: false,
+            origin: None,
         })
         .expect("the durable record");
     store
@@ -1670,6 +1691,7 @@ async fn the_task_tools_speak_the_designed_contract() {
             "task.cancel",
             // F3 Task 2: continue a terminal child on its own identity.
             "task.resume",
+            "task.send",
             "task.merge"
         ]
     );
@@ -1756,6 +1778,10 @@ async fn the_task_tools_speak_the_designed_contract() {
     let body: Value =
         serde_json::from_slice(&execution.output.clone().expect("an answer")).expect("json");
     assert_eq!(body["status"], json!("running"));
+    assert_eq!(body.get("usage"), Some(&Value::Null));
+    assert_eq!(body["usageUnavailableReason"], "not_settled");
+    assert_eq!(listed["children"][0].get("usage"), body.get("usage"));
+    assert_eq!(listed.get("childrenUsage"), Some(&Value::Null));
     assert!(
         body.get("summary").is_some() && body.get("resultRef").is_none(),
         "an unfinished child answers with its state, not with a result that does not exist: {body}"
@@ -1776,6 +1802,7 @@ async fn the_task_tools_speak_the_designed_contract() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await;
@@ -1870,6 +1897,7 @@ async fn delivery_merge_preserves_divergent_and_stale_versions_and_consumes_once
                         deadline_ms: None,
                         role_id: None,
                         detach: false,
+                        origin: Default::default(),
                     },
                 )
                 .await
@@ -1959,6 +1987,7 @@ async fn frozen_merge_refuses_changed_inputs_and_never_writes_before_commit() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await

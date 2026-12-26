@@ -80,7 +80,7 @@ impl ModelGoals {
                     "unknown goal \"{requested}\": this workspace's goals could not be read \
                      ({error}), so no candidate id can be offered. Call goal.list to see the \
                      error."
-                )
+                );
             }
         };
         if goals.is_empty() {
@@ -203,6 +203,7 @@ impl GoalControl for ModelGoals {
         let acceptance = AcceptanceSpec {
             mode: AcceptanceMode::All,
             criteria,
+            judge: super::acceptance::GoalJudge::default(),
         };
         let digest = pet_kernel::canonical::payload_digest(&json!([
             self.workspace_id,
@@ -212,14 +213,45 @@ impl GoalControl for ModelGoals {
         ]))
         .map_err(|error| error.to_string())?;
         let goal_id = format!("goal:model-{}", &digest[7..31]);
-        // The fact source is the person's words, not the model's gloss of them.
+        // A retry of the same call in the same turn is the same goal: the id already
+        // names (workspace, session, branch, turn). Answering a retry with a revision
+        // conflict told the model its goal had vanished and invited yet another create.
+        if let Some((revision, existing)) = service.read(&goal_id)? {
+            // A retry after a crash may find the record saved and its blocks not yet written.
+            super::runner::record_goal_blocks(&self.store, &ctx.identity, &existing, revision)?;
+            return Ok(json!({"goalId": goal_id, "status": existing.status}));
+        }
+        // The goal is the sentence the caller declared as `objective` — the one the task and
+        // the card read as the goal — when that sentence is one of the person's own sentences
+        // verbatim. Storing `basis` in `objective` unconditionally (and the declared
+        // objective in the subtitle) is what turned a verbatim requirement into a caption: a
+        // caller that put the exact requirement in `objective` and a pointer in `basis`
+        // continued, and was judged, on the pointer.
         //
-        // `basis` is the quote this tool already verified against the admitted user turn, so
-        // it is the only string here that is known to have been said. Letting a rewritten
-        // `objective` take that seat is how a goal ends up continuing — and being judged —
-        // toward a deliverable nobody asked for. The model's sentence is still kept, as
-        // `objective_label`, for the card's subtitle.
-        let objective = goal.basis;
+        // A *paraphrased* objective is still the model's gloss, and the audited `basis` takes
+        // that seat instead, so a goal can still never run toward a deliverable nobody asked
+        // for. Either way both sentences are kept: the one not used as the objective becomes
+        // the card's subtitle.
+        let objective_is_verbatim = self
+            .store
+            .event_by_id(&goal.basis_event_id)
+            .ok()
+            .flatten()
+            .is_some_and(|event| {
+                super::provenance::quotes_verbatim(&self.store, &event.payload, goal.objective)
+                    .unwrap_or(false)
+            });
+        let (objective, label) = if objective_is_verbatim {
+            (
+                goal.objective,
+                (goal.basis != goal.objective).then_some(goal.basis),
+            )
+        } else {
+            (
+                goal.basis,
+                (goal.objective != goal.basis).then_some(goal.objective),
+            )
+        };
         let mut record = GoalRecord::create(
             &goal_id,
             objective,
@@ -230,10 +262,18 @@ impl GoalControl for ModelGoals {
             !goal.basis_event_id.is_empty(),
         )?;
         record.created_by = Some(GoalCreator::Model);
-        record.basis = Some(objective.into());
+        record.basis = Some(goal.basis.to_string());
         record.basis_event_id = Some(goal.basis_event_id);
-        record.objective_label = (goal.objective != objective).then(|| goal.objective.to_string());
-        service.save(record, None, &mutation(ctx)?)?;
+        record.objective_label = label.map(str::to_owned);
+        service.save(record.clone(), None, &mutation(ctx)?)?;
+        // The goal is in force from the turn that created it: its objective and acceptance
+        // become live blocks on this branch now, so a compaction later in the same turn still
+        // restates them verbatim, without waiting for a continuation turn to admit them.
+        let revision = service
+            .read(&goal_id)?
+            .map(|(revision, _)| revision)
+            .unwrap_or(record.revision);
+        super::runner::record_goal_blocks(&self.store, &ctx.identity, &record, revision)?;
         Ok(json!({"goalId": goal_id, "status": "active"}))
     }
 
@@ -308,7 +348,11 @@ impl GoalControl for ModelGoals {
         }
         goal.model_update_note = change.evidence;
         let reply = json!({"goalId": goal.goal_id, "status": goal.status});
-        service.save(goal, Some(revision), &mutation(ctx)?)?;
+        service.save(goal.clone(), Some(revision), &mutation(ctx)?)?;
+        // A goal the model closed for good stops being re-stated on every request: the status
+        // is durable first, then the blocks it makes false are withdrawn. Any other status
+        // (active/paused/submit-review) leaves them exactly as they were.
+        super::runner::retire_goal_blocks(&self.store, &ctx.identity, &goal)?;
         Ok(reply)
     }
 
@@ -330,9 +374,9 @@ impl GoalControl for ModelGoals {
                 json!({
                     "goalId": goal.goal_id,
                     "status": goal.status,
-                    // `objective` is the user's own words and `objectiveLabel` the model's
-                    // one-liner when it wrote a different sentence; a model recognises its
-                    // own wording, and which one is the fact source decides which it runs on.
+                    // `objective` is the sentence the goal runs on and `objectiveLabel` the
+                    // other sentence the model supplied, when it differs; which one is the
+                    // goal is decided by the audit at creation, not by argument position.
                     "objective": quote_summary(&goal.objective),
                     "objectiveLabel": goal.objective_label,
                     "nextAction": quote_summary(&goal.next_action),
@@ -343,11 +387,20 @@ impl GoalControl for ModelGoals {
                 })
             })
             .collect::<Vec<_>>();
-        Ok(json!({
-            "goals": rows,
-            "count": rows.len(),
-            "total": total,
-        }))
+        if total == 0 {
+            Ok(json!({
+                "goals": rows,
+                "count": rows.len(),
+                "total": total,
+                "note": "No Goal-service goal records exist for this workspace. [live context] goal.objective at revision 0 and goal.steering.* blocks are derived user-message restatements, not Goal-service records, so they can appear while this list is empty; a recorded goal.objective at revision >= 1 reflects a Goal-service goal (from another workspace if shown beside this empty list). Closed goals stay listed here with their closed status after their live block retires. An empty result is not a reason to call goal.create; call goal.list to look up or check this workspace's Goal-service records.",
+            }))
+        } else {
+            Ok(json!({
+                "goals": rows,
+                "count": rows.len(),
+                "total": total,
+            }))
+        }
     }
 
     fn read(&self, _ctx: &ToolContext, goal_id: &str) -> Result<Value, String> {

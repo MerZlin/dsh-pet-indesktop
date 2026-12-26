@@ -8,7 +8,7 @@
 //! back. The bytes were never the problem: `pymupdf` reads the same file as nine pages of
 //! Chinese.
 //!
-//! Two things are fixed here, and the `catch_unwind` is neither of them.
+//! Three things are fixed here, and the `catch_unwind` is none of them.
 //!
 //! * **A `Uni*-UCS2-H` / `Uni*-UTF16-H` font is normalised before the text is read.** In those
 //!   CMaps the character codes *are* UTF-16 code units, so the font dictionary is rewritten
@@ -19,6 +19,12 @@
 //!   no pages, one whose CMap this build cannot map, and a parser panic each carry their own
 //!   cause. The panic payload — which the old code discarded into a `_` — is kept as the
 //!   reason, so "unsupported encoding GB-EUC-H" reaches the caller instead of "panicked".
+//! * **A `/Parent` chain that loops or is too deep is refused before the extractor climbs
+//!   it.** `pdf_extract::get_inherited` walks `/Parent` recursively with neither a visited
+//!   set nor a depth limit, so a page tree that points at itself (or a chain of tens of
+//!   thousands of nodes) dies as a stack overflow — a process death `catch_unwind` cannot
+//!   catch. `validate_page_parents` climbs the chain iteratively first and returns a reason
+//!   (`cause: unreadable`) when it loops or exceeds the page-tree limit.
 //!
 //! The `catch_unwind` that remains wraps the parse and nothing else, for the reason the library
 //! gives: its reading path has `panic!`, `unwrap`, `expect` and `todo!` on inputs it did not
@@ -30,6 +36,7 @@
 //! text, and this build does not carry one. Those documents are refused by name rather than
 //! half-read.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use lopdf::{Dictionary, Document, LoadOptions, Object, Stream};
@@ -119,6 +126,7 @@ pub fn extract_text(bytes: &[u8]) -> Result<String, PdfTextError> {
 
 fn read_pages(bytes: &[u8]) -> Result<Vec<String>, PdfTextError> {
     let mut document = open(bytes)?;
+    validate_page_parents(&document)?;
     rewrite_cmap_fonts(&mut document);
     let pages: Vec<u32> = document.get_pages().keys().copied().collect();
     if pages.is_empty() {
@@ -138,6 +146,54 @@ fn read_pages(bytes: &[u8]) -> Result<Vec<String>, PdfTextError> {
         texts.push(text);
     }
     Ok(texts)
+}
+
+/// The deepest `/Parent` chain a page may climb.
+///
+/// `lopdf`'s own page-tree iterator stops at 256 levels (`PageTreeIter::PAGE_TREE_DEPTH_LIMIT`),
+/// so a chain deeper than that is not a page tree any reader could have walked.
+const MAX_PAGE_PARENT_DEPTH: usize = 256;
+
+/// Refuses a page tree whose `/Parent` chain loops or is deeper than any real one.
+///
+/// `pdf_extract::get_inherited` climbs `/Parent` recursively, with neither a visited set nor a
+/// depth limit, when a page dictionary does not carry `/Resources` or `/MediaBox` itself. A
+/// page whose `/Parent` points at itself (or at an ancestor) therefore recurses until the
+/// stack ends, and a stack overflow is a process death `catch_unwind` cannot turn into a
+/// reason. The walk here is iterative, follows exactly what the extractor follows (only an
+/// indirect `/Parent` reference), and is bounded, so every chain the extractor can walk has
+/// already been proven finite and shallow.
+fn validate_page_parents(document: &Document) -> Result<(), PdfTextError> {
+    for page in document.get_pages().values() {
+        let mut seen: HashSet<lopdf::ObjectId> = HashSet::new();
+        seen.insert(*page);
+        let mut current = *page;
+        let mut depth = 0usize;
+        while let Ok(dict) = document.get_dictionary(current) {
+            let Ok(parent) = dict.get(b"Parent").and_then(Object::as_reference) else {
+                break;
+            };
+            if !seen.insert(parent) {
+                return Err(PdfTextError::Unreadable {
+                    detail: format!(
+                        "the page tree's /Parent chain loops back to object {parent:?}; a page \
+                         tree that points at itself is refused instead of being climbed"
+                    ),
+                });
+            }
+            depth += 1;
+            if depth > MAX_PAGE_PARENT_DEPTH {
+                return Err(PdfTextError::Unreadable {
+                    detail: format!(
+                        "the page tree's /Parent chain is deeper than {MAX_PAGE_PARENT_DEPTH} \
+                         levels; a page tree that deep is refused instead of being climbed"
+                    ),
+                });
+            }
+            current = parent;
+        }
+    }
+    Ok(())
 }
 
 /// One page, with the extractor's own failure sentence rather than its `Debug` form.

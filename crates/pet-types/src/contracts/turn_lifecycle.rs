@@ -632,8 +632,8 @@ pub fn build() -> Node {
                 ("finalization", object([
                     ("attempts", integer()
                     .min(0)
-                    .max(1)
-                    .describe("Number of controlled downgrade/continuation attempts consumed. Never more than one per turn.")),
+                    .max(3)
+                    .describe("Number of bounded downgrade/continuation attempts consumed. At most three per turn.")),
                     ("phaseRequired", boolean()),
                     ("phaseCompleted", boolean()
                     .describe("True when the finalization phase reached a bounded end (text delivered, or bound exhausted). It does not mean the answer succeeded; the reason codes say that.")),
@@ -844,8 +844,8 @@ pub fn build() -> Node {
                 ("turnId", def_ref("namespacedId")),
                 ("attemptIndex", integer()
                 .min(0)
-                .max(1)
-                .describe("0 = the ordinary finalization request. 1 = the single allowed controlled downgrade/continuation. There is no index 2.")),
+                .max(3)
+                .describe("0 = the ordinary finalization request. 1..=3 = a bounded controlled downgrade/continuation attempt.")),
                 ("trigger", enum_strs(&["verified_complete", "length", "truncated_tool_call", "cannot_continue", "budget_wrapup"])
                 .typed(TypeName::String)
                 .describe("Why finalization started. verified_complete / cannot_continue / budget_wrapup are the three non-cancel loop exits (user_cancel never reaches finalization); length and truncated_tool_call are the output-limit classifications. **Produced by this build: `length` and `budget_wrapup` only** — this implementation enters finalization for output-limit and budget wrap-up, and writes no record for the other three. They stay admitted because the loop-exit vocabulary is shared with `loopExit.condition`; a producer for them is not a missing feature, so do not wire one without a record that actually exists (D4.5-A8).")),
@@ -904,7 +904,8 @@ pub fn build() -> Node {
                 .typed(TypeName::String)),
                 ("bounded", object([
                     ("deadlineMs", integer()
-                    .min(1)),
+                    .min(0)
+                    .describe("The effective absolute deadline in milliseconds, 0 when the attempt was bounded only by the request/idle policy.")),
                     ("elapsedMs", integer()
                     .min(0)),
                 ])
@@ -995,7 +996,11 @@ pub fn build() -> Node {
                 ),
                 when(
                     properties_only([
-                        ("attemptIndex", const_int(1)),
+                        ("attemptIndex", one_of(vec![
+                            const_int(1),
+                            const_int(2),
+                            const_int(3),
+                        ])),
                     ])
                     .required(["attemptIndex"]),
                     properties_only([
@@ -1520,7 +1525,7 @@ pub fn build() -> Node {
                         )),
                         ("finalizationAttempts", integer()
                         .min(0)
-                        .max(1)),
+                        .max(3)),
                     ])
                     .required(["bounded", "noNewToolCalls", "answerDropped", "preservedProgressRef", "pendingItems", "finalizationAttempts"])
                     .closed(),

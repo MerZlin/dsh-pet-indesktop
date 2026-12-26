@@ -24,14 +24,19 @@
 //!   assertion above is not passing because the check was deleted.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use pet_harness::{ApprovalPolicy, Harness, HarnessConfig};
 use pet_kernel::event::{Category, EventEnvelope};
-use pet_kernel::{AcceptOutcome, Identity};
+use pet_kernel::ports::{
+    BoxFut, ModelCapabilities, ModelLimits, Provider, ProviderError, ProviderOutcome,
+    ProviderRequest, ProviderSink,
+};
+use pet_kernel::{AcceptOutcome, CancelToken, Identity};
 use pet_providers::{Script, ScriptedProvider, ScriptedToolCall, ScriptedTurn};
 use pet_rpc::{
     ApprovalFanoutReply, ApprovalFanoutRequest, Backend, DisplayFanout, Fanout, RpcCode, RpcFault,
@@ -67,6 +72,117 @@ fn identity() -> Identity {
     )
 }
 
+/// A deterministic pause point inside the restore turn, outside any branch lock.
+///
+/// `durable` runs while the branch publication gate is held and that gate is not
+/// reentrant, so a harness call from inside it that itself publishes (a steering refusal
+/// does) would deadlock. The restore turn's `model_limits` call is the first point after
+/// its intent is durable and after the gate is released, while its claim is still live;
+/// holding it there lets the test ask about steering from outside the gate.
+struct ProviderGate {
+    armed: AtomicBool,
+    reached: AtomicBool,
+    reached_notify: tokio::sync::Notify,
+    released: Mutex<bool>,
+    release_notify: Condvar,
+}
+
+impl ProviderGate {
+    fn new() -> Arc<ProviderGate> {
+        Arc::new(ProviderGate {
+            armed: AtomicBool::new(false),
+            reached: AtomicBool::new(false),
+            reached_notify: tokio::sync::Notify::new(),
+            released: Mutex::new(false),
+            release_notify: Condvar::new(),
+        })
+    }
+
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    fn pause_if_armed(&self) {
+        if !self.armed.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        self.reached.store(true, Ordering::SeqCst);
+        self.reached_notify.notify_one();
+        let mut released = self
+            .released
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        while !*released {
+            released = self
+                .release_notify
+                .wait(released)
+                .unwrap_or_else(|poison| poison.into_inner());
+        }
+    }
+
+    async fn wait_until_reached(&self) {
+        loop {
+            let notified = self.reached_notify.notified();
+            if self.reached.load(Ordering::SeqCst) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    fn release(&self) {
+        let mut released = self
+            .released
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        *released = true;
+        self.release_notify.notify_all();
+    }
+}
+
+/// Releases the provider on every exit, including an assertion failure, so no worker stays
+/// parked in `model_limits` while the test runtime shuts down.
+struct ReleaseGate(Arc<ProviderGate>);
+
+impl Drop for ReleaseGate {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+struct GatedProvider {
+    inner: ScriptedProvider,
+    gate: Arc<ProviderGate>,
+}
+
+impl Provider for GatedProvider {
+    fn provider_id(&self) -> &str {
+        self.inner.provider_id()
+    }
+
+    fn default_model_id(&self) -> &str {
+        self.inner.default_model_id()
+    }
+
+    fn model_limits(&self) -> Option<ModelLimits> {
+        self.gate.pause_if_armed();
+        self.inner.model_limits()
+    }
+
+    fn model_capabilities(&self) -> Option<ModelCapabilities> {
+        self.inner.model_capabilities()
+    }
+
+    fn stream<'a>(
+        &'a self,
+        request: ProviderRequest,
+        sink: &'a mut dyn ProviderSink,
+        cancel: CancelToken,
+    ) -> BoxFut<'a, Result<ProviderOutcome, ProviderError>> {
+        self.inner.stream(request, sink, cancel)
+    }
+}
+
 /// What the probe saw when it asked for the restore from inside the publication.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Attempt {
@@ -84,6 +200,10 @@ struct TerminalProbe {
     /// The source turn's terminal payload. It is kept so a failing assertion can say
     /// *why* the turn ended the way it did instead of only that the file is unchanged.
     terminal: Mutex<Option<Value>>,
+    /// The restore turn's own terminal, observed after the branch gate was released.
+    restore_terminal: Mutex<Option<Value>>,
+    restore_terminal_seen: tokio::sync::Notify,
+    gate: Arc<ProviderGate>,
     note: PathBuf,
     /// What the file held at the instant the restore was asked for. The restore itself is
     /// a spawned turn that finishes in tens of milliseconds, so by the time the test reads
@@ -93,7 +213,7 @@ struct TerminalProbe {
 }
 
 impl TerminalProbe {
-    fn new(note: PathBuf) -> Arc<TerminalProbe> {
+    fn new(note: PathBuf, gate: Arc<ProviderGate>) -> Arc<TerminalProbe> {
         Arc::new(TerminalProbe {
             harness: Mutex::new(None),
             attempts: Mutex::new(Vec::new()),
@@ -101,6 +221,9 @@ impl TerminalProbe {
             revision: Mutex::new(None),
             source_turn: Mutex::new(None),
             terminal: Mutex::new(None),
+            restore_terminal: Mutex::new(None),
+            restore_terminal_seen: tokio::sync::Notify::new(),
+            gate,
             note,
             file_at_restore: Mutex::new(None),
         })
@@ -131,6 +254,21 @@ impl TerminalProbe {
             .expect("probe source turn")
             .clone()
             .expect("the probe named the turn it is undoing")
+    }
+
+    async fn wait_restore_terminal(&self) -> Value {
+        loop {
+            let notified = self.restore_terminal_seen.notified();
+            if let Some(payload) = self
+                .restore_terminal
+                .lock()
+                .expect("probe restore terminal")
+                .clone()
+            {
+                return payload;
+            }
+            notified.await;
+        }
     }
 
     fn restore(&self, harness: &Harness, source: &str) -> Attempt {
@@ -173,35 +311,27 @@ impl TerminalProbe {
 
 impl Fanout for TerminalProbe {
     fn durable(&self, event: &EventEnvelope) {
-        if event.category == Category::UserIntent
-            && event
-                .identity
-                .turn_id
-                .as_deref()
-                .is_some_and(|id| id.starts_with("turn:rewind-"))
-        {
-            let harness = self.harness.lock().unwrap().clone().unwrap();
-            let payload = json!({"intentKind":"steering","turnId":event.identity.turn_id,"text":"cannot steer a restore"});
-            let id = "submission:rewind-steer";
-            let scope = identity();
-            let receipt = harness.accept(&scope, id, &payload, None).unwrap();
-            assert_eq!(
-                harness
-                    .start_turn(&scope, receipt.receipt(), id, &payload)
-                    .unwrap_err()
-                    .code,
-                RpcCode::NotAttached
-            );
-        }
-        if event.category != Category::TurnTerminal {
-            return;
-        }
         if event
             .identity
             .turn_id
             .as_deref()
             .is_some_and(|id| id.starts_with("turn:rewind-"))
         {
+            if event.category == Category::UserIntent {
+                // The restore turn's intent is durable and the next call before any tool
+                // runs is `model_limits`, outside the branch publication gate. Arm the hold
+                // there instead of calling back into the harness from inside this gate.
+                self.gate.arm();
+            } else if event.category == Category::TurnTerminal {
+                *self
+                    .restore_terminal
+                    .lock()
+                    .expect("probe restore terminal") = Some(event.payload.clone());
+                self.restore_terminal_seen.notify_one();
+            }
+            return;
+        }
+        if event.category != Category::TurnTerminal {
             return;
         }
         *self.terminal.lock().expect("probe terminal") = Some(event.payload.clone());
@@ -238,7 +368,133 @@ impl Fanout for TerminalProbe {
     }
 }
 
-fn harness_with(root: &Path, note: &Path) -> Arc<Harness> {
+/// The refusal a restore asked for while the source turn was genuinely running.
+#[derive(Clone, Debug)]
+struct RunningAttempt {
+    running_turn: Option<String>,
+    outcome: Attempt,
+    data: Option<Value>,
+}
+
+struct RefusalProbe {
+    harness: Mutex<Option<Arc<Harness>>>,
+    attempt: Mutex<Option<RunningAttempt>>,
+    attempted: tokio::sync::Notify,
+    terminal: Mutex<Option<Value>>,
+    terminal_seen: tokio::sync::Notify,
+}
+
+impl RefusalProbe {
+    fn new() -> Arc<RefusalProbe> {
+        Arc::new(RefusalProbe {
+            harness: Mutex::new(None),
+            attempt: Mutex::new(None),
+            attempted: tokio::sync::Notify::new(),
+            terminal: Mutex::new(None),
+            terminal_seen: tokio::sync::Notify::new(),
+        })
+    }
+
+    fn attach(&self, harness: Arc<Harness>) {
+        *self.harness.lock().expect("probe harness") = Some(harness);
+    }
+
+    fn attempt(&self) -> Option<RunningAttempt> {
+        self.attempt.lock().expect("probe attempt").clone()
+    }
+
+    async fn wait_terminal(&self) -> Value {
+        loop {
+            let notified = self.terminal_seen.notified();
+            if let Some(payload) = self.terminal.lock().expect("probe terminal").clone() {
+                return payload;
+            }
+            notified.await;
+        }
+    }
+}
+
+impl Fanout for RefusalProbe {
+    fn durable(&self, event: &EventEnvelope) {
+        if event.category == Category::TurnTerminal {
+            *self.terminal.lock().expect("probe terminal") = Some(event.payload.clone());
+            self.terminal_seen.notify_one();
+            return;
+        }
+        if event.category != Category::ToolResult {
+            return;
+        }
+        if self.attempt.lock().expect("probe attempt").is_some() {
+            return;
+        }
+        let harness = self
+            .harness
+            .lock()
+            .expect("probe harness")
+            .clone()
+            .expect("the probe is attached before the turn starts");
+        let Some(source) = event.identity.turn_id.clone() else {
+            return;
+        };
+        let scope = identity();
+        let running_turn = harness.running_turn(SESSION, BRANCH);
+        let mut data = None;
+        let outcome = match harness.rewind_read(&scope, &source) {
+            Ok(read) => match read["revision"].as_str() {
+                Some(revision) => {
+                    let params = json!({
+                        "sourceTurnId": source,
+                        "mutationId": MUTATION,
+                        "expectedRevision": revision,
+                    });
+                    match harness.rewind_restore(&scope, &params) {
+                        Ok(reply) => Attempt::Accepted {
+                            turn_id: reply["turnId"].as_str().unwrap_or_default().to_string(),
+                            duplicate: reply["duplicate"].as_bool().unwrap_or(true),
+                        },
+                        Err(RpcFault {
+                            code,
+                            message,
+                            data: fault_data,
+                            ..
+                        }) => {
+                            data = fault_data;
+                            Attempt::Refused {
+                                code: format!("{code:?}"),
+                                message,
+                            }
+                        }
+                    }
+                }
+                None => Attempt::Unreadable {
+                    message: format!("rewind.read carried no revision: {read}"),
+                },
+            },
+            Err(fault) => Attempt::Unreadable {
+                message: fault.message,
+            },
+        };
+        *self.attempt.lock().expect("probe attempt") = Some(RunningAttempt {
+            running_turn,
+            outcome,
+            data,
+        });
+        self.attempted.notify_one();
+    }
+
+    fn display(&self, _update: DisplayFanout) {}
+
+    fn diagnostic(&self, _identity: &Identity, _kind: &str, _note: &str) {}
+
+    fn request_approval<'a>(
+        &'a self,
+        _request: ApprovalFanoutRequest,
+    ) -> pet_kernel::ports::BoxFut<'a, ApprovalFanoutReply> {
+        Box::pin(async move { panic!("the probe never asks for approval") })
+    }
+}
+
+fn harness_with(root: &Path, note: &Path, gate: Arc<ProviderGate>) -> Arc<Harness> {
     let mut config = HarnessConfig::new(root.join("store"), root.join("workspace"));
     config.profile_id = "profile:takeover".to_string();
     config.instance_id = "instance:takeover".to_string();
@@ -259,22 +515,11 @@ fn harness_with(root: &Path, note: &Path) -> Arc<Harness> {
         Harness::open(config)
             .expect("open the harness")
             .with_workflow(ApprovalPolicy::Allow)
-            .with_provider(Arc::new(ScriptedProvider::new(script))),
+            .with_provider(Arc::new(GatedProvider {
+                inner: ScriptedProvider::new(script),
+                gate,
+            })),
     )
-}
-
-async fn wait_until_idle(harness: &Harness) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline {
-        if harness.running_turn(SESSION, BRANCH).is_none() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!(
-        "the branch still claims a running turn: {:?}",
-        harness.running_turn(SESSION, BRANCH)
-    );
 }
 
 /// Submit one turn and return the id the harness gave it.
@@ -296,8 +541,9 @@ async fn a_restore_made_when_the_terminal_is_published_takes_the_branch() {
     let root = temp_root("settled");
     let note = root.join("workspace").join("note.txt");
     std::fs::write(&note, ORIGINAL).expect("the note starts at its original bytes");
-    let harness = harness_with(&root, &note);
-    let probe = TerminalProbe::new(note.clone());
+    let gate = ProviderGate::new();
+    let harness = harness_with(&root, &note, Arc::clone(&gate));
+    let probe = TerminalProbe::new(note.clone(), Arc::clone(&gate));
     probe.attach(Arc::clone(&harness));
     harness.attach_fanout(probe.clone());
 
@@ -345,7 +591,58 @@ async fn a_restore_made_when_the_terminal_is_published_takes_the_branch() {
         ),
     };
 
-    wait_until_idle(&harness).await;
+    // The restore turn is now held after its intent is durable, outside the branch
+    // publication gate, with its claim live. A steering submission aimed at it must be
+    // refused without re-entering the gate from the publication callback.
+    let release = ReleaseGate(Arc::clone(&gate));
+    tokio::time::timeout(Duration::from_secs(20), gate.wait_until_reached())
+        .await
+        .expect("the restore turn reached its held point after publishing its intent");
+    assert_eq!(
+        harness.running_turn(SESSION, BRANCH).as_deref(),
+        Some(restore_turn.as_str()),
+        "the restore turn owns the branch while it is running"
+    );
+    let payload = json!({
+        "intentKind": "steering",
+        "turnId": restore_turn,
+        "text": "cannot steer a restore",
+    });
+    let submission = "submission:rewind-steer";
+    let scope = identity();
+    let receipt = harness
+        .accept(&scope, submission, &payload, None)
+        .expect("the steering submission is accepted before refusal");
+    let fault = harness
+        .start_turn(&scope, receipt.receipt(), submission, &payload)
+        .expect_err("a restore turn must not accept steering");
+    assert_eq!(
+        fault.code,
+        RpcCode::NotAttached,
+        "cannot steer a restore: {}",
+        fault.message
+    );
+    assert_eq!(
+        harness.running_turn(SESSION, BRANCH).as_deref(),
+        Some(restore_turn.as_str()),
+        "the refused steering left the restore turn in place"
+    );
+    drop(release);
+
+    let restore_terminal =
+        tokio::time::timeout(Duration::from_secs(20), probe.wait_restore_terminal())
+            .await
+            .expect("the restore turn published its own terminal");
+    assert_eq!(
+        restore_terminal["terminalState"],
+        json!("delivered_unverified"),
+        "the restore turn ran to a terminal: {restore_terminal}"
+    );
+    assert_eq!(
+        harness.running_turn(SESSION, BRANCH),
+        None,
+        "the published terminal released the restore turn's claim"
+    );
     assert_eq!(
         std::fs::read(&note).expect("the note is readable"),
         ORIGINAL,
@@ -383,70 +680,58 @@ async fn a_restore_is_refused_while_the_turn_really_runs() {
     let root = temp_root("running");
     let note = root.join("workspace").join("note.txt");
     std::fs::write(&note, ORIGINAL).expect("the note starts at its original bytes");
-    let harness = harness_with(&root, &note);
+    let harness = harness_with(&root, &note, ProviderGate::new());
+    let probe = RefusalProbe::new();
+    probe.attach(Arc::clone(&harness));
+    harness.attach_fanout(probe.clone());
 
-    let identity = identity();
     let source_turn = submit(&harness, "submission:busy-1", "write the note");
 
-    // The revision is checked before the branch, so the refusal only becomes the branch's
-    // once the entries are readable. Ask for the *current* revision each time rather than
-    // a placeholder: a stale one answers "revision changed" and would hide the window.
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut refusal = None;
-    while Instant::now() < deadline {
-        if harness.running_turn(SESSION, BRANCH).is_none() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            continue;
-        }
-        let Ok(read) = harness.rewind_read(&identity, &source_turn) else {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            continue;
-        };
-        let Some(revision) = read["revision"].as_str() else {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            continue;
-        };
-        let params = json!({
-            "sourceTurnId": source_turn,
-            "mutationId": MUTATION,
-            "expectedRevision": revision,
-        });
-        match harness.rewind_restore(&identity, &params) {
-            Err(fault) => {
-                refusal = Some(fault);
-                break;
-            }
-            // A turn that is still running must never hand the branch over; if it did,
-            // there is nothing to wait for and the negative control has failed.
-            Ok(reply) => panic!("a restore was accepted while the turn was still running: {reply}"),
-        }
-    }
-    let fault = refusal.expect("a running turn refuses the restore");
-
-    match fault.code {
-        RpcCode::ProtocolViolation => {
-            assert!(
-                fault.message.contains("already running")
-                    || fault.message.contains("not proven stopped"),
-                "the refusal says what holds the branch: {}",
-                fault.message
+    // The tool result is durable and the turn has not published a terminal yet: the
+    // branch is genuinely running at this exact point. Ask from inside that boundary
+    // instead of polling for a moment that may already have passed.
+    tokio::time::timeout(Duration::from_secs(20), probe.attempted.notified())
+        .await
+        .expect("the running turn reached its tool result and the probe attempted the restore");
+    let attempt = probe.attempt().expect("the probe recorded its attempt");
+    assert_eq!(
+        attempt.running_turn.as_deref(),
+        Some(source_turn.as_str()),
+        "the branch really claimed the running turn when the restore was asked for"
+    );
+    match attempt.outcome {
+        Attempt::Refused { code, message } => {
+            assert_eq!(
+                code,
+                format!("{:?}", RpcCode::ProtocolViolation),
+                "a running turn refuses with protocol_violation, not a malformed request: {message}"
             );
-            let names_the_turn = fault
+            assert!(
+                message.contains("already running") || message.contains("not proven stopped"),
+                "the refusal says what holds the branch: {message}"
+            );
+            let names_the_turn = attempt
                 .data
                 .as_ref()
                 .and_then(|data| data.get("runningTurnId"))
-                .is_some();
-            assert!(
+                .and_then(Value::as_str);
+            assert_eq!(
                 names_the_turn,
+                Some(source_turn.as_str()),
                 "the refusal names the running turn: {:?}",
-                fault.data
+                attempt.data
             );
         }
-        RpcCode::InvalidParams => panic!(
-            "a running turn must not be reported as a malformed request: {}",
-            fault.message
+        other => panic!(
+            "a restore asked for while the turn truly runs must be refused; it was {other:?}"
         ),
-        other => panic!("unexpected refusal code {other:?}: {}", fault.message),
     }
-    wait_until_idle(&harness).await;
+    tokio::time::timeout(Duration::from_secs(20), probe.wait_terminal())
+        .await
+        .expect("the running turn published its terminal");
+    assert_eq!(
+        harness.running_turn(SESSION, BRANCH),
+        None,
+        "the published terminal released the branch"
+    );
 }

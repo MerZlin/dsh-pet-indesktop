@@ -28,7 +28,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 
@@ -48,6 +48,41 @@ use pet_kernel::{CancelToken, Identity};
 use pet_loop::{NullDisplay, RefusingBroker, SharedSteering, TurnControl};
 use pet_permission::PolicyConfig;
 use pet_providers::openai::{OpenAiCompatConfig, OpenAiCompatProvider};
+
+/// Blocks until the child of `turn` has written its result row, so the parent's
+/// answer request always sees the result the way T2 folds it.
+fn wait_until_child_result_recorded(slot: &OnceLock<pet_store::Store>, turn: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if slot
+            .get()
+            .and_then(|store| store.task_results(turn).ok())
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no child result row for {turn}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+fn pool_detail_count(detail: &str, label: &str) -> u64 {
+    let marker = format!("{label} ");
+    let start = detail
+        .find(&marker)
+        .map(|index| index + marker.len())
+        .unwrap_or_else(|| panic!("missing `{label}` count in {detail}"));
+    let digits: String = detail[start..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits
+        .parse()
+        .unwrap_or_else(|error| panic!("invalid `{label}` count in {detail}: {error}"))
+}
 
 // ---------------------------------------------------------------------------
 // the loopback endpoint: every request that leaves the process is counted here
@@ -253,8 +288,12 @@ fn wire_name_for(body: &Value, needle: &str) -> String {
         .clone()
 }
 
+/// Whether this request carries the parent's scheduling task tools. A child now has
+/// `task.respond`, so "any task-named tool" is no longer the parent/child boundary.
 fn offers_tasks(body: &Value) -> bool {
-    offered_tools(body).iter().any(|name| name.contains("task"))
+    offered_tools(body)
+        .iter()
+        .any(|name| name.contains("task") && !name.contains("respond"))
 }
 
 fn tool_results(body: &Value) -> Vec<String> {
@@ -293,7 +332,7 @@ fn config(root: &Path, max_model_requests: u64) -> HarnessConfig {
     config.loop_config.model_id = "loopback-model".to_string();
     config.loop_config.provider_id = "openai".to_string();
     config.loop_config.max_output_tokens = Some(512);
-    config.loop_config.budget.max_model_requests = max_model_requests;
+    config.loop_config.budget.max_model_requests = Some(max_model_requests);
     config.loop_config.budget.max_wall_clock_ms = 120_000;
     config.loop_config.wall_clock_explicit = true;
     config.policy =
@@ -515,6 +554,7 @@ fn spawn_request(task: &str, mode: WorkspaceMode) -> SpawnRequest {
         deadline_ms: None,
         role_id: None,
         detach: false,
+        origin: Default::default(),
     }
 }
 
@@ -542,6 +582,10 @@ async fn parent_and_child_spend_one_shared_request_budget() {
     let root = temp_root("shared");
     std::fs::write(root.join("workspace").join("notes.txt"), "the note").expect("seed the note");
     let endpoint = Endpoint::start(Arc::new(|body: &Value| {
+        if offered_tools(body).is_empty() {
+            // The turn's one tool-less wrap-up request after the pool refused more work.
+            return final_text_body("handing back what I have");
+        }
         if !offers_tasks(body) {
             // The child: its table has no `task.*`, which is how a request that belongs to a
             // child is recognised here at all.
@@ -596,8 +640,13 @@ async fn parent_and_child_spend_one_shared_request_budget() {
     );
     assert_eq!(
         budget["parentSpent"],
-        json!(2),
-        "the parent's own requests are charged to the shared pool: {budget}"
+        json!(3),
+        "the parent's two work requests and its one wrap-up are charged to the shared pool: {budget}"
+    );
+    assert_eq!(
+        budget["parentWrapUp"],
+        json!(true),
+        "the wrap-up came out of the pool's one wrap-up slot: {budget}"
     );
     assert_eq!(
         budget["spentByChild"]
@@ -615,8 +664,8 @@ async fn parent_and_child_spend_one_shared_request_budget() {
     );
     assert_eq!(
         budget["spent"],
-        json!(3),
-        "three charges in total: {budget}"
+        json!(4),
+        "two parent work requests, one child request and one wrap-up: {budget}"
     );
     assert_eq!(
         budget["workRequestLimit"],
@@ -634,10 +683,11 @@ async fn parent_and_child_spend_one_shared_request_budget() {
         "the parent and its child spent the whole pool: {budget}"
     );
 
-    // The wire is the authority: two parent requests and one child request, not four.
+    // The wire is the authority: two parent work requests, one child request and the one
+    // tool-less wrap-up the pool allows.
     assert_eq!(
         endpoint.requests(),
-        3,
+        4,
         "every charge is one request, and no request escaped the pool"
     );
     assert_eq!(
@@ -646,12 +696,12 @@ async fn parent_and_child_spend_one_shared_request_budget() {
         "the ledger and the wire count the same requests"
     );
 
-    // Ordinary work would have been the parent's third request; the pool refused it before it
-    // was sent, so it is not a model call: nothing went out, nothing was billed, and the
-    // count the user reads is the number of requests that were actually made.
+    // Ordinary work would have been the parent's third work request; the pool refused it
+    // before it was sent, so it is not a model call. The only request that followed is the
+    // single tool-less wrap-up the pool reserves for delivery.
     assert_eq!(
-        report.model_calls, 2,
-        "two requests sent; the work the pool refused is not one of them ({:?})",
+        report.model_calls, 3,
+        "two work requests and the wrap-up; the refused work is not one of them ({:?})",
         report.reason_codes
     );
     // ... and the refusal is not silent: the record still names the pool as the reason.
@@ -661,28 +711,201 @@ async fn parent_and_child_spend_one_shared_request_budget() {
         "the refused work is on the record: {refusal}"
     );
     let bodies = endpoint.bodies();
-    assert!(
-        bodies.iter().all(|body| !offered_tools(body).is_empty()),
-        "no tool-less wrap-up request reached the endpoint: {:?}",
+    let tool_less = bodies
+        .iter()
+        .filter(|body| offered_tools(body).is_empty())
+        .count();
+    assert_eq!(
+        tool_less,
+        1,
+        "exactly one tool-less wrap-up request reached the endpoint: {:?}",
         bodies
             .iter()
             .map(|body| offered_tools(body).len())
             .collect::<Vec<_>>()
     );
+    assert_eq!(
+        report.answer, "handing back what I have",
+        "the wrap-up produced the turn's draft answer"
+    );
     assert!(
         report
             .reason_codes
             .iter()
-            .any(|code| code.code == "budget_parent_exhausted"),
-        "the turn states the ceiling it reached: {:?}",
+            .any(|code| code.code == "budget_user_limit"),
+        "an explicit request ceiling exhausted through the shared pool is the budget terminal: {:?}",
         report.reason_codes
     );
     assert_eq!(
         report.terminal_state,
-        TerminalState::Failed,
+        TerminalState::BudgetExhausted,
         "{:?}",
         report.reason_codes
     );
+    let terminal = report.terminal_event.payload.clone();
+    let snapshot_ref = terminal
+        .get("budgetSnapshotRef")
+        .filter(|value| !value.is_null())
+        .expect("a pool refusal under an explicit request ceiling writes a budget snapshot");
+    let digest = snapshot_ref["digest"].as_str().expect("snapshot digest");
+    let snapshot: Value =
+        serde_json::from_slice(&harness.store().get_blob(digest).expect("snapshot blob"))
+            .expect("snapshot JSON");
+    let measurement = &snapshot["budgetMeasurement"];
+    assert_eq!(measurement["trigger"]["code"], json!("budget_user_limit"));
+    assert_eq!(measurement["trigger"]["dimension"], json!("model_requests"));
+    assert_eq!(measurement["trigger"]["observed"], json!(3));
+    assert_eq!(measurement["trigger"]["limit"], json!(3));
+    assert_eq!(measurement["measured"]["modelRequests"]["used"], json!(3));
+    assert_eq!(measurement["measured"]["modelRequests"]["budget"], json!(3));
+    let detail = measurement["trigger"]["detail"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(detail.contains("parent 2"), "{detail}");
+    // The child may settle its single request before or after this refusal snapshot is
+    // assembled: either it charged it (spent 1) or the same unit is still held (reserved 1).
+    assert!(
+        matches!(
+            (
+                pool_detail_count(detail, "children spent"),
+                pool_detail_count(detail, "children reserved")
+            ),
+            (1, 0) | (0, 1)
+        ),
+        "the child's request is part of the shared pool reading: {detail}"
+    );
+    assert!(detail.contains("wrap-up slot unused"), "{detail}");
+}
+
+/// A turn with no explicit budget has an unbounded pool: nothing about a default turn may
+/// turn a shared-pool reading into a budget terminal or a hidden request ceiling.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unbounded_default_pool_never_creates_a_budget_terminal() {
+    let root = temp_root("unbounded-default");
+    std::fs::write(root.join("workspace").join("notes.txt"), "the note").expect("seed the note");
+    let endpoint = Endpoint::start(Arc::new(|body: &Value| {
+        if !offers_tasks(body) {
+            return final_text_body("I read the note.");
+        }
+        if tool_results(body).is_empty() {
+            return tool_call_body(
+                &wire_name_for(body, "spawn"),
+                &json!({
+                    "task": "read notes.txt",
+                    "workspaceMode": "read_only",
+                    "detach": true,
+                    "budget": {"modelRequests": 1},
+                }),
+            );
+        }
+        final_text_body("done delegating")
+    }))
+    .await;
+    let mut cfg = config(&root, 3);
+    cfg.loop_config.budget.max_model_requests = None;
+    cfg.loop_config.request_limit_explicit = false;
+    cfg.loop_config.wall_clock_explicit = false;
+    let harness = Arc::new(
+        Harness::open(cfg)
+            .expect("the harness opens")
+            .with_workflow(ApprovalPolicy::Allow)
+            .with_provider(endpoint.provider()),
+    );
+    enable_detached_children(&harness);
+    let turn = "turn:default-unbounded";
+    let report = harness
+        .run_once(
+            identity(turn),
+            "submission:default-unbounded",
+            &json!({"text": "delegate the reading"}),
+            control(),
+        )
+        .await
+        .expect("the turn runs");
+    assert_ne!(report.terminal_state, TerminalState::BudgetExhausted);
+    assert!(
+        report
+            .reason_codes
+            .iter()
+            .all(|code| !code.code.starts_with("budget_")),
+        "no budget gate fired on a turn with no explicit budget: {:?}",
+        report.reason_codes
+    );
+    assert!(
+        report
+            .terminal_event
+            .payload
+            .get("budgetSnapshotRef")
+            .is_none_or(Value::is_null),
+        "an unbounded default turn has no budget snapshot: {}",
+        report.terminal_event.payload
+    );
+    let budget = wait_for_budget_row(&harness, turn).await;
+    assert_eq!(budget["budgetMode"], json!("unbounded"), "{budget}");
+    assert_eq!(budget["workRequestLimit"], Value::Null, "{budget}");
+    assert_eq!(budget["poolRequestLimit"], Value::Null, "{budget}");
+    assert_eq!(budget["available"], Value::Null, "{budget}");
+    drop(harness);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// An explicit request ceiling exhausted through the shared pool lands `budget_exhausted`
+/// with a snapshot, so the spent round is eligible for the normal one-time top-up and the
+/// next round really gets requests again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pool_budget_stop_can_be_topped_up_for_the_next_round() {
+    let root = temp_root("pool-top-up");
+    let endpoint =
+        Endpoint::start(Arc::new(|_| final_text_body("the topped-up round worked"))).await;
+    let harness = Harness::open(config(&root, 2))
+        .expect("the harness opens")
+        .with_provider(endpoint.provider());
+    let stopped_turn = "turn:pool-top-up-1";
+    let pool = harness
+        .tasks()
+        .begin_turn(stopped_turn, root.join("workspace"), Some(2))
+        .unwrap();
+    assert_eq!(pool.lock().unwrap().reserve("task:held", 2).unwrap(), 2);
+    let first = harness
+        .run_once(
+            identity(stopped_turn),
+            "submission:pool-top-up-1",
+            &json!({"text": "do the work"}),
+            control(),
+        )
+        .await
+        .expect("the first round settles");
+    assert_eq!(first.terminal_state, TerminalState::BudgetExhausted);
+    assert_eq!(first.reason_codes[0].code, "budget_user_limit");
+    assert!(first
+        .terminal_event
+        .payload
+        .get("budgetSnapshotRef")
+        .is_some_and(|value| !value.is_null()));
+
+    let second = harness
+        .run_once(
+            identity("turn:pool-top-up-2"),
+            "submission:pool-top-up-2",
+            &json!({
+                "text": "continue after the top-up",
+                "budgetTopUp": {
+                    "stoppedTurnId": stopped_turn,
+                    "requestedBy": "user",
+                    "requests": 1,
+                    "wallClockMs": 1000,
+                },
+            }),
+            control(),
+        )
+        .await
+        .expect("the topped-up round runs");
+    assert_ne!(second.terminal_state, TerminalState::BudgetExhausted);
+    assert_eq!(second.model_calls, 1);
+    assert_eq!(second.answer, "the topped-up round worked");
+    assert_eq!(endpoint.requests(), 1);
+    drop(harness);
+    let _ = std::fs::remove_dir_all(root);
 }
 
 // ---------------------------------------------------------------------------
@@ -779,6 +1002,10 @@ async fn an_exhausted_pool_stops_the_next_request_and_refuses_a_new_child() {
     let gate = Arc::new(Gate::new());
     let child_gate = Arc::clone(&gate);
     let endpoint = Endpoint::start(Arc::new(move |body: &Value| {
+        if offered_tools(body).is_empty() {
+            // The parent's one tool-less wrap-up after the pool refused more work.
+            return final_text_body("handing back what I have");
+        }
         if !offers_tasks(body) {
             // The child: one real piece of work, then a request held at the endpoint so the
             // test can look at the pool while the child is still spending it.
@@ -818,24 +1045,25 @@ async fn an_exhausted_pool_stops_the_next_request_and_refuses_a_new_child() {
         .await
         .expect("the turn ends with a report");
 
-    // One request was sent; the one the pool refused is not a model call, so the count and
-    // the wire agree and the user is not billed for an attempt that never left.
+    // The spawn and the one tool-less wrap-up were sent; the work request the pool refused
+    // is not a model call, so the count and the wire agree and the user is not billed for
+    // an attempt that never left.
     assert_eq!(
-        report.model_calls, 1,
-        "one request sent, and the refused one never went out ({:?})",
+        report.model_calls, 2,
+        "the spawn and the wrap-up sent, and the refused work never went out ({:?})",
         report.reason_codes
     );
     assert_eq!(
         report.terminal_state,
-        TerminalState::Failed,
-        "a turn whose request the pool refused did not finish: {:?}",
+        TerminalState::BudgetExhausted,
+        "a turn whose explicit request pool refused did not finish as a success: {:?}",
         report.reason_codes
     );
     let refusal = report
         .reason_codes
         .first()
         .expect("the budget refusal is recorded");
-    assert_eq!(refusal.code, "budget_parent_exhausted");
+    assert_eq!(refusal.code, "budget_user_limit");
     // The refusal is decided before dispatch, so the detail names the pool and says nothing
     // that sounds like an endpoint's verdict on the request — the two are different facts
     // and a reader must be able to tell them apart.
@@ -849,13 +1077,56 @@ async fn an_exhausted_pool_stops_the_next_request_and_refuses_a_new_child() {
         "nothing reached the endpoint, and the detail says so: {detail}"
     );
     assert!(
+        detail.contains("one wrap-up request without tools"),
+        "the wrap-up is named beside the refusal: {detail}"
+    );
+    assert!(
+        detail.contains("pending children 1"),
+        "the snapshot names the live child that still holds the pool: {detail}"
+    );
+    // The child may have charged its first request before this refusal was assembled: the
+    // pool reading then shows one spent and one still reserved instead of the untouched
+    // two-request reservation. Both interleavings commit the same 1 parent + 2 child units.
+    assert!(
+        detail.contains("3 of 3 work request(s) committed"),
+        "the refusal states the committed total of the pool: {detail}"
+    );
+    assert!(
+        matches!(
+            (
+                pool_detail_count(detail, "children spent"),
+                pool_detail_count(detail, "children reserved")
+            ),
+            (0, 2) | (1, 1)
+        ),
+        "the child's spend and reservation are both part of the shared pool reading: {detail}"
+    );
+    assert!(
         !detail.contains("RequestRejected"),
         "a pool refusal is not an endpoint rejection: {detail}"
     );
-    assert!(
-        report.answer.trim().is_empty(),
-        "an exhausted turn does not deliver words it never made: {:?}",
-        report.answer
+    let snapshot_ref = report
+        .terminal_event
+        .payload
+        .get("budgetSnapshotRef")
+        .filter(|value| !value.is_null())
+        .expect("the explicit-budget refusal names its snapshot");
+    let digest = snapshot_ref["digest"].as_str().expect("snapshot digest");
+    let snapshot: Value =
+        serde_json::from_slice(&harness.store().get_blob(digest).expect("snapshot blob"))
+            .expect("snapshot JSON");
+    assert_eq!(
+        snapshot["budgetMeasurement"]["trigger"]["dimension"],
+        json!("model_requests")
+    );
+    assert_eq!(
+        snapshot["budgetMeasurement"]["trigger"]["observed"],
+        json!(3)
+    );
+    assert_eq!(snapshot["budgetMeasurement"]["trigger"]["limit"], json!(3));
+    assert_eq!(
+        report.answer, "handing back what I have",
+        "the wrap-up delivers the words the turn had not given"
     );
 
     // The child is parked on its second request: the parent's turn is over, the pool is
@@ -868,7 +1139,11 @@ async fn an_exhausted_pool_stops_the_next_request_and_refuses_a_new_child() {
         .tasks()
         .ledger("turn:f0-exhausted")
         .expect("the running child still needs the pool");
-    assert_eq!(ledger.parent_spent, Some(1), "{ledger:?}");
+    assert_eq!(ledger.parent_spent, Some(2), "{ledger:?}");
+    assert!(
+        ledger.parent_wrap_up,
+        "the wrap-up took the pool's slot: {ledger:?}"
+    );
     assert_eq!(
         ledger.spent_by_child.values().copied().sum::<u64>(),
         2,
@@ -905,6 +1180,7 @@ async fn an_exhausted_pool_stops_the_next_request_and_refuses_a_new_child() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await;
@@ -916,16 +1192,17 @@ async fn an_exhausted_pool_stops_the_next_request_and_refuses_a_new_child() {
     gate.release();
     let budget = wait_for_budget_row(&harness, "turn:f0-exhausted").await;
 
-    // Nothing is left holding a pool, and the turn's spend is in the record: one parent
-    // request and the child's two.
+    // Nothing is left holding a pool, and the turn's spend is in the record: the parent's
+    // spawn and wrap-up, and the child's two.
     assert_eq!(harness.tasks().held_turn_count(), 0);
     assert!(harness.tasks().ledger("turn:f0-exhausted").is_none());
     assert_eq!(
         endpoint.requests(),
-        3,
-        "one parent request + the child's two, and no refused request on the wire"
+        4,
+        "parent spawn + parent wrap-up + the child's two, and no refused request on the wire"
     );
-    assert_eq!(budget["parentSpent"], json!(1), "{budget}");
+    assert_eq!(budget["parentSpent"], json!(2), "{budget}");
+    assert_eq!(budget["parentWrapUp"], json!(true), "{budget}");
     assert_eq!(
         budget["spentByChild"]
             .as_object()
@@ -2103,9 +2380,9 @@ impl ChildRunner for DeletingChild {
 ///
 /// The sabotage is deterministic. The delete of `a.txt` is applied (removing a file needs no
 /// temporary), then `b.txt`'s publish is refused because the destination is read-only; undoing
-/// the delete means publishing `a.txt` again, which needs the temporary `.{name}.tmp-{pid}` —
-/// and that name is a **directory** here, so the undo cannot be written. Nothing about this is
-/// a race: each step fails for a structural reason.
+/// the delete publishes `a.txt` again, and the test removes that restored file at the
+/// `after_restore_before_readback` failpoint so the undo's verification cannot prove it is
+/// back. Nothing about this is a timing race: the seam is explicit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rollback_that_cannot_finish_is_reported_as_unknown_with_evidence() {
     let root = temp_root("merge-rollback-unknown");
@@ -2141,16 +2418,36 @@ async fn a_rollback_that_cannot_finish_is_reported_as_unknown_with_evidence() {
         .expect("preparing does not fail")
         .expect("the committed child is a merge input");
 
-    // The two structural obstacles: `b.txt` cannot be published, and `a.txt` cannot be
-    // republished because its temporary name is taken by a directory.
+    // The two obstacles: `b.txt` cannot be published, and the restored `a.txt` is removed
+    // after its restore but before the rollback's read-back verification.
     let blocked = workspace.join("b.txt");
     let mut permissions = std::fs::metadata(&blocked).expect("b.txt").permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&blocked, permissions).expect("b.txt is read-only");
-    let temp_collision = workspace.join(format!(".a.txt.tmp-{}", std::process::id()));
-    std::fs::create_dir(&temp_collision).expect("the temporary name is a directory");
-
-    let execution = service.commit_merge(&identity, &plan.digest);
+    let seam = pet_kernel::failpoint::arm(&format!(
+        "tasks.merge.rollback.after_restore_before_readback.{}",
+        pet_kernel::paths::display_path(&workspace.join("a.txt"))
+    ));
+    let commit_service = Arc::clone(&service);
+    let commit_identity = identity.clone();
+    let commit_digest = plan.digest.clone();
+    let commit = tokio::task::spawn_blocking(move || {
+        commit_service.commit_merge(&commit_identity, &commit_digest)
+    });
+    let hit = seam.wait_hit(std::time::Duration::from_secs(10));
+    if !hit {
+        seam.release();
+    }
+    assert!(
+        hit,
+        "the rollback restored a.txt and paused before its read-back"
+    );
+    std::fs::remove_file(workspace.join("a.txt")).expect("remove the restored file");
+    seam.release();
+    let execution = tokio::time::timeout(std::time::Duration::from_secs(10), commit)
+        .await
+        .expect("commit finishes")
+        .expect("commit joins");
     assert_eq!(
         execution.outcome,
         pet_kernel::Outcome::OutcomeUnknown,
@@ -2628,9 +2925,17 @@ async fn task_children_caps_the_running_children_at_the_number_it_states() {
             running, cap,
             "cap {cap}: the running count never exceeds the cap"
         );
+        let tree = service.tree(&scope.parent_turn_id);
+        assert_eq!(tree["maxChildren"], json!(cap));
         assert_eq!(
-            service.tree(&scope.parent_turn_id)["maxChildren"],
-            json!(cap)
+            tree["pendingChildren"],
+            json!(cap + 1),
+            "cap {cap}: every non-terminal child counts, including the queued one: {tree}"
+        );
+        assert_eq!(
+            tree["queuedChildren"],
+            json!(1),
+            "cap {cap}: the extra spawn is the one child waiting for a slot: {tree}"
         );
         for task_id in started {
             service
@@ -2873,7 +3178,7 @@ async fn checkpoint_with_spent_shared_pool(expect_exit_code: i32, expected: Term
         if expect_exit_code == 0 {
             "completed_verified"
         } else {
-            pet_kernel::event::REASON_PARENT_BUDGET_EXHAUSTED
+            "budget_user_limit"
         }
     );
     assert!(reason
@@ -2887,13 +3192,13 @@ async fn checkpoint_with_spent_shared_pool(expect_exit_code: i32, expected: Term
 
 #[tokio::test(flavor = "multi_thread")]
 async fn checkpoint_shared_pool_refusal_is_not_an_ordinary_blocked_decision() {
-    checkpoint_with_spent_shared_pool(-1, TerminalState::Failed).await;
+    checkpoint_with_spent_shared_pool(-1, TerminalState::BudgetExhausted).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn checkpoint_shared_pool_refusal_only_completes_on_a_passing_verifier() {
     checkpoint_with_spent_shared_pool(0, TerminalState::Completed).await;
-    checkpoint_with_spent_shared_pool(1, TerminalState::Failed).await;
+    checkpoint_with_spent_shared_pool(1, TerminalState::BudgetExhausted).await;
 }
 
 /// The shared pool is one ledger: a turn whose stop checkpoint is on still charges its own
@@ -2943,9 +3248,19 @@ async fn a_checkpointed_turns_requests_are_charged_to_the_shared_pool() {
         "the parent's own requests are the pool's business, checkpoint or not: {budget}"
     );
     assert_eq!(
+        budget["workRequestLimit"],
+        json!(3),
+        "turn_checkpoints no longer suppresses the request ceiling: {budget}"
+    );
+    assert_eq!(
+        budget["poolRequestLimit"],
+        json!(4),
+        "the pool adds the parent's one wrap-up request: {budget}"
+    );
+    assert_eq!(
         budget["available"],
-        Value::Null,
-        "checkpoint shape meters without a fixed limit: {budget}"
+        json!(1),
+        "three work requests minus two spent: {budget}"
     );
     drop(harness);
     let _ = std::fs::remove_dir_all(root);
@@ -3040,13 +3355,17 @@ async fn tight_checkpoint_window_sends_no_post_with_or_without_verification() {
 async fn work_round_with_spent_shared_pool(expect: Option<i32>, terminal: TerminalState) {
     let root = temp_root(&format!("work-pool-{expect:?}"));
     let endpoint = Endpoint::start(Arc::new(|body: &Value| {
+        if offered_tools(body).is_empty() {
+            // The one tool-less wrap-up after the pool refused the next work round.
+            return final_text_body("handing back what I have");
+        }
         if tool_results(body).is_empty() {
             return tool_call_body(
                 &wire_name_for(body, "write"),
                 &json!({"path": "answer.md", "content": "the work this turn committed"}),
             );
         }
-        // The round after the tool result must never be dialled: the pool has nothing left.
+        // The next work round must never be dialled: the pool has nothing left.
         final_text_body("a request that should never have been sent")
     }))
     .await;
@@ -3117,12 +3436,16 @@ async fn work_round_with_spent_shared_pool(expect: Option<i32>, terminal: Termin
             .expect("the write round committed a file"),
         "the work this turn committed"
     );
-    assert_eq!(endpoint.requests(), 1, "the refused Round sent no POST");
     assert_eq!(
-        report.model_calls, 1,
-        "a refusal is not a model call: {report:?}"
+        endpoint.requests(),
+        2,
+        "the write round and the one tool-less wrap-up; the refused Round sent no POST"
     );
-    assert_eq!(report.request_usage.len(), 1);
+    assert_eq!(
+        report.model_calls, 2,
+        "the wrap-up is a request; the refused Round is not: {report:?}"
+    );
+    assert_eq!(report.request_usage.len(), 2);
     assert!(
         report.usage_complete,
         "the one request that ran reported its usage"
@@ -3140,7 +3463,7 @@ async fn work_round_with_spent_shared_pool(expect: Option<i32>, terminal: Termin
     let expected_code = if expect == Some(0) {
         "completed_verified"
     } else {
-        pet_kernel::event::REASON_PARENT_BUDGET_EXHAUSTED
+        "budget_user_limit"
     };
     assert!(
         report.reason_codes[0].code == expected_code,
@@ -3191,24 +3514,31 @@ async fn work_round_with_spent_shared_pool(expect: Option<i32>, terminal: Termin
         .iter()
         .find(|event| event.category == pet_kernel::event::Category::Delivery)
         .expect("a turn that produced work hands it over");
-    assert_eq!(delivery.payload["partial"], true, "{}", delivery.payload);
-    let pending = delivery.payload["pendingItems"]
-        .as_array()
-        .expect("pendingItems");
-    assert!(
-        !pending.is_empty(),
-        "nothing claims the turn is whole: {}",
-        delivery.payload
-    );
+    let pending = delivery.payload["pendingItems"].as_array();
     if expect == Some(0) {
+        // The wrap-up produced words and the verifier passed: the delivery is whole.
+        assert_eq!(delivery.payload["partial"], false, "{}", delivery.payload);
+        assert!(
+            pending.is_none_or(|items| items.is_empty()),
+            "{}",
+            delivery.payload
+        );
+    } else {
+        let pending = pending.expect("pendingItems");
+        assert_eq!(delivery.payload["partial"], true, "{}", delivery.payload);
+        assert!(
+            !pending.is_empty(),
+            "nothing claims the turn is whole: {}",
+            delivery.payload
+        );
         assert!(
             pending
                 .iter()
                 .any(|item| item.as_str().is_some_and(|item| item.contains("answer"))),
-            "a verified turn with no answer says so: {pending:?}"
+            "a budget-stopped turn names its draft answer: {pending:?}"
         );
     }
-    // No follow-up was invited and no second request was made: the pool is the end of it.
+    // No follow-up was invited: the pool's refusal and the one wrap-up are the end of it.
     assert_eq!(harness.tasks().list(turn).len(), 0, "no child was spawned");
     drop(harness);
     let _ = std::fs::remove_dir_all(root);
@@ -3221,17 +3551,17 @@ async fn a_pool_refused_work_round_still_lets_the_verifier_complete_the_turn() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pool_refused_work_round_fails_when_the_verifier_does_not_pass() {
-    work_round_with_spent_shared_pool(Some(1), TerminalState::Failed).await;
+    work_round_with_spent_shared_pool(Some(1), TerminalState::BudgetExhausted).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pool_refused_work_round_fails_when_the_verifier_cannot_run() {
-    work_round_with_spent_shared_pool(Some(-2), TerminalState::Failed).await;
+    work_round_with_spent_shared_pool(Some(-2), TerminalState::BudgetExhausted).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pool_refused_work_round_without_a_criterion_fails() {
-    work_round_with_spent_shared_pool(None, TerminalState::Failed).await;
+    work_round_with_spent_shared_pool(None, TerminalState::BudgetExhausted).await;
 }
 
 /// A shape ceiling and the shared pool can fire on the same turn: the checkpoint the shape
@@ -3243,6 +3573,10 @@ async fn progress_trigger_with_spent_shared_pool(verify: bool) {
     let root = temp_root(&format!("shape-pool-{verify}"));
     std::fs::write(root.join("workspace").join("input.txt"), "unchanged").expect("input");
     let endpoint = Endpoint::start(Arc::new(|body: &Value| {
+        if offered_tools(body).is_empty() {
+            // The turn's one tool-less wrap-up after the pool refused the checkpoint.
+            return final_text_body("handing back what I have");
+        }
         // The same read, the same bytes, every time: the repeat fingerprint is the point.
         tool_call_body(&wire_name_for(body, "read"), &json!({"path": "input.txt"}))
     }))
@@ -3250,6 +3584,10 @@ async fn progress_trigger_with_spent_shared_pool(verify: bool) {
     let mut cfg = config(&root, 4);
     cfg.loop_config.turn_checkpoints = true;
     cfg.loop_config.request_limit_explicit = true;
+    // This scenario pins the shape trigger racing the shared pool; inject the old small
+    // repeat ceiling instead of waiting for the default doom-loop fallback.
+    cfg.loop_config.progress.max_repeats = 3;
+    cfg.loop_config.progress.repeat_warning_thresholds.clear();
     // A read this process is allowed to make: the fixture's default permission mode is
     // non-interactive, which turns every unlisted call into a policy denial.
     cfg.loop_config.mode = pet_kernel::ports::PermissionMode::Interactive;
@@ -3300,18 +3638,18 @@ async fn progress_trigger_with_spent_shared_pool(verify: bool) {
 
     assert_eq!(
         endpoint.requests(),
-        3,
-        "the three read rounds; the checkpoint was refused before it was sent"
+        4,
+        "the three read rounds and the one tool-less wrap-up; the checkpoint was refused before it was sent"
     );
-    assert_eq!(report.model_calls, 3);
-    assert_eq!(report.request_usage.len(), 3);
+    assert_eq!(report.model_calls, 4);
+    assert_eq!(report.request_usage.len(), 4);
     assert_eq!(pool.lock().expect("pool").available(), Some(0));
     assert_eq!(
         report.terminal_state,
         if verify {
             TerminalState::Completed
         } else {
-            TerminalState::Failed
+            TerminalState::BudgetExhausted
         },
         "{report:?}"
     );
@@ -3320,7 +3658,7 @@ async fn progress_trigger_with_spent_shared_pool(verify: bool) {
         if verify {
             "completed_verified"
         } else {
-            pet_kernel::event::REASON_PARENT_BUDGET_EXHAUSTED
+            "budget_user_limit"
         },
         "{:?}",
         report.reason_codes
@@ -3335,7 +3673,7 @@ async fn progress_trigger_with_spent_shared_pool(verify: bool) {
         "the shape dimension that fired is named: {detail}"
     );
     assert!(
-        detail.contains("one answer came back 3 times"),
+        detail.contains("the same tool call with the same arguments was repeated 3 times"),
         "the shape's own observation survives beside it: {detail}"
     );
     if verify {
@@ -3434,8 +3772,14 @@ async fn long_shape_turn_uses_the_shared_meter(async_submit: bool) {
             _ => panic!("unexpected request {index}"),
         }.replace("call_f0", &format!("call_shape_{index}"))
     })).await;
-    let mut cfg = config(&root, 32);
+    // The 49 requests below are the whole turn; state a ceiling with headroom so the
+    // final checkpoint decision lands inside it and the finite pool limit is real.
+    let mut cfg = config(&root, 64);
     cfg.loop_config.turn_checkpoints = true;
+    // The scripted turn expects the checkpoint before the 40 distinct reads once the same
+    // unchanged input was read four times; inject the small repeat ceiling for that gate.
+    cfg.loop_config.progress.max_repeats = 3;
+    cfg.loop_config.progress.repeat_warning_thresholds.clear();
     cfg.loop_config.interactive = true;
     cfg.loop_config.ui_available = true;
     cfg.loop_config.mode = pet_kernel::ports::PermissionMode::Interactive;
@@ -3504,9 +3848,13 @@ async fn long_shape_turn_uses_the_shared_meter(async_submit: bool) {
     assert_eq!(budget["parentSpent"], 49);
     assert_eq!(budget["spent"], 49);
     assert_eq!(budget["spentByChild"], json!({}));
-    for field in ["workRequestLimit", "poolRequestLimit", "available"] {
-        assert_eq!(budget.get(field), Some(&Value::Null), "{budget}");
-    }
+    assert_eq!(budget["workRequestLimit"], json!(64), "{budget}");
+    assert_eq!(budget["poolRequestLimit"], json!(65), "{budget}");
+    assert_eq!(
+        budget["available"],
+        json!(15),
+        "49 of the 64 work requests were spent: {budget}"
+    );
     drop(harness);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -3580,11 +3928,17 @@ fn request_policy_is_per_owner_and_audit_survives_reopen() {
     assert_eq!(unlimited["ledger"]["spent"], 50);
     assert_eq!(unlimited["ledger"]["parentSpent"], 49);
     assert!(unlimited["available"].is_null());
+    assert_eq!(unlimited["reservedRequestsTotal"], json!(0));
+    assert!(
+        unlimited["pendingChildren"].is_null() && unlimited["queuedChildren"].is_null(),
+        "the durable projection reports no live duty counts instead of zero: {unlimited}"
+    );
     let finite = tasks.tree("turn:finite");
     assert_eq!(finite["budgetMode"], "finite");
     assert_eq!(finite["workRequestLimit"], 32);
     assert_eq!(finite["poolRequestLimit"], 33);
     assert_eq!(finite["available"], 30);
+    assert_eq!(finite["reservedRequestsTotal"], json!(0));
     let legacy = tasks.tree("turn:old");
     assert_eq!(legacy["budgetMode"], "finite");
     assert_eq!(legacy["available"], 32);
@@ -3592,6 +3946,14 @@ fn request_policy_is_per_owner_and_audit_survives_reopen() {
     let unknown = tasks.tree("turn:missing");
     assert_eq!(unknown["budgetMode"], "unknown");
     assert!(unknown["ledger"].is_null());
+    assert!(
+        unknown["reservedRequestsTotal"].is_null(),
+        "no ledger means the reservation total is unknown, not zero: {unknown}"
+    );
+    assert!(
+        unknown["pendingChildren"].is_null() && unknown["queuedChildren"].is_null(),
+        "a turn this process does not hold has no live duty counts: {unknown}"
+    );
     drop(tasks);
     drop(harness);
     std::fs::remove_dir_all(root).unwrap();
@@ -3667,6 +4029,8 @@ async fn child_pool_counts_each_retry_and_redirect() {
     {
         let child_sequence = AtomicUsize::new(0);
         let parent_second_post = Gate::new();
+        let store_slot: Arc<OnceLock<pet_store::Store>> = Arc::new(OnceLock::new());
+        let handler_slot = Arc::clone(&store_slot);
         let endpoint = Endpoint::start(Arc::new(move |body| {
             if !offers_tasks(body) {
                 let code = replies[child_sequence.fetch_add(1, Ordering::SeqCst)];
@@ -3677,6 +4041,7 @@ async fn child_pool_counts_each_retry_and_redirect() {
             }
             if !tool_results(body).is_empty() {
                 parent_second_post.release();
+                wait_until_child_result_recorded(&handler_slot, "turn:child-dispatch");
                 return final_text_body("delegated");
             }
             tool_call_body(
@@ -3694,6 +4059,9 @@ async fn child_pool_counts_each_retry_and_redirect() {
             .with_workflow(ApprovalPolicy::Allow)
             .with_provider(endpoint.provider());
         enable_detached_children(&harness);
+        store_slot
+            .set(harness.store().clone())
+            .expect("the store slot is set once");
         let turn = "turn:child-dispatch";
         let report = harness
             .run_once(
@@ -3705,13 +4073,20 @@ async fn child_pool_counts_each_retry_and_redirect() {
             .await
             .unwrap();
         let budget = wait_for_budget_row(&harness, turn).await;
-        assert_eq!(report.model_calls, 2, "{report:?}");
-        assert_eq!(budget["parentSpent"], 2);
+        // The folded child result invalidates the pre-result answer. With room the parent
+        // writes the folded answer directly; with a spent pool one no-tool wrap-up replaces
+        // the stale draft and is reported separately from work requests.
+        let parent_calls: u64 = 3;
+        assert_eq!(
+            report.model_calls, parent_calls,
+            "the spawn, the answer, and (pool permitting) the answer that folded the child's result: {report:?}"
+        );
+        assert_eq!(budget["parentSpent"], json!(parent_calls));
         assert_eq!(
             budget["spentByChild"].as_object().unwrap().values().next(),
             Some(&json!(child_spend))
         );
-        assert_eq!(budget["spent"], child_spend + 2);
+        assert_eq!(budget["spent"], json!(child_spend as u64 + parent_calls));
         use pet_harness::tasks::model::namespaced_child_id;
         let task_id = budget["spentByChild"]
             .as_object()
@@ -3742,8 +4117,8 @@ async fn child_pool_counts_each_retry_and_redirect() {
             assert_eq!(row["requestId"], rows[0]["requestId"]);
             assert_eq!(row["epochId"], rows[0]["epochId"]);
         }
-        assert_eq!(endpoint.bodies().len(), child_spend + 2);
-        assert_eq!(endpoint.requests(), child_spend + 2);
+        assert_eq!(endpoint.bodies().len(), child_spend + parent_calls as usize);
+        assert_eq!(endpoint.requests(), child_spend + parent_calls as usize);
         drop(harness);
         let _ = std::fs::remove_dir_all(root);
     }
@@ -3782,10 +4157,25 @@ async fn parent_pool_refusal_after_a_redirect_preserves_the_first_usage_row() {
         "http_error_no_body"
     );
     assert_eq!(budget_row(&harness, turn)["parentSpent"], 1);
+    assert_eq!(report.terminal_state, TerminalState::BudgetExhausted);
     assert!(report
         .reason_codes
         .iter()
-        .any(|code| code.code == "budget_parent_exhausted"));
+        .any(|code| code.code == "budget_user_limit"));
+    let snapshot_ref = report
+        .terminal_event
+        .payload
+        .get("budgetSnapshotRef")
+        .filter(|value| !value.is_null())
+        .expect("the refusal under an explicit request ceiling names a snapshot");
+    let digest = snapshot_ref["digest"].as_str().expect("snapshot digest");
+    let snapshot: Value =
+        serde_json::from_slice(&harness.store().get_blob(digest).expect("snapshot blob"))
+            .expect("snapshot JSON");
+    assert_eq!(
+        snapshot["budgetMeasurement"]["trigger"]["dimension"],
+        json!("model_requests")
+    );
     drop(harness);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -4092,8 +4482,24 @@ Content-Length: {}
             .to_string()
             .contains("budget_wall_clock"));
         let projection = harness.store().turn(&child_turn).unwrap().unwrap();
-        assert_eq!(projection.terminal_state.as_deref(), Some("failed"));
+        assert_eq!(
+            projection.terminal_state.as_deref(),
+            Some("budget_exhausted")
+        );
+        assert_eq!(terminals[0].payload["terminalState"], "budget_exhausted");
+        let snapshot_ref = &terminals[0].payload["budgetSnapshotRef"];
+        let digest = snapshot_ref["digest"].as_str().unwrap();
+        let snapshot: Value =
+            serde_json::from_slice(&harness.store().get_blob(digest).unwrap()).unwrap();
+        let measurement = &snapshot["budgetMeasurement"];
+        assert_eq!(measurement["trigger"]["limit"], 3000);
+        assert_eq!(measurement["measured"]["modelRequests"]["used"], 2);
+        assert_eq!(
+            measurement["measured"]["tokens"]["measured"],
+            terminals[0].payload["usage"]["requests"][1]["totalTokens"]
+        );
         if let Some(before) = before {
+            assert_eq!(&before.payload["budgetSnapshotRef"], snapshot_ref);
             assert_eq!(before.event_id, terminals[0].event_id);
             assert_eq!(before.payload["usage"], terminals[0].payload["usage"]);
         }
@@ -4114,9 +4520,15 @@ Content-Length: {}
             "{fault}: the reviewed slot's 2000-token delta is in the row: {}",
             rows[0]["contextComposition"]
         );
+        let fixed = rows[0]["contextComposition"]["systemPromptTokens"]
+            .as_u64()
+            .unwrap_or(0)
+            + rows[0]["contextComposition"]["toolSchemaTokens"]
+                .as_u64()
+                .unwrap_or(0);
         assert!(
-            composed >= 9_000,
-            "{fault}: the prompt charge grew with the delta: {}",
+            composed >= fixed + extra,
+            "{fault}: the prompt charge grew with the delta (fixed {fixed} + delta {extra}): {}",
             rows[0]["contextComposition"]
         );
         assert_eq!(rows[1]["attempt"], 2);

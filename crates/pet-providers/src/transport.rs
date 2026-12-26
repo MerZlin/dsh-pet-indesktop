@@ -12,8 +12,41 @@
 //! and body reuse rules ([`Bodies`]).
 
 use std::collections::HashSet;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
+
+type WaitFn = dyn Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync;
+
+#[derive(Clone)]
+pub struct RetryWaiter {
+    wait: Arc<WaitFn>,
+}
+
+impl RetryWaiter {
+    pub fn new(
+        wait: impl Fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            wait: Arc::new(wait),
+        }
+    }
+
+    pub async fn wait(&self, duration: Duration) {
+        (self.wait)(duration).await
+    }
+
+    pub fn real() -> Self {
+        Self::new(|duration| Box::pin(tokio::time::sleep(duration)))
+    }
+}
+
+impl Default for RetryWaiter {
+    fn default() -> Self {
+        Self::real()
+    }
+}
 
 use serde_json::Value;
 
@@ -26,13 +59,47 @@ use tokio::time::Instant;
 
 use crate::retry::{send_failure_class, AttemptFailure, RetryDecision, RetryPolicy};
 
+tokio::task_local! {
+    static RETRY_WAITER: RetryWaiter;
+}
+
+/// Scopes a retry waiter for one call: every backoff taken inside `future` waits on
+/// `waiter` instead of the wall clock.
+pub async fn with_retry_waiter<T>(waiter: RetryWaiter, future: impl Future<Output = T>) -> T {
+    RETRY_WAITER.scope(waiter, future).await
+}
+
+/// The one place a retry's backoff is spent.
+///
+/// A call inside [`with_retry_waiter`] waits on the waiter it was scoped with, which is how
+/// a test drives the retry path on a virtual clock. Outside such a scope — every production
+/// call, since no adapter scopes one — the wait is [`RetryWaiter::real`], so a retry still
+/// costs the wall-clock backoff it always did.
+#[cfg(feature = "retry")]
+async fn wait_retry(duration: Duration) {
+    if let Ok(waiter) = RETRY_WAITER.try_with(|waiter| waiter.clone()) {
+        waiter.wait(duration).await;
+    } else {
+        RetryWaiter::real().wait(duration).await;
+    }
+}
+
+/// Builds the HTTP client for model requests.
+///
+/// A zero timeout means "no whole-request absolute timeout": a healthy streaming response
+/// is bounded by the loop's stream-idle watchdog and explicit turn wall clock, never by a
+/// hidden reqwest total timeout that would cut a live stream. A non-zero timeout is an
+/// explicit per-request cap and is installed as the client's total timeout as before.
 pub fn model_client(timeout: Duration) -> Option<reqwest::Client> {
-    reqwest::Client::builder()
-        .timeout(timeout)
+    let builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .build()
-        .ok()
+        .retry(reqwest::retry::never());
+    let builder = if timeout.is_zero() {
+        builder
+    } else {
+        builder.timeout(timeout)
+    };
+    builder.build().ok()
 }
 
 pub fn send_failure(error: reqwest::Error) -> AttemptFailure {
@@ -42,7 +109,7 @@ pub fn send_failure(error: reqwest::Error) -> AttemptFailure {
         ProviderErrorStage::Header
     };
     AttemptFailure {
-        class: send_failure_class(error.is_connect(), error.is_timeout(), error.is_body()),
+        class: send_failure_class(error.is_redirect()),
         retry_after: None,
         message: staged_failure(stage, error.without_url()),
         stage,
@@ -607,65 +674,49 @@ where
                 });
             }
             AttemptStep::Failed(failure) => {
-                if started {
-                    let _ = ATTEMPT_LEDGER.try_with(|ledger| ledger.record_failure(failure.stage));
-                }
-                let observed = Usage::default();
-                if cancel.is_cancelled() {
-                    return Err(ProviderError::cancelled().with_attempts(budget.made()));
-                }
-                // The count is read before the decision moves the ledger, so the error
-                // names the attempt that actually failed.
-                let spent = budget.made();
-                // P1-15: the retry capability is a **compile-time** switch, not a runtime
-                // flag. With `retry` compiled out there is no retry or backoff
-                // wait. Explicit redirects can still submit another POST. A build
-                // without the feature therefore differs in behaviour, which is the point of
-                // an ablation: the mechanism is *absent*, not bypassed.
-                #[cfg(not(feature = "retry"))]
-                {
-                    return Err(failed_at(
-                        api_key,
-                        failure.class,
-                        failure.stage,
-                        &observed,
-                        spent,
-                        failure.message,
-                    ));
-                }
-                #[cfg(feature = "retry")]
-                match budget.after_failure(&failure) {
-                    AfterFailure::GiveUp => {
-                        return Err(failed_at(
-                            api_key,
-                            failure.class,
-                            failure.stage,
-                            &observed,
-                            spent,
-                            failure.message,
-                        ))
-                    }
-                    AfterFailure::Deadline => return Err(deadline_during_backoff(api_key, budget)),
-                    AfterFailure::Retry(wait) => {
-                        tokio::select! {
-                            biased;
-                            _ = cancel.cancelled() => {
-                                return Err(ProviderError::cancelled()
-                                    .with_attempts(budget.made()))
-                            }
-                            _ = sleep_until(deadline) => {
-                                return Err(deadline_during_backoff(api_key, budget))
-                            }
-                            _ = tokio::time::sleep(wait) => {}
-                        }
-                        current = original.clone();
-                        visited = original.iter().cloned().collect();
-                        replay = None;
-                    }
-                }
+                debug_assert!(started);
+                retry_before_output(api_key, budget, cancel, failure).await?;
+                current = original.clone();
+                visited = original.iter().cloned().collect();
+                replay = None;
             }
         }
     }
+}
+
+/// Header failures and stream failures proven to precede output spend the same
+/// retry budget. Success authorizes another trip through `exchange`, never a raw POST.
+pub(crate) async fn retry_before_output(
+    api_key: &str,
+    budget: &mut AttemptBudget,
+    cancel: &pet_kernel::CancelToken,
+    failure: AttemptFailure,
+) -> Result<(), ProviderError> {
+    let _ = ATTEMPT_LEDGER.try_with(|ledger| ledger.record_failure(failure.stage));
+    if cancel.is_cancelled() {
+        return Err(ProviderError::cancelled().with_attempts(budget.made()));
+    }
+    #[cfg(feature = "retry")]
+    match budget.after_failure(&failure) {
+        AfterFailure::GiveUp => {}
+        AfterFailure::Deadline => return Err(deadline_during_backoff(api_key, budget)),
+        AfterFailure::Retry(wait) => {
+            return tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(ProviderError::cancelled().with_attempts(budget.made())),
+                _ = budget.until_deadline() => Err(deadline_during_backoff(api_key, budget)),
+                _ = wait_retry(wait) => Ok(()),
+            };
+        }
+    }
+    Err(failed_at(
+        api_key,
+        failure.class,
+        failure.stage,
+        &Usage::default(),
+        budget.made(),
+        failure.message,
+    ))
 }
 
 struct Replay {
@@ -773,6 +824,15 @@ pub fn with_observed_usage(message: String, usage: &Usage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "retry")]
+    #[tokio::test(start_paused = true)]
+    async fn unscoped_retry_uses_the_tokio_clock() {
+        let delay = Duration::from_secs(30);
+        let start = Instant::now();
+        wait_retry(delay).await;
+        assert_eq!(start.elapsed(), delay);
+    }
     use pet_kernel::ports::ProviderErrorClass;
 
     fn build_test_post(target: reqwest::Url, _: &Value) -> Result<reqwest::Request, ProviderError> {

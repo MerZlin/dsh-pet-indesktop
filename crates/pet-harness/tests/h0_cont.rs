@@ -164,6 +164,32 @@ impl Fixture {
 
 const GOAL_INTENT: &str = "Work across turns to produce the report and have me approve it.";
 
+/// The declaration table a goal turn sends: entry count and the UTF-8 bytes its serialized
+/// form takes. A description rewrite inside the table changes the second number, so both
+/// baselines are updated deliberately — with the byte delta stated — rather than by
+/// re-anchoring the test on whichever sentence the copy happens to carry today.
+const GOAL_TURN_DECLARATIONS: usize = 34;
+/// 44_599 = 44_383 + 216: `task.merge.planDigest` is optional; omitting it asks the
+/// current ready merge plan for its real digest. The permission, conflict and commit barriers
+/// are unchanged, and the declaration/schema growth is reviewed alongside `task_merge_ready_digest`.
+/// Earlier: 44_383 = 43_986 + 397: `goal.list`'s description scopes derived `[live context]` blocks to
+/// `goal.objective` at revision 0 and `goal.steering.*`, states that recorded revision >= 1
+/// blocks reflect Goal-service goals, and notes that closed goals remain listed after their live
+/// block retires (v12 runtime P2 review fix; `parameters` unchanged, tool snapshot updated there).
+/// Earlier changes: 43_986 = 43_858 + 128: goal and task schemas declare explicit types required by strict
+/// provider validation, with the same tool behavior. Earlier changes:
+/// 43_858 = 43_837 + 21: `recall.offset` now states it also pages a record opened by `id`
+/// (the record's own text), not only a recorded output opened by `digest`. The behavior
+/// exists in `render_record_text` and is pinned by `recall_elided_body.rs`; earlier changes:
+/// 43_837 = 40_097 + 3_740 (the registry now offers two more declarations than the baseline
+/// was taken with — `task.send` and `wait` (the async-wait entry wired through the harness's
+/// async-input source) — and their names, descriptions and parameter schemas travel in every
+/// goal turn's table). Earlier changes: 40_097 = 40_064 + 33 (`skill.list` / `skill.read`
+/// regained the "not an authorization / cannot grant" boundary wording); before that 57_915
+/// = 56_624 + 1_291 (doc.read, exec.run, background lifetime and fish-school task schema
+/// descriptions).
+const GOAL_TURN_DECLARATION_BYTES: usize = 44_599;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn goal_tool_declarations_and_prefix_size() {
     let fixture = Fixture::new(
@@ -173,32 +199,30 @@ async fn goal_tool_declarations_and_prefix_size() {
     );
     fixture.run(json!({"text": GOAL_INTENT})).await.unwrap();
     let request = fixture.last_request();
-    let plan = request
-        .tools
-        .iter()
-        .find(|tool| tool.name == "plan.update")
-        .unwrap();
-    let descriptions: usize = request
-        .tools
-        .iter()
-        .map(|tool| tool.description.chars().count())
-        .sum();
-    let declarations = serde_json::to_string(&request.tools)
-        .unwrap()
+    let declaration_bytes = serde_json::to_string(&request.tools).unwrap().len();
+    let system = normalized_system_text(&fixture, &request.messages)
         .chars()
         .count();
-    // The environment tail names the workspace in full (`cwd=D:/.../workspace`), so counting
-    // the raw text makes this budget depend on where the fixture happens to run: the same
-    // prompt measured 4975 under one temp root and 5005 under one 15 characters longer. What
-    // the budget is about is the text the harness writes, so the path is counted once.
-    let workspace = pet_kernel::paths::display_path(&fixture.workspace);
-    let prompt = system_text(&request.messages);
-    let system = prompt.replace(&workspace, "<workspace>").chars().count();
     eprintln!(
-        "plan={} descriptions={descriptions} declarations={declarations} system={system}",
-        plan.description.chars().count()
+        "declarations={} bytes={declaration_bytes} system={system}",
+        request.tools.len()
     );
     fixture.cleanup();
+    // The copy inside a declaration is product text and iterates between rounds; what must
+    // not move silently is the table every request re-sends. Pinning its entry count and
+    // serialized byte size makes a growth a reviewed baseline change instead of a drift,
+    // and the system section keeps its own ceiling.
+    assert_eq!(
+        request.tools.len(),
+        GOAL_TURN_DECLARATIONS,
+        "the goal turn declares {} tools",
+        request.tools.len()
+    );
+    assert_eq!(
+        declaration_bytes, GOAL_TURN_DECLARATION_BYTES,
+        "the goal turn's declarations grew to {declaration_bytes} bytes; update the baseline \
+         and say by how much"
+    );
     assert!(system < 5_000);
     let goal = request
         .tools
@@ -210,11 +234,19 @@ async fn goal_tool_declarations_and_prefix_size() {
         "must call goal.create before starting",
         "within one turn",
         "across turns",
-        "Invented quotes fail the audit",
+        "`basis` must be grounded in this turn's user request",
+        "Restating or compressing the sentence is fine",
+        "term or number the request never said fails the audit",
     ] {
         assert!(goal.description.contains(rule), "missing {rule}");
     }
     assert!(request.tools.iter().any(|tool| tool.name == "goal.update"));
+    let plan = request
+        .tools
+        .iter()
+        .find(|tool| tool.name == "plan.update")
+        .unwrap();
+    assert_eq!(plan.parameters["required"], json!(["items"]));
     for rule in [
         "3 or more steps",
         "multiple turns",
@@ -438,6 +470,7 @@ async fn goal_provenance_keeps_a_record_written_before_the_anchor_readable() {
     let store = fixture.harness.store();
     let acceptance = pet_harness::goals::acceptance::AcceptanceSpec {
         mode: pet_harness::goals::acceptance::AcceptanceMode::All,
+        judge: pet_harness::goals::acceptance::GoalJudge::Local,
         criteria: vec![pet_harness::goals::Criterion {
             id: "review".into(),
             statement: "The user approves the finished report".into(),
@@ -748,7 +781,9 @@ async fn a_model_goal_window_persists_namespaced_submission_and_dedup_ids() {
     assert!(id.strip_prefix("goal:model-").is_some_and(|hex| {
         hex.len() == 24 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
     }));
-    assert_window_delivery(&fixture, id).await;
+    // A model-created goal names its session in the audited basis turn, so the window runs
+    // on that session's branch — the branch whose assembler reads the goal block.
+    assert_window_delivery(&fixture, id, fixture.identity.clone()).await;
     fixture.cleanup();
 }
 
@@ -774,11 +809,22 @@ async fn a_user_goal_window_persists_namespaced_submission_and_dedup_ids() {
     assert!(id.strip_prefix("goal:").is_some_and(|hex| {
         hex.len() == 16 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
     }));
-    assert_window_delivery(&fixture, id).await;
+    // A page-created goal has no basis turn before its first window, so the namespaced
+    // identity remains the fallback for this one case.
+    let suffix = id.strip_prefix("goal:").unwrap();
+    let identity = Identity::new(
+        &fixture.identity.profile_id,
+        &fixture.identity.instance_id,
+        fixture.identity.instance_epoch,
+        &fixture.identity.backend_id,
+        &format!("session:goal-window-{suffix}"),
+        &format!("branch:goal-window-{suffix}"),
+    );
+    assert_window_delivery(&fixture, id, identity).await;
     fixture.cleanup();
 }
 
-async fn assert_window_delivery(fixture: &Fixture, id: &str) {
+async fn assert_window_delivery(fixture: &Fixture, id: &str, identity: Identity) {
     use pet_rpc::GoalPort;
 
     let store = fixture.harness.store();
@@ -789,14 +835,6 @@ async fn assert_window_delivery(fixture: &Fixture, id: &str) {
     let result = port.submit_window(&params).await.unwrap();
     assert_eq!(result["delivery"], "accepted", "{result}");
     assert_eq!(result["status"], "active", "{result}");
-    let identity = Identity::new(
-        &fixture.identity.profile_id,
-        &fixture.identity.instance_id,
-        fixture.identity.instance_epoch,
-        &fixture.identity.backend_id,
-        &format!("session:goal-window-{suffix}"),
-        &format!("branch:goal-window-{suffix}"),
-    );
     let dedup = pet_kernel::DedupKey::from_identity(
         &identity,
         &format!("submission:goal-window-{suffix}-{window}"),
@@ -935,6 +973,12 @@ async fn goal_tool_updates_and_keeps_an_audit_trail() {
 async fn submit_review_judges_the_turn_and_never_attests_for_the_user() {
     use pet_rpc::GoalPort;
 
+    // The independent evaluator's answer for this fixture. It is its own request — the fourth
+    // of the turn, after the producer writes, submits and answers — and it decides the rubric
+    // and objective coverage. The structural `sizeMin` a case varies stays the engine's own
+    // verifier's question, so a passing verdict and a red structural criterion can coexist.
+    const EVALUATOR_PASS: &str = r#"{"verdict":"pass","reason":"the report is on disk and states what was delivered","findings":[]}"#;
+
     for (label, size, manual, expected) in [
         ("machine", 5, false, "completed"),
         ("rejected-evidence", 20, false, "active"),
@@ -974,6 +1018,7 @@ async fn submit_review_judges_the_turn_and_never_attests_for_the_user() {
                 delay_ms: None,
             }]),
             ScriptedTurn::text("Here is the report."),
+            ScriptedTurn::text(EVALUATOR_PASS),
         ])));
         fixture.harness = Arc::new(
             Arc::try_unwrap(fixture.harness)
@@ -992,12 +1037,18 @@ async fn submit_review_judges_the_turn_and_never_attests_for_the_user() {
             )
             .await
             .unwrap();
-        let request = provider.last_request().unwrap();
-        let update = request
-            .tools
-            .iter()
-            .find(|tool| tool.name == "goal.update")
-            .unwrap();
+        // The last request of this turn is the independent evaluator's (no tools). The
+        // declaration this case is about is the producer's, whichever request carried it.
+        let update = provider
+            .requests()
+            .into_iter()
+            .find_map(|request| {
+                request
+                    .tools
+                    .into_iter()
+                    .find(|tool| tool.name == "goal.update")
+            })
+            .expect("the producer's request declares goal.update");
         assert!(update.parameters["properties"]["status"]["enum"]
             .as_array()
             .unwrap()
@@ -1005,6 +1056,32 @@ async fn submit_review_judges_the_turn_and_never_attests_for_the_user() {
         let port = goal_port(&fixture);
         let card = port.read(&json!({"goalId":id})).unwrap();
         assert_eq!(card["status"], expected, "{label}: {card}");
+        if expected == "completed" {
+            // The completion rests on the evaluator's own recorded pass for this turn. An
+            // unparsable or absent answer is `unknown`, and `unknown` never completes a goal.
+            let verdicts: Vec<_> = fixture
+                .harness
+                .store()
+                .read_all_events(&identity.session_id, &identity.branch_id)
+                .unwrap()
+                .into_iter()
+                .filter(|event| {
+                    event.payload["kind"] == "evaluator_verdict"
+                        && event.payload["goalId"].as_str() == Some(id.as_str())
+                })
+                .collect();
+            assert!(
+                verdicts
+                    .iter()
+                    .any(|event| event.payload["verdict"] == "pass"),
+                "{label}: completion needs the evaluator's recorded pass: {verdicts:?}"
+            );
+            assert_eq!(
+                verdicts.len(),
+                1,
+                "{label}: one subject is judged once, so no second settle: {verdicts:?}"
+            );
+        }
         assert_eq!(card["completionProposals"], 1, "{label}: {card}");
         if !machine_passes {
             assert_eq!(
@@ -1065,6 +1142,7 @@ async fn submit_review_judges_the_turn_and_never_attests_for_the_user() {
                         delay_ms: None,
                     }]),
                     ScriptedTurn::text("Submitted again."),
+                    ScriptedTurn::text(EVALUATOR_PASS),
                 ])));
                 fixture.harness = Arc::new(
                     Arc::try_unwrap(fixture.harness)
@@ -1163,6 +1241,19 @@ fn system_text(messages: &[pet_kernel::ports::ChatMessage]) -> String {
         .join("\n")
 }
 
+/// The system text with this fixture's workspace path normalized to `"<workspace>"`.
+///
+/// The path comes from the environment's temp root, not from the harness copy, and appears
+/// twice in the composed message (the capability snapshot's workspace line and the caller's
+/// root rule). Counting it raw makes the prompt budget depend on where the tests run.
+fn normalized_system_text(
+    fixture: &Fixture,
+    messages: &[pet_kernel::ports::ChatMessage],
+) -> String {
+    let workspace = pet_kernel::paths::display_path(&fixture.workspace);
+    system_text(messages).replace(&workspace, "<workspace>")
+}
+
 fn user_text(messages: &[pet_kernel::ports::ChatMessage]) -> String {
     messages
         .iter()
@@ -1205,7 +1296,7 @@ async fn a01_the_model_receives_the_versioned_working_protocol() {
         .await
         .expect("the turn runs");
     let messages = fixture.last_messages();
-    let system = system_text(&messages);
+    let system = normalized_system_text(&fixture, &messages);
 
     assert!(
         system.contains(pet_loop::BASE_PROMPT_VERSION),
@@ -1260,7 +1351,7 @@ async fn a01_the_model_receives_the_versioned_working_protocol() {
         "Act, preferring the smallest change",
         "Read what came back",
         "Verify before claiming completion",
-        "either correct what the check found, or stop and say what is blocking",
+        "correct what the check found, or stop and say what is blocking",
     ];
     let mut cursor = 0usize;
     for phase in phases {
@@ -1298,9 +1389,12 @@ async fn a01_the_model_receives_the_versioned_working_protocol() {
         pet_loop::base_system_prompt().chars().count()
     );
     // The whole system section — base prompt, capability snapshot and the caller's own
-    // rules — is re-sent on every request of every turn. Its budget is a fact worth
-    // pinning: a 6 000-token window (the smallest the harness's own tests exercise) has to
-    // still hold the protocol, the tool declarations and a task.
+    // rules — is re-sent on every request of every turn. Its budget is a fact worth pinning:
+    // with the workspace path normalized (the environment supplies it, not the harness copy),
+    // the text is held under 5 000 characters so the small-window tests (e.g.
+    // `h0_w67_tool_catalog`'s 4 000/600-token windows and `context_compaction`'s
+    // 9 000-token window) still have room to run the protocol alongside the declarations and
+    // a task.
     assert!(
         system.chars().count() < 5_000,
         "the composed system message is {} characters; that is more than the {} the small \
@@ -1309,6 +1403,22 @@ async fn a01_the_model_receives_the_versioned_working_protocol() {
         5_000
     );
     fixture.cleanup();
+}
+
+#[test]
+fn a01_existing_documents_are_edited_in_a_copy() {
+    let base = pet_loop::base_system_prompt();
+    for needle in [
+        "Document edits: fill a copy in place",
+        "keeping structure, styles and assets",
+        "rebuild layout only if asked or unavoidable, and say why",
+    ] {
+        assert!(
+            base.contains(needle),
+            "the base prompt has to keep an existing document intact while editing it \
+             ({needle:?}): {base}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1645,6 +1755,12 @@ async fn a03_the_tool_list_is_the_registry_the_request_actually_offers() {
         ]
         .map(str::to_string),
     );
+    // `wait` is built by `registry_with_host` only when the async-input port is wired, and the
+    // harness always wires it (task receipts, exec terminals, the blocking wait entry share one
+    // source). This baseline calls the constructor without that port — the fixture has no handle
+    // to the harness's own source — so the entry is named here for the same reason the memory and
+    // goal tools are: naming it keeps the guard exact instead of weakening it to a subset.
+    declared.push("wait".to_string());
     let mut named = snapshot_tools(&system);
     declared.sort();
     named.sort();
@@ -1957,12 +2073,126 @@ fn called_names(messages: &[pet_kernel::ports::ChatMessage]) -> Vec<String> {
         .collect()
 }
 
+/// Asserts the refused call shows up as one closed assistant/tool pair with `{}` arguments
+/// (never the raw refused arguments) in `messages`, and no secret marker leaks anywhere.
+fn assert_refused_pair_once(
+    messages: &[pet_kernel::ports::ChatMessage],
+    tool_name: &str,
+    secret: &str,
+) {
+    let calls: Vec<&pet_kernel::ports::WireToolCall> = messages
+        .iter()
+        .flat_map(|message| message.tool_calls.iter())
+        .filter(|call| call.name == tool_name)
+        .collect();
+    assert_eq!(
+        calls.len(),
+        1,
+        "refused call must appear exactly once as a paired call in this request: {messages:#?}"
+    );
+    let call = calls[0];
+    assert_eq!(
+        call.arguments, "{}",
+        "persistent refusal projection replays safe `{{}}` arguments, not raw model arguments"
+    );
+    let answers: Vec<&pet_kernel::ports::ChatMessage> = messages
+        .iter()
+        .filter(|message| message.role == Role::Tool && message.tool_call_id == call.id)
+        .collect();
+    assert_eq!(
+        answers.len(),
+        1,
+        "the refused call must have exactly one paired tool answer: {messages:#?}"
+    );
+    assert!(
+        messages.iter().all(|message| {
+            !message.text.contains(secret)
+                && message
+                    .tool_calls
+                    .iter()
+                    .all(|c| !c.arguments.contains(secret))
+        }),
+        "sensitive refused argument leaked into model-visible history: {messages:#?}"
+    );
+    for (index, message) in messages.iter().enumerate() {
+        if message.role != Role::Tool {
+            continue;
+        }
+        let declared = messages[..index]
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .filter(|c| c.id == message.tool_call_id)
+            .count();
+        let answered = messages[..=index]
+            .iter()
+            .filter(|m| m.role == Role::Tool && m.tool_call_id == message.tool_call_id)
+            .count();
+        assert_eq!(
+            declared, 1,
+            "every tool answer must have one preceding call: {messages:#?}"
+        );
+        assert_eq!(
+            answered, 1,
+            "no duplicated tool answers allowed: {messages:#?}"
+        );
+    }
+}
+
+/// Durable facts for a pre-operation refusal: exactly one `unpaired_synthetic` `not_started`
+/// `tool_result` carrying its bounded `summary`, and **no** `Category::ToolCall` row.
+fn single_synthetic_refusal_summary(fixture: &Fixture, refused_tool: &str, secret: &str) -> String {
+    use pet_kernel::event::Category;
+    let events = fixture
+        .harness
+        .store()
+        .read_all_events(&fixture.identity.session_id, &fixture.identity.branch_id)
+        .expect("read branch events");
+    assert!(
+        !events
+            .iter()
+            .any(|e| e.category == Category::ToolCall && e.payload["toolName"] == refused_tool),
+        "pre-operation refusal must not write a Category::ToolCall event"
+    );
+    let rows: Vec<&serde_json::Value> = events
+        .iter()
+        .filter(|e| {
+            e.category == Category::ToolResult
+                && e.payload["pairState"] == "unpaired_synthetic"
+                && e.payload["toolName"] == refused_tool
+        })
+        .map(|e| &e.payload)
+        .collect();
+    assert_eq!(
+        rows.len(),
+        1,
+        "exactly one durable synthetic refusal result for {refused_tool}: {rows:?}"
+    );
+    assert_eq!(rows[0]["outcome"], "not_started");
+    assert_eq!(rows[0]["pairState"], "unpaired_synthetic");
+    let serialized = serde_json::to_string(rows[0]).expect("serialize refusal payload");
+    assert!(
+        !serialized.contains(secret),
+        "durable refusal payload never carries raw sensitive arguments: {serialized}"
+    );
+    rows[0]["summary"]
+        .as_str()
+        .expect("refusal summary string")
+        .to_string()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a07_an_unknown_tool_is_visible_in_the_next_request() {
+    let secret = "SECRET_UNKNOWN_TOOL_ARG_4491";
     let script = Script::new(vec![
         ScriptedTurn::tool_use(vec![ScriptedToolCall {
             name: "does.not.exist".to_string(),
-            arguments: json!({"anything": 1}),
+            arguments: json!({"anything": 1, "note": secret}),
+            delay_ms: None,
+        }]),
+        // Round 2 runs a real read-only tool so the turn reaches round 3.
+        ScriptedTurn::tool_use(vec![ScriptedToolCall {
+            name: "fs.list".to_string(),
+            arguments: json!({"path": "."}),
             delay_ms: None,
         }]),
         ScriptedTurn::text("I will use a tool that exists."),
@@ -1972,41 +2202,93 @@ async fn a07_an_unknown_tool_is_visible_in_the_next_request() {
         .run(json!({"text": "use the tool"}))
         .await
         .expect("the turn runs");
-    assert_eq!(fixture.provider.call_count(), 2, "two rounds were asked");
-    let messages = fixture.last_messages();
+    assert_eq!(
+        fixture.provider.call_count(),
+        3,
+        "three rounds were asked in turn 1"
+    );
+    // A following turn on the same session/branch proves next-turn history projection.
+    fixture
+        .harness
+        .run_once(
+            fixture.identity.with_turn("turn:t2"),
+            "submission:sub2",
+            &json!({"text": "next turn please"}),
+            fixture.control(),
+        )
+        .await
+        .expect("second turn runs");
 
-    assert!(
-        called_names(&messages).contains(&"does.not.exist".to_string()),
-        "the second request has to show that the model asked for this call: {:?}",
-        called_names(&messages)
+    let requests = fixture.provider.requests();
+    assert_eq!(
+        requests.len(),
+        4,
+        "3 rounds in turn 1 + 1 round in turn 2: {}",
+        requests.len()
     );
-    let answer = messages
-        .iter()
-        .filter(|message| message.role == Role::Tool)
-        .map(|message| message.text.clone())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        answer.contains("unknown tool \"does.not.exist\""),
-        "the model has to be told *which* call was refused and why, not just that something \
-         failed: {answer}"
+    assert_eq!(
+        called_names(&requests[0].messages)
+            .iter()
+            .filter(|n| *n == "does.not.exist")
+            .count(),
+        0,
+        "round 1 request precedes the refusal"
     );
-    assert!(
-        answer.contains("did not run this call"),
-        "the refusal has to say nothing ran, so the model does not assume a side effect: \
-         {answer}"
+    for (label, request) in [
+        ("round 2", &requests[1]),
+        ("round 3", &requests[2]),
+        ("next turn", &requests[3]),
+    ] {
+        assert_refused_pair_once(&request.messages, "does.not.exist", secret);
+        let call_id = request
+            .messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .find(|c| c.name == "does.not.exist")
+            .map(|c| c.id.as_str())
+            .expect("refused call id");
+        let answer = tool_answer(&request.messages, call_id);
+        assert!(
+            answer.contains("unknown tool \"does.not.exist\""),
+            "{label} refusal names which tool was refused: {answer}"
+        );
+    }
+
+    let summary = single_synthetic_refusal_summary(&fixture, "does.not.exist", secret);
+    let round2_answer = {
+        let messages = &requests[1].messages;
+        let id = &messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .find(|c| c.name == "does.not.exist")
+            .expect("round 2 refused call")
+            .id;
+        tool_answer(messages, id)
+    };
+    // The model-visible text is the bounded durable summary itself; the durable row's
+    // `not_started`/`unpaired_synthetic` outcome (asserted above) is the structured fact that
+    // nothing ran — replacing the deleted transient `RejectedCall.answer` prose template.
+    assert_eq!(
+        round2_answer, summary,
+        "model receives the durable refusal summary verbatim, not a separate transient text"
     );
-    let _ = tool_answer(&messages, "unused");
     fixture.cleanup();
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn b03_a_prepare_failure_is_visible_in_the_next_request() {
+    let secret = "SECRET_PREPARE_FAIL_ARG_6630";
     let script = Script::new(vec![
         ScriptedTurn::tool_use(vec![ScriptedToolCall {
             name: "fs.read".to_string(),
-            // No `path`: the schema refuses this before anything runs.
-            arguments: json!({}),
+            // `path` is not a string (and a sensitive sibling field rides beside it): the
+            // schema/prepare step refuses this before anything runs.
+            arguments: json!({"path": 123, "note": secret}),
+            delay_ms: None,
+        }]),
+        ScriptedTurn::tool_use(vec![ScriptedToolCall {
+            name: "fs.list".to_string(),
+            arguments: json!({"path": "."}),
             delay_ms: None,
         }]),
         ScriptedTurn::text("the arguments needed a path."),
@@ -2016,27 +2298,69 @@ async fn b03_a_prepare_failure_is_visible_in_the_next_request() {
         .run(json!({"text": "read something"}))
         .await
         .expect("the turn runs");
-    assert_eq!(fixture.provider.call_count(), 2, "two rounds were asked");
-    let messages = fixture.last_messages();
-    assert!(
-        called_names(&messages).contains(&"fs.read".to_string()),
-        "the failed call has to be replayed as a call: {:?}",
-        called_names(&messages)
+    assert_eq!(
+        fixture.provider.call_count(),
+        3,
+        "three rounds were asked in turn 1"
     );
-    let answer = messages
+    fixture
+        .harness
+        .run_once(
+            fixture.identity.with_turn("turn:t2"),
+            "submission:sub2",
+            &json!({"text": "read something else"}),
+            fixture.control(),
+        )
+        .await
+        .expect("second turn runs");
+
+    let requests = fixture.provider.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        called_names(&requests[0].messages)
+            .iter()
+            .filter(|n| *n == "fs.read")
+            .count(),
+        0,
+        "round 1 request precedes the refusal"
+    );
+    for (label, request) in [
+        ("round 2", &requests[1]),
+        ("round 3", &requests[2]),
+        ("next turn", &requests[3]),
+    ] {
+        assert_refused_pair_once(&request.messages, "fs.read", secret);
+        let messages = &request.messages;
+        let id = &messages
+            .iter()
+            .flat_map(|m| m.tool_calls.iter())
+            .find(|c| c.name == "fs.read")
+            .expect("refused fs.read call")
+            .id;
+        let answer = tool_answer(messages, id);
+        assert!(
+            answer.to_lowercase().contains("path"),
+            "{label} refusal carries the field-level reason: {answer}"
+        );
+    }
+
+    let summary = single_synthetic_refusal_summary(&fixture, "fs.read", secret);
+    assert!(
+        summary.to_lowercase().contains("path"),
+        "durable summary names path: {summary}"
+    );
+    let round2 = &requests[1].messages;
+    let id = &round2
         .iter()
-        .filter(|message| message.role == Role::Tool)
-        .map(|message| message.text.clone())
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(
-        answer.contains("arguments were rejected before anything started"),
-        "the model has to see that its arguments were refused before any work started: \
-         {answer}"
-    );
-    assert!(
-        answer.to_lowercase().contains("path"),
-        "the refusal has to carry the field-level reason from the tool's own error: {answer}"
+        .flat_map(|m| m.tool_calls.iter())
+        .find(|c| c.name == "fs.read")
+        .expect("round 2 refused fs.read")
+        .id;
+    assert_eq!(
+        tool_answer(round2, id),
+        summary,
+        "model-visible refusal text is the durable summary; paired with outcome=not_started \
+         it states the pre-start refusal without the removed transient prose template"
     );
     fixture.cleanup();
 }
@@ -2058,7 +2382,7 @@ async fn a12_a_slow_request_cannot_outrun_the_turn_wall_clock() {
         // right and the test read it as "no request was ever sent".
         config.loop_config.budget.max_wall_clock_ms = 5_000;
         config.loop_config.wall_clock_explicit = true;
-        config.loop_config.budget.max_model_requests = 8;
+        config.loop_config.budget.max_model_requests = Some(8);
         config.loop_config.request_timeout_ms = 120_000;
     });
     let started = std::time::Instant::now();
@@ -2145,7 +2469,7 @@ async fn a13_the_wrap_up_does_not_reopen_reasoning_for_a_model_that_cannot_think
     .with_capabilities(capabilities);
     let fixture = Fixture::new("a13", script, |config: &mut HarnessConfig| {
         // One request is the whole budget: the second one can only be the wrap-up.
-        config.loop_config.budget.max_model_requests = 1;
+        config.loop_config.budget.max_model_requests = Some(1);
     });
     let _ = fixture.run(json!({"text": "do some work"})).await;
     assert!(
@@ -2178,7 +2502,7 @@ async fn a13_a_model_that_can_think_still_reasons_on_the_wrap_up() {
     }])])
     .with_capabilities(capabilities);
     let fixture = Fixture::new("a13-on", script, |config: &mut HarnessConfig| {
-        config.loop_config.budget.max_model_requests = 1;
+        config.loop_config.budget.max_model_requests = Some(1);
     });
     let _ = fixture.run(json!({"text": "do some work"})).await;
     assert!(

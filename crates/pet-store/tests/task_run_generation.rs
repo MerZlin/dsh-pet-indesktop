@@ -72,8 +72,40 @@ fn spawn_row(store: &Store, task_id: &str, state: &str) {
             wall_clock_ms: None,
             tool_time_ms: None,
             detached: false,
+            origin: Some("model_task_spawn".to_string()),
         })
         .expect("row written");
+}
+
+fn evaluator_spawn_row(binding: &pet_store::tasks::EvaluatorBinding) -> TaskChildRow {
+    TaskChildRow {
+        task_id: binding.task_id.clone(),
+        parent_turn_id: binding.parent_turn_id.clone(),
+        parent_session_id: "session:parent".into(),
+        child_session_id: format!("session:child:{}", binding.task_id),
+        workspace_mode: "read_only".into(),
+        allowed_paths: Vec::new(),
+        reserved_requests: 1,
+        state: "running".into(),
+        created_at: stamp(),
+        updated_at: stamp(),
+        role_id: Some("reviewer".into()),
+        role_name: Some("Reviewer".into()),
+        role_kind: Some("reviewer".into()),
+        role_model_connection_id: None,
+        role_model_id: None,
+        model_provider: None,
+        model_connection_id: None,
+        model_id: None,
+        model_protocol: None,
+        config_revision: None,
+        brief: None,
+        exec_snapshot: None,
+        wall_clock_ms: Some(60_000),
+        tool_time_ms: Some(30_000),
+        detached: false,
+        origin: None,
+    }
 }
 
 fn result_row(task_id: &str, generation: u64) -> TaskResultRow {
@@ -104,6 +136,138 @@ fn state_of(store: &Store, task_id: &str) -> String {
         .find(|row| row.task_id == task_id)
         .expect("the row")
         .state
+}
+
+#[test]
+fn evaluator_binding_accepts_one_matching_result_and_rejects_duplicates_and_stale_revisions() {
+    let root = temp_root("evaluator-binding");
+    let store = open(&root);
+    let binding = pet_store::tasks::EvaluatorBinding {
+        task_id: "task:evaluator".into(),
+        parent_turn_id: "turn:gen".into(),
+        goal_id: "goal:one".into(),
+        goal_revision: 3,
+        criterion_revision: 3,
+        workspace_digest: "sha256:tree".into(),
+        artifact_refs: vec!["sha256:artifact".into()],
+    };
+    store
+        .task_record_evaluator_spawn(evaluator_spawn_row(&binding), binding.clone())
+        .expect("binding persists");
+    let verdict = pet_store::tasks::EvaluatorSettlement {
+        task_id: binding.task_id.clone(),
+        parent_turn_id: binding.parent_turn_id.clone(),
+        goal_id: binding.goal_id.clone(),
+        goal_revision: binding.goal_revision,
+        criterion_revision: binding.criterion_revision,
+        workspace_digest: binding.workspace_digest.clone(),
+        artifact_refs: binding.artifact_refs.clone(),
+        verdict: "done".into(),
+        evidence_ref: "sha256:evidence".into(),
+    };
+    assert_eq!(
+        store
+            .task_settle_evaluator(verdict.clone())
+            .expect("first result"),
+        pet_store::tasks::EvaluatorSettleOutcome::Written
+    );
+    assert_eq!(
+        store
+            .task_settle_evaluator(verdict.clone())
+            .expect("duplicate result"),
+        pet_store::tasks::EvaluatorSettleOutcome::Duplicate
+    );
+    let mut stale = verdict;
+    stale.goal_revision += 1;
+    assert_eq!(
+        store.task_settle_evaluator(stale).expect("stale result"),
+        pet_store::tasks::EvaluatorSettleOutcome::Mismatch
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn evaluator_spawn_requires_a_read_only_reviewer_child() {
+    let root = temp_root("evaluator-spawn-guard");
+    let store = open(&root);
+    let binding = pet_store::tasks::EvaluatorBinding {
+        task_id: "task:evaluator-guard".into(),
+        parent_turn_id: "turn:gen".into(),
+        goal_id: "goal:one".into(),
+        goal_revision: 3,
+        criterion_revision: 3,
+        workspace_digest: "sha256:tree".into(),
+        artifact_refs: vec![],
+    };
+    let mut row = evaluator_spawn_row(&binding);
+    row.workspace_mode = "isolated_write".into();
+    assert!(
+        store.task_record_evaluator_spawn(row, binding).is_err(),
+        "an evaluator binding cannot be attached to a writable child"
+    );
+    assert!(store.task_children("turn:gen").expect("rows").is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_unsettled_evaluator_is_retired_as_unknown_and_cannot_later_settle() {
+    let root = temp_root("evaluator-recovery");
+    let store = open(&root);
+    let binding = pet_store::tasks::EvaluatorBinding {
+        task_id: "task:evaluator-recovery".into(),
+        parent_turn_id: "turn:gen".into(),
+        goal_id: "goal:one".into(),
+        goal_revision: 3,
+        criterion_revision: 3,
+        workspace_digest: "sha256:tree".into(),
+        artifact_refs: vec!["sha256:artifact".into()],
+    };
+    store
+        .task_record_evaluator_spawn(evaluator_spawn_row(&binding), binding.clone())
+        .expect("binding persists");
+    // Only the tasks the caller reconciled are retired. A task the caller does not name keeps
+    // its binding: startup recovery must not void a review another harness is still running.
+    let other = pet_store::tasks::EvaluatorBinding {
+        task_id: "task:evaluator-other".into(),
+        parent_turn_id: "turn:other".into(),
+        goal_id: "goal:two".into(),
+        goal_revision: 3,
+        criterion_revision: 3,
+        workspace_digest: "sha256:tree".into(),
+        artifact_refs: vec![],
+    };
+    store
+        .task_record_evaluator_spawn(evaluator_spawn_row(&other), other)
+        .expect("the live binding persists");
+    assert_eq!(
+        store
+            .task_retire_unsettled_evaluators_for(std::slice::from_ref(&binding.task_id), &stamp())
+            .expect("recover"),
+        1
+    );
+    let rows = store.task_evaluator_bindings("turn:gen").expect("read");
+    assert_eq!(rows[0].state, "unknown");
+    let untouched = store.task_evaluator_bindings("turn:other").expect("read");
+    assert_eq!(
+        untouched[0].state, "pending",
+        "a binding the caller did not name is not this pass's to retire"
+    );
+    let late = pet_store::tasks::EvaluatorSettlement {
+        task_id: binding.task_id,
+        parent_turn_id: binding.parent_turn_id,
+        goal_id: binding.goal_id,
+        goal_revision: binding.goal_revision,
+        criterion_revision: binding.criterion_revision,
+        workspace_digest: binding.workspace_digest,
+        artifact_refs: binding.artifact_refs,
+        verdict: "done".into(),
+        evidence_ref: "sha256:evidence".into(),
+    };
+    assert_eq!(
+        store.task_settle_evaluator(late).expect("late answer"),
+        pet_store::tasks::EvaluatorSettleOutcome::Mismatch
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -305,4 +469,31 @@ fn a_queued_run_owns_its_generation_before_it_waits() {
         "the queued run settles at its own revision"
     );
     assert_eq!(state_of(&store, "task:queued-gen"), "settled");
+}
+
+/// An old store without the `origin` column keeps its rows; reopening adds the column and the
+/// old row reads `None` (unknown), never a guessed source.
+#[test]
+fn an_old_store_adds_origin_and_old_rows_read_unknown() {
+    let root = temp_root("origin-migration");
+    let store = open(&root);
+    spawn_row(&store, "task:old-origin", "settled");
+    {
+        let rows = store.task_children("turn:gen").expect("rows");
+        assert_eq!(rows[0].origin.as_deref(), Some("model_task_spawn"));
+    }
+    let database = pet_store::schema::db_path(&root.join("store"));
+    {
+        let raw = rusqlite::Connection::open(&database).expect("raw");
+        raw.execute_batch("ALTER TABLE task_children DROP COLUMN origin")
+            .expect("shape of an older build");
+    }
+    drop(store);
+    let reopened = open(&root);
+    let rows = reopened.task_children("turn:gen").expect("rows");
+    assert_eq!(rows.len(), 1, "the old row is preserved");
+    assert_eq!(
+        rows[0].origin, None,
+        "a row written before origin existed is unknown, not guessed"
+    );
 }

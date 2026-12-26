@@ -64,7 +64,7 @@ fn open_store(root: &Path) -> Store {
     .expect("store opens")
 }
 
-fn connections_document(roles: Value) -> Value {
+fn connections_document(_roles: Value) -> Value {
     json!({
         "connections": [
             {
@@ -73,7 +73,11 @@ fn connections_document(roles: Value) -> Value {
                 "protocol": "openai_chat",
                 "baseUrl": "https://main.example.invalid/v1",
                 "credentialRef": "provider/main",
-                "models": [{"id": "main-model", "facts": {}}],
+                "models": [{"id": "main-model", "facts": {
+                    "contextWindow": {"value": 131072, "source": "user"},
+                    "maxOutputTokens": {"value": 8192, "source": "user"},
+                    "toolCalling": {"state": "supported", "source": "user"}
+                }}],
             },
             {
                 "connectionId": "conn:work",
@@ -84,18 +88,20 @@ fn connections_document(roles: Value) -> Value {
                 "models": [
                     {"id": "work-model", "facts": {
                         "contextWindow": {"value": 32768, "source": "user"},
-                        "maxOutputTokens": {"value": 4096, "source": "user"}
+                        "maxOutputTokens": {"value": 4096, "source": "user"},
+                        "toolCalling": {"state": "supported", "source": "user"}
                     }},
                     {"id": "review-model", "facts": {
                         "contextWindow": {"value": 16384, "source": "user"},
-                        "maxOutputTokens": {"value": 2048, "source": "user"}
+                        "maxOutputTokens": {"value": 2048, "source": "user"},
+                        "toolCalling": {"state": "supported", "source": "user"}
                     }}
                 ],
             },
         ],
         "assistantModelRef": {"connectionId": "conn:main", "modelId": "main-model"},
         "sessionModelRefs": {},
-        "fishSchool": {"enabled": true, "roles": roles},
+        "fishSchool": {"enabled": true},
     })
 }
 
@@ -119,6 +125,12 @@ fn three_roles() -> Value {
 }
 
 fn seed_connections(store: &Store, document: Value) {
+    for connection in ["conn:main", "conn:work"] {
+        std::env::set_var(
+            pet_harness::provider_factory::credential_env_name(connection),
+            "test-key-for-a-role",
+        );
+    }
     let service = ConfigService::new(store.clone());
     let current = service
         .get(ConfigService::CONNECTIONS)
@@ -239,8 +251,14 @@ fn service_with(
         seen: Arc::clone(&seen),
         hold,
     });
-    let service = TaskService::new(TaskConfig::new(cap), runner, root.join("tasks"))
-        .with_store(store.clone());
+    // The gated fixture ignores its cancel token until the test releases it, so a short idle
+    // drain keeps the stop-path tests fast; production defaults to 20 s.
+    let service = TaskService::new(
+        TaskConfig::new(cap).with_cancel_drain_idle_ms(80),
+        runner,
+        root.join("tasks"),
+    )
+    .with_store(store.clone());
     (service, seen, runs)
 }
 
@@ -252,12 +270,17 @@ fn item(role_id: &str, task: &str) -> BatchItemRequest {
     BatchItemRequest {
         request: SpawnRequest {
             task: task.to_string(),
-            workspace_mode: WorkspaceMode::ReadOnly,
+            workspace_mode: if role_id == "executor" {
+                WorkspaceMode::IsolatedWrite
+            } else {
+                WorkspaceMode::ReadOnly
+            },
             allowed_paths: Vec::new(),
             budget: TaskBudget::requests(1),
             deadline_ms: None,
             role_id: Some(role_id.to_string()),
             detach: false,
+            origin: Default::default(),
         },
         brief: ChildBrief::default(),
     }
@@ -744,7 +767,7 @@ async fn a_two_item_batch_passes_prepare_and_starts_two_children() {
     assert_eq!(body["kind"], json!("batch"), "{body}");
     assert_eq!(body["started"], json!(2), "{body}");
     assert_eq!(body["total"], json!(2), "{body}");
-    assert_eq!(body["items"][0]["roleId"], json!("executor"), "{body}");
+    assert_eq!(body["items"][0]["roleId"], json!("planner"), "{body}");
     assert_eq!(body["items"][1]["roleId"], json!("reviewer"), "{body}");
     let ids: BTreeSet<String> = body["items"]
         .as_array()
@@ -761,7 +784,7 @@ async fn a_two_item_batch_passes_prepare_and_starts_two_children() {
     let roles: BTreeSet<String> = rows.iter().filter_map(|row| row.role_id.clone()).collect();
     assert_eq!(
         roles,
-        BTreeSet::from(["executor".to_string(), "reviewer".to_string()]),
+        BTreeSet::from(["planner".to_string(), "reviewer".to_string()]),
         "role 不能是空：{rows:?}"
     );
 
@@ -820,7 +843,7 @@ async fn shards_pass_prepare_and_expand_to_three_children_with_their_share_text(
         .collect();
     assert_eq!(ids.len(), 3, "三个独立的 child：{body}");
     for entry in body["items"].as_array().expect("items") {
-        assert_eq!(entry["roleId"], json!("executor"), "片子不换角色：{body}");
+        assert_eq!(entry["roleId"], json!("planner"), "片子不换角色：{body}");
     }
 
     // 展开真的留在了原来的位置：每片带孩子自己的 `（k/3）` 文本
@@ -928,7 +951,7 @@ async fn the_single_shape_still_passes_prepare_and_keeps_its_refusals() {
 
     let rows = wait_rows(&store, turn, 1).await;
     assert_eq!(rows.len(), 1, "单任务一个 child：{rows:?}");
-    assert_eq!(rows[0].role_id.as_deref(), Some("executor"));
+    assert_eq!(rows[0].role_id.as_deref(), Some("planner"));
     let instructions = wait_instructions(&seen, 1).await;
     assert_eq!(instructions, vec!["读一下这个文件".to_string()]);
 }
@@ -1191,12 +1214,13 @@ async fn a_single_spawn_records_no_brief_and_keeps_its_receipt() {
 
     let request = SpawnRequest {
         task: "读一下这个文件".to_string(),
-        workspace_mode: WorkspaceMode::ReadOnly,
+        workspace_mode: WorkspaceMode::IsolatedWrite,
         allowed_paths: Vec::new(),
         budget: TaskBudget::requests(1),
         deadline_ms: None,
         role_id: Some("executor".to_string()),
         detach: false,
+        origin: Default::default(),
     };
     let receipt = tasks.spawn(&parent, request).await.expect("single spawn");
     assert!(
@@ -1370,6 +1394,7 @@ async fn a_store_failure_leaves_no_child_no_event_no_reservation_and_no_runner()
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -1638,8 +1663,9 @@ impl ChildPlan for GatePlan {
 async fn settle_after_gate(ctx: ChildRunContext, gate: Option<Gate>) -> ChildRunOutcome {
     match gate {
         Some((started, waiting, contexts)) => {
-            contexts.lock().expect("contexts").push(ctx.clone());
             let (tx, rx) = tokio::sync::oneshot::channel();
+            // Publish `started` and `waiting` before `contexts`: `wait_contexts` returns as
+            // soon as it observes the context, and callers immediately inspect `started()`.
             started
                 .lock()
                 .expect("started")
@@ -1648,6 +1674,7 @@ async fn settle_after_gate(ctx: ChildRunContext, gate: Option<Gate>) -> ChildRun
                 .lock()
                 .expect("waiting")
                 .insert(ctx.instruction.clone(), tx);
+            contexts.lock().expect("contexts").push(ctx);
             let _ = rx.await;
             settled()
         }
@@ -1685,12 +1712,20 @@ async fn wait_phase(tasks: &Arc<TaskService>, task_id: &str, want: ChildPhase) {
 }
 
 fn four_items() -> Vec<BatchItemRequest> {
-    vec![
+    let mut items = vec![
         item("executor", "写材料 A"),
         item("reviewer", "写材料 B"),
-        item("coordinator", "写材料 C"),
+        item("planner", "写材料 C"),
         item("executor", "写材料 D"),
-    ]
+    ];
+    // The two isolated-write jobs need disjoint paths; an empty allowlist claims the whole
+    // workspace and the service preflight now refuses that overlap just like the tool does.
+    for (index, entry) in items.iter_mut().enumerate() {
+        if entry.request.workspace_mode == WorkspaceMode::IsolatedWrite {
+            entry.request.allowed_paths = vec![format!("material-{index}.md")];
+        }
+    }
+    items
 }
 
 async fn batch_of_four(
@@ -1883,17 +1918,22 @@ async fn stopping_the_parent_settles_running_and_queued_children() {
         .finish_parent("turn:queue", ParentFinish::CancelRemaining)
         .await
         .expect("the parent stop is accepted");
-    // 替身 runner 故意不理取消 token（它等的是测试的放行），所以 `quiescent` 在这里
-    // 如实为 false —— 这是"收到请求但没自己停"，不是"还在跑"。要断言的是收口结果。
-    let _ = report.quiescent;
-    for role_entry in &items {
-        let child = tasks
-            .child(role_entry.task_id.as_deref().unwrap())
-            .expect("child");
-        assert!(
-            child.phase.is_terminal(),
-            "父停之后不许留下活着的孩子：{child:?}"
+    // 替身 runner 故意不理取消 token（它等的是测试的放行），所以正在跑的两胎在 idle
+    // drain 之后如实落为 `pending`，保持非终态、不伪造 cancelled，quiescent 为 false。
+    assert!(!report.quiescent, "{report:?}");
+    let running: Vec<String> = items[..2]
+        .iter()
+        .map(|entry| entry.task_id.clone().unwrap())
+        .collect();
+    assert_eq!(report.pending, running, "{report:?}");
+    for task_id in &running {
+        let child = tasks.child(task_id).expect("child");
+        assert_eq!(
+            child.phase,
+            ChildPhase::Running,
+            "没有真的停下来的孩子保持非终态：{child:?}"
         );
+        assert!(child.result.is_none(), "不伪造 cancelled 结果：{child:?}");
     }
     // 排队的那两个的真实结局是"没开始"，不是"失败"
     for task_id in &queued {
@@ -1905,6 +1945,11 @@ async fn stopping_the_parent_settles_running_and_queued_children() {
             result.summary
         );
     }
+    // 放行后它们才真正收口：pending 是"未证明停止"，不是"已被取消"。
+    _gate.release("写材料 A").await;
+    _gate.release("写材料 B").await;
+    wait_phase(&tasks, &running[0], ChildPhase::Settled).await;
+    wait_phase(&tasks, &running[1], ChildPhase::Settled).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1994,6 +2039,7 @@ async fn a_queued_row_restarts_as_an_explicit_not_started_terminal() {
             wall_clock_ms: None,
             tool_time_ms: None,
             detached: false,
+            origin: None,
         })
         .expect("the queued row is written");
 
@@ -2094,6 +2140,7 @@ async fn resuming_a_finished_child_keeps_its_identity_and_takes_the_new_prompt()
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2181,6 +2228,7 @@ async fn a_resumed_run_records_its_own_revision_and_the_first_run_stays_readable
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2243,6 +2291,7 @@ async fn resuming_a_child_that_is_still_running_is_refused() {
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2293,6 +2342,7 @@ async fn another_parent_or_session_cannot_resume_a_child() {
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2349,6 +2399,7 @@ async fn a_resume_over_the_cap_is_queued_and_starts_when_a_slot_frees() {
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2366,6 +2417,7 @@ async fn a_resume_over_the_cap_is_queued_and_starts_when_a_slot_frees() {
                 deadline_ms: None,
                 role_id: Some("reviewer".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2431,6 +2483,7 @@ async fn an_unknown_child_from_a_previous_process_is_never_resumed() {
             wall_clock_ms: None,
             tool_time_ms: None,
             detached: false,
+            origin: None,
         })
         .expect("row");
 
@@ -2471,6 +2524,7 @@ async fn a_settled_row_with_a_snapshot_from_a_previous_process_says_why_it_canno
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2577,6 +2631,7 @@ async fn a_durable_read_the_store_cannot_answer_is_not_an_unknown_task() {
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2739,6 +2794,7 @@ async fn a_settled_child_for(
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2913,6 +2969,7 @@ async fn a_renamed_role_or_a_changed_model_does_not_change_what_a_resume_runs() 
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -2922,11 +2979,9 @@ async fn a_renamed_role_or_a_changed_model_does_not_change_what_a_resume_runs() 
     wait_phase(&tasks, &task_id, ChildPhase::Settled).await;
     let before = gate_contexts(&gate).remove(0);
 
-    // 配置变了：角色改名、模型换到另一条连接
+    // 配置变了：主模型换到另一条连接
     let mut document = connections_document(three_roles());
-    document["fishSchool"]["roles"][1]["name"] = json!("改过名的力工");
-    document["fishSchool"]["roles"][1]["modelRef"] =
-        json!({"connectionId": "conn:work", "modelId": "review-model"});
+    document["assistantModelRef"] = json!({"connectionId": "conn:work", "modelId": "review-model"});
     seed_connections(&store, document);
 
     tasks
@@ -2953,10 +3008,10 @@ async fn a_renamed_role_or_a_changed_model_does_not_change_what_a_resume_runs() 
         .expect("a child row");
     assert_eq!(
         child["role"]["modelRef"]["modelId"],
-        json!("work-model"),
+        json!("main-model"),
         "resume 用了今天目录里的新模型：{child}"
     );
-    assert_ne!(child["role"]["name"], json!("改过名的力工"), "{child}");
+    assert_eq!(child["role"]["name"], json!("Planner"), "{child}");
 }
 
 // ---------------------------------------------------------------------------
@@ -3050,6 +3105,7 @@ async fn a_resume_pins_the_frozen_target_even_after_the_directory_moves() {
                 deadline_ms: None,
                 role_id: Some("executor".to_string()),
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -3065,8 +3121,7 @@ async fn a_resume_pins_the_frozen_target_even_after_the_directory_moves() {
 
     // 目录搬家：模型换人、facts 改小、协议与端点都换掉
     let mut document = connections_document(three_roles());
-    document["fishSchool"]["roles"][1]["modelRef"] =
-        json!({"connectionId": "conn:work", "modelId": "review-model"});
+    document["assistantModelRef"] = json!({"connectionId": "conn:work", "modelId": "review-model"});
     document["connections"][1]["models"][0]["facts"] = json!({
         "contextWindow": {"value": 999, "source": "user"},
         "maxOutputTokens": {"value": 111, "source": "user"},
@@ -3141,6 +3196,7 @@ async fn a_child_without_a_role_also_resumes_on_its_frozen_target() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         )
         .await
@@ -3217,6 +3273,7 @@ async fn a_row_without_an_execution_snapshot_is_refused_not_rebuilt() {
             wall_clock_ms: None,
             tool_time_ms: None,
             detached: false,
+            origin: None,
         })
         .expect("row");
 
@@ -3347,4 +3404,302 @@ async fn an_unreadable_directory_refuses_the_whole_batch_before_anything_is_crea
         2,
         "只有修好之后那一批落行"
     );
+}
+
+// ---------------------------------------------------------------------------
+// ⑪ 全自动批量：不传 roleId、自动角色/模型、预检拒绝、模型可见 schema
+// ---------------------------------------------------------------------------
+
+fn auto_item(task: &str, mode: WorkspaceMode) -> BatchItemRequest {
+    BatchItemRequest {
+        request: SpawnRequest {
+            task: task.to_string(),
+            workspace_mode: mode,
+            allowed_paths: Vec::new(),
+            budget: TaskBudget::requests(2),
+            deadline_ms: None,
+            role_id: None,
+            detach: false,
+            origin: Default::default(),
+        },
+        brief: ChildBrief::default(),
+    }
+}
+
+#[test]
+fn a_batch_without_role_ids_parses_and_leaves_the_role_to_the_service() {
+    let root = temp_root("no-role-parse");
+    let ctx = tool_context(&root);
+    let arguments = json!({
+        "shared": {"goal": "整理两份材料"},
+        "tasks": [
+            {"task": "读资料 A"},
+            {"task": "改文件 B", "workspaceMode": "isolated_write"}
+        ],
+    });
+    let SpawnShape::Batch(batch) = spawn_shape(&arguments, &ctx).expect("a roleless batch parses")
+    else {
+        panic!("tasks means batch");
+    };
+    assert_eq!(batch.items.len(), 2);
+    assert_eq!(batch.items[0].call.role_id, None);
+    assert_eq!(batch.items[1].call.role_id, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_service_assigns_auto_roles_and_model_snapshots_to_a_roleless_batch() {
+    let root = temp_root("no-role-auto");
+    let ws = workspace(&root);
+    let store = open_store(&root);
+    seed_connections(&store, connections_document(json!([])));
+    let (tasks, seen, _runs) = service(&root, &store, 4);
+    let parent = scope("turn:auto-batch", &ws);
+
+    let outcome = tasks
+        .spawn_batch(
+            &parent,
+            BatchRequest {
+                shared: shared(),
+                items: vec![
+                    auto_item("整理资料并给出计划", WorkspaceMode::ReadOnly),
+                    auto_item("实现这个小改动", WorkspaceMode::IsolatedWrite),
+                    auto_item("审查实现并找反例", WorkspaceMode::ReadOnly),
+                ],
+            },
+        )
+        .await;
+    assert!(outcome.refusal.is_none(), "{outcome:?}");
+    assert_eq!(outcome.items.len(), 3);
+    let roles: Vec<&str> = outcome
+        .items
+        .iter()
+        .map(|item| item.role_id.as_str())
+        .collect();
+    assert_eq!(
+        roles,
+        vec!["planner", "executor", "reviewer"],
+        "{outcome:?}"
+    );
+
+    let rows = wait_rows(&store, "turn:auto-batch", 3).await;
+    for row in &rows {
+        assert_eq!(
+            row.role_model_connection_id.as_deref(),
+            Some("conn:main"),
+            "{}",
+            row.role_id.as_deref().unwrap_or("missing role")
+        );
+        assert_eq!(row.role_model_id.as_deref(), Some("main-model"));
+        assert!(row.role_id.is_some(), "role id must be recorded: {row:?}");
+        let snapshot: Value = serde_json::from_str(
+            row.exec_snapshot
+                .as_deref()
+                .expect("the row carries its execution snapshot"),
+        )
+        .expect("snapshot is JSON");
+        let reason = snapshot["selectionReason"]
+            .as_str()
+            .expect("the snapshot records why the model was selected");
+        assert!(reason.contains("assistantModelRef"), "{reason}");
+    }
+    // The child's own system section carries the Harness-generated role duty.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while seen.lock().expect("seen").len() < 3 {
+        assert!(std::time::Instant::now() < deadline, "children never ran");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let contexts = seen.lock().expect("seen").clone();
+    let executor = contexts
+        .iter()
+        .find(|ctx| ctx.role_id.as_deref() == Some("executor"))
+        .expect("executor child");
+    let section = child_system_section(executor);
+    assert!(section.contains("Executor role (executor)"), "{section}");
+    assert!(section.contains("isolated copy"), "{section}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn service_preflight_refuses_overlapping_isolated_write_batch_before_side_effects() {
+    let root = temp_root("service-write-conflict");
+    let ws = workspace(&root);
+    let store = open_store(&root);
+    seed_connections(&store, connections_document(three_roles()));
+    let (tasks, seen, runs) = service(&root, &store, 4);
+    let parent = scope("turn:write-conflict", &ws);
+    let mut first = item("executor", "改 A");
+    first.request.allowed_paths = vec!["src/a.rs".to_string()];
+    let mut second = item("executor", "也改 A");
+    second.request.allowed_paths = vec!["src".to_string()];
+    let outcome = tasks
+        .spawn_batch(
+            &parent,
+            BatchRequest {
+                shared: shared(),
+                items: vec![first, second],
+            },
+        )
+        .await;
+    let refusal = outcome
+        .refusal
+        .as_deref()
+        .expect("the service preflight shares the tool's write-overlap rule");
+    assert!(
+        refusal.contains("tasks[0]") && refusal.contains("tasks[1]") && refusal.contains("src"),
+        "{refusal}"
+    );
+    assert!(outcome.items.is_empty(), "a refused batch starts nothing");
+    assert!(
+        store
+            .task_children("turn:write-conflict")
+            .expect("read rows")
+            .is_empty(),
+        "no durable row exists before preflight passes"
+    );
+    assert!(
+        runs.load(Ordering::SeqCst) == 0,
+        "no child runner was invoked"
+    );
+    assert!(seen.lock().expect("seen").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn preflight_refuses_a_batch_when_no_model_is_buildable_and_leaves_no_side_effect() {
+    let root = temp_root("model-preflight");
+    let ws = workspace(&root);
+    let store = open_store(&root);
+    // Two tests in one: a model without a window, and a connection whose key is never set.
+    for (label, document, expected) in [
+        (
+            "no-window",
+            json!({
+                "connections": [{
+                    "connectionId": "conn:main",
+                    "protocol": "openai_chat",
+                    "baseUrl": "https://main.example.invalid/v1",
+                    "models": [{"id": "main-model", "facts": {}}]
+                }],
+                "assistantModelRef": {"connectionId": "conn:main", "modelId": "main-model"},
+                "sessionModelRefs": {},
+                "fishSchool": {"enabled": true}
+            }),
+            "context window",
+        ),
+        (
+            "no-key",
+            json!({
+                "connections": [{
+                    "connectionId": "conn:unkeyed",
+                    "protocol": "openai_chat",
+                    "baseUrl": "https://unkeyed.example.invalid/v1",
+                    "models": [{"id": "unkeyed-model", "facts": {
+                        "contextWindow": {"value": 32768, "source": "user"},
+                        "maxOutputTokens": {"value": 4096, "source": "user"},
+                        "toolCalling": {"state": "supported", "source": "user"}
+                    }}]
+                }],
+                "assistantModelRef": {"connectionId": "conn:unkeyed", "modelId": "unkeyed-model"},
+                "sessionModelRefs": {},
+                "fishSchool": {"enabled": true}
+            }),
+            "unkeyed",
+        ),
+        (
+            "unknown-tool-calling",
+            json!({
+                "connections": [{
+                    "connectionId": "conn:main",
+                    "protocol": "openai_chat",
+                    "baseUrl": "https://main.example.invalid/v1",
+                    "models": [{"id": "main-model", "facts": {
+                        "contextWindow": {"value": 32768, "source": "user"},
+                        "maxOutputTokens": {"value": 4096, "source": "user"},
+                        "toolCalling": {"state": "unknown", "source": "absent"}
+                    }}]
+                }],
+                "assistantModelRef": {"connectionId": "conn:main", "modelId": "main-model"},
+                "sessionModelRefs": {},
+                "fishSchool": {"enabled": true}
+            }),
+            "tool calling unknown",
+        ),
+    ] {
+        seed_connections(&store, document);
+        let (tasks, seen, runs) = service(&root, &store, 4);
+        let parent = scope(&format!("turn:{label}"), &ws);
+        let outcome = tasks
+            .spawn_batch(
+                &parent,
+                BatchRequest {
+                    shared: shared(),
+                    items: vec![
+                        auto_item("整理资料", WorkspaceMode::ReadOnly),
+                        auto_item("实现改动", WorkspaceMode::IsolatedWrite),
+                    ],
+                },
+            )
+            .await;
+        let refusal = outcome
+            .refusal
+            .clone()
+            .unwrap_or_else(|| panic!("{label}: an unusable model must refuse the whole batch"));
+        assert!(
+            refusal.contains(expected) || refusal.contains("credential"),
+            "{label}: refusal names the reason: {refusal}"
+        );
+        assert!(outcome.items.is_empty(), "{label}: {outcome:?}");
+        assert!(store
+            .task_children(&format!("turn:{label}"))
+            .expect("rows")
+            .is_empty());
+        assert!(tasks.list(&format!("turn:{label}")).is_empty());
+        assert!(tasks.events(&format!("turn:{label}")).is_empty());
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            0,
+            "{label}: runner never called"
+        );
+        assert!(seen.lock().expect("seen").is_empty());
+    }
+}
+
+#[test]
+fn the_spawn_schema_drops_role_id_only_while_the_school_is_on() {
+    let root = temp_root("schema-auto");
+    let ws = workspace(&root);
+    let store = open_store(&root);
+    seed_connections(&store, connections_document(json!([])));
+    let (tasks, _seen, _runs) = service(&root, &store, 4);
+    let tool = spawn_tool(&tasks);
+    let descriptor = Tool::descriptor(&tool);
+    let items = &descriptor.parameters["properties"]["tasks"]["items"];
+    assert_eq!(items["required"], json!(["task"]), "{descriptor:?}");
+    assert!(
+        items["properties"].get("roleId").is_none(),
+        "the auto contract does not ask the model for roleId: {descriptor:?}"
+    );
+
+    // Fish school off: the legacy schema is byte-for-byte the old one.
+    let mut off = connections_document(json!([]));
+    off["fishSchool"] = json!({"enabled": false});
+    seed_connections(&store, off);
+    let service_off = TaskService::new(
+        TaskConfig::new(4),
+        Arc::new(Settle {
+            runs: Arc::new(AtomicUsize::new(0)),
+            seen: Arc::new(Mutex::new(Vec::new())),
+            hold: false,
+        }),
+        root.join("tasks-off"),
+    )
+    .with_store(store.clone());
+    let tool_off = spawn_tool(&service_off);
+    let legacy = Tool::descriptor(&tool_off);
+    let legacy_items = &legacy.parameters["properties"]["tasks"]["items"];
+    assert_eq!(
+        legacy_items["required"],
+        json!(["roleId", "task"]),
+        "{legacy:?}"
+    );
+    assert!(legacy_items["properties"].get("roleId").is_some());
+    let _ = ws;
 }

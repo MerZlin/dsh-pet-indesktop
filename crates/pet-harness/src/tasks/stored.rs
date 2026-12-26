@@ -1,9 +1,8 @@
 //! The durable answer for a child this process no longer holds (§16.7, T1 历史读).
 //!
 //! `HarnessTaskPort::read` answers a live child from the service. When the child is not in this
-//! process any more — after a restart, or when the parent turn has already ended — the only
-//! facts left are the two durable tables (`task_children`, `task_results`), and this module is
-//! the one place that turns them into a `taskRead` answer.
+//! process any more, this module projects `task_children` and `task_results` into a `taskRead`
+//! answer and attaches the usage recorded on the child's turn terminals.
 //!
 //! Three properties it owns, each one checkable from outside:
 //!
@@ -39,7 +38,7 @@ use serde_json::{json, Value};
 
 use pet_store::{Store, TaskChildRow, TaskResultRow};
 
-use crate::tasks::model::{namespaced_child_id, TaskIdentity};
+use crate::tasks::model::{namespaced_child_id, TaskIdentity, TaskOrigin};
 use crate::tasks::service::TaskError;
 
 /// The parent a durable read claims to be.
@@ -87,17 +86,29 @@ pub fn durable_child(
         });
     }
 
-    // The newest revision, not the first row: `task_results` accumulates revisions of the same
-    // child and is ordered oldest first.
-    let results = store
-        .task_results(&row.parent_turn_id)
-        .map_err(|error| TaskError::Store(error.to_string()))?;
+    // The newest revision visible in the branch's current history, not the first row and not
+    // the raw `task_results` index: a cleared boundary, retention or an unpublished lane event
+    // hides an eventized result, and the legacy index must not resurrect it. A turn row is what
+    // carries the session/branch coordinates; a row seeded without one keeps the old lookup.
+    let results = match store
+        .turn(&row.parent_turn_id)
+        .map_err(|error| TaskError::Store(error.to_string()))?
+    {
+        Some(turn) => store
+            .task_results_in_scope(&turn.session_id, &turn.branch_id)
+            .map_err(|error| TaskError::Store(error.to_string()))?,
+        None => store
+            .task_results(&row.parent_turn_id)
+            .map_err(|error| TaskError::Store(error.to_string()))?,
+    };
     let newest = results
         .iter()
         .filter(|result| result.task_id == row.task_id)
         .max_by_key(|result| result.result_revision);
 
-    Ok(Some(child_view(&row, newest)))
+    let mut view = child_view(&row, newest);
+    super::usage::attach(Some(store), &mut view);
+    Ok(Some(view))
 }
 
 /// Every recorded child of one parent turn, projected the way a live child is.
@@ -118,9 +129,17 @@ pub fn durable_children(store: &Store, parent_turn_id: &str) -> Result<Vec<Value
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let results = store
-        .task_results(parent_turn_id)
-        .map_err(|error| TaskError::Store(error.to_string()))?;
+    let results = match store
+        .turn(parent_turn_id)
+        .map_err(|error| TaskError::Store(error.to_string()))?
+    {
+        Some(turn) => store
+            .task_results_in_scope(&turn.session_id, &turn.branch_id)
+            .map_err(|error| TaskError::Store(error.to_string()))?,
+        None => store
+            .task_results(parent_turn_id)
+            .map_err(|error| TaskError::Store(error.to_string()))?,
+    };
     Ok(rows
         .iter()
         .map(|row| {
@@ -128,9 +147,68 @@ pub fn durable_children(store: &Store, parent_turn_id: &str) -> Result<Vec<Value
                 .iter()
                 .filter(|result| result.task_id == row.task_id)
                 .max_by_key(|result| result.result_revision);
-            list_item(row, newest)
+            let mut view = list_item(row, newest);
+            super::usage::attach(Some(store), &mut view);
+            view
         })
         .collect())
+}
+
+/// Aligns a list/tree's child rows with the branch's current visible result history.
+///
+/// A live service answers from its in-memory child slots, which can outlive a clear boundary
+/// or a retention pass; the durable path projects the same `result` field from the visible
+/// lineage. Both callers (`task.list` for the model and the RPC port) apply this one function
+/// so a cleared, retained-away or still-unpublished result is never shown by either reader.
+pub(crate) fn align_tree_results(
+    store: &Store,
+    session_id: &str,
+    branch_id: &str,
+    tree: &mut Value,
+) -> Result<(), TaskError> {
+    let Some(children) = tree.get_mut("children").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    if children.is_empty() {
+        return Ok(());
+    }
+    let results = store
+        .task_results_in_scope(session_id, branch_id)
+        .map_err(|error| TaskError::Store(error.to_string()))?;
+    for child in children {
+        let Some(task_id) = child["taskId"].as_str().map(str::to_string) else {
+            continue;
+        };
+        let newest = results
+            .iter()
+            .filter(|result| result.task_id == task_id)
+            .max_by_key(|result| result.result_revision);
+        let child_session = child["childSessionId"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        child["result"] = match newest {
+            Some(row) => result_view(row, &child_session),
+            None => Value::Null,
+        };
+    }
+    Ok(())
+}
+
+/// Marks a list answer as unreadable and drops every result the current scope did not prove.
+///
+/// A result left in the live tree before a failed scope read was not checked against the
+/// branch's visible history, so it must not be handed to the model or the wire. The next
+/// successful read rebuilds the tree from the service and restores whatever is still visible.
+pub(crate) fn mark_tree_read_failed(tree: &mut Value, reason: String) {
+    tree["readFailed"] = json!(true);
+    tree["readFailureReason"] = json!(reason);
+    tree["childrenUsage"] = Value::Null;
+    if let Some(children) = tree.get_mut("children").and_then(Value::as_array_mut) {
+        for child in children {
+            child["result"] = Value::Null;
+        }
+    }
 }
 
 /// `durable_children` for a service that may not have a store attached.
@@ -191,7 +269,11 @@ fn child_view(row: &TaskChildRow, newest: Option<&TaskResultRow>) -> Value {
         "workspaceMode": row.workspace_mode,
         // The record's own word, never a guess. A child a dead process left `running` reads
         // `running`; settling it from here would be a transition this module has no right to.
-        "phase": row.state,
+        // `wire_phase` maps a terminal-unpublished row to an existing non-terminal phase.
+        "phase": super::service::delivery::wire_phase(&row.state),
+        // A row that predates the column reads `unknown`; provenance is never guessed from the
+        // prompt text or the role id.
+        "origin": TaskOrigin::parse(row.origin.as_deref()).as_str(),
         // F3B C1: the spawn's own detach authorization, read from the row. A durable `queued`
         // row on a finished turn is waiting for a slot only while this is true.
         "detached": row.detached,
@@ -244,7 +326,7 @@ fn list_item(row: &TaskChildRow, newest: Option<&TaskResultRow>) -> Value {
 /// One recorded result, complete: the same field set the live `TaskResult::to_view` carries, so a
 /// reader that saw the child while it was running sees the settled one with no field it has to
 /// renounce.
-fn result_view(row: &TaskResultRow, child_session_id: &str) -> Value {
+pub(crate) fn result_view(row: &TaskResultRow, child_session_id: &str) -> Value {
     json!({
         "taskId": row.task_id,
         "parentTurnId": row.parent_turn_id,
@@ -357,6 +439,7 @@ mod tests {
                 detached: false,
                 wall_clock_ms: None,
                 tool_time_ms: None,
+                origin: None,
             })
             .expect("the spawn row is recorded");
     }
@@ -383,6 +466,21 @@ mod tests {
             .expect("the result row is recorded");
     }
 
+    #[test]
+    fn settled_child_without_terminal_keeps_its_result_and_unknown_cost() {
+        let store = temp_store("no-terminal");
+        seed_child(&store, TURN, SESSION, "settled");
+        seed_result(&store, TURN, 1);
+        let view = durable_child(&store, &claim(TURN, SESSION), TASK)
+            .unwrap()
+            .unwrap();
+        assert_eq!(view["result"]["requestsUsed"], 1);
+        assert_eq!(view.get("usage"), Some(&Value::Null));
+        assert_eq!(view["usageUnavailableReason"], "missing_terminal");
+        let children = durable_children(&store, TURN).unwrap();
+        assert_eq!(children[0].get("usage"), Some(&Value::Null));
+    }
+
     /// A recorded child answers, and the answer is complete rather than the three fields the
     /// first implementation returned.
     #[test]
@@ -398,6 +496,11 @@ mod tests {
         assert_eq!(view["kind"], json!("taskRead"));
         assert_eq!(view["taskId"], json!(TASK));
         assert_eq!(view["parentTurnId"], json!(TURN));
+        assert_eq!(
+            view["origin"],
+            json!("unknown"),
+            "a row written before origin existed is unknown, never guessed"
+        );
         assert_eq!(
             view["phase"],
             json!("running"),

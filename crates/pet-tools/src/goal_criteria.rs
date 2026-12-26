@@ -48,8 +48,8 @@ pub fn criteria_schema() -> Value {
     json!({
         "type": "array",
         "maxItems": CRITERIA_LIMIT,
-        "description": "Optional machine-checkable conditions. Omit the whole list when none \
-            of the shapes below fits; the goal then waits for the user's manual confirmation.",
+        "description": "Optional machine-checkable conditions; omit if none fits (manual \
+            confirm).",
         "items": {
             "type": "object",
             "additionalProperties": false,
@@ -58,7 +58,7 @@ pub fn criteria_schema() -> Value {
                 "id": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Short, unique within this goal."
+                    "description": "Short, unique in goal."
                 },
                 "statement": {
                     "type": "string",
@@ -67,34 +67,34 @@ pub fn criteria_schema() -> Value {
                 },
                 "required": {
                     "type": "boolean",
-                    "description": "The goal is complete only when every required criterion is met."
+                    "description": "Complete once all required criteria met."
                 },
                 "kind": {
+                    "type": "string",
                     "enum": ["artifact", "rubric", "manual"],
-                    "description": "artifact: a file the work must produce. rubric: a pinned \
-                        rubric an independent judge evaluates. manual: the user confirms it; \
-                        evidence is {}."
+                    "description": "artifact: file to produce; rubric: pinned rubric judged \
+                        independently; manual: user confirms (evidence {})."
                 },
                 "evidence": {
                     "type": "object",
                     "additionalProperties": false,
                     "description": format!(
-                        "artifact: {ARTIFACT_EXAMPLE} — expect is an object with at least one of \
-                         exists, sha256, sizeMin. rubric: rubricRef, judgeRef, rubricSha. manual: {{}}."
+                        "artifact: {ARTIFACT_EXAMPLE}; expect: one+ of exists, sha256, sizeMin. \
+                         rubric: rubricRef, judgeRef, rubricSha. manual: {{}}."
                     ),
                     "properties": {
                         "path": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "artifact: workspace-relative path of the file the \
-                                work must produce."
+                            "description": "artifact: workspace-relative path the work must \
+                                produce."
                         },
                         "expect": {
                             "type": "object",
                             "minProperties": 1,
                             "additionalProperties": false,
-                            "description": "artifact: what must hold about that file. Only these \
-                                keys are evaluated; a sentence here is not a check.",
+                            "description": "artifact: what must hold; only these keys \
+                                evaluated; not a sentence.",
                             "properties": {
                                 "exists": {
                                     "type": "boolean",
@@ -114,7 +114,7 @@ pub fn criteria_schema() -> Value {
                         "rubricRef": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "rubric: reference to the pinned rubric text."
+                            "description": "rubric: reference to the pinned rubric."
                         },
                         "judgeRef": {
                             "type": "string",
@@ -123,14 +123,15 @@ pub fn criteria_schema() -> Value {
                         },
                         "rubricSha": {
                             "type": "string",
-                            "description": "rubric: digest of the pinned rubric text, as \
+                            "description": "rubric: digest of the pinned rubric, as \
                                 sha256:<64 hex>."
                         }
                     }
                 },
                 "independence": {
+                    "type": "string",
                     "enum": ["machine", "user_attested"],
-                    "description": "machine for artifact and rubric; user_attested for manual."
+                    "description": "machine: artifact/rubric; user_attested: manual."
                 }
             }
         }

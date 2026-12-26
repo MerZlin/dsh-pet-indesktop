@@ -55,7 +55,7 @@ pub enum ApplicationVerdict {
     Unavailable,
 }
 
-pub(super) const INVALIDATION: &str = "history_memory_invalidated";
+pub(crate) const INVALIDATION: &str = "history_memory_invalidated";
 
 pub(crate) fn visible_history_coordinate(
     conn: &rusqlite::Connection,
@@ -238,35 +238,89 @@ fn proof_scope<'a>(
 ///
 /// One implementation for every observation point: a source is accepted only if its branch
 /// is the live branch or an ancestor at or below the fork cut.
+/// One fork declaration as the proof-lineage walk reads it.
+struct ProofForkRow {
+    parent: String,
+    cut: Option<i64>,
+    anchor_branch: Option<String>,
+    anchor_sequence: Option<i64>,
+    child: String,
+}
+
+impl ProofForkRow {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProofForkRow> {
+        Ok(ProofForkRow {
+            parent: row.get(0)?,
+            cut: row.get(1)?,
+            anchor_branch: row.get(2)?,
+            anchor_sequence: row.get(3)?,
+            child: row.get(4)?,
+        })
+    }
+}
+
 fn proof_lineage(
     connection: &rusqlite::Connection,
     identity: &Identity,
     declaration: bool,
 ) -> Result<Vec<(String, u64)>, StoreError> {
-    let mut lineage = vec![(identity.branch_id.clone(), i64::MAX as u64)];
-    if declaration {
-        let mut parent = connection
-            .prepare(
-                "SELECT branch_id, json_extract(envelope,'$.payload.forkedAtSequence')
+    let leaf_through = i64::MAX as u64;
+    if !declaration {
+        return Ok(vec![(identity.branch_id.clone(), leaf_through)]);
+    }
+
+    let mut branches_leaf_first: Vec<String> = vec![identity.branch_id.clone()];
+    let mut cuts_leaf_first: Vec<u64> = Vec::new();
+    let mut ancestor_anchors: Vec<(String, u64, String)> = Vec::new();
+    let mut statement = connection
+        .prepare(
+            "SELECT branch_id,
+                    json_extract(envelope,'$.payload.forkedAtSequence'),
+                    json_extract(envelope,'$.payload.anchorBranchId'),
+                    json_extract(envelope,'$.payload.anchorSequence'),
+                    json_extract(envelope,'$.payload.branchId')
              FROM events WHERE session_id=?1 AND category='branch' AND published_at IS NOT NULL
              AND json_extract(envelope,'$.payload.branchId')=?2",
-            )
+        )
+        .map_err(|error| classify_sqlite(&error))?;
+    let mut complete = false;
+    // Same cap as `branch::lineage`: a fork chain is not allowed to be unbounded, so a
+    // cyclic or absurdly deep declaration fails closed instead of looping here.
+    for _ in 0..=crate::branch::MAX_LINEAGE_DEPTH {
+        let current = branches_leaf_first
+            .last()
+            .expect("the live branch is always present")
+            .clone();
+        let row = statement
+            .query_row(params![identity.session_id, current], ProofForkRow::read)
+            .optional()
             .map_err(|error| classify_sqlite(&error))?;
-        // Same cap as `branch::lineage`: a fork chain is not allowed to be unbounded, so a
-        // cyclic or absurdly deep declaration fails closed instead of looping here.
-        for _ in 0..=crate::branch::MAX_LINEAGE_DEPTH {
-            let Some((branch, through)) = parent
-                .query_row(
-                    params![identity.session_id, &lineage.last().expect("live branch").0],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, u64>(1)?)),
-                )
-                .optional()
-                .map_err(|error| classify_sqlite(&error))?
-            else {
-                return Ok(lineage);
-            };
-            lineage.push((branch, through));
+        let Some(ProofForkRow {
+            parent,
+            cut,
+            anchor_branch,
+            anchor_sequence,
+            child,
+        }) = row
+        else {
+            complete = true;
+            break;
+        };
+        let cut = cut
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| {
+                StoreError::IllegalState("fork cut is not an unsigned sequence".into())
+            })?;
+        if let (Some(anchor_branch), Some(anchor_sequence)) = (anchor_branch, anchor_sequence) {
+            let anchor_sequence = u64::try_from(anchor_sequence).map_err(|_| {
+                StoreError::IllegalState("fork anchor sequence is not unsigned".into())
+            })?;
+            ancestor_anchors.push((anchor_branch, anchor_sequence, child));
         }
+        cuts_leaf_first.push(cut);
+        branches_leaf_first.push(parent);
+    }
+    if !complete {
         return Err(StoreError::BranchUnrecoverable {
             branch_id: identity.branch_id.clone(),
             reason: "lineage_too_deep",
@@ -276,6 +330,25 @@ fn proof_lineage(
             ),
         });
     }
+
+    let branches: Vec<String> = branches_leaf_first.into_iter().rev().collect();
+    let local_cuts: Vec<Option<u64>> = cuts_leaf_first
+        .into_iter()
+        .rev()
+        .map(Some)
+        .chain(std::iter::once(None))
+        .collect();
+    let ancestor_caps = crate::branch::ancestor_anchor_caps(&branches, &ancestor_anchors);
+    let effective: Vec<u64> = local_cuts
+        .into_iter()
+        .zip(ancestor_caps)
+        .map(|(cut, cap)| {
+            let cut = cut.unwrap_or(leaf_through);
+            cap.map_or(cut, |cap| cut.min(cap))
+        })
+        .collect();
+    let mut lineage: Vec<(String, u64)> = branches.into_iter().zip(effective).collect();
+    lineage.reverse();
     Ok(lineage)
 }
 
@@ -513,6 +586,11 @@ impl Store {
         let mode = mode.to_string();
         self.inner.writer.run(move |connection| {
             let transaction = connection.transaction().map_err(|error| classify_sqlite(&error))?;
+            let legacy = crate::tasks::record_legacy_lane_boundaries_in_tx(
+                &transaction,
+                &identity,
+                &mode,
+            )?;
             let watermark: u64 = transaction.query_row(
                 "SELECT COALESCE(MAX(row_id), 0) FROM events WHERE session_id=?1 \
                  AND json_extract(envelope,'$.identity.profileId')=?2 \
@@ -536,6 +614,15 @@ impl Store {
                     continue;
                 }
                 let scoped = Identity { branch_id: branch.clone(), ..identity.clone() };
+                if crate::tasks::branch_is_cleared_legacy_lane_only(
+                    &transaction,
+                    &identity,
+                    branch,
+                    &legacy.backends,
+                )? {
+                    cutoffs.insert(branch.clone(), 0);
+                    continue;
+                }
                 if !empty_default_root(&transaction, &scoped)?
                     && !empty_fork_at(&transaction, &scoped, watermark)?
                 {
@@ -543,10 +630,15 @@ impl Store {
                 }
                 cutoffs.insert(branch.clone(), 0);
             }
+            let legacy_index_through = crate::tasks::legacy_result_index_cutoff_in_tx(
+                &transaction,
+                &identity.session_id,
+            )?;
             recovery::record_audit(&transaction, INVALIDATION, &json!({
                 "sessionId": identity.session_id, "profileId": identity.profile_id,
                 "backendId": identity.backend_id, "throughRowId": watermark, "mode": mode,
                 "branchCutoffs": cutoffs,
+                "legacyIndexThroughRowId": legacy_index_through,
             }))?;
             // The new floor is in this same transaction, so a refusal whose row it has
             // passed is removed atomically with the record that proves it can never be
@@ -559,6 +651,7 @@ impl Store {
                 coordinates.insert(branch.clone(), json!({"visibleThroughSequence":through,"historyVersion":version}));
             }
             let own = coordinates.get(&identity.branch_id).cloned().ok_or_else(unknown_history_coordinate)?;
+            crate::failpoint::hit(crate::tasks::HISTORY_CLEAR_BEFORE_COMMIT_SEAM);
             transaction.commit().map_err(|error| classify_sqlite(&error))?;
             Ok(json!({"kind":"historyInvalidated","invalidated":true,"branchCoordinates":coordinates,
                       "visibleThroughSequence":own["visibleThroughSequence"],"historyVersion":own["historyVersion"]}))

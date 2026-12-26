@@ -38,6 +38,7 @@ pub(super) async fn run(
     workspace: &Path,
     identity: &Identity,
     verification_id: String,
+    cancel: pet_kernel::CancelToken,
 ) -> Result<VerificationOutcome, String> {
     let context = VerifyContext {
         turn_id: identity.turn_id.clone().ok_or("missing turn")?,
@@ -45,6 +46,7 @@ pub(super) async fn run(
         workspace_root: workspace.to_path_buf(),
         target: identity.clone(),
         spec: spec(criterion, workspace)?,
+        cancel,
     };
     let spec = &criterion.evidence;
     let mut outcome = pet_loop::ProcessVerifier::with_timeout_ms(

@@ -135,10 +135,21 @@ async fn a_panicking_turn_releases_its_claim_on_the_branch() {
         });
     wait_until_clear(&harness, "session:registry", "branch:main").await;
     // Drop the harness first: its store keeps the lease and the SQLite handles open, and
-    // on Windows the directory cannot be removed while they are (a swallowed error here
-    // would leave a temp root behind on every run).
+    // on Windows the directory cannot be removed while they are. Clearing the in-memory
+    // registry does not itself prove those handles have finished closing.
     drop(harness);
-    let _ = std::fs::remove_dir_all(&root);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        match std::fs::remove_dir_all(&root) {
+            Ok(()) => break,
+            Err(_) if !root.exists() => break,
+            Err(error) if Instant::now() < deadline => {
+                let _ = error;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("could not remove the temp root {}: {error}", root.display()),
+        }
+    }
     assert!(
         !root.exists(),
         "the temp root was left behind: {}",

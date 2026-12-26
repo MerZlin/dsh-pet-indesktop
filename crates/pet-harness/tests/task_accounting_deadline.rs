@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -246,7 +246,7 @@ fn config(root: &Path, max_model_requests: u64) -> HarnessConfig {
     config.loop_config.model_id = "loopback-model".to_string();
     config.loop_config.provider_id = "openai".to_string();
     config.loop_config.max_output_tokens = Some(512);
-    config.loop_config.budget.max_model_requests = max_model_requests;
+    config.loop_config.budget.max_model_requests = Some(max_model_requests);
     config.loop_config.budget.max_wall_clock_ms = 120_000;
     config.loop_config.wall_clock_explicit = true;
     config.policy =
@@ -302,6 +302,26 @@ fn budget_row(harness: &Harness, turn: &str) -> Value {
         .unwrap_or_else(|| panic!("no task_budget row for {turn}"))
 }
 
+/// Blocks until the child of `turn` has written its result row, so the parent's
+/// answer request always sees the result the way T2 folds it.
+fn wait_for_child_result(slot: &OnceLock<pet_store::Store>, turn: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if slot
+            .get()
+            .and_then(|store| store.task_results(turn).ok())
+            .is_some_and(|rows| !rows.is_empty())
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no child result row for {turn}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 async fn wait_for_budget_row(harness: &Harness, turn: &str) -> Value {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
@@ -331,14 +351,15 @@ async fn wait_until(mut condition: impl FnMut() -> bool, label: &str) {
 }
 
 /// A request the model would have to answer with the parent's table attached. A child turn
-/// has no `task.*` tool in its table, so this is the difference between the two callers of
-/// one harness provider without a second provider instance.
+/// has no parent scheduling `task.*` tool in its table (only `task.respond`), so this is the
+/// difference between the two callers of one harness provider without a second provider
+/// instance.
 fn is_child_request(request: &ProviderRequest) -> bool {
     !request.tools.is_empty()
         && !request
             .tools
             .iter()
-            .any(|tool| tool.name.starts_with("task."))
+            .any(|tool| tool.name.starts_with("task.") && tool.name != "task.respond")
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -682,7 +703,26 @@ async fn a_legacy_child_call_cut_by_the_hard_deadline_books_one_row() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_real_call_that_answers_request_rejected_still_books_one_row() {
     let root = temp_root("legacy-rejected");
-    let endpoint = Endpoint::start(delegating_handler(json!({"modelRequests": 3}))).await;
+    let turn = "turn:legacy-rejected";
+    let store_slot: Arc<OnceLock<pet_store::Store>> = Arc::new(OnceLock::new());
+    let handler_slot = Arc::clone(&store_slot);
+    let endpoint = Endpoint::start(Arc::new(move |body: &Value| {
+        if tool_results(body).is_empty() {
+            tool_call_body(
+                &wire_name_for(body, "spawn"),
+                &json!({
+                    "task": "read notes.txt",
+                    "workspaceMode": "read_only",
+                    "detach": true,
+                    "budget": {"modelRequests": 3},
+                }),
+            )
+        } else {
+            wait_for_child_result(&handler_slot, turn);
+            final_text_body("delegated")
+        }
+    }))
+    .await;
     let (provider, handles) = child_doubles(
         &endpoint,
         ChildMode::RejectAfterCall,
@@ -693,7 +733,9 @@ async fn a_real_call_that_answers_request_rejected_still_books_one_row() {
         .with_workflow(ApprovalPolicy::Allow)
         .with_provider(provider);
     enable_detached_children(&harness);
-    let turn = "turn:legacy-rejected";
+    store_slot
+        .set(harness.store().clone())
+        .expect("the store slot is set once");
     let report = harness
         .run_once(
             identity(turn),
@@ -703,7 +745,10 @@ async fn a_real_call_that_answers_request_rejected_still_books_one_row() {
         )
         .await
         .unwrap();
-    assert_eq!(report.model_calls, 2, "{report:?}");
+    assert_eq!(
+        report.model_calls, 3,
+        "the spawn, the answer, and the answer that folded the child's result: {report:?}"
+    );
     assert_eq!(handles.child_calls.load(Ordering::SeqCst), 1);
     let budget = wait_for_budget_row(&harness, turn).await;
     let (task_id, spent) = budget["spentByChild"]
@@ -724,7 +769,11 @@ async fn a_real_call_that_answers_request_rejected_still_books_one_row() {
         "the row records that the provider reported no usage: {}",
         rows[0]
     );
-    assert_eq!(endpoint.requests(), 2);
+    assert_eq!(
+        endpoint.requests(),
+        3,
+        "the parent's three POSTs; the child never reached the wire"
+    );
     drop(harness);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -736,7 +785,26 @@ async fn a_real_call_that_answers_request_rejected_still_books_one_row() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_child_stop_before_the_adapter_sends_and_books_nothing() {
     let root = temp_root("child-stop");
-    let endpoint = Endpoint::start(delegating_handler(json!({"modelRequests": 3}))).await;
+    let turn = "turn:child-stop";
+    let store_slot: Arc<OnceLock<pet_store::Store>> = Arc::new(OnceLock::new());
+    let handler_slot = Arc::clone(&store_slot);
+    let endpoint = Endpoint::start(Arc::new(move |body: &Value| {
+        if tool_results(body).is_empty() {
+            tool_call_body(
+                &wire_name_for(body, "spawn"),
+                &json!({
+                    "task": "read notes.txt",
+                    "workspaceMode": "read_only",
+                    "detach": true,
+                    "budget": {"modelRequests": 3},
+                }),
+            )
+        } else {
+            wait_for_child_result(&handler_slot, turn);
+            final_text_body("delegated")
+        }
+    }))
+    .await;
     let (provider, handles) = child_doubles(
         &endpoint,
         ChildMode::StopBeforeAdapter,
@@ -747,7 +815,9 @@ async fn a_child_stop_before_the_adapter_sends_and_books_nothing() {
         .with_workflow(ApprovalPolicy::Allow)
         .with_provider(provider);
     enable_detached_children(&harness);
-    let turn = "turn:child-stop";
+    store_slot
+        .set(harness.store().clone())
+        .expect("the store slot is set once");
     let identity = identity(turn);
     let parent = harness.clone();
     let run = tokio::spawn(async move {
@@ -778,9 +848,12 @@ async fn a_child_stop_before_the_adapter_sends_and_books_nothing() {
         .await
         .expect("the child stops");
     let report = run.await.unwrap();
-    assert_eq!(report.model_calls, 2, "{report:?}");
+    assert_eq!(
+        report.model_calls, 3,
+        "the spawn, the answer, and the answer that folded the cancelled child's result: {report:?}"
+    );
     let budget = wait_for_budget_row(&harness, turn).await;
-    assert_eq!(budget["parentSpent"], 2);
+    assert_eq!(budget["parentSpent"], 3);
     assert!(
         budget["spentByChild"].as_object().unwrap().is_empty(),
         "the stop landed before the child's adapter authorized anything: {budget}"
@@ -790,7 +863,7 @@ async fn a_child_stop_before_the_adapter_sends_and_books_nothing() {
         rows.is_empty(),
         "a call that never reached the adapter books no row: {rows:?}"
     );
-    assert_eq!(endpoint.requests(), 2, "only the parent's two POSTs");
+    assert_eq!(endpoint.requests(), 3, "only the parent's three POSTs");
     drop(harness);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -869,7 +942,36 @@ async fn a_child_deadline_before_the_first_frame_settles_the_started_turn_once()
         .to_string()
         .contains("budget_wall_clock"));
     let projection = harness.store().turn(&child_turn).unwrap().unwrap();
-    assert_eq!(projection.terminal_state.as_deref(), Some("failed"));
+    assert_eq!(
+        projection.terminal_state.as_deref(),
+        Some("budget_exhausted")
+    );
+    let terminal = &terminals[0].payload;
+    assert_eq!(terminal["terminalState"], "budget_exhausted");
+    let digest = terminal["budgetSnapshotRef"]["digest"].as_str().unwrap();
+    let snapshot: Value =
+        serde_json::from_slice(&harness.store().get_blob(digest).unwrap()).unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../contracts/turn-lifecycle.schema.json"
+    ))
+    .unwrap();
+    jsonschema::validator_for(&schema)
+        .unwrap()
+        .validate(&snapshot)
+        .unwrap();
+    let trigger = &snapshot["budgetMeasurement"]["trigger"];
+    assert_eq!(trigger["code"], "budget_wall_clock");
+    // The requested 700 ms is below the service's effective minimum.
+    let limit = pet_harness::tasks::model::MIN_CHILD_WALL_CLOCK_MS;
+    assert_eq!(trigger["limit"], limit);
+    assert_eq!(trigger["dimension"], "wall_clock");
+    assert!(trigger["observed"].as_u64().unwrap() >= limit);
+    assert_eq!(snapshot["turnId"], child_turn);
+    assert_eq!(snapshot["recordKind"], "budget_snapshot");
+    let measured = &snapshot["budgetMeasurement"]["measured"];
+    assert_eq!(measured["wallClock"]["budgetMs"], trigger["limit"]);
+    assert_eq!(measured["wallClock"]["usedMs"], trigger["observed"]);
+    assert_eq!(measured["modelRequests"]["used"], 0);
     assert_eq!(
         endpoint.requests(),
         2,
@@ -915,6 +1017,7 @@ async fn a_deadline_that_fires_before_a_turn_started_fabricates_no_turn() {
         deadline_ms: Some(400),
         role_id: None,
         detach: false,
+        origin: Default::default(),
     };
     let receipt = service.spawn(&scope, request).await.expect("spawned");
     wait_until(
@@ -1230,7 +1333,10 @@ async fn a_store_lock_that_outlives_the_bounded_attempts_keeps_the_settlement_pe
             let (stream, raw) = read_request(stream).await.unwrap();
             let body: Value = serde_json::from_str(&raw).unwrap();
             counted.fetch_add(1, Ordering::SeqCst);
-            if !offered(&body).iter().any(|name| name.contains("task")) {
+            if !offered(&body)
+                .iter()
+                .any(|name| name.contains("task") && !name.contains("respond"))
+            {
                 requests += 1;
                 if requests == 1 {
                     respond(stream, &redirect_reply()).await;

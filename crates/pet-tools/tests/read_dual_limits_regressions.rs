@@ -35,7 +35,8 @@ async fn rejected_cjk_line_hits_cumulative_token_ceiling() {
     let details = result.details.unwrap();
     assert_eq!(details["nextStartLine"], 2);
     assert_eq!(details["charsReturned"], 8_002);
-    assert_eq!(details["estimatedTokens"], 2_001);
+    // "1→" bills 1 + 5 bytes and the 8 000 ASCII bytes bill 1 each: 8 006 / 4 = 2 002.
+    assert_eq!(details["estimatedTokens"], 2_002);
     assert_eq!(details["limitHit"], "max_tokens");
 }
 
@@ -52,10 +53,11 @@ async fn lossy_first_line_obeys_rendered_limits() {
         details["estimatedTokens"],
         details["limitHit"]
     );
-    // A three-byte replacement cannot use the last two bytes of the token allowance.
-    assert_eq!(body.len(), 47_998);
-    assert_eq!(details["charsReturned"], body.chars().count());
-    assert_eq!(details["estimatedTokens"], body.len().div_ceil(4));
+    // A replacement character is non-ASCII and bills five bytes, so the token allowance carries
+    // 9 598 of them plus the numbered prefix: 47 996 billed -> 11 999 estimated tokens.
+    assert_eq!(body.len(), 28_798);
+    assert_eq!(details["charsReturned"], 9_600);
+    assert_eq!(details["estimatedTokens"], 11_999);
     assert_eq!(details["limitHit"], "max_tokens");
     assert_eq!(details["lineCut"], true);
 }

@@ -1,6 +1,6 @@
 //! A whole `run` turn, replayed from a recorded fixture with nothing to dial.
 //!
-//! The unit in `pet-providers/tests/fixture_record_replay.rs` proves one exchange. This
+//! The unit in `pet-providers/tests/provider_record.rs` proves one exchange. This
 //! file proves the thing Batch 0 is actually about: a recorded turn — tool call, tool
 //! result, answer, terminal state — replays through the same loop and reports the same
 //! numbers, twice, with the endpoint that produced it gone.
@@ -24,9 +24,9 @@ use tokio::net::{TcpListener, TcpStream};
 
 use pet_harness::{run_one_shot, ApprovalPolicy, HarnessConfig};
 use pet_kernel::event::TerminalState;
-use pet_providers::fixture::{
-    FixtureProvider, FixtureRecorder, RecordedRequestIn, RecordedResponseIn, ResponseFraming,
-    WireFixture,
+use pet_providers::provider_record::{RecordedRequestIn, RecordedResponseIn, WireRecorder};
+use pet_providers::provider_replay::{
+    NormalizationKind, ReplayFixture, ReplayProvider, ResponseFraming,
 };
 use pet_providers::{OpenAiCompatConfig, OpenAiCompatProvider};
 
@@ -323,7 +323,7 @@ async fn a_recorded_run_replays_twice_with_the_same_numbers_and_no_socket() {
 
     let bodies = stub.bodies();
     assert_eq!(bodies.len(), 2);
-    let mut recorder = FixtureRecorder::new(
+    let mut recorder = WireRecorder::new(
         "run-turn-fixture",
         "openai_chat",
         "openai-compatible:fixture-model",
@@ -332,16 +332,19 @@ async fn a_recorded_run_replays_twice_with_the_same_numbers_and_no_socket() {
     );
     // The only two positions allowed to differ between the recording and a replay: the
     // operation id the loop mints for the tool call, and the id the answering tool message
-    // quotes back. Everything else — the system prompt, the tools, the argument JSON, the
-    // tool result — is compared byte for byte.
+    // quotes back. The live context block is message 2 and the environment line is message
+    // 3, so the assistant tool call is 4 and the tool result is 5. Everything else — the
+    // system prompt, the tools, the argument JSON, the tool result — is compared byte for byte.
+    const TOOL_CALL_ID: &str = "/messages/4/tool_calls/0/id";
+    const TOOL_RESULT_ID: &str = "/messages/5/tool_call_id";
     recorder.declare_normalization(
-        "/messages/2/tool_calls/0/id",
-        "id",
+        TOOL_CALL_ID,
+        NormalizationKind::Id,
         "the loop mints a fresh operation id for every dispatched tool call",
     );
     recorder.declare_normalization(
-        "/messages/3/tool_call_id",
-        "id",
+        TOOL_RESULT_ID,
+        NormalizationKind::Id,
         "the tool message quotes that same freshly minted operation id",
     );
     let answers = [tool_call_stream(&display(&report_path)), answer_stream()];
@@ -370,7 +373,6 @@ async fn a_recorded_run_replays_twice_with_the_same_numbers_and_no_socket() {
         .finish(&fixture_path, &[secret])
         .expect("the fixture is written");
     stub.shutdown();
-    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
     // ---- 2. Replay twice, with the endpoint gone. ----------------------------------
     let codec = || {
@@ -384,10 +386,13 @@ async fn a_recorded_run_replays_twice_with_the_same_numbers_and_no_socket() {
     };
 
     let sockets_before = stub.connections();
-    let first_provider = Arc::new(FixtureProvider::new(
-        WireFixture::load(&fixture_path).expect("the fixture reads back"),
-        codec(),
-    ));
+    let first_provider = Arc::new(
+        ReplayProvider::wired(
+            ReplayFixture::load(&fixture_path).expect("the fixture reads back"),
+            codec(),
+        )
+        .expect("an openai_chat fixture replayed by its own codec"),
+    );
     clear_workspace(&root);
     let first = run_one_shot(
         HarnessConfig::new(fresh_store(&root, "replay-1"), &workspace),
@@ -421,10 +426,7 @@ async fn a_recorded_run_replays_twice_with_the_same_numbers_and_no_socket() {
     );
     assert_eq!(
         decisions[1].normalized_pointers_differing,
-        vec![
-            "/messages/2/tool_calls/0/id".to_string(),
-            "/messages/3/tool_call_id".to_string()
-        ],
+        vec![TOOL_CALL_ID.to_string(), TOOL_RESULT_ID.to_string()],
         "the second request differs at the two declared id positions and nowhere else"
     );
     assert!(
@@ -435,10 +437,13 @@ async fn a_recorded_run_replays_twice_with_the_same_numbers_and_no_socket() {
         assert_eq!(decision.status, 200);
     }
 
-    let second_provider = Arc::new(FixtureProvider::new(
-        WireFixture::load(&fixture_path).expect("the fixture reads back"),
-        codec(),
-    ));
+    let second_provider = Arc::new(
+        ReplayProvider::wired(
+            ReplayFixture::load(&fixture_path).expect("the fixture reads back"),
+            codec(),
+        )
+        .expect("the same fixture, replayed again"),
+    );
     clear_workspace(&root);
     let second = run_one_shot(
         HarnessConfig::new(fresh_store(&root, "replay-2"), &workspace),

@@ -34,9 +34,10 @@ use pet_tools::doc_worker::{DOC_WORKER_MAX_PAGES_PER_BATCH, DOC_WORKER_PROTOCOL}
 /// The subcommand name, as `pet-harness help` prints it and `serve` declares it.
 pub const COMMAND: &str = "document-worker";
 
-/// How long the self-declared worker may run. A text-layer parse of the 64 MiB ceiling measured
-/// ~58 s on this machine (`evidence/45/w5a/b07-pdf-parse-measurement.txt`, extrapolated), and
-/// the deadline has to be able to outlast the work it bounds or it is not a bound on anything.
+/// The inactivity window the self-declared worker asks for. The window resets on every
+/// progress frame or new stdout byte, so a text-layer parse of the 64 MiB ceiling (measured
+/// ~58 s on this machine, `evidence/45/w5a/b07-pdf-parse-measurement.txt`, extrapolated) is
+/// not stopped for spending time; only a silent worker is stopped.
 pub const SELF_TIMEOUT_MS: u64 = 120_000;
 
 /// The declaration `serve`/`run` append when the host declared no document worker of its own.

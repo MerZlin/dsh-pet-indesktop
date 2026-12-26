@@ -88,6 +88,14 @@
 //! answer — and the turn was recorded `failed` with "no verification spec was supplied" as
 //! its whole reason (real-work eval F1). A turn that delivered its work is not a failed turn
 //! because one call never answered.
+//!
+//! ## A later successful exec retry supplies the missing observation
+//!
+//! An `exec.run` timeout still blocks delivery on its own. The operation ledger lifts that
+//! block only when a later operation ran the same program with the same argument list and
+//! working directory to a paired, quiescent success. The deadline is deliberately excluded
+//! from that identity: extending a too-short deadline is a normal retry. A different command,
+//! a failed retry, or a success that happened before the timeout does not reconcile it.
 
 use pet_kernel::event::{EffectClass, ErrorClass, Outcome, PairState};
 use serde::Serialize;
@@ -169,10 +177,6 @@ pub(super) struct OperationFacts<'a> {
 /// Everything else — an unknown outcome, an unpaired record, a permission or cancel refusal,
 /// a spawn or executor failure, a missing exit status, a timed-out write — keeps the turn out
 /// of the neutral state.
-pub(super) fn operation_settled(facts: &OperationFacts<'_>) -> bool {
-    operation_refusal(facts).is_none()
-}
-
 /// Why this operation keeps the turn out of the neutral state, in the record's own words.
 ///
 /// The decision and the sentence are one function on purpose: the fifth state's gate and the

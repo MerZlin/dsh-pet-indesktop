@@ -84,6 +84,19 @@ pub struct GoalBudget {
     pub max_work_requests: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_active_ms: Option<u64>,
+    /// Explicit ceiling on the total number of goal turns folded for this goal.
+    ///
+    /// Unstated (`None`) is the ordinary state: no cumulative turn cap is invented, and the
+    /// goal stops only on stagnation (the same state/evidence digest repeated), a settled
+    /// verdict, or a ceiling a person actually stated. When set, even a goal making progress
+    /// every turn pauses once this many turns have finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<u64>,
+    /// How many consecutive repeated states pause a goal. `None` uses
+    /// [`DEFAULT_STAGNATION_TURNS`]; a configured value is persisted with the goal so the
+    /// fold and the automatic continuation path read the same policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stagnation_repeats: Option<u64>,
 }
 
 impl GoalBudget {
@@ -92,6 +105,7 @@ impl GoalBudget {
         self.max_continuations.is_some()
             || self.max_work_requests.is_some()
             || self.max_active_ms.is_some()
+            || self.max_turns.is_some()
     }
 
     /// Refuse ceilings that cannot mean anything: a request or active-time cap of zero
@@ -100,6 +114,9 @@ impl GoalBudget {
     pub fn validate(&self) -> Result<(), String> {
         if self.max_work_requests == Some(0) || self.max_active_ms == Some(0) {
             return Err("goal work-request and active-time budgets must be positive".into());
+        }
+        if self.stagnation_repeats == Some(0) {
+            return Err("goal stagnation repeats must be positive".into());
         }
         Ok(())
     }
@@ -138,14 +155,14 @@ pub struct GoalRecord {
     pub basis: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basis_event_id: Option<String>,
-    /// The model's own sentence for a goal it created, kept **beside** the fact source.
+    /// The sentence kept **beside** the goal, shown as the card's subtitle.
     ///
-    /// `objective` is the person's words for a model-created goal (it equals the verified
-    /// `basis` quote), because the card, the continuation prompt and every judgement read
-    /// that one field. A rewritten sentence still has to be readable somewhere — the card
-    /// shows it as the subtitle — but it may never replace what the person asked for.
-    /// Absent when the model's sentence is already the quote, so the card is not told the
-    /// same thing twice.
+    /// `objective` is the one field the card, the continuation prompt, every judgement and
+    /// the live block read. The other sentence a model supplies — its declared `objective`
+    /// or the audited `basis`, whichever was not chosen as that field — is kept here, so a
+    /// caller that stated the goal precisely and grounded it with a pointer keeps both.
+    /// Absent when the two sentences are the same, so the card is not told the same thing
+    /// twice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub objective_label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,25 +210,83 @@ pub struct GoalRecord {
     ///
     /// The progress rule reads this: a goal that keeps buying turns while nothing about it
     /// changes (the workspace, the judged evidence, the acceptance revision) is spending
-    /// without moving, and stops at [`STAGNATION_TURNS`]. It resets to zero on any state that
+    /// without moving, and stops at the configured stagnation policy (default
+    /// [`DEFAULT_STAGNATION_TURNS`]). It resets to zero on any state that
     /// was not in the window, and a person's `resume` clears it.
     #[serde(default)]
     pub idle_turns: u64,
-    /// The last [`STAGNATION_TURNS`] state fingerprints, oldest first.
+    /// The last `stagnation_repeats` state fingerprints, oldest first.
     ///
     /// A window rather than one previous value because the escape it exists for is a cycle:
     /// an answer that alternates A/B never repeats *consecutively*, so a one-step comparison
     /// would read every turn as new work.
     #[serde(default)]
     pub progress_window: Vec<String>,
+    /// The independent evaluator's answer about the turn this record last judged.
+    ///
+    /// A goal whose acceptance names `judge: evaluator` completes only when this fact — for
+    /// this revision, this workspace digest, and a passing verdict — is on the record. The
+    /// alternative was to infer "was reviewed" from the shape of the evidence, which an
+    /// artifact-only acceptance does not carry: its machine proof is the artifact check, and
+    /// the verdict would leave no trace at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_review: Option<ReviewFact>,
+    /// True once this goal revision entered an effective whole-goal coverage review. A Local
+    /// goal keeps that obligation across later turns — even when `last_review` is retired by a
+    /// turn that did not submit for review — until a formal goal revision resets it.
+    #[serde(default)]
+    pub coverage_obligation: bool,
 }
 
-/// How many consecutive repetitions of an already-seen state a goal may spend before it stops.
+/// One file the evaluator read, by the path it was read at and the full-content digest.
 ///
-/// A single internal policy constant, not a setting: the rule is "turns without progress", and
-/// a number a user could raise would only turn a loop back into an unbounded spend. It is
-/// deliberately not a total cap — a goal that makes progress every turn keeps running.
-pub const STAGNATION_TURNS: u64 = 6;
+/// Kept on the goal record so a completion that rests on this verdict can re-read exactly the
+/// same bytes later — at attestation time and on resume — and refuse when they moved. A record
+/// written before this list existed cannot prove that, and is reviewed again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewMaterial {
+    pub path: String,
+    pub digest: String,
+}
+
+/// One independent evaluation, as the goal record keeps it.
+///
+/// `workspace_digest` is the tree the verdict was landed under (the digest the caller measured
+/// before asking); `subject_digest` is the evaluator's own snapshot — the bytes it read. They
+/// are different facts and are spelled apart.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewFact {
+    pub parent_turn_id: String,
+    pub goal_revision: u64,
+    pub workspace_digest: String,
+    /// The evaluator's snapshot identity. Absent on records written before it existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject_digest: String,
+    /// True when this review judged required machine-checkable material for the whole goal.
+    /// Local goals with an effective review use the pass gate; manual-only and check-only
+    /// reviews keep their existing completion contract.
+    #[serde(default)]
+    pub coverage_judged: bool,
+    /// The files the verdict read. `None` on an old record — it cannot prove the material it
+    /// vouched for, so `evaluator_accepted` refuses it and the goal is reviewed again. `Some`
+    /// with an empty list means the review had no file material (a rubric-only acceptance).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub materials: Option<Vec<ReviewMaterial>>,
+    pub verdict: super::evaluator::EvaluatorVerdict,
+    pub evidence_ref: String,
+}
+
+/// The default number of consecutive repetitions of an already-seen state a goal may spend
+/// before it stops.
+///
+/// A default policy value, not a hard-coded ceiling: a goal can persist its own
+/// `stagnationRepeats` in [`GoalBudget`], and the fold and the automatic continuation path
+/// read that same configured value. It is deliberately not a total turn cap — a goal that
+/// makes progress every turn keeps running until an explicit `maxTurns` ceiling or a settled
+/// verdict stops it.
+pub const DEFAULT_STAGNATION_TURNS: u64 = 6;
 
 impl GoalDecision {
     fn continue_decision() -> GoalDecision {
@@ -225,6 +300,10 @@ pub struct TurnObservation {
     pub turn_id: String,
     pub attempt: u64,
     pub workspace_digest: String,
+    /// The workspace's stable content digest (no modification times), used for non-reviewed
+    /// progress keys. Defaults empty for snapshots written before this field existed.
+    #[serde(default)]
+    pub content_digest: String,
     pub action_digest: String,
     pub artifact_digest: String,
     pub new_facts_digest: String,
@@ -293,6 +372,8 @@ impl GoalRecord {
             delivered_windows: vec![],
             idle_turns: 0,
             progress_window: vec![],
+            last_review: None,
+            coverage_obligation: false,
         })
     }
 
@@ -313,6 +394,18 @@ impl GoalRecord {
                 .budget
                 .max_active_ms
                 .is_some_and(|max| self.budget_spent.active_ms >= max)
+            || self
+                .budget
+                .max_turns
+                .is_some_and(|max| self.consumed_turns.len() as u64 >= max)
+    }
+
+    /// How many consecutive repeated states pause this goal: the configured policy, or
+    /// [`DEFAULT_STAGNATION_TURNS`] when the goal states none.
+    pub fn stagnation_repeats(&self) -> u64 {
+        self.budget
+            .stagnation_repeats
+            .unwrap_or(DEFAULT_STAGNATION_TURNS)
     }
 
     /// Raises the stated ceilings and keeps every fact the goal already recorded.
@@ -395,6 +488,17 @@ impl GoalRecord {
             "maxActiveMs",
             "addActiveMs",
         )?;
+        apply(
+            &mut self.budget.max_turns,
+            self.consumed_turns.len() as u64,
+            absolute,
+            additions,
+            "maxTurns",
+            "addTurns",
+        )?;
+        if let Some(replacement) = read(absolute, "stagnationRepeats", true)? {
+            self.budget.stagnation_repeats = replacement.and_then(unbounded);
+        }
         self.budget.validate()
     }
 
@@ -461,6 +565,46 @@ impl GoalRecord {
             .any(|attempt| !self.consumed_turns.contains(&attempt.turn_id))
     }
 
+    /// Settle one reserved continuation that no judgement settled.
+    ///
+    /// Two sides reach this fact and must land it the same way: the restart pass
+    /// (`recovery::reconcile_after_restart`) finds it in a store another process wrote, and
+    /// `run_goal` meets it live — a review that failed after its turn finished, or a fold that
+    /// refused the turn. The meaning is recovery's, not the caller's:
+    ///
+    /// * the continuation was admitted, so its budget is spent; the attempt is settled by
+    ///   recording its turn in `consumed_turns`;
+    /// * a terminal is a usable previous business turn, so it may become `lastTurnId`; a turn
+    ///   without one must not (a later continuation would demand a terminal that never came);
+    /// * an active goal is blocked with `reason`, because nobody judged this turn — no verdict
+    ///   and no evidence are invented, and an already-stopped goal keeps its own decision.
+    ///
+    /// Returns whether the record changed, so a caller saves only when there is something to
+    /// save and a second call is a no-op.
+    pub(super) fn settle_unsettled_attempt(
+        &mut self,
+        turn_id: &str,
+        turn_has_terminal: bool,
+        reason: &str,
+    ) -> bool {
+        let mut changed = false;
+        if !self.consumed_turns.iter().any(|seen| seen == turn_id) {
+            self.consumed_turns.push(turn_id.to_string());
+            changed = true;
+        }
+        if turn_has_terminal && self.last_turn_id.is_none() {
+            self.last_turn_id = Some(turn_id.to_string());
+            changed = true;
+        }
+        if self.status == GoalStatus::Active {
+            self.status = GoalStatus::Blocked;
+            self.last_decision = GoalDecision::Blocked;
+            self.next_action = reason.to_string();
+            changed = true;
+        }
+        changed
+    }
+
     /// True when the only criteria still without passing evidence are the ones a person
     /// must attest. Machine work is finished, so a completion proposal is the right moment
     /// to ask — and the wrong moment to ask again on every turn before it.
@@ -505,7 +649,7 @@ impl GoalRecord {
     /// including them would make every turn look like progress and defeat the rule. What is in
     /// it: the acceptance revision, the workspace digest the turn was judged against, the
     /// uncovered set, and — per criterion — whether it passed and with whose independence.
-    fn progress_fingerprint(&self, workspace_digest: &str) -> String {
+    fn progress_fingerprint(&self, progress_key: &str) -> String {
         let mut rows: Vec<String> = self
             .evidence
             .iter()
@@ -521,9 +665,9 @@ impl GoalRecord {
         rows.sort();
         pet_kernel::canonical::sha256_digest(
             format!(
-                "revision={};workspace={};uncovered={};evidence={}",
+                "revision={};{};uncovered={};evidence={}",
                 self.revision,
-                workspace_digest,
+                progress_key,
                 self.uncovered.join(","),
                 rows.join(",")
             )
@@ -536,8 +680,8 @@ impl GoalRecord {
     /// A repeat increments [`GoalRecord::idle_turns`]; anything not in the window is progress
     /// and resets it. The window is what catches a cycle: an alternating answer repeats the
     /// state from two turns ago, never the one from the turn before.
-    fn record_progress(&mut self, workspace_digest: &str) -> bool {
-        let fingerprint = self.progress_fingerprint(workspace_digest);
+    fn record_progress(&mut self, progress_key: &str) -> bool {
+        let fingerprint = self.progress_fingerprint(progress_key);
         let repeated = self.progress_window.contains(&fingerprint);
         self.idle_turns = if repeated {
             self.idle_turns.saturating_add(1)
@@ -545,7 +689,8 @@ impl GoalRecord {
             0
         };
         self.progress_window.push(fingerprint);
-        while self.progress_window.len() > STAGNATION_TURNS as usize {
+        let window = self.stagnation_repeats() as usize;
+        while self.progress_window.len() > window {
             self.progress_window.remove(0);
         }
         repeated
@@ -606,9 +751,100 @@ impl GoalRecord {
 
     /// True when the evidence on this record already proves every `required` criterion for this
     /// revision and this workspace state — the resume check, asked *before* a turn is bought.
-    pub fn covered_on_resume(&self, digest: &str) -> bool {
-        self.acceptance
-            .covered_on_resume(&self.evidence, self.revision, digest)
+    ///
+    /// For a goal the host handed to an independent evaluator, coverage alone is not the
+    /// answer: the completion also needs that evaluator's pass at this revision and tree, or a
+    /// crash between writing evidence and writing the status would finish the goal with the
+    /// producing turn as its only judge.
+    pub fn covered_on_resume(&self, workspace: &std::path::Path, digest: &str) -> bool {
+        self.review_coverage_accepted(workspace, digest)
+            && self
+                .acceptance
+                .covered_on_resume(&self.evidence, self.revision, digest)
+    }
+
+    /// Whether an acceptance judged by the independent evaluator has that evaluator's pass for
+    /// this revision and this tree.
+    ///
+    /// `true` for goals judged locally, and for evaluator goals whose required remainder is a
+    /// person's attestations: there is nothing machine-checkable to send, and demanding a
+    /// verdict about nothing would deadlock the goal.
+    pub fn evaluator_accepted(&self, workspace: &std::path::Path, digest: &str) -> bool {
+        if !self.evaluator_judged() {
+            return true;
+        }
+        self.last_review
+            .as_ref()
+            .is_some_and(|review| self.review_fact_accepted(review, workspace, digest))
+    }
+
+    /// True when an effective whole-goal review must accept this revision and tree before the
+    /// goal can complete. A Local goal whose review actually judged required machine-checkable
+    /// material is covered by that verdict; an unreviewed or manual/check-only Local goal keeps
+    /// its existing contract.
+    pub fn review_coverage_required(&self) -> bool {
+        self.evaluator_judged()
+            || self.coverage_obligation
+            || self
+                .last_review
+                .as_ref()
+                .is_some_and(|review| review.coverage_judged)
+    }
+
+    /// Whether the effective whole-goal review accepted this revision and tree. `true` when no
+    /// such review exists, so manual-only and unreviewed Local goals do not gain a new gate.
+    pub fn review_coverage_accepted(&self, workspace: &std::path::Path, digest: &str) -> bool {
+        if self.evaluator_judged() {
+            return self.evaluator_accepted(workspace, digest);
+        }
+        if self.coverage_obligation
+            || self
+                .last_review
+                .as_ref()
+                .is_some_and(|review| review.coverage_judged)
+        {
+            return self.last_review.as_ref().is_some_and(|review| {
+                review.coverage_judged && self.review_fact_accepted(review, workspace, digest)
+            });
+        }
+        true
+    }
+
+    /// One review's acceptance of the revision and tree it actually read.
+    fn review_fact_accepted(
+        &self,
+        review: &ReviewFact,
+        workspace: &std::path::Path,
+        digest: &str,
+    ) -> bool {
+        if review.goal_revision != self.revision
+            || review.workspace_digest != digest
+            // The verdict must be about the turn whose evidence this record carries.
+            || self.last_turn_id.as_deref() != Some(review.parent_turn_id.as_str())
+            || review.verdict != super::evaluator::EvaluatorVerdict::Pass
+            || review.evidence_ref.trim().is_empty()
+        {
+            return false;
+        }
+        // The verdict is a claim about the files it read. Attestation and resume are later
+        // than that reading, so they re-read the same paths with the same digest rule the
+        // evaluator used — a deliverable that moved since (even inside a directory the
+        // workspace walk ignores) is not what was accepted. A record that predates the list
+        // cannot prove it either, and is reviewed again.
+        let Some(materials) = &review.materials else {
+            return false;
+        };
+        let pairs: Vec<(String, String)> = materials
+            .iter()
+            .map(|material| (material.path.clone(), material.digest.clone()))
+            .collect();
+        super::evaluator::changed_materials(workspace, &pairs).is_empty()
+    }
+
+    /// True when completing this record needs an independent evaluator's verdict.
+    pub fn evaluator_judged(&self) -> bool {
+        self.acceptance.judge == super::GoalJudge::Evaluator
+            && self.acceptance.has_required_reviewable()
     }
 
     /// One finished turn: judge, then decide (§16.4). The order is the requirement.
@@ -618,15 +854,21 @@ impl GoalRecord {
     /// 2. Then the stop reasons, most specific first: unknown execution, a person's absence, an
     ///    exhausted budget, and only then whether another turn could produce anything new.
     pub fn finish_turn(&mut self, turn: TurnObservation) -> Result<(), String> {
-        self.fold_observation(turn, true, false)
+        self.fold_observation(turn, true, None)
     }
 
+    /// One finished turn plus the review the turn asked for, when it asked for one.
+    ///
+    /// `review` is the evaluator's answer about this turn's subject (including its `unknown`
+    /// answers). It decides two things here: whether an evaluator-judged goal may complete, and
+    /// which verdict the record keeps as its `lastReview`.
     pub(super) fn fold_observation(
         &mut self,
         turn: TurnObservation,
         count_turn: bool,
-        requested_review: bool,
+        review: Option<&super::review::ReviewRequest>,
     ) -> Result<(), String> {
+        let requested_review = review.is_some();
         if self.consumed_turns.contains(&turn.turn_id) {
             return Ok(());
         }
@@ -657,17 +899,105 @@ impl GoalRecord {
             self.completion_proposals = self.completion_proposals.saturating_add(1);
         }
         self.uncovered = self.acceptance.uncovered(&self.evidence, self.revision);
-        let covered = self.acceptance.covered(
+        // An effective whole-goal coverage review binds this revision for good: later turns
+        // may retire the last verdict, but only a formal goal revision clears the obligation.
+        if review.is_some_and(|request| request.coverage_judged) {
+            self.coverage_obligation = true;
+        }
+        // Whether the review that this turn asked for accepted *this* revision and *this* tree.
+        // A pass about another digest is a pass about another deliverable. While a coverage
+        // obligation is live, only a review that actually judged that coverage can satisfy it.
+        let evaluator_required = self.evaluator_judged();
+        let coverage_required = evaluator_required || self.coverage_obligation;
+        let review_passed = review.is_some_and(|request| {
+            request.verdict.is_pass()
+                && request.workspace_digest == turn.workspace_digest
+                && (!coverage_required || evaluator_required || request.coverage_judged)
+        });
+        let acceptance_covered = self.acceptance.covered(
             &self.evidence,
             self.revision,
             &turn.workspace_digest,
             turn.attempt,
         );
+        // An evaluator-judged goal needs its evaluator, not only its evidence: the acceptance's
+        // machine criteria can all be green (an artifact check, a command) while the verdict
+        // that was asked for never came back. A Local goal that entered effective coverage
+        // review keeps the same gate for the rest of this revision.
+        let covered = acceptance_covered && (!coverage_required || review_passed);
+        // The verdict is about **this** turn's evidence, so it is replaced with the evidence:
+        // a turn that was not reviewed retires the previous turn's pass instead of leaving it
+        // beside new proof. Otherwise A's DONE could complete B's work (A passed, B's check
+        // went green) — exactly the cross-turn borrow the parent-turn check refuses.
+        self.last_review = review.map(|request| ReviewFact {
+            parent_turn_id: turn.turn_id.clone(),
+            goal_revision: self.revision,
+            workspace_digest: request.workspace_digest.clone(),
+            subject_digest: request.subject_digest.clone(),
+            coverage_judged: request.coverage_judged,
+            materials: Some(
+                request
+                    .reviewed_materials
+                    .iter()
+                    .map(|material| ReviewMaterial {
+                        path: material.path.clone(),
+                        digest: material.digest.clone(),
+                    })
+                    .collect(),
+            ),
+            verdict: request.verdict,
+            evidence_ref: request.evaluator_evidence_ref.clone(),
+        });
         // The progress ledger is updated for every finished turn, before the stop reasons are
         // weighed: a turn that changed nothing is what the stagnation rule counts, and a turn
-        // that changed anything (workspace, judged evidence, acceptance revision) resets it.
-        let workspace_digest = turn.workspace_digest.clone();
-        self.record_progress(&workspace_digest);
+        // that changed anything it could have changed *the answer* with is what resets it.
+        //
+        // The verdict, in the words the pause sentences below use.
+        let review_reason = match review {
+            Some(request) => format!(
+                " ({}{})",
+                request.verdict.as_str(),
+                request
+                    .reason
+                    .as_deref()
+                    .map(|reason| format!(": {reason}"))
+                    .unwrap_or_default()
+            ),
+            None => String::new(),
+        };
+        let stagnation = self.stagnation_repeats();
+        let stagnation_source = if self.budget.stagnation_repeats.is_some() {
+            "configured"
+        } else {
+            "default"
+        };
+        let progress_key = match review {
+            // The review computed the stable projection of the question it asked: the material
+            // answering the criteria this turn did not prove — which is the whole deliverable
+            // once nothing is owed — plus the pinned rubrics and the verdict. While something
+            // is owed, a file that already has its proof cannot change the answer, so a
+            // producer rewriting it every turn is churn, not progress; a required file that
+            // stays missing keeps its criterion in `uncovered`, so that churn cannot mask the
+            // stall either. A reviewed turn never keys on the workspace digest (it holds
+            // modification times), nor on the snapshot digest (it names this turn's evidence
+            // references, which change every turn).
+            Some(request) => format!(
+                "review={};verdict={}",
+                request.progress_key(&self.uncovered),
+                request.verdict.as_str()
+            ),
+            // A non-reviewed turn keys on the tree's stable **content** digest — paths,
+            // sizes and content hashes, with no modification times — plus the evidence rows
+            // in the fingerprint. Touching or rewriting a file with the same bytes is not
+            // progress; changing what the workspace contains is.
+            None => format!("content={}", turn.content_digest),
+        };
+        self.record_progress(&progress_key);
+        let turns_after_fold = self.consumed_turns.len() as u64 + 1;
+        let max_turns_reached = self
+            .budget
+            .max_turns
+            .is_some_and(|max| turns_after_fold >= max);
         let over_budget = self
             .budget
             .max_work_requests
@@ -716,30 +1046,81 @@ impl GoalRecord {
                 GoalDecision::AskUser,
                 "manual acceptance requires an explicit user attestation; work submitted for review".to_string(),
             )
-        } else if self.exhausted() {
+        } else if self.exhausted() || max_turns_reached {
+            let next_action = if max_turns_reached && !self.exhausted() {
+                let max = self.budget.max_turns.unwrap_or(turns_after_fold);
+                format!(
+                    "turn budget exceeded: {turns_after_fold} of at most {max} goal turns \
+                     (maxTurns configured); raise the budget, then resume"
+                )
+            } else {
+                "budget exceeded; inspect recorded usage before resuming".to_string()
+            };
+            (GoalStatus::Paused, GoalDecision::Pause, next_action)
+        } else if coverage_required
+            && !review_passed
+            && review.is_some_and(|request| request.reviewer_unavailable)
+        {
+            // A reviewer that cannot run at all will refuse every turn it is asked: the goal
+            // can never get the verdict its acceptance names, so the first turn that learns
+            // that is the last one it buys. This deliberately does **not** wait for
+            // `acceptance_covered`: a required rubric is only ever covered by that verdict, so
+            // gating the pause on coverage made a mixed acceptance loop forever while the
+            // producer churned the artifact.
             (
                 GoalStatus::Paused,
                 GoalDecision::Pause,
-                "budget exceeded; inspect recorded usage before resuming".to_string(),
+                format!(
+                    "the independent evaluator cannot run for this goal{review_reason}; configure the reviewer role (or remove judge=evaluator), then resume"
+                ),
             )
+        } else if coverage_required && acceptance_covered && !review_passed {
+            // Every machine criterion covers this turn — and the goal still does not complete,
+            // because the evaluator its acceptance names has not accepted it.
+            //
+            // Another turn is only worth buying when it could change the answer: a verdict
+            // that keeps coming back `continue`/`unknown` over an unchanged deliverable is the
+            // stagnation rule's case. It stops here instead of looping inside this branch,
+            // which used to sit above the stagnation check and return `Continue` forever.
+            if self.idle_turns >= stagnation {
+                (
+                    GoalStatus::Paused,
+                    GoalDecision::Pause,
+                    format!(
+                        "no progress: the same state/evidence digest repeated {stagnation} \
+                         consecutive turns (stagnation_repeats={stagnation}, \
+                         {stagnation_source}): the independent evaluator has not accepted the \
+                         same deliverable{review_reason}; change the approach, then resume"
+                    ),
+                )
+            } else {
+                (
+                    GoalStatus::Active,
+                    GoalDecision::Continue,
+                    format!(
+                        "the independent evaluator did not accept this turn{review_reason}; the goal cannot complete without its verdict"
+                    ),
+                )
+            }
         } else if let Some(settled) = self.settled_verdict(&self.uncovered) {
             // No turn could change this verdict: no required criterion is missing, and
             // completion is either blocked by a deterministic red finding or settled on a
             // person's attestation. This comes before the progress rules because there is
             // nothing left for a replanning turn to find.
             settled
-        } else if self.idle_turns >= STAGNATION_TURNS {
-            // The turns keep coming and the state keeps repeating: the workspace, the judged
-            // evidence, the acceptance revision and the uncovered set are all unchanged. A
-            // person can resume (the window is cleared by `resume`), but another turn on its
-            // own would only repeat the same sentence.
+        } else if self.idle_turns >= stagnation {
+            // The turns keep coming and the state keeps repeating: the workspace content,
+            // the judged evidence, the acceptance revision and the uncovered set are all
+            // unchanged. A person can resume (the window is cleared by `resume`), but another
+            // turn on its own would only repeat the same sentence.
             (
                 GoalStatus::Paused,
                 GoalDecision::Pause,
                 format!(
-                    "no progress in the last {} turns: the workspace, the judged evidence and \
-                     the acceptance revision are unchanged; change the approach, then resume",
-                    STAGNATION_TURNS
+                    "no progress: the same state/evidence digest repeated {stagnation} \
+                     consecutive turns (stagnation_repeats={stagnation}, {stagnation_source}): \
+                     the workspace content, the judged evidence and the acceptance revision \
+                     are unchanged; change the approach, then resume"
                 ),
             )
         } else {
@@ -843,6 +1224,7 @@ mod tests {
             turn_id: id.into(),
             attempt: 1,
             workspace_digest: workspace.into(),
+            content_digest: workspace.into(),
             action_digest: "sha256:same-action".into(),
             artifact_digest: workspace.into(),
             new_facts_digest: format!("facts:{workspace}"),
@@ -886,6 +1268,7 @@ mod tests {
     #[test]
     fn a_two_state_cycle_pauses_at_the_stagnation_bound() {
         let mut goal = goal();
+        let stagnation = goal.stagnation_repeats();
         let mut turns = 0;
         while goal.status == GoalStatus::Active {
             let workspace = if turns % 2 == 0 { "ws:a" } else { "ws:b" };
@@ -893,7 +1276,7 @@ mod tests {
                 .expect("turn");
             turns += 1;
             assert!(
-                turns <= STAGNATION_TURNS as usize + 3,
+                turns <= stagnation as usize + 3,
                 "a two-state cycle has to stop: {}",
                 goal.next_action
             );
@@ -905,9 +1288,21 @@ mod tests {
             "{}",
             goal.next_action
         );
+        assert!(
+            goal.next_action
+                .contains("same state/evidence digest repeated"),
+            "the pause names the repeated digest: {}",
+            goal.next_action
+        );
+        assert!(
+            goal.next_action
+                .contains(&format!("stagnation_repeats={stagnation}")),
+            "the pause names the policy value: {}",
+            goal.next_action
+        );
         // The first sighting of each state is progress; every repeat after it is not.
-        assert_eq!(turns, STAGNATION_TURNS as usize + 2);
-        assert_eq!(goal.idle_turns, STAGNATION_TURNS);
+        assert_eq!(turns, stagnation as usize + 2);
+        assert_eq!(goal.idle_turns, stagnation);
     }
 
     #[test]
@@ -915,13 +1310,14 @@ mod tests {
         let mut goal = goal();
         // A two-state cycle climbs the idle counter without tripping the consecutive-repeat
         // rule; after K-1 repeats a new state is progress again.
-        for index in 0..STAGNATION_TURNS + 1 {
+        let stagnation = goal.stagnation_repeats();
+        for index in 0..stagnation + 1 {
             let workspace = if index % 2 == 0 { "ws:a" } else { "ws:b" };
             goal.finish_turn(turn(&format!("turn:{index}"), workspace))
                 .expect("turn");
             assert_eq!(goal.status, GoalStatus::Active, "{}", goal.next_action);
         }
-        assert_eq!(goal.idle_turns, STAGNATION_TURNS - 1);
+        assert_eq!(goal.idle_turns, stagnation - 1);
         goal.finish_turn(turn("turn:new", "ws:c")).expect("turn");
         assert_eq!(goal.status, GoalStatus::Active);
         assert_eq!(goal.idle_turns, 0, "a changed workspace is progress");
@@ -942,6 +1338,105 @@ mod tests {
             );
         }
         assert_eq!(goal.idle_turns, 0);
+    }
+
+    #[test]
+    fn progress_beyond_the_default_window_is_not_a_stall() {
+        let mut goal = goal();
+        assert!(goal.budget.max_turns.is_none(), "no default cumulative cap");
+        let turns = DEFAULT_STAGNATION_TURNS * 3;
+        for index in 0..turns {
+            goal.finish_turn(turn(&format!("turn:{index}"), &format!("ws:{index}")))
+                .expect("turn");
+            assert_eq!(
+                goal.status,
+                GoalStatus::Active,
+                "turn {}: {}",
+                index + 1,
+                goal.next_action
+            );
+        }
+        assert_eq!(goal.idle_turns, 0);
+    }
+
+    #[test]
+    fn same_content_digest_stalls_while_workspace_digest_changes() {
+        let mut goal = goal();
+        let stagnation = goal.stagnation_repeats();
+        for index in 0..=stagnation {
+            let mut observation = turn(&format!("turn:{index}"), "content:same");
+            // Only the content digest is the non-reviewed progress key; a changed workspace
+            // digest (for example a rewritten modification time) is not progress.
+            observation.workspace_digest = format!("workspace:mtime-{index}");
+            observation.artifact_digest = observation.workspace_digest.clone();
+            goal.finish_turn(observation).expect("turn");
+        }
+        assert_eq!(goal.status, GoalStatus::Paused);
+        assert_eq!(goal.last_decision, GoalDecision::Pause);
+        assert_eq!(goal.idle_turns, stagnation);
+        assert!(
+            goal.next_action.contains("no progress"),
+            "{}",
+            goal.next_action
+        );
+    }
+
+    #[test]
+    fn explicit_max_turns_stops_a_goal_that_keeps_making_progress() {
+        let mut goal = goal();
+        goal.budget.max_turns = Some(4);
+        for index in 0..3 {
+            goal.finish_turn(turn(&format!("turn:{index}"), &format!("ws:{index}")))
+                .expect("turn");
+            assert_eq!(goal.status, GoalStatus::Active, "{}", goal.next_action);
+        }
+        goal.finish_turn(turn("turn:3", "ws:3")).expect("turn");
+        assert_eq!(goal.status, GoalStatus::Paused);
+        assert_eq!(goal.last_decision, GoalDecision::Pause);
+        assert!(
+            goal.next_action.contains("maxTurns") && goal.next_action.contains('4'),
+            "the pause names the configured turn budget: {}",
+            goal.next_action
+        );
+        assert!(goal.exhausted(), "the admission path sees the same ceiling");
+    }
+
+    #[test]
+    fn configured_stagnation_repeats_sets_the_window_and_names_its_source() {
+        let mut goal = goal();
+        goal.budget.stagnation_repeats = Some(3);
+        assert_eq!(goal.stagnation_repeats(), 3);
+        let mut turns = 0;
+        while goal.status == GoalStatus::Active {
+            let workspace = if turns % 2 == 0 { "ws:a" } else { "ws:b" };
+            goal.finish_turn(turn(&format!("turn:{turns}"), workspace))
+                .expect("turn");
+            turns += 1;
+            assert!(turns <= 10, "the configured window has to stop the cycle");
+        }
+        assert_eq!(turns, 5, "first sighting plus three repeats of the cycle");
+        assert_eq!(goal.idle_turns, 3);
+        assert_eq!(goal.progress_window.len(), 3);
+        assert!(
+            goal.next_action
+                .contains("stagnation_repeats=3, configured"),
+            "the pause names the configured policy: {}",
+            goal.next_action
+        );
+    }
+
+    #[test]
+    fn a_zero_stagnation_policy_is_refused() {
+        let budget = GoalBudget {
+            stagnation_repeats: Some(0),
+            ..Default::default()
+        };
+        assert!(budget.validate().is_err());
+        let mut record = goal();
+        let absolute = serde_json::json!({"stagnationRepeats": 0});
+        assert!(record
+            .raise_budget(absolute.as_object().unwrap(), &serde_json::Map::new(),)
+            .is_err());
     }
 
     #[test]
@@ -1000,13 +1495,14 @@ mod tests {
     #[test]
     fn resume_clears_the_stall_window() {
         let mut goal = goal();
+        let stagnation = goal.stagnation_repeats();
         let mut turns = 0;
         while goal.status == GoalStatus::Active {
             let workspace = if turns % 2 == 0 { "ws:a" } else { "ws:b" };
             goal.finish_turn(turn(&format!("turn:{turns}"), workspace))
                 .expect("turn");
             turns += 1;
-            assert!(turns <= STAGNATION_TURNS as usize + 3);
+            assert!(turns <= stagnation as usize + 3);
         }
         assert_eq!(goal.status, GoalStatus::Paused);
         goal.resume().expect("resume");
@@ -1018,5 +1514,265 @@ mod tests {
             .expect("turn");
         assert_eq!(goal.status, GoalStatus::Active, "{}", goal.next_action);
         assert_eq!(goal.idle_turns, 0);
+    }
+
+    fn evaluator_goal() -> GoalRecord {
+        let acceptance: AcceptanceSpec = serde_json::from_value(serde_json::json!({
+            "mode": "all",
+            "judge": "evaluator",
+            "criteria": [
+                {
+                    "id": "file",
+                    "statement": "the report is on disk",
+                    "required": true,
+                    "kind": "artifact",
+                    "evidence": {"path": "report.txt", "expect": {"exists": true}},
+                    "independence": "machine"
+                },
+                {
+                    "id": "check:ready",
+                    "statement": "the condition holds",
+                    "required": true,
+                    "kind": "check",
+                    "evidence": {
+                        "command": ["checker"],
+                        "cwd": ".",
+                        "timeoutMs": 1000,
+                        "maxOutputBytes": 4096,
+                        "expectedExit": 0
+                    },
+                    "independence": "machine"
+                }
+            ]
+        }))
+        .expect("acceptance");
+        GoalRecord::create(
+            "goal:review",
+            "deliver the report",
+            "ws:1",
+            "config:1",
+            acceptance,
+            GoalBudget::default(),
+            true,
+        )
+        .expect("goal")
+    }
+
+    fn proof(criterion: &str, workspace: &str, passed: bool) -> Evidence {
+        let proof_source = if criterion == "file" {
+            super::super::ProofSource::verifier(
+                pet_loop::verify::ARTIFACT_VERIFIER_ID,
+                pet_loop::verify::ARTIFACT_VERIFIER_VERSION,
+            )
+        } else {
+            super::super::ProofSource::verifier(
+                pet_loop::verify::VERIFIER_ID,
+                pet_loop::verify::VERIFIER_VERSION,
+            )
+        };
+        Evidence {
+            criterion_id: criterion.into(),
+            goal_revision: 1,
+            workspace_digest: workspace.into(),
+            attempt: 1,
+            evidence_ref: format!("blob:{criterion}"),
+            independence: Independence::Machine,
+            passed,
+            proof_source: Some(proof_source),
+        }
+    }
+
+    /// The path a reviewed fixture names. Only read when a review lists files; none of these
+    /// fixtures does, so the empty material list never touches the filesystem.
+    const TREE: &str = "workspace";
+
+    fn review_pass(parent_turn: &str, workspace: &str) -> super::super::review::ReviewRequest {
+        super::super::review::ReviewRequest {
+            criterion_revision: 1,
+            count_turn: true,
+            verdict: super::super::evaluator::EvaluatorVerdict::Pass,
+            coverage_judged: true,
+            parent_turn_id: parent_turn.into(),
+            workspace_digest: workspace.into(),
+            subject_digest: workspace.into(),
+            progress_materials: Vec::new(),
+            progress_rubrics: Vec::new(),
+            reviewed_materials: Vec::new(),
+            cancel: pet_kernel::CancelToken::new(),
+            registration: None,
+            stopped: super::super::review::ReviewStop::Cancel,
+            reviewer_unavailable: false,
+            evaluator_id: "evaluator:test".into(),
+            evaluator_evidence_ref: "blob:review".into(),
+            reason: None,
+        }
+    }
+
+    /// A turn that was not reviewed retires the previous turn's verdict.
+    ///
+    /// A passed, B's check went green without any review: the record must not keep A's PASS
+    /// beside B's evidence, or a resume would complete B's work with A's verdict.
+    #[test]
+    fn a_turn_without_a_review_retires_the_previous_verdict() {
+        let mut goal = evaluator_goal();
+        let digest = "sha256:tree";
+        let mut first = turn("turn:a", digest);
+        first.evidence = vec![
+            proof("file", digest, true),
+            proof("check:ready", digest, false),
+        ];
+        goal.fold_observation(first, true, Some(&review_pass("turn:a", digest)))
+            .expect("turn a");
+        assert!(
+            goal.evaluator_accepted(std::path::Path::new(TREE), digest),
+            "A's verdict is on the record and bound to A: {}",
+            goal.next_action
+        );
+        assert!(
+            !goal.covered_on_resume(std::path::Path::new(TREE), digest),
+            "A's check was red"
+        );
+
+        let mut second = turn("turn:b", digest);
+        second.attempt = 2;
+        second.evidence = vec![
+            proof("file", digest, true),
+            proof("check:ready", digest, true),
+        ];
+        goal.fold_observation(second, true, None).expect("turn b");
+        assert!(
+            goal.last_review.is_none(),
+            "B was not reviewed, so A's verdict must not survive beside B's evidence"
+        );
+        assert!(!goal.evaluator_accepted(std::path::Path::new(TREE), digest));
+        assert!(
+            !goal.covered_on_resume(std::path::Path::new(TREE), digest),
+            "resume must not complete B on A's pass: {}",
+            goal.next_action
+        );
+        assert_ne!(goal.status, GoalStatus::Completed, "{}", goal.next_action);
+    }
+
+    /// A replay of a turn that already finished is not a new judgement: the verdict stays.
+    ///
+    /// This is why "a new turn's `unknown` retires the pass" is safe: the only path that could
+    /// overwrite a pass on the same evidence is a replay, and a replay never reaches the fold's
+    /// decision at all.
+    #[test]
+    fn a_replayed_turn_keeps_its_verdict() {
+        let mut goal = evaluator_goal();
+        let digest = "sha256:tree";
+        let mut first = turn("turn:a", digest);
+        first.evidence = vec![proof("file", digest, true)];
+        goal.fold_observation(first, true, Some(&review_pass("turn:a", digest)))
+            .expect("turn a");
+        assert!(goal.evaluator_accepted(std::path::Path::new(TREE), digest));
+        let evidence = goal.evidence.len();
+
+        let mut replay = turn("turn:a", digest);
+        replay.evidence = vec![];
+        goal.fold_observation(replay, true, None)
+            .expect("a replay is a no-op");
+        assert!(
+            goal.evaluator_accepted(std::path::Path::new(TREE), digest),
+            "a replay must not retire the pass it already recorded"
+        );
+        assert_eq!(goal.evidence.len(), evidence);
+    }
+
+    /// A verdict that names another turn is not this turn's verdict, even if the record kept it.
+    #[test]
+    fn a_verdict_bound_to_another_turn_does_not_count() {
+        let mut goal = evaluator_goal();
+        let digest = "sha256:tree";
+        let mut first = turn("turn:a", digest);
+        first.evidence = vec![proof("file", digest, true)];
+        goal.fold_observation(first, true, Some(&review_pass("turn:a", digest)))
+            .expect("turn a");
+        assert!(goal.evaluator_accepted(std::path::Path::new(TREE), digest));
+        goal.last_turn_id = Some("turn:b".into());
+        assert!(
+            !goal.evaluator_accepted(std::path::Path::new(TREE), digest),
+            "the verdict must name the turn the evidence came from"
+        );
+    }
+
+    fn reserved(turn_id: &str) -> ContinuationAttempt {
+        ContinuationAttempt {
+            turn_id: turn_id.into(),
+            backoff_ms: 0,
+            not_before_ms: 0,
+            started_at_ms: 1,
+        }
+    }
+
+    /// A continuation that no judgement settled is settled one way: spent, blocked with the
+    /// reason, and only a turn with a terminal may become the previous business turn. The
+    /// live runner's error exits and the restart pass both call this, so they cannot drift.
+    #[test]
+    fn an_unsettled_attempt_is_settled_once_with_or_without_a_terminal() {
+        let mut unfolded = goal();
+        unfolded.continuation_attempts.push(reserved("turn:b"));
+        assert!(unfolded.settle_unsettled_attempt("turn:b", true, "unfolded"));
+        assert_eq!(unfolded.status, GoalStatus::Blocked);
+        assert_eq!(unfolded.last_decision, GoalDecision::Blocked);
+        assert_eq!(unfolded.next_action, "unfolded");
+        assert_eq!(unfolded.consumed_turns, vec!["turn:b"]);
+        assert_eq!(
+            unfolded.last_turn_id.as_deref(),
+            Some("turn:b"),
+            "a turn that reached a terminal is a usable previous business turn"
+        );
+        assert!(!unfolded.has_unsettled_attempts());
+
+        let mut interrupted = goal();
+        interrupted.continuation_attempts.push(reserved("turn:b"));
+        assert!(interrupted.settle_unsettled_attempt("turn:b", false, "interrupted"));
+        assert_eq!(interrupted.status, GoalStatus::Blocked);
+        assert_eq!(interrupted.next_action, "interrupted");
+        assert_eq!(interrupted.consumed_turns, vec!["turn:b"]);
+        assert_eq!(
+            interrupted.last_turn_id, None,
+            "a turn with no terminal must not be named as the previous business turn"
+        );
+    }
+
+    /// A second settlement writes nothing: the attempt is spent once, and a goal that already
+    /// stopped keeps the reason it stopped with. A judged turn's verdict and evidence are not
+    /// replaced — a turn nobody judged cannot retire or invent either.
+    #[test]
+    fn settling_the_same_attempt_twice_changes_nothing() {
+        let mut goal = evaluator_goal();
+        let digest = "sha256:tree";
+        let mut first = turn("turn:a", digest);
+        first.evidence = vec![proof("file", digest, true)];
+        goal.fold_observation(first, true, Some(&review_pass("turn:a", digest)))
+            .expect("turn a");
+        let evidence: Vec<String> = goal
+            .evidence
+            .iter()
+            .map(|item| item.evidence_ref.clone())
+            .collect();
+        let review = goal.last_review.clone();
+        goal.status = GoalStatus::Active;
+        goal.continuation_attempts.push(reserved("turn:b"));
+
+        assert!(goal.settle_unsettled_attempt("turn:b", true, "first"));
+        assert!(!goal.settle_unsettled_attempt("turn:b", true, "second"));
+        assert_eq!(goal.next_action, "first");
+        assert_eq!(goal.consumed_turns, vec!["turn:a", "turn:b"]);
+        assert_eq!(
+            goal.last_turn_id.as_deref(),
+            Some("turn:a"),
+            "the judged turn keeps the name it earned"
+        );
+        assert_eq!(
+            goal.evidence
+                .iter()
+                .map(|item| item.evidence_ref.clone())
+                .collect::<Vec<_>>(),
+            evidence
+        );
+        assert_eq!(goal.last_review, review);
     }
 }

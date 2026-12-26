@@ -15,7 +15,7 @@ pub trait GoalControl: Send + Sync {
     fn basis_event(&self, ctx: &ToolContext, basis: &str) -> Result<String, String>;
     fn create(&self, ctx: &ToolContext, goal: NewGoal<'_>) -> Result<Value, String>;
     fn update(&self, ctx: &ToolContext, change: GoalChange) -> Result<Value, String>;
-    /// The goals this workspace holds, as the model may read them back.
+    /// The Goal-service goal records this workspace holds, as the model may read them back.
     ///
     /// A model that has to name an id it was given once will sooner or later name it wrong,
     /// and a refusal alone leaves it with nothing to do but retry the same wrong string.
@@ -152,22 +152,22 @@ impl Tool for GoalTool {
         let (name, description, parameters) = if self.create {
             (
                 "goal.create",
-                "When the user asks you to keep working until a condition holds (e.g. 'keep going until', 'do it all the way', 'check until it is right', '不要只汇报一次'), you must call goal.create before starting. Use plan.update for steps within one turn and goal.create for the commitment across turns; a plan alone cannot carry it forward. Skip single-reply tasks. Omit criteria if you cannot specify them; the user must then confirm manually. Quote the user's exact words in basis. Invented quotes fail the audit.",
+                "When the user asks you to keep working until a condition holds (e.g. 'keep going until', 'do it all the way', 'check until it is right', '不要只汇报一次'), you must call goal.create before starting. Use plan.update for steps within one turn and goal.create for commitment across turns; a plan cannot carry it forward. Skip single-reply tasks; omit criteria you cannot specify (user confirms manually). `basis` must be grounded in this turn's user request: keep key nouns, numbers, names (deliverable/data). Restating or compressing the sentence is fine; a term or number the request never said fails the audit.",
                 json!({"type":"object","additionalProperties":false,
                     "required":["objective","basis"],"properties":{
                     "objective":{"type":"string","maxLength":TEXT_LIMIT,"description":"One sentence."},
-                    "basis":{"type":"string","maxLength":TEXT_LIMIT,"description":"Exact quote from this turn's user request."},
+                    "basis":{"type":"string","maxLength":TEXT_LIMIT,"description":"Request's key terms: deliverable and data named. Paraphrase fine; unsaid terms refused."},
                     "criteria": crate::goal_criteria::criteria_schema()
                 }}),
             )
         } else {
             let (description, id, statuses) = match &self.review_goal {
                 Some(id) => (
-                    "Submit the current goal for acceptance when the work is ready. This does not attest for the user or mark the goal complete; the engine judges it after the turn settles.",
+                    "Submit the current goal for acceptance when the work is ready. This does not attest for the user or complete the goal; the engine judges it after the turn settles.",
                     json!({"type":"string","enum":[id]}), json!(["submit_review"]),
                 ),
                 None => (
-                    "Use submit_review when the work is ready, including when waiting for the user to review it. The engine checks machine criteria after the turn settles and only the user can attest manual criteria. Use active to resume model-paused work, paused to stop work temporarily, and clear to close a goal that will not be finished: a goal left active keeps buying turns, so close it when you stop, and state why in evidence. goalId must be copied exactly from goal.create's reply or from goal.list; a refusal names the closest ids to retry with. Evidence is an audit note, and on clear it is also the reason the goal shows for stopping.",
+                    "Use `submit_review` when work is ready, even awaiting user. Machine criteria checked after turn settles; only user attests manual. `active` resumes model-paused work, `paused` stops temporarily, `clear` closes unfinished goal: active goals keep buying turns — close when stopping, say why in `evidence`. Copy `goalId` exactly from goal.create/goal.list; unknown ids refused with closest. `evidence`: audit note; on `clear`, stopping reason.",
                     json!({"type":"string"}), json!(["active","paused","clear","submit_review"]),
                 ),
             };
@@ -176,7 +176,7 @@ impl Tool for GoalTool {
                 description,
                 json!({"type":"object","additionalProperties":false,
                     "required":["goalId","status"],"properties":{
-                    "goalId":id, "status":{"enum":statuses},
+                    "goalId":id, "status":{"type":"string","enum":statuses},
                     "evidence":{"type":"string","maxLength":TEXT_LIMIT}
                 }}),
             )
@@ -259,7 +259,7 @@ impl Tool for GoalReadTool {
             timeout_ms: 5_000,
             max_output_bytes: 8_192,
             approval_requirement: ApprovalRequirement::None,
-            description: "Read one goal in full: its status, what the engine will do next, and which acceptance criteria still lack evidence. Call it before choosing between submit_review, paused and clear, and before closing a goal so the reason you state matches what actually stopped it. goalId must be copied exactly from goal.create, goal.list or a refusal; a wrong id is refused with the closest ids to retry with.".into(),
+            description: "Read one goal: status, engine next action, criteria lacking evidence. Call before submit_review/paused/clear and closing, so your reason matches what stopped it. Copy `goalId` exactly from goal.create/goal.list/refusal; unknown ids refused with closest.".into(),
             parameters: json!({"type":"object","additionalProperties":false,
                 "required":["goalId"],"properties":{
                 "goalId":{"type":"string","maxLength":TEXT_LIMIT}
@@ -331,7 +331,7 @@ impl Tool for GoalListTool {
             timeout_ms: 5_000,
             max_output_bytes: 8_192,
             approval_requirement: ApprovalRequirement::None,
-            description: "Read the goals of this workspace: every goal's goalId, its one-line objective and its status. Call it before goal.update when the id is not in front of you, after a refusal that says an id is unknown, and to check whether a goal is still active before spending another turn on it. Use goal.read for one goal's criteria and next action.".into(),
+            description: "List Goal-service goal records in this workspace: `goalId`, objective, status. Use before goal.update when id isn't at hand, after unknown-id refusal, or to check a goal record's active state. Records come from goal.create or the host Goal service. [live context] goal.objective at revision 0 and goal.steering.* blocks are derived user-message restatements, not Goal-service records; a recorded goal.objective at revision >= 1 reflects a Goal-service goal. Closed goals still appear here with their closed status after their live block retires. goal.read gives one goal's criteria/next action.".into(),
             parameters: json!({"type":"object","additionalProperties":false,"properties":{}}),
         }
     }

@@ -37,10 +37,20 @@ use pet_providers::{Script, ScriptedProvider, ScriptedToolCall, ScriptedTurn};
 /// A window this fixture picks, not a floor this build claims.
 ///
 /// The full declaration set of `pet_tools::registry` does not fit it (that is the case
-/// under test); the catalog does, together with the base prompt and the capability
-/// snapshot, with room left for a short answer.
+/// under test); the catalog does, together with the base prompt, the capability snapshot
+/// **and one tool round trip**, while still leaving the 200-token answer this window
+/// reserves.
+///
+/// That last clause is why the number is what it is. A request is now refused before send
+/// when the prompt plus its reserved answer no longer fits (`TurnSession::anchor_says_over`),
+/// so the fixture has to buy the whole round trip out of the window, not only the first
+/// request. Measured on the two tool-round-trip cases below: the catalog costs 1 708 tokens,
+/// the base prompt 1 361, the environment tail 100, and the second request adds the tool call
+/// and its answer (28 tokens for a dispatch, 175 for a refused call's replay) — 3 457 in the
+/// larger case. 3 200 held that only while the guard was "prompt inside the window", with one
+/// token to spare; 4 000 leaves the same scenario with real room.
 const CATALOG_ONLY_WINDOW: ModelLimits = ModelLimits {
-    context_window: 3_200,
+    context_window: 4_000,
     max_output_tokens: 200,
 };
 

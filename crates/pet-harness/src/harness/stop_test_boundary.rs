@@ -29,3 +29,20 @@ pub(crate) fn reach(stage: &str, identity: &Identity) -> bool {
     }
     true
 }
+
+/// Panics when the test process asked for a panic at this stage of exactly this turn.
+///
+/// The review runs **after** the turn's terminal, outside every `catch_unwind` in the entry
+/// point — the one window where a test has to make the turn's lifetime guard unwind. Keyed by
+/// turn so concurrently running tests cannot trip each other, and compiled only in debug builds,
+/// like [`reach`]; `PET_TEST_PANIC_STAGE` carries `"<stage>:<turnId>"`.
+pub(crate) fn panic_at(stage: &str, identity: &Identity) {
+    let Some(wanted) = std::env::var_os("PET_TEST_PANIC_STAGE") else {
+        return;
+    };
+    let wanted = wanted.to_string_lossy();
+    let turn_id = identity.turn_id.as_deref().unwrap_or_default();
+    if wanted == format!("{stage}:{turn_id}") {
+        panic!("PET_TEST_PANIC_STAGE={wanted}");
+    }
+}

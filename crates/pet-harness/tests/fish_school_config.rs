@@ -794,3 +794,70 @@ fn a_partial_fish_school_block_is_read_as_the_safe_default() {
     let found = errors(&service, &document_with(json!({"enabled": "yes"})));
     assert_eq!(codes(&found), vec!["type".to_string()], "{found:?}");
 }
+
+// ---------------------------------------------------------------- 8. 新契约：只开关
+#[test]
+fn an_enabled_only_school_saves_and_reads_back_as_the_whole_contract() {
+    let root = temp_root("enabled-only");
+    let service = service(&root);
+    let document = document_with(json!({"enabled": true}));
+    assert_eq!(errors(&service, &document), Vec::new());
+    let PatchReply::Committed(committed) =
+        save(&service, document.clone(), "mutation:enabled-only")
+    else {
+        panic!("the enabled-only school must commit");
+    };
+    assert_eq!(committed.revision, 1);
+    let read_back = stored(&service);
+    assert_eq!(read_back["fishSchool"], json!({"enabled": true}));
+    assert_eq!(read_back, document, "保存不改写或补出任何字段");
+
+    // Turning the switch back off leaves the same one-field document.
+    let off = document_with(json!({"enabled": false}));
+    assert_eq!(errors(&service, &off), Vec::new());
+    let _ = save(&service, off.clone(), "mutation:enabled-off");
+    assert_eq!(stored(&service), off);
+}
+
+#[test]
+fn legacy_roles_documents_stay_readable_and_can_be_normalised_to_the_switch() {
+    let root = temp_root("legacy-normalise");
+    let service = service(&root);
+    // An old document with a full role directory is still accepted as-is.
+    let old = document_with(fish_school(true, five_roles()));
+    assert_eq!(errors(&service, &old), Vec::new());
+    let _ = save(&service, old.clone(), "mutation:legacy-roles");
+    assert_eq!(
+        stored(&service)["fishSchool"]["roles"]
+            .as_array()
+            .map(Vec::len),
+        Some(5),
+        "old roles stay readable"
+    );
+
+    // The switch-only save (an RFC 7396 merge patch removes the old role directory with
+    // `roles: null`) keeps the school on and leaves exactly `{enabled}`.
+    let normalising = document_with(json!({"enabled": true, "roles": null}));
+    assert_eq!(errors(&service, &normalising), Vec::new());
+    let _ = save(&service, normalising, "mutation:normalise");
+    let switch_only = document_with(json!({"enabled": true}));
+    assert_eq!(stored(&service), switch_only);
+
+    // Malformed legacy roles do not block the switch-only form (the normalised document no
+    // longer carries them); an unknown field is still refused by the closed schema.
+    let mut malformed = legacy_document();
+    malformed["fishSchool"] = json!({
+        "enabled": true,
+        "roles": [{"roleId": "executor", "kind": "not-a-kind"}]
+    });
+    assert!(
+        !errors(&service, &malformed).is_empty(),
+        "a malformed legacy document is still not silently accepted"
+    );
+    assert_eq!(errors(&service, &switch_only), Vec::new());
+    let unknown = document_with(json!({"enabled": true, "model": "x"}));
+    assert_eq!(
+        codes(&errors(&service, &unknown)),
+        vec!["unknown_field".to_string()]
+    );
+}

@@ -16,7 +16,7 @@ use pet_kernel::event::{
 };
 use pet_kernel::ports::{
     AcceptanceReceipt, ApprovalRequirement, PermissionMode, Provider, ProviderRequest,
-    ProviderSink, Tool, ToolRegistry,
+    ProviderSink, Role, Tool, ToolRegistry,
 };
 use pet_kernel::{AcceptOutcome, CancelToken, DedupKey, Identity};
 use pet_loop::{
@@ -132,6 +132,34 @@ impl Fixture {
             host_system: None,
             content: text.to_string(),
             verification: verification.map(|value| parse_spec(&value)),
+            attachments: Vec::new(),
+        }
+    }
+
+    /// One turn on an arbitrary branch and turn id, with a submission id of its own so a
+    /// forked child is not read as a replay of the parent's submission.
+    fn request_on(&self, identity: &Identity, label: &str, text: &str) -> TurnRequest {
+        let payload = json!({"text": text, "verification": Value::Null});
+        let submission_id = format!("submission:{label}");
+        let dedup = DedupKey::from_identity(identity, &submission_id);
+        let receipt = match self
+            .store
+            .accept_submission(&dedup, &payload, &format!("receipt:{label}"), None)
+            .expect("accept")
+        {
+            AcceptOutcome::New(receipt) | AcceptOutcome::Duplicate(receipt) => receipt,
+            AcceptOutcome::Conflict { .. } => panic!("conflict in fixture"),
+        };
+        TurnRequest {
+            identity: identity.clone(),
+            submission_id,
+            receipt,
+            payload_digest: pet_kernel::canonical::payload_digest(&payload).expect("digest"),
+            intent_kind: pet_kernel::IntentKind::UserMessage,
+            source_kind: None,
+            host_system: None,
+            content: text.to_string(),
+            verification: None,
             attachments: Vec::new(),
         }
     }
@@ -295,49 +323,68 @@ async fn a_turn_writes_then_is_sealed_by_an_independent_verification() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_during_a_tool_never_calls_the_model_again() {
+    // **A handoff from inside the tool, not a barrier above it.** The `test.gate` probe writes
+    // `armed` from its own body and then blocks until its endpoint answers; that line is the
+    // fact this test needs, because "the tool is running" means `Tool::execute` was entered.
+    //
+    // The `authorized → started` transition used to be that fact, and is not any more: the
+    // `Starting` and `BeforeExecute` points and the exec-point recheck now sit between the
+    // execute barrier and the side effect, so a cancel raised on `started` can honestly land
+    // before `execute` and be recorded as `not_started`. That outcome is real (nothing ran) and
+    // is not the one this test is about, so raising the cancel there red the test on a race
+    // between the gate chain and the cancel rather than on cancellation during a tool.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("loopback listener");
+    let port = listener.local_addr().expect("local addr").port();
     let fixture = fixture(
         "cancel-tool",
         Script::new(vec![
             ScriptedTurn::tool_use(vec![ScriptedToolCall {
-                name: "test.sleep".to_string(),
-                arguments: json!({"ms": 3000}),
+                name: "test.gate".to_string(),
+                arguments: json!({"port": port}),
                 delay_ms: None,
             }]),
             ScriptedTurn::text("this must never be requested"),
         ]),
         true,
     );
-    let request = fixture.request("sleep a while", None);
+    let request = fixture.request("hold the turn open", None);
     let cancel = CancelToken::new();
     let token = cancel.clone();
-    // **A barrier, not a stopwatch.** This used to sleep 250 ms and hope the 3 000 ms tool had
-    // started by then; on a loaded machine it had not, so the operation was honestly recorded
-    // as `not_started` and the test red on a race it was not about (measured: 1 failure in 3
-    // runs at 80% CPU, and the same rate with the code under test removed). Waiting for the
-    // `authorized → started` transition is the fact the test needs: it is what "the tool is
-    // running" means, and it is on disk before the tool's body executes.
-    let watcher = fixture.store.clone();
-    tokio::spawn(async move {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        loop {
-            let started = watcher
-                .read_all_events("session:s1", "branch:b1")
-                .map(|events| {
-                    events.iter().any(|event| {
-                        event.category == Category::OperationTransition
-                            && event.payload["toState"] == json!("started")
-                    })
-                })
-                .unwrap_or(false);
-            if started {
-                break;
-            }
-            if std::time::Instant::now() >= deadline {
-                panic!("the tool never reached its started transition, so the cancel below                         would be measuring the wrong moment");
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    let endpoint = tokio::spawn(async move {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        // A probe the turn never reaches fails here instead of leaving this test to hang: the
+        // endpoint is what proves the tool's body ran, so its absence is the failure.
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept())
+            .await
+            .expect("the turn reaches the gate's body")
+            .expect("the gate dials its endpoint");
+        let mut line = String::new();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio::io::BufReader::new(&mut stream).read_line(&mut line),
+        )
+        .await
+        .expect("the gate announces itself")
+        .expect("the armed line reads");
+        assert_eq!(
+            line.trim(),
+            "armed",
+            "the probe must announce itself from inside its body before this test cancels"
+        );
         token.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+        // The gate drops its stream when it returns on the cancel. Only a gate that did not
+        // return is released here, so a broken interrupt fails the assertions below instead of
+        // holding the test until the probe's own 120 s deadline. The wait is long enough that
+        // only a broken interrupt, never a slow machine, reaches the release.
+        let mut release = [0u8; 1];
+        match tokio::time::timeout(Duration::from_secs(10), stream.read(&mut release)).await {
+            Ok(Ok(0)) => {}
+            _ => {
+                let _ = stream.write_all(b"go\n").await;
+            }
+        }
     });
     let started = std::time::Instant::now();
     let report = fixture
@@ -345,6 +392,7 @@ async fn a_cancel_during_a_tool_never_calls_the_model_again() {
         .run_turn(request, fixture.control(cancel))
         .await
         .expect("turn runs");
+    endpoint.await.expect("the gate endpoint finishes");
     assert!(
         started.elapsed() < Duration::from_secs(3),
         "cancel must interrupt the tool"
@@ -364,7 +412,7 @@ async fn a_cancel_during_a_tool_never_calls_the_model_again() {
     assert_eq!(terminal["quiescence"]["cancelRequested"], true);
     assert_eq!(terminal["finalizationAttempts"], 0);
 
-    // The tool result is honest: it was killed and reaped, not "not started".
+    // The tool result is honest: it was interrupted and reaped, not "not started".
     let results: Vec<Value> = fixture
         .events()
         .iter()
@@ -372,8 +420,8 @@ async fn a_cancel_during_a_tool_never_calls_the_model_again() {
         .map(|event| event.payload.clone())
         .collect();
     assert_eq!(results.len(), 1);
-    assert_eq!(results[0]["outcome"], "cancelled_quiescent");
-    assert_eq!(results[0]["pairState"], "paired");
+    assert_eq!(results[0]["outcome"], "cancelled_quiescent", "{results:?}");
+    assert_eq!(results[0]["pairState"], "paired", "{results:?}");
     fixture.cleanup();
 }
 
@@ -408,7 +456,7 @@ async fn cancelling_before_the_first_model_call_makes_zero_calls() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reasoning_only_length_gets_one_bounded_downgrade_then_fails_honestly() {
+async fn reasoning_only_length_gets_three_bounded_continuations_then_fails_honestly() {
     let fixture = fixture(
         "reasoning-length",
         Script::new(vec![
@@ -424,7 +472,11 @@ async fn reasoning_only_length_gets_one_bounded_downgrade_then_fails_honestly() 
         .await
         .expect("turn runs");
     assert_eq!(report.terminal_state, TerminalState::Failed);
-    assert_eq!(report.finalization_attempts, 1, "exactly one downgrade");
+    assert_eq!(
+        report.finalization_attempts, 3,
+        "three bounded no-tool continuations"
+    );
+    assert_eq!(report.finalization_records.len(), 3);
     let codes: Vec<String> = report
         .reason_codes
         .iter()
@@ -440,8 +492,8 @@ async fn reasoning_only_length_gets_one_bounded_downgrade_then_fails_honestly() 
     );
     assert_eq!(
         fixture.provider.call_count(),
-        2,
-        "one original + one downgrade"
+        4,
+        "one original + three bounded continuations"
     );
     fixture.cleanup();
 }
@@ -464,6 +516,8 @@ async fn a_continuation_that_hits_the_limit_again_still_hands_over_the_half_answ
         Script::new(vec![
             ScriptedTurn::length_with_text("the first half of the answer"),
             ScriptedTurn::length_with_text(" and the second half that also stopped"),
+            ScriptedTurn::length_with_text(" and a third piece"),
+            ScriptedTurn::length_with_text(" and a fourth piece"),
         ]),
         false,
     );
@@ -475,7 +529,11 @@ async fn a_continuation_that_hits_the_limit_again_still_hands_over_the_half_answ
         .expect("turn runs");
 
     assert_eq!(report.terminal_state, TerminalState::Failed);
-    assert_eq!(report.finalization_attempts, 1, "exactly one downgrade");
+    assert_eq!(
+        report.finalization_attempts, 3,
+        "three bounded no-tool continuations"
+    );
+    assert_eq!(report.finalization_records.len(), 3);
     let codes: Vec<String> = report
         .reason_codes
         .iter()
@@ -486,7 +544,7 @@ async fn a_continuation_that_hits_the_limit_again_still_hands_over_the_half_answ
         "{codes:?}"
     );
 
-    // The body is delivered, labelled a draft, and it is both halves in order.
+    // The body is delivered, labelled a draft, and every piece is concatenated in order.
     let deliveries: Vec<Value> = fixture
         .events()
         .into_iter()
@@ -515,8 +573,9 @@ async fn a_continuation_that_hits_the_limit_again_still_hands_over_the_half_answ
     )
     .expect("the body is text");
     assert_eq!(
-        body, "the first half of the answer and the second half that also stopped",
-        "the draft is the whole body that exists, both halves in the order they came"
+        body,
+        "the first half of the answer and the second half that also stopped and a third piece and a fourth piece",
+        "the draft is the whole body that exists, every piece in the order it came"
     );
     let pending: Vec<&str> = delivery["pendingItems"]
         .as_array()
@@ -649,6 +708,91 @@ async fn a_length_truncated_answer_recovers_through_one_continuation() {
     fixture.cleanup();
 }
 
+/// A length continuation is bounded by the same request/idle policy as a round: a slow
+/// continuation past the old 15 s finalization cap still completes, and the finalization
+/// record states its real elapsed time and policy deadline.
+#[tokio::test(start_paused = true)]
+async fn a_length_continuation_past_the_old_15_second_cap_is_not_cut() {
+    let fixture = fixture(
+        "length-slow-continuation",
+        Script::new(vec![
+            ScriptedTurn::length_with_text("slow "),
+            ScriptedTurn {
+                delay_ms: Some(20_000),
+                ..ScriptedTurn::text("continuation")
+            },
+        ]),
+        false,
+    );
+    let request = fixture.request("write slowly", None);
+    let report = fixture
+        .runner
+        .run_turn(request, fixture.control(CancelToken::new()))
+        .await
+        .expect("turn runs");
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "{:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.answer, "slow continuation");
+    assert_eq!(report.finalization_attempts, 1);
+    assert_eq!(report.finalization_records.len(), 1);
+    let record = report
+        .finalization_records
+        .first()
+        .expect("the record exists");
+    let bytes = fixture
+        .store
+        .get_blob(&record.digest)
+        .expect("finalization record blob");
+    let record: Value = serde_json::from_slice(&bytes).expect("record JSON");
+    assert_eq!(
+        record["finalization"]["bounded"]["deadlineMs"],
+        json!(0),
+        "default policy has no fixed absolute request deadline: {record}"
+    );
+    fixture.cleanup();
+}
+
+/// Three no-tool continuations may complete a long answer, and the delivered body is
+/// every piece concatenated once in order — no piece lost, none duplicated.
+#[tokio::test(flavor = "multi_thread")]
+async fn three_length_continuations_concatenate_every_piece_once() {
+    let fixture = fixture(
+        "length-three-continuations",
+        Script::new(vec![
+            ScriptedTurn::length_with_text("alpha"),
+            ScriptedTurn::length_with_text("-beta"),
+            ScriptedTurn::length_with_text("-gamma"),
+            ScriptedTurn::text("-delta"),
+        ]),
+        false,
+    );
+    let request = fixture.request("write a long answer", None);
+    let report = fixture
+        .runner
+        .run_turn(request, fixture.control(CancelToken::new()))
+        .await
+        .expect("turn runs");
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "{:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.answer, "alpha-beta-gamma-delta");
+    assert_eq!(report.finalization_attempts, 3);
+    assert_eq!(report.finalization_records.len(), 3);
+    assert_eq!(
+        fixture.provider.call_count(),
+        4,
+        "the length round plus three continuations"
+    );
+    fixture.cleanup();
+}
+
 /// The request ceiling is a budget, so running out of it is a *failure* terminal with
 /// its own code — not a silent stop that a caller could mistake for an answer.
 ///
@@ -670,7 +814,7 @@ async fn a_turn_that_runs_out_of_requests_fails_explicitly() {
     );
     let fixture = fixture("request-cap", script, false);
     let mut config = fixture.runner.config().clone();
-    config.budget.max_model_requests = 3;
+    config.budget.max_model_requests = Some(3);
     // A tight loop never returns `Pending`, so an outer `tokio::time::timeout` cannot
     // fire inside it; the wall-clock ceiling is the only backstop that makes this test
     // terminate when the request ceiling is removed (which is exactly what the ablation
@@ -757,7 +901,7 @@ async fn a_task_that_fits_the_request_budget_is_unaffected() {
     );
     let policy = PolicyConfig::for_workspace(&display(file.parent().expect("parent")), 1);
     let mut config = fixture.runner.config().clone();
-    config.budget.max_model_requests = 3;
+    config.budget.max_model_requests = Some(3);
     let runner = TurnRunner::new(
         fixture.store.clone(),
         fixture.provider.clone(),
@@ -987,18 +1131,11 @@ fn expensive_script() -> Script {
     }])
 }
 
-/// The whole-turn token gate is derived from the *turn* — its request ceiling and the
-/// model's declared window — and never from the window alone.
-///
-/// The gate used to be one window, which made two independent dimensions into one: a
-/// turn pays for every request's prompt, so a 40 000-token turn on a 32k model was
-/// stopped at 32 768 tokens while each of its requests had fit easily, and compaction
-/// (whose trigger sits just under the window) could never fire before it
-/// (`contracts/context.md` §7.3: the token budget is not derived from the window).
+/// There is no implicit whole-turn token gate derived from the model's window or the
+/// request ceiling: a 40 000-token turn on a 32k model runs when no token budget is
+/// stated, even with an explicit request ceiling. Only an explicit token budget gates it.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_turn_token_gate_is_the_turns_own_not_the_window() {
-    // Default request ceiling, 32k model: 32 requests × 32 768 tokens is the gate, so
-    // 40 000 tokens is comfortably inside it — the turn spends what its requests cost.
+async fn the_turn_token_gate_is_explicit_not_derived() {
     let roomy = fixture(
         "budget-turn-own-32k",
         expensive_script().with_limits(declared(32_768, 4_096)),
@@ -1008,7 +1145,7 @@ async fn the_turn_token_gate_is_the_turns_own_not_the_window() {
     assert_ne!(
         report.terminal_state,
         TerminalState::BudgetExhausted,
-        "40 000 tokens is not 32 windows' worth: {:?}",
+        "40 000 tokens with no stated token ceiling: {:?}",
         report.reason_codes
     );
     assert!(
@@ -1021,16 +1158,14 @@ async fn the_turn_token_gate_is_the_turns_own_not_the_window() {
     );
     roomy.cleanup();
 
-    // The same spend, the same model, one request allowed: the derived gate is
-    // 1 × 32 768 and the turn is over it. The derivation is from both numbers the turn
-    // actually has.
+    // An explicit request ceiling no longer implies a token ceiling of N × the window.
     let tight = fixture(
         "budget-turn-own-one-request",
         expensive_script().with_limits(declared(32_768, 4_096)),
         false,
     );
     let mut config = tight.runner.config().clone();
-    config.budget.max_model_requests = 1;
+    config.budget.max_model_requests = Some(1);
     let runner = TurnRunner::new(
         tight.store.clone(),
         tight.provider.clone(),
@@ -1047,6 +1182,24 @@ async fn the_turn_token_gate_is_the_turns_own_not_the_window() {
         )
         .await
         .expect("the turn runs");
+    assert!(
+        !report
+            .reason_codes
+            .iter()
+            .any(|reason| reason.code == "budget_tokens"),
+        "one allowed request must not imply a one-window token ceiling: {:?}",
+        report.reason_codes
+    );
+    tight.cleanup();
+
+    // An explicit token ceiling is still a real gate, with its number in the detail.
+    let mut explicit = fixture(
+        "budget-turn-explicit",
+        expensive_script().with_limits(declared(32_768, 4_096)),
+        false,
+    );
+    with_token_budget(&mut explicit, Some(32_768));
+    let (report, _) = run_and_capture(&explicit, "spend").await;
     assert_eq!(report.terminal_state, TerminalState::BudgetExhausted);
     assert_eq!(report.reason_codes[0].code, "budget_tokens");
     let detail = report.reason_codes[0].detail.clone().unwrap_or_default();
@@ -1054,14 +1207,14 @@ async fn the_turn_token_gate_is_the_turns_own_not_the_window() {
         detail.contains("32768"),
         "the trigger must state the gate the turn ran against, got {detail:?}"
     );
-    tight.cleanup();
+    explicit.cleanup();
 }
 
-/// An explicit budget replaces the derived one, in both directions: a caller may
-/// narrow a wide model, and may also run a small model past its own window because
-/// the gate counts many requests, not one context.
+/// An explicit budget is not clamped to the model's window: a caller may narrow a wide
+/// model, and may also run a small model past its own window because the gate counts
+/// cumulative spend, not one context.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_explicit_budget_overrides_the_derived_window_gate() {
+async fn an_explicit_budget_is_not_clamped_to_the_window() {
     let mut narrowed = fixture(
         "budget-override-narrow",
         expensive_script().with_limits(declared(128_000, 16_384)),
@@ -1147,6 +1300,444 @@ async fn a_late_result_enters_the_audit_trail_without_advancing_the_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn plan_updates_persist_server_derived_revisions_and_diffs() {
+    let fixture = fixture(
+        "plan-revision",
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "plan.update".into(),
+                arguments: json!({"items":[{"id":"a","text":"step","status":"pending"}]}),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "plan.update".into(),
+                arguments: json!({"items":[{"id":"a","text":"renamed","status":"pending"},{"id":"b","text":"extra","status":"pending"}]}),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("plan recorded"),
+        ]),
+        true,
+    );
+    let request = fixture.request("plan this work", None);
+    fixture
+        .runner
+        .run_turn(request, fixture.control(CancelToken::new()))
+        .await
+        .expect("turn");
+    let events = fixture.events();
+    let revisions: Vec<_> = events
+        .iter()
+        .filter(|event| event.category == Category::PlanRevision)
+        .collect();
+    assert_eq!(
+        revisions.len(),
+        2,
+        "revision payloads={:?}",
+        revisions
+            .iter()
+            .map(|event| &event.payload)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(revisions[0].payload["revision"], 1);
+    assert_eq!(revisions[0].payload["baseRevision"], 0);
+    assert_eq!(revisions[0].payload["changed"], true);
+    let results: Vec<_> = events
+        .iter()
+        .filter(|event| event.category == Category::ToolResult)
+        .collect();
+    let calls: Vec<_> = events
+        .iter()
+        .filter(|event| event.category == Category::ToolCall)
+        .collect();
+    assert_eq!(
+        results
+            .iter()
+            .map(|event| event.identity.operation_id.as_deref())
+            .collect::<Vec<_>>(),
+        calls
+            .iter()
+            .map(|event| event.payload["operationId"].as_str())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        revisions[1].payload["revision"],
+        2,
+        "revisions={:?}",
+        revisions
+            .iter()
+            .map(|event| event.payload.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(revisions[1].payload["baseRevision"], 1);
+    assert_eq!(revisions[1].payload["replacedIds"], json!(["a"]));
+    assert!(revisions[1].payload["removedIds"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let latest_result = events
+        .iter()
+        .rfind(|event| {
+            event.category == Category::ToolResult && event.payload.get("planRevision").is_some()
+        })
+        .expect("durable result carries revision");
+    let output_digest = latest_result
+        .payload
+        .pointer("/outputRef/digest")
+        .and_then(Value::as_str)
+        .expect("snapshot blob");
+    let snapshot = String::from_utf8(
+        fixture
+            .store
+            .get_blob(output_digest)
+            .expect("read durable snapshot"),
+    )
+    .expect("UTF-8");
+    let parsed = pet_tools::Plan::parse(&snapshot).expect("latest snapshot parses after readback");
+    assert_eq!(parsed.revision(), 2);
+    fixture.cleanup();
+}
+
+/// The plan is carried as one live block, not as prose the next turn may paraphrase: the
+/// block lands with the revision that produced it, a repeated plan does not rewrite it, a
+/// changed plan replaces it, and clearing the plan retires it.
+///
+/// The assertions read the log's block records and the requests the provider was really
+/// handed: a byte-stable system head with no live context, and the plan as a trailing
+/// `Role::User` background message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_is_one_live_block_and_is_retired_when_cleared() {
+    let plan = |items: Value| {
+        ScriptedTurn::tool_use(vec![ScriptedToolCall {
+            name: "plan.update".into(),
+            arguments: json!({"items": items}),
+            delay_ms: None,
+        }])
+    };
+    let fixture = fixture(
+        "plan-live-block",
+        Script::new(vec![
+            plan(json!([{"id":"a","text":"read the log","status":"pending"}])),
+            // the same plan again: saying it twice is not a new fact
+            plan(json!([{"id":"a","text":"read the log","status":"pending"}])),
+            plan(json!([
+                {"id":"a","text":"read the log","status":"completed"},
+                {"id":"b","text":"write the report","status":"in_progress"},
+            ])),
+            plan(json!([])),
+            ScriptedTurn::text("recorded"),
+        ]),
+        true,
+    );
+    let request = fixture.request("keep the plan", None);
+    fixture
+        .runner
+        .run_turn(request, fixture.control(CancelToken::new()))
+        .await
+        .expect("turn");
+
+    let blocks: Vec<_> = fixture
+        .events()
+        .iter()
+        .filter_map(pet_context::LiveContextBlock::from_event)
+        .filter(|block| block.key == pet_context::LIVE_KEY_PLAN)
+        .collect();
+    assert_eq!(
+        blocks.len(),
+        3,
+        "one block per distinct plan, not one per call: {:?}",
+        blocks.iter().map(|block| &block.value).collect::<Vec<_>>()
+    );
+    assert!(
+        !blocks[0].retired && blocks[0].value.contains("1. [pending] read the log"),
+        "the first block states the plan the server derived: {:?}",
+        blocks[0]
+    );
+    assert!(
+        !blocks[1].retired
+            && blocks[1]
+                .value
+                .contains("2. [in_progress] write the report"),
+        "a changed plan replaces the block: {:?}",
+        blocks[1]
+    );
+    assert_eq!(
+        blocks[1].revision,
+        blocks[0].revision + 1,
+        "the replacement is the next version of the key"
+    );
+    assert!(
+        blocks[2].retired,
+        "a cleared plan is retired instead of left standing: {:?}",
+        blocks[2]
+    );
+
+    let requests = fixture.provider.requests();
+    assert_eq!(requests.len(), 5, "one request per scripted round");
+    let system_head = |index: usize| requests[index].messages[0].text.as_str();
+    for (round, pair) in requests.windows(2).enumerate() {
+        let before = &pair[0].messages;
+        let after = &pair[1].messages;
+        assert!(after.starts_with(before), "tail break after round {round}");
+        let appended = &after[before.len()..];
+        assert_eq!(appended[0].role, Role::Assistant);
+        assert_eq!(appended[1].role, Role::Tool);
+        assert_eq!(appended.len(), if round == 1 { 2 } else { 3 });
+    }
+    let live_tail = |index: usize| {
+        requests[index]
+            .messages
+            .iter()
+            .rfind(|message| {
+                message.role == Role::User
+                    && message.text.starts_with(pet_context::LIVE_BACKGROUND_NOTE)
+            })
+            .map(|message| message.text.as_str())
+    };
+    for (index, request) in requests.iter().enumerate() {
+        assert_eq!(request.messages[0].role, Role::System);
+        assert_eq!(
+            request.messages[0].text,
+            system_head(0),
+            "the cached system head stays byte-for-byte stable on request {index}"
+        );
+        assert!(
+            !request.messages[0]
+                .text
+                .contains(pet_context::LIVE_BLOCK_MARKER)
+                && !request.messages[0].text.contains("read the log")
+                && !request.messages[0].text.contains("write the report"),
+            "no live context enters the system head: {}",
+            request.messages[0].text
+        );
+    }
+    assert!(
+        live_tail(0).is_none_or(|text| !text.contains("plan.current")),
+        "no plan block before the first update; the original goal may still be live"
+    );
+    let updated = live_tail(1).expect("the update lands as a trailing user background message");
+    assert!(
+        updated.contains(pet_context::LIVE_BLOCK_MARKER)
+            && updated.contains("1. [pending] read the log"),
+        "the request after the update re-states the plan verbatim: {updated}"
+    );
+    assert_eq!(
+        live_tail(2),
+        Some(updated),
+        "a repeated plan must not rewrite the trailing background bytes"
+    );
+    let replaced = live_tail(3).expect("the replacement block reaches the next request");
+    assert!(
+        replaced.contains("2. [in_progress] write the report")
+            && !replaced.contains("1. [pending] read the log"),
+        "the next request carries the newest plan and only it: {replaced}"
+    );
+    let retired = live_tail(4).expect("retirement must supersede the historical plan");
+    assert!(retired.contains("plan.current") && retired.contains("retired"));
+    assert!(!retired.contains("write the report"));
+    fixture.cleanup();
+}
+
+/// A plan written on a branch forked after its parent reached revision 2 continues the
+/// inherited revision, supersedes the parent's live block instead of being hidden by it, and
+/// clearing it retires the block on the child's lineage while the parent keeps its plan.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forked_plan_update_and_clear_read_lineage_revision_and_retire() {
+    let plan = |items: Value| {
+        ScriptedTurn::tool_use(vec![ScriptedToolCall {
+            name: "plan.update".into(),
+            arguments: json!({"items": items}),
+            delay_ms: None,
+        }])
+    };
+    let fixture = fixture(
+        "plan-live-block-fork",
+        Script::new(vec![
+            plan(json!([{"id":"a","text":"parent plan one","status":"pending"}])),
+            plan(json!([
+                {"id":"a","text":"parent plan one","status":"completed"},
+                {"id":"b","text":"parent plan two","status":"pending"},
+            ])),
+            ScriptedTurn::text("parent planned"),
+            ScriptedTurn::text("anchor reply"),
+            plan(json!([{"id":"c","text":"child plan","status":"pending"}])),
+            ScriptedTurn::text("child planned"),
+            plan(json!([])),
+            ScriptedTurn::text("child cleared"),
+        ]),
+        true,
+    );
+    let parent = fixture.identity.clone().with_turn("turn:parent");
+    fixture
+        .runner
+        .run_turn(
+            fixture.request_on(&parent, "parent-plan", "plan the work"),
+            fixture.control(CancelToken::new()),
+        )
+        .await
+        .expect("parent plan turn");
+    let anchor_identity = fixture.identity.clone().with_turn("turn:anchor");
+    fixture
+        .runner
+        .run_turn(
+            fixture.request_on(&anchor_identity, "anchor", "later message"),
+            fixture.control(CancelToken::new()),
+        )
+        .await
+        .expect("anchor turn");
+
+    let anchor = fixture
+        .events()
+        .into_iter()
+        .find(|event| {
+            event.category == Category::UserIntent
+                && event.identity.turn_id.as_deref() == Some("turn:anchor")
+        })
+        .expect("parent anchor message");
+    fixture
+        .store
+        .record_branch_fork(pet_store::BranchForkRequest::recall(
+            &anchor_identity,
+            "event:fork-plan-child",
+            "branch:c1",
+            "turn:anchor",
+            &anchor.event_id,
+        ))
+        .expect("fork");
+
+    let child = Identity {
+        branch_id: "branch:c1".into(),
+        ..fixture.identity.clone()
+    }
+    .with_turn("turn:child");
+    fixture
+        .runner
+        .run_turn(
+            fixture.request_on(&child, "child-plan", "update the plan"),
+            fixture.control(CancelToken::new()),
+        )
+        .await
+        .expect("child update turn");
+
+    let history = fixture
+        .store
+        .canonical_history("session:s1", "branch:c1", 0)
+        .expect("child history");
+    let blocks: Vec<_> = history
+        .events
+        .iter()
+        .filter_map(pet_context::LiveContextBlock::from_event)
+        .filter(|block| block.key == pet_context::LIVE_KEY_PLAN)
+        .collect();
+    assert_eq!(
+        blocks.len(),
+        3,
+        "the parent's two versions and the child's update: {:?}",
+        blocks
+            .iter()
+            .map(|block| (&block.value, block.revision, block.retired))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(blocks[1].revision, 2, "the inherited newest version");
+    assert_eq!(
+        blocks[2].revision, 3,
+        "the child's block bumps past the inherited revision 2"
+    );
+    assert!(
+        !blocks[2].retired && blocks[2].value.contains("child plan"),
+        "the child's plan supersedes the parent's: {:?}",
+        blocks[2]
+    );
+    let active = pet_context::LiveBlocks::from_events(&history.events);
+    assert_eq!(
+        active
+            .get(pet_context::LIVE_KEY_PLAN)
+            .map(|block| (block.revision, block.value.contains("child plan"))),
+        Some((3, true)),
+        "the request on the child renders the child's plan"
+    );
+    let revisions: Vec<_> = history
+        .events
+        .iter()
+        .filter(|event| event.category == Category::PlanRevision)
+        .collect();
+    let latest = revisions.last().expect("child plan revision");
+    assert_eq!(latest.payload["revision"], 3);
+    assert_eq!(latest.payload["baseRevision"], 2);
+
+    let child_clear = Identity {
+        branch_id: "branch:c1".into(),
+        ..fixture.identity.clone()
+    }
+    .with_turn("turn:child-clear");
+    fixture
+        .runner
+        .run_turn(
+            fixture.request_on(&child_clear, "child-clear", "clear the plan"),
+            fixture.control(CancelToken::new()),
+        )
+        .await
+        .expect("child clear turn");
+
+    let cleared = fixture
+        .store
+        .canonical_history("session:s1", "branch:c1", 0)
+        .expect("child history after clear");
+    let cleared_blocks: Vec<_> = cleared
+        .events
+        .iter()
+        .filter_map(pet_context::LiveContextBlock::from_event)
+        .filter(|block| block.key == pet_context::LIVE_KEY_PLAN)
+        .collect();
+    assert_eq!(
+        cleared_blocks.len(),
+        4,
+        "the cleared plan adds a retirement record: {:?}",
+        cleared_blocks
+            .iter()
+            .map(|block| (&block.value, block.revision, block.retired))
+            .collect::<Vec<_>>()
+    );
+    let retired = cleared_blocks.last().expect("retirement record");
+    assert!(retired.retired, "clearing the plan retires it");
+    assert_eq!(
+        retired.revision, 4,
+        "the retirement is the next version past the child's block"
+    );
+    let cleared_active = pet_context::LiveBlocks::from_events(&cleared.events);
+    assert!(
+        cleared_active
+            .get(pet_context::LIVE_KEY_PLAN)
+            .is_some_and(|block| block.retired),
+        "the child renders no plan after clearing it"
+    );
+    let cleared_revisions: Vec<_> = cleared
+        .events
+        .iter()
+        .filter(|event| event.category == Category::PlanRevision)
+        .collect();
+    let latest_clear = cleared_revisions.last().expect("clear plan revision");
+    assert_eq!(latest_clear.payload["revision"], 4);
+    assert_eq!(latest_clear.payload["baseRevision"], 3);
+
+    let parent_plan: Vec<_> = fixture
+        .events()
+        .into_iter()
+        .filter_map(|event| pet_context::LiveContextBlock::from_event(&event))
+        .filter(|block| block.key == pet_context::LIVE_KEY_PLAN)
+        .collect();
+    assert_eq!(
+        parent_plan.len(),
+        2,
+        "the parent branch holds only its own plan records"
+    );
+    let parent_latest = parent_plan.last().expect("parent plan");
+    assert!(!parent_latest.retired);
+    assert_eq!(parent_latest.revision, 2);
+    assert!(parent_latest.value.contains("parent plan two"));
+    fixture.cleanup();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn steering_is_recorded_as_its_own_user_intent() {
     let fixture = fixture(
         "steering",
@@ -1209,6 +1800,36 @@ async fn steering_is_recorded_as_its_own_user_intent() {
         .expect("admission")
         .expect("row");
     assert!(admission.is_admitted());
+    let all_events = fixture.events();
+    let receipt_events: Vec<_> = all_events
+        .iter()
+        .filter(|event| event.category == Category::SteeringReceipt)
+        .collect();
+    assert_eq!(
+        receipt_events
+            .iter()
+            .map(|event| event.payload["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["accepted", "drained"]
+    );
+    let user_sequence = all_events
+        .iter()
+        .find(|event| {
+            event.category == Category::UserIntent && event.payload["intentKind"] == "steering"
+        })
+        .unwrap()
+        .sequence;
+    let accepted_sequence = receipt_events[0].sequence;
+    let terminal_sequence = all_events
+        .iter()
+        .find(|event| event.category == Category::TurnTerminal)
+        .unwrap()
+        .sequence;
+    assert!(
+        user_sequence < accepted_sequence
+            && accepted_sequence < receipt_events[1].sequence
+            && receipt_events[1].sequence < terminal_sequence
+    );
     assert!(steering.drain().is_empty());
     fixture.cleanup();
 }
@@ -2414,18 +3035,17 @@ async fn a_prompt_that_fills_the_window_lowers_the_answer_ceiling_below_the_decl
     // reads as an admission rule ("this build needs at least N"), when the fact that matters
     // is the window the caller declared and what the prompt measured against it.
     //
-    // With an 8 192-token answer declared and a task long enough that the two cannot both
-    // hold: measured, the prompt (task plus the tool declarations every request carries —
-    // `contracts/context.md` §7.1's `toolSchemaTokens`) is about 10 600 tokens, so the
-    // request must ask for the remainder instead of a pair of numbers that cannot both be
-    // true. A 6 000-token fixture would instead measure the refusal below.
+    // With an 8 192-token answer declared and a task long enough that the measured prompt
+    // plus that answer exceeds the window, the request must ask for the remainder instead
+    // of a pair of numbers that cannot both be true. The shorter fixture below instead
+    // leaves no answer room and measures the refusal.
     let floor = 16_384u64;
     let fixture = fixture(
         "window-remainder",
         Script::new(vec![ScriptedTurn::text("answer")]).with_limits(declared(floor, 8_192)),
         false,
     );
-    let long_task = "y".repeat(20_000);
+    let long_task = "y".repeat(24_000);
     let (_, request) = run_and_capture(&fixture, &long_task).await;
     let request = request.expect("the model was called");
     assert!(
@@ -2870,6 +3490,7 @@ fn parent_delivery_merges_child_bytes_before_its_own_verifier() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         ))
         .unwrap();
@@ -2942,6 +3563,7 @@ fn parent_merge_denial_writes_nothing_and_does_not_consume_child() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         ))
         .unwrap();
@@ -3017,6 +3639,7 @@ fn parent_merge_registers_artifacts_for_fresh_independent_verification() {
                 deadline_ms: None,
                 role_id: None,
                 detach: false,
+                origin: Default::default(),
             },
         ))
         .unwrap();

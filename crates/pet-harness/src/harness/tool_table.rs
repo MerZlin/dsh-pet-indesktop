@@ -39,6 +39,9 @@ pub(crate) struct HostPorts<'a> {
     pub(crate) memory: MemoryIdentity<'a>,
     pub(crate) tasks: Option<Arc<dyn pet_tools::tasks::TaskControl>>,
     pub(crate) background: Arc<pet_tools::background::BackgroundProcesses>,
+    pub(crate) async_inputs: Option<Arc<dyn pet_kernel::ports::AsyncInputSource>>,
+    /// Live durable fanout for facts published outside the turn loop's own emit path.
+    pub(crate) published: Option<crate::background_journal::PublishedNotifier>,
     /// Whether this table also offers `goal.create`/`goal.update`. A goal turn offers
     /// `task.*` but not another goal, so the two capabilities cannot share one switch.
     pub(crate) offer_goals: bool,
@@ -48,13 +51,49 @@ pub(crate) struct HostPorts<'a> {
 ///
 /// The scope identity is bound here, not by the tool: the user profile is the store's own id,
 /// the workspace id is the one this process was told, the persona id is the character slot.
-/// The proposal carries `origin: extracted` because that is what it is — a model's suggestion,
-/// not the user's own act — which is why a proposal aimed at the shared profile is refused by
-/// the store's gate and reported as "the user has to confirm it" instead of being saved.
+/// A proposal aimed at the shared profile carries `origin: explicit_user` only when the
+/// turn's own recorded original user text explicitly asks to remember content the proposal
+/// consistently restates; every other proposal is `origin: extracted`, which the store
+/// refuses for the shared profile.
 struct HarnessMemoryPropose {
     store: Store,
     workspace_id: String,
     persona_id: Option<String>,
+}
+
+impl HarnessMemoryPropose {
+    /// The event id of this turn's admitted user request when that request is the user's own
+    /// act to remember this line. Reuses the goal-provenance anchor so the person's own words
+    /// are resolved the same way and machine-authored transports cannot authorize a write.
+    fn explicit_user_request_event(
+        &self,
+        ctx: &pet_kernel::ports::ToolContext,
+        proposal_text: &str,
+    ) -> Option<String> {
+        let turn_id = ctx.identity.turn_id.as_deref()?;
+        let events = self
+            .store
+            .read_published_turn_events(
+                &ctx.identity,
+                turn_id,
+                pet_kernel::event::Category::UserIntent,
+            )
+            .ok()?;
+        let request = events.iter().find(|event| {
+            event
+                .payload
+                .get("intentKind")
+                .and_then(serde_json::Value::as_str)
+                == Some("user_message")
+        })?;
+        let user_text =
+            crate::goals::provenance::user_request_text(&self.store, &request.payload).ok()?;
+        let remembered = pet_tools::explicit_remember_request(&user_text)?;
+        if !crate::goals::provenance::memory_matches_request(&remembered, proposal_text) {
+            return None;
+        }
+        Some(request.event_id.clone())
+    }
 }
 
 impl pet_tools::MemoryPropose for HarnessMemoryPropose {
@@ -104,20 +143,27 @@ impl pet_tools::MemoryPropose for HarnessMemoryPropose {
         })?;
         let kind = pet_kernel::memory::MemoryKind::parse(&proposal.kind)
             .ok_or_else(|| format!("the store does not know the kind {}", proposal.kind))?;
+        let explicit_event = (scope == "user")
+            .then(|| self.explicit_user_request_event(ctx, &proposal.text))
+            .flatten();
         let draft = MemoryDraft {
             scope: parsed_scope,
             scope_id,
             kind,
             text: proposal.text.clone(),
-            // A model's proposal is an extraction. The store refuses an extraction aimed at the
-            // shared user profile, which is exactly the check that keeps "the user once said"
-            // from becoming "the user is".
-            origin: pet_kernel::memory::MemoryOrigin::Extracted,
+            // A model's proposal is an extraction unless the user's own recorded request
+            // asked to remember a line that shares its wording. The store still refuses an
+            // extraction aimed at the shared user profile.
+            origin: if explicit_event.is_some() {
+                pet_kernel::memory::MemoryOrigin::ExplicitUser
+            } else {
+                pet_kernel::memory::MemoryOrigin::Extracted
+            },
             source_refs: vec![pet_store::memory::SourceRef {
                 engine: "harness".to_string(),
                 session_id: Some(ctx.identity.session_id.clone()),
                 turn_id: ctx.identity.turn_id.clone(),
-                event_id: None,
+                event_id: explicit_event,
                 file_id: None,
                 source_digest: None,
                 observed_at: Some(pet_kernel::time::now_rfc3339_millis()),
@@ -217,6 +263,18 @@ impl ToolTable {
         Some(Arc::clone(&self.task_control))
     }
 
+    /// Whether a table may carry the goal declarations.
+    ///
+    /// Two inputs, and only two: the operator's tools switch and the caller's goal-capability
+    /// statement. When every tool is withheld there is nothing a goal could be created or read
+    /// with, so the four declarations must not exist in the table at all; registering them only
+    /// for the snapshot to withhold them would put `goal.create` and its siblings in front of a
+    /// model whose every call is refused. `capability` is `false` for a goal turn (which may fan
+    /// out into `task.*` but must not create another goal) and for child runners.
+    pub(crate) fn offer_goals(config: &HarnessConfig, capability: bool) -> bool {
+        capability && !config.policy.disabled_capabilities.tools
+    }
+
     /// The tool table a turn is offered, built from the store this harness owns.
     ///
     /// One place, so the two construction sites (open and every rebuild) cannot drift: a
@@ -238,20 +296,30 @@ impl ToolTable {
             memory,
             tasks,
             background,
+            async_inputs,
+            published,
             offer_goals,
         } = ports;
         background.set_output_blob(Arc::new(output_blob::StoreOutputBlob(store.clone())));
         // The retain/stop decisions are durable records of the user's own acts; the registry
         // writes them through this port before it answers.
         background.set_retention_log(Arc::new(StoreRetentionLog::new(store.clone())));
+        background.set_journal(Arc::new(match published {
+            Some(notifier) => crate::background_journal::StoreBackgroundJournal::with_notifier(
+                store.clone(),
+                notifier,
+            ),
+            None => crate::background_journal::StoreBackgroundJournal::new(store.clone()),
+        }));
         // Three capabilities need something only this process has: the log (`recall`), the
         // recorded skill decisions (`skill.update`), and the search backend the product
         // declared. Each is wired here once, so `open` and a rebuild cannot disagree about
         // what the tool table offers (X10/B10/B11).
-        // Goal creation is independent of task delegation: a regular model turn may create
-        // a goal even when child tasks are disabled. Continuations and child runners pass
-        // `offer_goals: false`; the global tools switch withholds these declarations with
-        // every other tool in the runtime capability projection.
+        // Goal creation is independent of task delegation: a regular model turn may create a
+        // goal even when child tasks are disabled. Continuations and child runners pass
+        // `offer_goals: false`, and the caller's answer has already folded in the operator's
+        // tools switch (`ToolTable::offer_goals`), so a table that could not run any tool
+        // never registers these declarations at all.
         let wiring = pet_tools::HostWiring {
             recall: Some(crate::recall_source::StoreRecall::new(store.clone()).into_source()),
             skill_state: Some(
@@ -264,6 +332,7 @@ impl ToolTable {
             // The caller selects whether to offer task delegation; child and goal runners do not.
             tasks,
             background: Some(background),
+            async_inputs,
             tools: pet_tools::HostTools::parse(host_tools),
             test_tools,
         };
@@ -274,8 +343,9 @@ impl ToolTable {
         // W16-D5B: `memory.remember` proposes a line, and the authority that decides is the
         // store this process already owns. The scope identity (profile, workspace, persona,
         // session) is bound here — the tool cannot name somebody else's — and the proposal
-        // carries `origin: extracted`, so a line aimed at the shared user profile is refused
-        // by the store's gate instead of becoming "a fact about the user".
+        // carries `origin: extracted` unless the turn's own recorded user message explicitly
+        // asks to remember wording it matches; otherwise the store's promotion gate refuses a
+        // shared-profile write instead of turning an extraction into "a fact about the user".
         registry.register(std::sync::Arc::new(pet_tools::MemoryRemember::new(
             std::sync::Arc::new(HarnessMemoryPropose {
                 store: store.clone(),

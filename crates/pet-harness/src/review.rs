@@ -36,15 +36,18 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use pet_kernel::canonical::sha256_digest;
-use pet_kernel::event::Category;
-use pet_kernel::ports::{ChatMessage, Provider, ProviderRequest, RecordingSink, Role};
+use pet_kernel::event::{Category, FinishReason};
+use pet_kernel::ports::{
+    ChatMessage, Provider, ProviderError, ProviderErrorClass, ProviderRequest, ProviderSink,
+    RecordingSink, Role,
+};
 use pet_kernel::{CancelToken, Identity};
 use pet_store::Store;
 
@@ -62,13 +65,70 @@ pub const REVIEW_MATERIAL_MAX_BYTES: usize = 128 * 1024;
 /// How much of one file the non-git path will read.
 pub const REVIEW_FILE_MAX_BYTES: u64 = 48 * 1024;
 
-/// The output ceiling the reviewer request asks for. Clamped down to whatever the model
-/// declares, never up: a review is a JSON object with a few findings.
-pub const REVIEW_MAX_TOKENS: u64 = 2_048;
+/// Fallback output ceiling when neither the model declares one nor the budget configures
+/// a cap. A model's declared `maxOutputTokens` is respected as-is; only an explicit
+/// [`ReviewBudget::max_output_tokens`] narrows it.
+pub const DEFAULT_REVIEW_OUTPUT_TOKENS: u64 = 8_192;
 
-/// How long the reviewer request may take. There is no second attempt: one review that did
-/// not finish is not evidence, and retrying would spend the turn's budget to learn nothing.
-pub const REVIEW_DEADLINE_MS: u64 = 120_000;
+/// Default idle allowance for one reviewer/evaluator stream, in milliseconds. Matches the
+/// loop's stream-idle default: any valid chunk or output delta resets the clock, so a live
+/// long response is never cut off; only a silent stream is stopped. `Some(0)` or `None`
+/// disables the idle watch and leaves the provider transport's own bounds.
+pub const DEFAULT_REVIEW_IDLE_MS: u64 = 300_000;
+
+/// The budget one independent review/evaluation request runs under.
+///
+/// Shared by `review.rs`, `goals/evaluator.rs` and the reviewer child task:
+///
+/// * `deadline_ms` is an optional explicit absolute backstop. `None` means no fixed wall
+///   clock; the request is bounded by the idle watch/progress and the provider transport.
+/// * `idle_ms` bounds how long the stream may say nothing before it is stopped.
+/// * `max_output_tokens` is an optional explicit ceiling that only narrows a declared model
+///   `maxOutputTokens`; it never raises a model's own declaration.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewBudget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    #[serde(default = "default_idle_ms", skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+}
+
+fn default_idle_ms() -> Option<u64> {
+    Some(DEFAULT_REVIEW_IDLE_MS)
+}
+
+impl Default for ReviewBudget {
+    fn default() -> Self {
+        ReviewBudget {
+            deadline_ms: None,
+            idle_ms: Some(DEFAULT_REVIEW_IDLE_MS),
+            max_output_tokens: None,
+        }
+    }
+}
+
+/// The actual output ceiling for one reviewer/evaluator request.
+///
+/// Precedence: a declared model `maxOutputTokens` is the base fact; an explicit
+/// `configured_cap` may only narrow it. Only when neither exists does the fallback
+/// [`DEFAULT_REVIEW_OUTPUT_TOKENS`] apply.
+pub fn output_budget(provider: &dyn Provider, configured_cap: Option<u64>) -> u64 {
+    let configured = configured_cap.filter(|cap| *cap > 0);
+    let declared = provider
+        .model_limits()
+        .map(|limits| limits.max_output_tokens)
+        .filter(|tokens| *tokens > 0);
+    match (declared, configured) {
+        (Some(declared), Some(cap)) => declared.min(cap),
+        (Some(declared), None) => declared,
+        (None, Some(cap)) => cap,
+        (None, None) => DEFAULT_REVIEW_OUTPUT_TOKENS,
+    }
+    .max(1)
+}
 
 /// How long the `git` readers below may run before they are killed.
 pub const REVIEW_GIT_TIMEOUT_MS: u64 = 10_000;
@@ -287,6 +347,12 @@ pub struct ReviewerRecord {
     /// Always false: the request carries none of the conversation that produced the work.
     pub conversation_context: bool,
     pub max_tokens: u64,
+    /// The configured absolute deadline this request ran under, when one was configured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_ms: Option<u64>,
+    /// The configured idle allowance this request ran under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_ms: Option<u64>,
 }
 
 /// The whole review, as it was written to the store.
@@ -331,6 +397,17 @@ pub async fn review_turn(
     subject: &ReviewSubject,
     cancel: CancelToken,
 ) -> Result<ReviewEvidence, ReviewError> {
+    review_turn_with_budget(provider, store, subject, cancel, &ReviewBudget::default()).await
+}
+
+/// [`review_turn`] with an explicit budget.
+pub async fn review_turn_with_budget(
+    provider: &Arc<dyn Provider>,
+    store: &Store,
+    subject: &ReviewSubject,
+    cancel: CancelToken,
+    budget: &ReviewBudget,
+) -> Result<ReviewEvidence, ReviewError> {
     let turn_id = subject
         .identity
         .turn_id
@@ -374,6 +451,8 @@ pub async fn review_turn(
                 message_count: 0,
                 conversation_context: false,
                 max_tokens: 0,
+                deadline_ms: budget.deadline_ms,
+                idle_ms: budget.idle_ms,
             },
         )
     } else {
@@ -384,9 +463,19 @@ pub async fn review_turn(
             tools_offered: 0,
             message_count: 1,
             conversation_context: false,
-            max_tokens: review_max_tokens(provider),
+            max_tokens: output_budget(provider.as_ref(), budget.max_output_tokens),
+            deadline_ms: budget.deadline_ms,
+            idle_ms: budget.idle_ms,
         };
-        let raw = call_reviewer(provider, &turn_id, &prompt, reviewer.max_tokens, cancel).await?;
+        let raw = call_reviewer(
+            provider,
+            &turn_id,
+            &prompt,
+            reviewer.max_tokens,
+            budget,
+            cancel,
+        )
+        .await?;
         let (verdict, findings, parse) = parse_answer(&raw);
         (verdict, findings, parse, raw, reviewer)
     };
@@ -420,10 +509,13 @@ pub async fn review_turn(
     let bytes = serde_json::to_vec_pretty(&record).map_err(|error| {
         ReviewError::Store(format!("review record does not serialize: {error}"))
     })?;
-    let blob = store
-        .put_blob(&bytes)
+    // Owned until the audit below names the digest: the audit row is the only way a second
+    // process finds this evidence, so the bytes must not be collectable before it commits.
+    let put = store
+        .put_blob_owned(&bytes)
         .map_err(|error| ReviewError::Store(error.to_string()))?;
-    let review_ref = format!("blob:{}", blob.digest);
+    let digest = put.digest().to_string();
+    let review_ref = format!("blob:{digest}");
     // The reference is filed under its own audit kind, so a second process can find the
     // evidence without being handed the digest. It is deliberately not a
     // `verification_evidence` event: a review is advice, and a reader that saw this record
@@ -438,15 +530,16 @@ pub async fn review_turn(
                 "verdict": record.verdict.as_str(),
                 "parseState": record.parse.state,
                 "reviewRef": review_ref,
-                "reviewDigest": blob.digest,
+                "reviewDigest": digest,
                 "materialSource": record.material.source,
                 "materialDigest": record.material.digest,
             }),
         )
         .map_err(|error| ReviewError::Store(error.to_string()))?;
+    put.adopt();
     Ok(ReviewEvidence {
         review_ref,
-        review_digest: blob.digest,
+        review_digest: digest,
         record,
     })
 }
@@ -481,12 +574,146 @@ pub fn read_review(store: &Store, review_ref: &str) -> Result<ReviewEvidenceReco
 // The reviewer call
 // ---------------------------------------------------------------------------
 
-fn review_max_tokens(provider: &Arc<dyn Provider>) -> u64 {
-    provider
-        .model_limits()
-        .map(|limits| limits.max_output_tokens.min(REVIEW_MAX_TOKENS))
-        .unwrap_or(REVIEW_MAX_TOKENS)
-        .max(1)
+/// A sink that keeps the provider's output and stamps the last observable progress.
+///
+/// Every valid wire chunk, delta or usage frame resets the idle clock; a connection that
+/// goes silent is stopped by the watchdog, while a long stream that keeps talking lives.
+struct ProgressSink {
+    inner: RecordingSink,
+    activity: Arc<Mutex<Instant>>,
+}
+
+impl ProgressSink {
+    fn touch(&self) {
+        if let Ok(mut at) = self.activity.lock() {
+            *at = Instant::now();
+        }
+    }
+}
+
+impl ProviderSink for ProgressSink {
+    fn on_text(&mut self, delta: &str) {
+        self.inner.on_text(delta);
+        self.touch();
+    }
+
+    fn on_reasoning(&mut self, delta: &str) {
+        self.inner.on_reasoning(delta);
+        self.touch();
+    }
+
+    fn on_tool_call(&mut self, draft: pet_kernel::ports::ToolCallDraft) {
+        self.inner.on_tool_call(draft);
+        self.touch();
+    }
+
+    fn on_usage(&mut self, usage: pet_kernel::ports::Usage) {
+        self.inner.on_usage(usage);
+        self.touch();
+    }
+
+    fn on_wire_event(&mut self) {
+        ProviderSink::on_wire_event(&mut self.inner);
+        self.touch();
+    }
+}
+
+/// One isolated reviewer/evaluator request under a shared budget.
+///
+/// The request carries no tools and one user message. An explicit `deadline_ms` is passed
+/// to the provider as the request's own deadline; otherwise the provider transport plus
+/// the progress-aware idle watch bound it. The returned error message keeps the adapter's
+/// class so callers can report it the same way they did before.
+pub(crate) async fn call_isolated(
+    provider: &dyn Provider,
+    request_id: String,
+    prompt: &str,
+    max_tokens: u64,
+    budget: &ReviewBudget,
+    cancel: CancelToken,
+) -> Result<String, ProviderError> {
+    let activity = Arc::new(Mutex::new(Instant::now()));
+    let mut sink = ProgressSink {
+        inner: RecordingSink::default(),
+        activity: Arc::clone(&activity),
+    };
+    let scoped = cancel.child();
+    let idle = budget
+        .idle_ms
+        .filter(|ms| *ms > 0)
+        .map(Duration::from_millis);
+    let request = ProviderRequest {
+        request_id,
+        provider_id: provider.provider_id().to_string(),
+        model_id: provider.default_model_id().to_string(),
+        // The whole isolation is this one line: one user message, built from the material.
+        messages: vec![ChatMessage::new(Role::User, prompt)],
+        // And this one: the reviewer/evaluator is offered nothing it could call.
+        tools: Vec::new(),
+        max_tokens,
+        reasoning_enabled: false,
+        // One isolated call shares a deadline across the initial POST and transport retries.
+        attempts_remaining: pet_providers::RetryPolicy::default()
+            .max_retries
+            .saturating_add(1),
+        deadline_ms: budget.deadline_ms.filter(|ms| *ms > 0),
+    };
+    let idle_wait = async {
+        match idle {
+            Some(idle) => loop {
+                let tick = (idle / 8).clamp(Duration::from_millis(5), Duration::from_millis(250));
+                tokio::time::sleep(tick).await;
+                let silent = activity.lock().map(|at| at.elapsed()).unwrap_or_default();
+                if silent >= idle {
+                    return idle;
+                }
+            },
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(idle_wait);
+    tokio::select! {
+        biased;
+        outcome = provider.stream(request, &mut sink, scoped.clone()) => match outcome {
+            Ok(outcome) => {
+                let sink_calls = sink.inner.tool_calls.len();
+                if outcome.finish_reason != FinishReason::Stop
+                    || !outcome.tool_calls.is_empty()
+                    || sink_calls > 0
+                {
+                    return Err(ProviderError::new(
+                        ProviderErrorClass::Protocol,
+                        format!(
+                            "isolated call has no final answer: finish_reason {:?}, {} tool \
+                             call(s) in the outcome, {} delivered to the sink",
+                            outcome.finish_reason,
+                            outcome.tool_calls.len(),
+                            sink_calls,
+                        ),
+                    ));
+                }
+                Ok(if outcome.text.trim().is_empty() {
+                    sink.inner.text
+                } else {
+                    outcome.text
+                })
+            }
+            Err(error) => Err(error),
+        },
+        idle = &mut idle_wait => {
+            scoped.cancel(
+                "review_idle_timeout",
+                &pet_kernel::time::now_rfc3339_millis(),
+            );
+            Err(ProviderError::new(
+                ProviderErrorClass::Transport,
+                format!(
+                    "review request idle timeout: no output or progress for {} ms",
+                    idle.as_millis()
+                ),
+            ))
+        }
+    }
 }
 
 /// One request: the requirement and the material, no tools, no history.
@@ -495,32 +722,19 @@ async fn call_reviewer(
     turn_id: &str,
     prompt: &str,
     max_tokens: u64,
+    budget: &ReviewBudget,
     cancel: CancelToken,
 ) -> Result<String, ReviewError> {
-    let request = ProviderRequest {
-        request_id: format!("review-request:{}", turn_suffix(turn_id)),
-        provider_id: provider.provider_id().to_string(),
-        model_id: provider.default_model_id().to_string(),
-        // The whole isolation is this one line: one user message, built from the material.
-        messages: vec![ChatMessage::new(Role::User, prompt)],
-        // And this one: the reviewer is offered nothing it could call.
-        tools: Vec::new(),
+    call_isolated(
+        provider.as_ref(),
+        format!("review-request:{}", turn_suffix(turn_id)),
+        prompt,
         max_tokens,
-        reasoning_enabled: false,
-        attempts_remaining: 1,
-        deadline_ms: Some(REVIEW_DEADLINE_MS),
-    };
-    let mut sink = RecordingSink::default();
-    let outcome = provider
-        .stream(request, &mut sink, cancel)
-        .await
-        .map_err(|error| ReviewError::Provider(format!("{:?}: {}", error.class, error.message)))?;
-    // An adapter that reported the text only through the sink is still an answer.
-    Ok(if outcome.text.trim().is_empty() {
-        sink.text
-    } else {
-        outcome.text
-    })
+        budget,
+        cancel,
+    )
+    .await
+    .map_err(|error| ReviewError::Provider(format!("{:?}: {}", error.class, error.message)))
 }
 
 /// The one message the reviewer sees.
@@ -637,7 +851,7 @@ struct WireFinding {
 
 /// The `{...}` span of an answer, which is the one thing a model is allowed to bury in a
 /// fence or a sentence. Everything inside is then held to the schema.
-fn json_object_slice(text: &str) -> Option<&str> {
+pub(crate) fn json_object_slice(text: &str) -> Option<&str> {
     let start = text.find('{')?;
     let end = text.rfind('}')?;
     if end > start {

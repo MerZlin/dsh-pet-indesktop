@@ -1,11 +1,18 @@
 //! Open-time verification: format gate, page check, row checksums, and the
 //! tail-versus-mid-log decision.
 //!
-//! The distinction is computed, not inferred from "did it open": an
-//! undecodable row or a sequence gap at or below the last published boundary is
-//! mid-log corruption (refuse, preserve, export read-only). A bounded suffix
-//! of damaged rows strictly beyond that boundary can be truncated only when
-//! every row in the suffix is unpublished.
+//! The distinction is computed, not inferred from "did it open": an undecodable row or a
+//! sequence gap at or below its branch's published boundary is mid-log corruption (refuse,
+//! preserve, export read-only). A bounded physical suffix of damaged rows strictly above
+//! each row's own branch boundary can be truncated only when every row in the suffix is
+//! unpublished.
+//!
+//! Both boundaries are `(session, branch)` facts. Sequence numbers restart at 1 in every
+//! branch and each branch publishes on its own, so a store-wide maximum says nothing about
+//! whether one branch's row is published: a short branch's unpublished row 3 is still an
+//! unpublished row when a long branch has published a thousand.
+
+use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -75,6 +82,22 @@ struct ScannedRow {
     bad: Option<String>,
 }
 
+/// The last sequence one branch has published (`0` when it has published nothing).
+///
+/// Sequences are branch-local, so this is the only number that can answer "was this row
+/// published" for a given row; the store-wide maximum belongs to whichever branch got
+/// furthest and says nothing about the others.
+fn published_through(
+    boundaries: &BTreeMap<(&str, &str), u64>,
+    session_id: &str,
+    branch_id: &str,
+) -> u64 {
+    boundaries
+        .get(&(session_id, branch_id))
+        .copied()
+        .unwrap_or(0)
+}
+
 /// Runs all open-time checks on the write connection. On success the connection
 /// is in a state the writer thread may use; on failure the store is refused and
 /// the caller never serves a half-recovered database.
@@ -99,16 +122,20 @@ pub fn verify_and_recover(
     }
 
     let rows = scan_rows(conn)?;
-    // The published boundary is read from the metadata column, not from the
-    // rows that happen to decode: a damaged *published* row is mid-log
-    // corruption, and computing the boundary from intact rows only would call it
-    // a tail and truncate history that was already visible.
-    let last_published_sequence = rows
-        .iter()
-        .filter(|row| row.published_at.is_some())
-        .map(|row| row.sequence)
-        .max()
-        .unwrap_or(0) as u64;
+    // Publishing is branch-local, so the boundary that decides "published or not" is
+    // per `(session, branch)`. `last_published_sequence` (the store-wide maximum) is a
+    // summary for the report and nothing else: a branch's sequences restart at 1, so no
+    // global number can say whether *that* branch's row 3 was published.
+    let mut published_boundaries: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    for row in &rows {
+        if row.published_at.is_some() {
+            let boundary = published_boundaries
+                .entry((row.session_id.as_str(), row.branch_id.as_str()))
+                .or_insert(0);
+            *boundary = (*boundary).max(row.sequence as u64);
+        }
+    }
+    let last_published_sequence = published_boundaries.values().copied().max().unwrap_or(0);
     let last_sequence = rows
         .iter()
         .filter(|row| row.bad.is_none())
@@ -124,12 +151,18 @@ pub fn verify_and_recover(
         let bad_suffix = rows[first_bad..].iter().all(|row| row.bad.is_some());
         let bad_count = (rows.len() - first_bad) as u64;
         let first_bad_row = &rows[first_bad];
-        let beyond_published = (first_bad_row.sequence as u64) > last_published_sequence;
-        // Sequences are branch-local, so the global maximum cannot bound a branch.
-        let unpublished_suffix = rows[first_bad..]
-            .iter()
-            .all(|row| row.published_at.is_none());
-        if bad_suffix && beyond_published && bad_count <= max_tail_rows && unpublished_suffix {
+        // A truncatable suffix is bounded twice: physically (it starts at the first
+        // damaged row in row_id order and every row after it is damaged too) and per row
+        // (each row is unpublished *and* strictly above its own branch's published
+        // boundary). The second test is per row because a suffix can span branches, and
+        // each branch has its own boundary.
+        let outside_published = |row: &ScannedRow| {
+            row.published_at.is_some()
+                || row.sequence as u64
+                    <= published_through(&published_boundaries, &row.session_id, &row.branch_id)
+        };
+        let offender = rows[first_bad..].iter().find(|row| outside_published(row));
+        if bad_suffix && offender.is_none() && bad_count <= max_tail_rows {
             let dropped_bytes: u64 = rows[first_bad..].iter().map(|row| row.envelope_bytes).sum();
             let last_good = rows[..first_bad].last();
             let (last_transaction_id, last_good_sequence) = match last_good {
@@ -172,25 +205,50 @@ pub fn verify_and_recover(
             });
             truncation = Some(entry);
         } else {
-            let detail = format!(
-                "row id {} (sequence {}, branch {}/{}) is unreadable: {}; \
-                 {} bad row(s) starting there; last published sequence {}",
-                first_bad_row.row_id,
-                first_bad_row.sequence,
-                first_bad_row.session_id,
-                first_bad_row.branch_id,
-                first_bad_row.bad.as_deref().unwrap_or("unknown"),
-                bad_count,
-                last_published_sequence
+            // Name the row that makes the suffix untruncatable: the first row that is
+            // published or inside its own branch's published region when there is one,
+            // and otherwise say which of the two remaining bounds the suffix failed.
+            let offending = offender.unwrap_or(first_bad_row);
+            let boundary = published_through(
+                &published_boundaries,
+                &offending.session_id,
+                &offending.branch_id,
             );
+            let mut detail = format!(
+                "row id {} (sequence {}, branch {}/{}) is unreadable: {}; {} bad row(s) \
+                 starting there",
+                offending.row_id,
+                offending.sequence,
+                offending.session_id,
+                offending.branch_id,
+                offending.bad.as_deref().unwrap_or("unknown"),
+                bad_count
+            );
+            if offender.is_some() {
+                detail.push_str(&format!(
+                    "; that branch published through {boundary}{}",
+                    if offending.published_at.is_some() {
+                        ", and this row is published"
+                    } else {
+                        ""
+                    }
+                ));
+            } else if !bad_suffix {
+                detail
+                    .push_str("; the damage is not the physical tail (a readable row follows it)");
+            } else {
+                detail.push_str(&format!(", above the {max_tail_rows}-row tail bound"));
+            }
             record_audit(
                 conn,
                 "mid_log_corruption",
                 &json!({
                     "detail": detail,
-                    "rowId": first_bad_row.row_id,
-                    "sequence": first_bad_row.sequence,
-                    "lastPublishedSequence": last_published_sequence,
+                    "rowId": offending.row_id,
+                    "sequence": offending.sequence,
+                    "sessionId": offending.session_id,
+                    "branchId": offending.branch_id,
+                    "branchPublishedThrough": boundary,
                 }),
             )?;
             write_open_failure(root, "mid-log corruption (row level)", &detail)?;
@@ -202,7 +260,7 @@ pub fn verify_and_recover(
         }
     }
 
-    let gaps = detect_gaps(conn, last_published_sequence, &{
+    let gaps = detect_gaps(conn, &published_boundaries, &{
         let mut floors: std::collections::BTreeMap<(String, String), u64> = Default::default();
         for (session, branch, floor) in crate::retention::read_floors(conn)? {
             floors.insert((session, branch), floor);
@@ -408,8 +466,8 @@ pub fn row_check(envelope: &str, row_digest: &str) -> Option<String> {
 
 fn detect_gaps(
     conn: &Connection,
-    last_published: u64,
-    floors: &std::collections::BTreeMap<(String, String), u64>,
+    published_boundaries: &BTreeMap<(&str, &str), u64>,
+    floors: &BTreeMap<(String, String), u64>,
 ) -> Result<Vec<SequenceGap>, StoreError> {
     let mut statement = conn
         .prepare(
@@ -433,6 +491,11 @@ fn detect_gaps(
 
     let mut gaps = Vec::new();
     for (session_id, branch_id, min, max, count) in branches {
+        // The boundary this branch's rows are judged against: its own published
+        // watermark, never another branch's. A gap entirely above it is a loss of
+        // never-published rows (audited); one that reaches into it is lost published
+        // history (refused).
+        let published = published_through(published_boundaries, &session_id, &branch_id);
         // A pruned head is not a gap: the retention floor says which sequence this
         // branch legitimately starts at now. Without this the store would refuse to
         // open its own pruned history as "mid-log corruption (sequence gap)".
@@ -446,7 +509,7 @@ fn detect_gaps(
                 session_id: session_id.clone(),
                 branch_id: branch_id.clone(),
                 missing_after_sequence: floor.max(0) as u64,
-                beyond_published_boundary: (min as u64) > last_published,
+                beyond_published_boundary: (floor.max(0) as u64 + 1) > published,
             });
         }
         if max - min + 1 == count {
@@ -466,12 +529,21 @@ fn detect_gaps(
             .map_err(|error| classify_sqlite(&error))?;
         let mut previous = floor;
         for sequence in sequences {
+            // A protected lane record may survive below a floor that moved past it; the
+            // floor already explains everything at or below it, so only rows above it
+            // have to be contiguous.
+            if sequence <= floor {
+                continue;
+            }
             if sequence != previous + 1 {
                 gaps.push(SequenceGap {
                     session_id: session_id.clone(),
                     branch_id: branch_id.clone(),
                     missing_after_sequence: previous.max(0) as u64,
-                    beyond_published_boundary: (sequence as u64) > last_published,
+                    // The hole starts at `previous + 1`; whether it is published is
+                    // decided by the first missing sequence, not by the next surviving
+                    // one (a wide hole can straddle the boundary).
+                    beyond_published_boundary: (previous.max(0) as u64 + 1) > published,
                 });
                 break;
             }
@@ -595,5 +667,11 @@ pub fn category_name(category: Category) -> &'static str {
         Category::ContextProjection => "context_projection",
         Category::PlanRevision => "plan_revision",
         Category::SteeringReceipt => "steering_receipt",
+        Category::LiveContextBlock => "live_context_block",
+        Category::ContextFoldDeclined => "context_fold_declined",
+        Category::SideQuestionStarted => "side_question_started",
+        Category::SideQuestionCompleted => "side_question_completed",
+        Category::SideQuestionFailed => "side_question_failed",
+        Category::SideQuestionCancelled => "side_question_cancelled",
     }
 }

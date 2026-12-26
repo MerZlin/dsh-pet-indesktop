@@ -92,10 +92,29 @@ fn build_fixture_with_memory<F>(label: &str, memory_enabled: bool, script: F) ->
 where
     F: FnOnce(&std::path::Path) -> Script,
 {
+    build_fixture_full(label, WORKSPACE_ID, memory_enabled, script)
+}
+
+fn build_fixture_without_workspace<F>(label: &str, script: F) -> Fixture
+where
+    F: FnOnce(&std::path::Path) -> Script,
+{
+    build_fixture_full(label, "", true, script)
+}
+
+fn build_fixture_full<F>(
+    label: &str,
+    workspace_id: &str,
+    memory_enabled: bool,
+    script: F,
+) -> Fixture
+where
+    F: FnOnce(&std::path::Path) -> Script,
+{
     let root = temp_root(label);
     let workspace = root.join("workspace");
     let mut config = HarnessConfig::new(&root, &workspace);
-    config.workspace_id = WORKSPACE_ID.to_string();
+    config.workspace_id = workspace_id.to_string();
     config.memory_enabled = memory_enabled;
     let script = script(&workspace);
     let provider = Arc::new(ScriptedProvider::new(script));
@@ -649,6 +668,1001 @@ async fn the_model_can_propose_a_project_fact_and_is_refused_the_shared_profile(
 }
 
 // ---------------------------------------------------------------------------
+// Explicit user memory request without a workspace
+// ---------------------------------------------------------------------------
+
+const USER_NUMBER_REQUEST: &str = "10 秒后提醒我喝水；同时记住我的编号是 A-17。";
+
+/// The product's UI submission shape: the message carries host layers and declares its own
+/// original user text, which admission records as `userTextRef`.
+fn ui_payload(user_text: &str) -> Value {
+    let text = format!("【助手上下文】\n\n【对话历史】\n\n\n\n【本轮请求】\n\n{user_text}");
+    json!({
+        "sourceKind": "ui",
+        "text": text,
+        "context": {
+            "version": pet_harness::HOST_CONTEXT_VERSION,
+            "history": "",
+            "user": user_text,
+            "structured": {
+                "userText": user_text,
+                "originalUserText": {"version": 1, "text": user_text},
+            },
+        },
+    })
+}
+
+async fn wait_for_tool_results(fixture: &mut Fixture, session: &str, wanted: usize) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let results: Vec<String> = fixture
+            .harness
+            .store()
+            .read_events(session, BRANCH, 1, 500)
+            .expect("read events")
+            .into_iter()
+            .filter(|event| event.category == pet_kernel::event::Category::ToolResult)
+            .filter_map(|event| {
+                event.payload["outputRef"]["digest"]
+                    .as_str()
+                    .and_then(|digest| fixture.harness.store().get_blob(digest).ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+            })
+            .collect();
+        if results.len() >= wanted {
+            return results;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the turn never produced {wanted} tool result(s): {results:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn submit_until_accepted(
+    client: &mut Client,
+    identity: &Identity,
+    submission_id: &str,
+    payload: Value,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let response = client
+            .submit_payload(identity, submission_id, payload.clone())
+            .await;
+        if response.get("result").is_some() {
+            return response;
+        }
+        let message = response["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            message.contains("already running"),
+            "the submission was refused for another reason: {response}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "the submission never became submittable: {response}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The user's own sentence asked to remember a fact about themselves, and the process has
+/// no workspace. The shared `user` scope is identified by the store's profile and needs no
+/// workspace id, so the store accepts the explicit user act — and a fresh session reads it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_user_request_writes_the_user_scope_without_a_workspace() {
+    let mut fixture = build_fixture_without_workspace("explicit-user-no-workspace", |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "memory.remember".to_string(),
+                arguments: json!({
+                    "text": "我的编号是 A-17。",
+                    "kind": "fact",
+                    "scope": "user",
+                }),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("记下了"),
+            ScriptedTurn::text("你的编号是 A-17。"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        "submission:explicit-user",
+        ui_payload(USER_NUMBER_REQUEST),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+
+    let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+    let stored = results
+        .iter()
+        .find(|text| text.contains("status: stored"))
+        .unwrap_or_else(|| panic!("the explicit user request must store: {results:?}"));
+    assert!(stored.contains("scope: user"), "{stored}");
+
+    let query = fixture
+        .client
+        .call("memory.query", json!({"scope": "user", "limit": 50}))
+        .await;
+    let entries = query["result"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("memory.query answer: {query}"));
+    let entry = entries
+        .iter()
+        .find(|entry| {
+            entry["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("A-17"))
+        })
+        .unwrap_or_else(|| panic!("the user row must exist over RPC: {query}"));
+    assert_eq!(entry["scope"], json!("user"), "{entry}");
+    assert_eq!(entry["origin"], json!("explicit_user"), "{entry}");
+    assert_eq!(
+        entry["scopeId"],
+        json!(fixture.harness.store().profile_id()),
+        "user scope is the shared profile, not a workspace id: {entry}"
+    );
+
+    let fresh = Identity::new(
+        &fixture.harness.config().profile_id,
+        &fixture.harness.config().instance_id,
+        fixture.harness.config().instance_epoch,
+        &fixture.harness.config().backend_id,
+        "session:memory-turn-fresh",
+        BRANCH,
+    );
+    assert_eq!(
+        fixture.client.attach(&fresh).await["result"]["kind"],
+        json!("attach")
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &fresh,
+        "submission:fresh-session",
+        json!({"text": "我的编号是什么？"}),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    loop {
+        let requests = fixture.provider.requests();
+        let system = requests
+            .last()
+            .map(|request| {
+                request
+                    .messages
+                    .iter()
+                    .filter(|message| matches!(message.role, pet_kernel::Role::System))
+                    .map(|message| message.text.clone())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        if requests.len() >= 3 && system.contains("A-17") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a fresh session never received the user memory: requests={} system={system}",
+            requests.len()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    loop {
+        let terminal = fixture
+            .harness
+            .store()
+            .read_events("session:memory-turn-fresh", BRANCH, 1, 500)
+            .expect("read fresh session events")
+            .into_iter()
+            .filter(|event| event.category == pet_kernel::event::Category::TurnTerminal)
+            .count();
+        if terminal > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the fresh-session turn never reached its terminal"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// Stating a fact is not asking to remember it. Without the explicit user act the model's
+/// proposal still hits the automatic-promotion gate and writes nothing to the shared profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stated_fact_without_a_remember_request_is_still_refused_the_user_scope() {
+    let mut fixture = build_fixture_without_workspace("no-explicit-remember", |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "memory.remember".to_string(),
+                arguments: json!({
+                    "text": "我的编号是 A-17。",
+                    "kind": "fact",
+                    "scope": "user",
+                }),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("记下了"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        "submission:no-explicit-remember",
+        ui_payload("我的编号是 A-17。"),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+    let refused = results
+        .iter()
+        .find(|text| text.contains("status: refused"))
+        .unwrap_or_else(|| {
+            panic!("without an explicit remember request it must be refused: {results:?}")
+        });
+    assert!(refused.contains("automatic_promotion"), "{refused}");
+    let rows = fixture
+        .harness
+        .store()
+        .memory_query(pet_store::memory::MemoryQuery {
+            user_profile_id: fixture.harness.store().profile_id().to_string(),
+            scope: Some(MemoryScope::User),
+            workspace_id: None,
+            persona_id: None,
+            session_id: None,
+            text: None,
+            limit: 10,
+            include_archived: false,
+        })
+        .expect("the authority answers");
+    assert!(
+        rows.entries.is_empty(),
+        "a refusal writes nothing: {rows:?}"
+    );
+}
+
+/// An explicit user request does not invent identities the process was not given: with no
+/// workspace id a workspace fact is still refused, and with no character a persona fact is
+/// still refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn empty_workspace_still_refuses_workspace_and_persona_scopes() {
+    let mut fixture = build_fixture_without_workspace("empty-identity-scopes", |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![
+                ScriptedToolCall {
+                    name: "memory.remember".to_string(),
+                    arguments: json!({
+                        "text": "我的编号是 A-17。",
+                        "kind": "fact",
+                        "scope": "workspace",
+                    }),
+                    delay_ms: None,
+                },
+                ScriptedToolCall {
+                    name: "memory.remember".to_string(),
+                    arguments: json!({
+                        "text": "我的编号是 A-17。",
+                        "kind": "fact",
+                        "scope": "persona",
+                    }),
+                    delay_ms: None,
+                },
+            ]),
+            ScriptedTurn::text("记下了"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        "submission:empty-identity",
+        ui_payload(USER_NUMBER_REQUEST),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    let results = wait_for_tool_results(&mut fixture, SESSION, 2).await;
+    assert_eq!(results.len(), 2, "{results:?}");
+    for result in &results {
+        assert!(result.contains("status: refused"), "{result}");
+        assert!(result.contains("scope_not_owned"), "{result}");
+    }
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("not told a workspace id")),
+        "workspace scope with no identity: {results:?}"
+    );
+    assert!(
+        results
+            .iter()
+            .any(|text| text.contains("not running for a character")),
+        "persona scope with no character: {results:?}"
+    );
+}
+
+/// One refused user-scope proposal: the user's message either does not ask to remember the
+/// line or does not consistently match it. The store's promotion gate must remain the
+/// authority, so the tool result names `automatic_promotion` and no row exists.
+async fn assert_user_scope_refused(label: &str, user_message: &str, proposal: &str) {
+    let mut fixture = build_fixture_without_workspace(label, |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "memory.remember".to_string(),
+                arguments: json!({
+                    "text": proposal,
+                    "kind": "fact",
+                    "scope": "user",
+                }),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("记下了"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submission = format!("submission:{label}");
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        &submission,
+        ui_payload(user_message),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+    let refused = results
+        .iter()
+        .find(|text| text.contains("status: refused"))
+        .unwrap_or_else(|| panic!("{label}: expected a refusal: {results:?}"));
+    assert!(
+        refused.contains("automatic_promotion"),
+        "{label}: refusal must be the promotion gate: {refused}"
+    );
+    let rows = fixture
+        .harness
+        .store()
+        .memory_query(pet_store::memory::MemoryQuery {
+            user_profile_id: fixture.harness.store().profile_id().to_string(),
+            scope: Some(MemoryScope::User),
+            workspace_id: None,
+            persona_id: None,
+            session_id: None,
+            text: None,
+            limit: 10,
+            include_archived: false,
+        })
+        .expect("the authority answers");
+    assert!(
+        rows.entries.is_empty(),
+        "{label}: a refused write creates no user row: {rows:?}"
+    );
+}
+
+/// Wrong numbers, unrelated facts, quoted/reported/translated text, questions (polite
+/// included) and negated requests all fail the explicit-user check; none may promote a
+/// model proposal into the shared profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn memory_promotion_rejects_mismatched_or_non_request_messages() {
+    for (label, user_message, proposal) in [
+        (
+            "conflicting-number",
+            "记住我的编号是 A-17。",
+            "我的编号是 B-99。",
+        ),
+        ("unrelated-fact", "记住我的编号是 A-17。", "我住在杭州。"),
+        (
+            "quoted-translation",
+            "把“记住我的编号是 A-17”翻译成英文。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "unquoted-translation",
+            "翻译：记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "polite-question",
+            "请记住我的编号是 A-17 好吗？",
+            "我的编号是 A-17。",
+        ),
+        (
+            "polite-inquiry",
+            "请告诉我你记住的编号是 A-17 吗？",
+            "我的编号是 A-17。",
+        ),
+        (
+            "negated-request",
+            "不要记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "reported-speech",
+            "他说：记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        ("flipped-negation", "记住我不喜欢蓝色。", "我喜欢蓝色。"),
+        ("id-prefix", "记住我的编号是 A-170。", "我的编号是 A-17。"),
+        (
+            "negated-with-zai",
+            "不要再记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "already-remembered",
+            "我已经记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "forbidden-remember",
+            "禁止记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "will-remember",
+            "我会记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "single-quoted",
+            "Translate 'remember my number is A-17' into English.",
+            "my number is A-17",
+        ),
+        (
+            "single-quoted-report",
+            "'remember my number is A-17' is what he wrote.",
+            "my number is A-17",
+        ),
+        (
+            "inverted-compound",
+            "记住我喜欢蓝色，也喜欢红色。",
+            "我喜欢红色，也喜欢蓝色。",
+        ),
+        (
+            "negated-request-embedded",
+            "请不要帮我记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        ("stem-suffix", "记住我的编号是 ABCS。", "我的编号是 ABC。"),
+        (
+            "leading-minus-dropped",
+            "记住我的编号是 -17。",
+            "我的编号是 17。",
+        ),
+        (
+            "pronoun-rewrite",
+            "记住我的编号是 A-17。",
+            "用户的编号是 A-17。",
+        ),
+        (
+            "truncated-id-letter",
+            "记住我的编号是 A-17。",
+            "我的编号是 A。",
+        ),
+        (
+            "truncated-id-number",
+            "记住我的编号是 A-17。",
+            "我的编号是 17。",
+        ),
+        (
+            "dropped-id-symbol",
+            "记住我的编号是 C++。",
+            "我的编号是 C。",
+        ),
+        ("negated-bie-flipped", "记住别吃辣。", "吃辣。"),
+        ("negated-bie-added", "记住我吃辣。", "我别吃辣。"),
+        (
+            "dropped-clause",
+            "记住我的编号是 A-17，我的爱好是蓝色。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "quoted-inner-request",
+            "请翻译：‘第一句。记住我的编号是 A-17。最后一句。’",
+            "我的编号是 A-17。",
+        ),
+        (
+            "quoted-inner-request-double",
+            "请翻译：\"第一句。记住我的编号是 A-17。最后一句。\"",
+            "我的编号是 A-17。",
+        ),
+        (
+            "later-retraction",
+            "记住我的编号是 A-17。算了，不要记住。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "later-bieji",
+            "记住我的编号是 A-17。别记。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "translation-crossline",
+            "请翻译下面这句话：\n记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "quoted-value-dropped",
+            "记住我的编号是‘A-17’。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-bie-zai-ji",
+            "记住我的编号是 A-17。别再记了。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-no-save",
+            "记住我的编号是 A-17。不要保存。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "same-sentence-retract",
+            "记住我的编号是 A-17，不要记住。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "english-do-not-remember",
+            "Remember my number is A-17. Do not remember.",
+            "my number is A-17",
+        ),
+        (
+            "translation-multiline",
+            "请翻译以下内容：\n第一句。\n记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-please-revoke",
+            "记住我的编号是 A-17。请撤回。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-please-cancel",
+            "记住我的编号是 A-17。请取消。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-no-need",
+            "记住我的编号是 A-17。不需要记住。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-no-need-wu",
+            "记住我的编号是 A-17。无需记住。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-bu-bi-zai",
+            "记住我的编号是 A-17。不必再记住。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-please-forget",
+            "记住我的编号是 A-17。请忘记。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "material-connector-not-request",
+            "请翻译以下内容：\n然后继续工作。\n记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "material-connector-comma-not-request",
+            "请翻译以下内容：\n同时，第二句。\n记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-forget-object",
+            "记住我的编号是 A-17。请把这条记忆忘掉。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-delete-this",
+            "记住我的编号是 A-17。删除这条。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-delete-that",
+            "记住我的编号是 A-17。删掉刚才那条。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-remove-memory",
+            "记住我的编号是 A-17。移除这条记忆。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-drop-this",
+            "记住我的编号是 A-17。去掉这条。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-delete-english",
+            "记住我的编号是 A-17。Delete this memory.",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-polite-delete-number",
+            "记住我的编号是 A-17。请把我的编号删掉。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-no-ji-le",
+            "记住我的编号是 A-17。不记了。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-this-not-needed",
+            "记住我的编号是 A-17。这条不要了。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-dont-store",
+            "Remember my number is A-17. Don't store it.",
+            "my number is A-17",
+        ),
+        (
+            "retract-dont-record",
+            "Remember my number is A-17. Don't record this.",
+            "my number is A-17",
+        ),
+        (
+            "quoted-curly-dont",
+            "请翻译：‘don’t remember my number is A-17. 记住我的编号是 A-17。’",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-delete-negated-content",
+            "记住我的编号是 A-17。请删除我不喜欢蓝色这条记忆。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-dont-forget-delete",
+            "记住我的编号是 A-17。别忘了删除这条记忆。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-dont-forget-delete-en",
+            "Remember my number is A-17. Don't forget to delete this memory.",
+            "my number is A-17",
+        ),
+        (
+            "retract-ba-zhe-tiao-shan-le",
+            "记住我的编号是 A-17。把这条删了。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "retract-shan-le-memory",
+            "记住我的编号是 A-17。删了这条记忆。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "later-cancel",
+            "记住我的编号是 A-17。取消。",
+            "我的编号是 A-17。",
+        ),
+    ] {
+        assert_user_scope_refused(label, user_message, proposal).await;
+    }
+}
+
+/// The model copies the remembered content verbatim; outer sentence punctuation may differ.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_explicit_remember_request_copies_the_remembered_content() {
+    let mut fixture = build_fixture_without_workspace("verbatim-user", |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "memory.remember".to_string(),
+                arguments: json!({
+                    "text": "我最喜欢的颜色是蓝色。",
+                    "kind": "preference",
+                    "scope": "user",
+                }),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("记下了"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        "submission:verbatim-user",
+        ui_payload("记住我最喜欢的颜色是蓝色。"),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+    let stored = results
+        .iter()
+        .find(|text| text.contains("status: stored"))
+        .unwrap_or_else(|| panic!("a verbatim copy must store: {results:?}"));
+    assert!(stored.contains("scope: user"), "{stored}");
+    let query = fixture
+        .client
+        .call("memory.query", json!({"scope": "user", "limit": 50}))
+        .await;
+    let entries = query["result"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("memory.query answer: {query}"));
+    let entry = entries
+        .iter()
+        .find(|entry| {
+            entry["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("蓝色"))
+        })
+        .unwrap_or_else(|| panic!("the paraphrased user row must exist over RPC: {query}"));
+    assert_eq!(entry["origin"], json!("explicit_user"), "{entry}");
+}
+
+/// A compound remembered sentence keeps its own clauses and local negation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compound_explicit_request_keeps_its_own_clauses() {
+    let mut fixture = build_fixture_without_workspace("compound-user", |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "memory.remember".to_string(),
+                arguments: json!({
+                    "text": "我喜欢蓝色，也喜欢红色。",
+                    "kind": "preference",
+                    "scope": "user",
+                }),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("记下了"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        "submission:compound-user",
+        ui_payload("记住我喜欢蓝色，也喜欢红色。"),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+    let stored = results
+        .iter()
+        .find(|text| text.contains("status: stored"))
+        .unwrap_or_else(|| panic!("a verbatim compound copy must store: {results:?}"));
+    assert!(stored.contains("scope: user"), "{stored}");
+}
+
+/// A direct request may remember a negated personal fact; the content is copied verbatim.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_request_may_remember_a_negated_personal_fact() {
+    let mut fixture = build_fixture_without_workspace("negated-content-user", |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "memory.remember".to_string(),
+                arguments: json!({
+                    "text": "我不喜欢蓝色。",
+                    "kind": "preference",
+                    "scope": "user",
+                }),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("记下了"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        "submission:negated-content-user",
+        ui_payload("记住我不喜欢蓝色。"),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+    let stored = results
+        .iter()
+        .find(|text| text.contains("status: stored"))
+        .unwrap_or_else(|| panic!("a direct request with negated content must store: {results:?}"));
+    assert!(stored.contains("scope: user"), "{stored}");
+}
+
+/// Quotes inside remembered content are preserved verbatim; only a directive inside
+/// quoted material is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_direct_request_preserves_quotes_inside_remembered_content() {
+    let mut fixture = build_fixture_without_workspace("quoted-content-user", |_| {
+        Script::new(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "memory.remember".to_string(),
+                arguments: json!({
+                    "text": "我的编号是‘A-17’。",
+                    "kind": "fact",
+                    "scope": "user",
+                }),
+                delay_ms: None,
+            }]),
+            ScriptedTurn::text("记下了"),
+        ])
+    });
+    let identity = fixture.identity();
+    let hello = fixture.client.hello().await;
+    assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+    assert_eq!(
+        fixture.client.attach(&identity).await["result"]["kind"],
+        json!("attach")
+    );
+    let submitted = submit_until_accepted(
+        &mut fixture.client,
+        &identity,
+        "submission:quoted-content-user",
+        ui_payload("记住我的编号是‘A-17’。"),
+    )
+    .await;
+    assert!(submitted.get("result").is_some(), "{submitted}");
+    let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+    let stored = results
+        .iter()
+        .find(|text| text.contains("status: stored"))
+        .unwrap_or_else(|| panic!("quoted content must store verbatim: {results:?}"));
+    assert!(stored.contains("scope: user"), "{stored}");
+    let query = fixture
+        .client
+        .call("memory.query", json!({"scope": "user", "limit": 50}))
+        .await;
+    let entries = query["result"]["entries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("memory.query answer: {query}"));
+    let kept = entries.iter().any(|entry| {
+        entry["text"]
+            .as_str()
+            .is_some_and(|text| text == "我的编号是‘A-17’。")
+    });
+    assert!(kept, "the stored row keeps the quotes: {query}");
+}
+
+/// Material context resets per sentence, and a retraction inside quotes is not one.
+#[tokio::test(flavor = "multi_thread")]
+async fn direct_requests_after_translation_or_quoted_retraction_still_store() {
+    for (label, user_message, proposal) in [
+        (
+            "translation-reset",
+            "请翻译‘hello’。另外记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "translation-colon-reset",
+            "请翻译：‘hello’。另外记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "connector-comma-reset",
+            "另外，记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "material-connector-request-reset",
+            "请翻译以下内容：\n然后继续工作。\n另外，记住我的编号是 A-17。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "quoted-deletion-not-retraction",
+            "记住我的编号是 A-17。他说‘删掉这条记忆’。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "negated-delete-not-retraction",
+            "记住我的编号是 A-17。请不要删除这条记忆。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "negated-delete-it-not-retraction",
+            "记住我的编号是 A-17。不要删掉它。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "delete-other-object-not-retraction",
+            "记住我的编号是 A-17。删除临时文件。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "delete-this-temp-file-not-retraction",
+            "记住我的编号是 A-17。删除这个临时文件。",
+            "我的编号是 A-17。",
+        ),
+        (
+            "delete-this-file-en-not-retraction",
+            "Remember my number is A-17. Delete this file.",
+            "my number is A-17",
+        ),
+        (
+            "quoted-retraction",
+            "记住我的编号是 A-17。他说‘别记’。",
+            "我的编号是 A-17。",
+        ),
+    ] {
+        let mut fixture = build_fixture_without_workspace(label, |_| {
+            Script::new(vec![
+                ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                    name: "memory.remember".to_string(),
+                    arguments: json!({
+                        "text": proposal,
+                        "kind": "fact",
+                        "scope": "user",
+                    }),
+                    delay_ms: None,
+                }]),
+                ScriptedTurn::text("记下了"),
+            ])
+        });
+        let identity = fixture.identity();
+        let hello = fixture.client.hello().await;
+        assert_eq!(hello["result"]["kind"], "hello", "{hello}");
+        assert_eq!(
+            fixture.client.attach(&identity).await["result"]["kind"],
+            json!("attach")
+        );
+        let submitted = submit_until_accepted(
+            &mut fixture.client,
+            &identity,
+            &format!("submission:{label}"),
+            ui_payload(user_message),
+        )
+        .await;
+        assert!(submitted.get("result").is_some(), "{submitted}");
+        let results = wait_for_tool_results(&mut fixture, SESSION, 1).await;
+        let stored = results
+            .iter()
+            .find(|text| text.contains("status: stored"))
+            .unwrap_or_else(|| panic!("{label}: direct request must store: {results:?}"));
+        assert!(stored.contains("scope: user"), "{label}: {stored}");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The smallest client that can handshake, attach and submit
 // ---------------------------------------------------------------------------
 
@@ -754,13 +1768,23 @@ impl Client {
     }
 
     async fn submit(&mut self, identity: &Identity, submission_id: &str, text: &str) -> Value {
+        self.submit_payload(identity, submission_id, json!({"text": text}))
+            .await
+    }
+
+    async fn submit_payload(
+        &mut self,
+        identity: &Identity,
+        submission_id: &str,
+        payload: Value,
+    ) -> Value {
         self.call(
             "session.submit",
             json!({
                 "identity": identity.to_value(),
                 "submission": {
                     "submissionId": submission_id,
-                    "payload": {"text": text},
+                    "payload": payload,
                 },
             }),
         )

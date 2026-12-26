@@ -768,7 +768,11 @@ fn a_rewritten_middle_record_is_caught_by_the_next_run() {
     // would leave if it rewrote a record instead of appending one.
     append_rewritten_projection(&root, |projection| {
         let records = projection["prefixRecords"].as_array_mut().expect("records");
-        assert_eq!(records.len(), 1, "the first turn sent one message");
+        assert_eq!(
+            records.len(),
+            2,
+            "the first turn sent the user ask and the one near-limit note (ceiling 2)"
+        );
         let rewritten = "sha256:".to_string() + &"0".repeat(64);
         records[0]["messageDigest"] = json!(rewritten);
     });
@@ -1034,7 +1038,7 @@ fn tool_call_stream(tool: &str, arguments: Value) -> String {
         "object": "chat.completion.chunk",
         "choices": [{
             "index": 0,
-            "delta": {"role": "assistant", "tool_calls": [{
+            "delta": {"role": "assistant", "reasoning_content": "inspect the input", "tool_calls": [{
                 "index": 0,
                 "id": "call_oneshot_1",
                 "type": "function",
@@ -1091,12 +1095,9 @@ fn a_legal_tool_round_only_appends_and_never_moves_the_user_request() {
     let wire = endpoint.messages();
     let first = &wire[0];
     let second = &wire[1];
-    // system + the ask + the per-request environment line (P2-3). The line is the tail of every
-    // request and is recomputed for each one, so it is the reason these two counts are one
-    // higher than the number of conversation messages: what the round *appended* is still exactly
-    // the pair below, which is what `second.len() == first.len() + 2` proves.
-    assert_eq!(first.len(), 3, "the first request: {first:#?}");
-    assert_eq!(second.len(), 5, "the second request: {second:#?}");
+    // system + ask + persistent goal block + first environment observation (P2-3).
+    assert_eq!(first.len(), 4, "the first request: {first:#?}");
+    assert_eq!(second.len(), 6, "the second request: {second:#?}");
 
     // The canonical user request: same position, same bytes.
     assert_eq!(first[0]["role"], json!("system"));
@@ -1109,23 +1110,21 @@ fn a_legal_tool_round_only_appends_and_never_moves_the_user_request() {
         "the user request is the same message in the same place — it is not moved to the end"
     );
 
-    // What the round appended, in order: the assistant asking for the tool, then the answer.
+    assert!(first[2]["content"]
+        .as_str()
+        .is_some_and(|text| text.contains("goal.objective")));
+    assert!(first[3]["content"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("[environment]")));
     assert!(
-        second[2]["tool_calls"].is_array(),
-        "the appended assistant message carries the call: {second:#?}"
+        second.starts_with(first),
+        "the wire prefix includes the environment line"
     );
-    assert_eq!(second[2]["role"], json!("assistant"));
-    assert_eq!(second[3]["role"], json!("tool"));
-    // Nothing else between them and the ask: the round appended that pair and nothing more. What
-    // follows it is the per-request environment line (P2-3), which is the tail of *every* request
-    // and is not a message the round added.
-    assert_eq!(second.len(), first.len() + 2);
-    assert!(
-        second[4]["content"]
-            .as_str()
-            .is_some_and(|text| text.starts_with("[environment]")),
-        "the only message after the pair is the environment line: {second:#?}"
-    );
+    let appended = &second[first.len()..];
+    assert_eq!(appended.len(), 2);
+    assert!(appended[0]["tool_calls"].is_array());
+    assert_eq!(appended[0]["role"], json!("assistant"));
+    assert_eq!(appended[1]["role"], json!("tool"));
 
     // And the durable side of the same round: real records, compared, all of the first request's
     // present in the second.
@@ -1190,9 +1189,14 @@ fn two_tool_rounds_only_append_each_round() {
 
     let wire = endpoint.messages();
     let first = &wire[0];
-    // system + the ask + the per-request environment line (P2-3), which every request carries at
-    // its tail and rebuilds for itself.
-    assert_eq!(first.len(), 3, "{first:#?}");
+    // The initial environment observation remains at index 2 through both reads.
+    assert!(first[2]["content"]
+        .as_str()
+        .is_some_and(|text| text.contains("goal.objective")));
+    assert!(first[3]["content"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("[environment]")));
+    assert_eq!(first.len(), 4, "{first:#?}");
     for (index, request) in wire.iter().enumerate().skip(1) {
         let previous = &wire[index - 1];
         assert_eq!(
@@ -1202,19 +1206,14 @@ fn two_tool_rounds_only_append_each_round() {
             previous.len(),
             request.len()
         );
-        assert!(
-            request
-                .last()
-                .and_then(|message| message["content"].as_str())
-                .is_some_and(|text| text.starts_with("[environment]")),
-            "request {index}: the last message is this request's own environment line: {request:#?}"
+        assert_eq!(request[previous.len()]["role"], json!("assistant"));
+        assert_eq!(
+            request[previous.len()]["reasoning_content"],
+            json!("inspect the input")
         );
-        // Every message of the request before it is the same message in the same place, **up to
-        // that request's own environment line**: the line is rebuilt per request (the tree may
-        // have changed under it), so it is the one message that is not carried forward. It sits
-        // last precisely so that everything it is not — the system message, the ask, the tool
-        // pairs — keeps its position and its bytes.
-        for (position, earlier) in previous[..previous.len() - 1].iter().enumerate() {
+        assert_eq!(request[previous.len() + 1]["role"], json!("tool"));
+        // Compare the complete wire prefix. Even a single displaced line breaks continuation.
+        for (position, earlier) in previous.iter().enumerate() {
             assert_eq!(
                 earlier, &request[position],
                 "request {index}: message {position} is the same message in the same place"

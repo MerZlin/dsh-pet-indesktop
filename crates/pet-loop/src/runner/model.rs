@@ -1,21 +1,38 @@
 use super::state::{DisplayRevisions, ToolCatalog};
 use super::{context_identity_with_tools, TurnSession};
 use crate::readout::TurnBudgetReading;
-use crate::usage::{CacheObservation, RequestKind, RequestUsageRecord};
+use crate::retry::RetryBackoff;
+use crate::usage::{CacheObservation, RequestKind, RequestShape, RequestUsageRecord};
 use crate::{
-    bounded, DisplayPurpose, DisplaySink, DisplayStream, DisplayUpdate, LoopError,
+    bounded, DisplayPurpose, DisplaySink, DisplayStream, DisplayUpdate, LoopError, TurnRunner,
     REASON_DETAIL_LIMIT,
 };
 use crate::{idle, readout, usage};
 use pet_context::ContextBudget;
-use pet_kernel::event::{Block, Category, EventEnvelope, FinishReason, ModelMessagePayload};
+use pet_kernel::event::{
+    Block, Category, FinishReason, ModelMessagePayload, ASYNC_CONSUMED_EVENT_KIND,
+};
 use pet_kernel::ports::{
-    AttemptLedger, CapabilityState, ChatMessage, ModelLimits, ProviderErrorClass, ProviderOutcome,
+    AttemptLedger, CapabilityState, ChatMessage, ProviderErrorClass, ProviderOutcome,
     ProviderRequest, ProviderSink, ToolCallDraft, Usage, ATTEMPT_LEDGER,
 };
 use pet_kernel::Identity;
 use std::sync::Arc;
 use std::time::Duration;
+
+/// How many times a turn may re-ask after a model-format failure (an empty completion or a
+/// malformed tool call). Each class has its own counter; two retries per class is the
+/// bounded model-output recovery allowance, gated on the turn's resource ledger (budget,
+/// cancellation, no unknown operation outcome) rather than on whether earlier requests
+/// dispatched work: a request that produced no output replayed nothing, and the earlier
+/// tool results are already in the transcript.
+pub(super) const EMPTY_COMPLETION_RETRY_LIMIT: u32 = 2;
+pub(super) const MALFORMED_CALL_RETRY_LIMIT: u32 = 2;
+
+/// How many times a turn may re-ask after a silent stream cut before any output arrived
+/// (the transport/stream-idle transient class). A loop-level bound of its own, separate
+/// from the provider layer's transport retry budget.
+pub(super) const STREAM_IDLE_RETRY_LIMIT: u32 = 5;
 
 pub(super) enum ModelCall {
     Cancelled,
@@ -97,7 +114,7 @@ impl<'a> RequestFact<'a> {
 /// ledger: the loop knows the *outcome* by the time it books the row, so a round that
 /// ends in an answer is `answer` and one that asks for tools is `planner`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum RequestIntent {
+pub enum RequestIntent {
     Round,
     Finalization,
     ParentWrapUp,
@@ -109,15 +126,18 @@ pub(super) enum RequestIntent {
     Summary,
 }
 
-/// The answer body a truncated outcome carries, when it carries one.
-///
-/// Trimmed for the decision only: the body handed over is the original text, because a
-/// draft is what the model wrote and not a trimmed copy of it.
-pub(super) fn body_of(outcome: &ProviderOutcome) -> Option<String> {
-    if outcome.text.trim().is_empty() {
-        None
-    } else {
-        Some(outcome.text.clone())
+impl RequestIntent {
+    /// The raw intent word a usage row's `requestShape.intent` carries. This is the one
+    /// mapping from the loop's intent to the ledger's telemetry: unlike `requestKind`,
+    /// it does not merge the recovery shapes into `finalization`.
+    pub(super) fn wire_word(self) -> &'static str {
+        match self {
+            RequestIntent::Round => "round",
+            RequestIntent::ParentWrapUp => "parent_wrap_up",
+            RequestIntent::Finalization => "finalization",
+            RequestIntent::Checkpoint => "checkpoint",
+            RequestIntent::Summary => "summary",
+        }
     }
 }
 
@@ -128,6 +148,38 @@ pub(super) fn finish_reason_name(reason: FinishReason) -> String {
         .ok()
         .and_then(|value| value.as_str().map(str::to_string))
         .unwrap_or_else(|| "error".to_string())
+}
+
+/// Whether the provider's own finish reason says this request was **served**: the model read
+/// the prompt the request carried and concluded the request on its own terms.
+///
+/// The failure finishes are the reason this predicate exists. `Error`, `ContentFilter` and
+/// `Cancelled` arrive as ordinary outcomes, but the endpoint ended the request instead of
+/// answering it, and nothing that states "the model read this" — the model-message record, an
+/// async input's receipt — may be written for them: accepting the receipt of an input the
+/// model never saw reports a result as delivered, and the block is then never offered again.
+///
+/// A `Length` reply is served even when it was cut: what it produced is the prefix the
+/// continuation builds on, so the request it carried really was read.
+pub(super) fn outcome_served(outcome: &ProviderOutcome) -> bool {
+    // Every variant is named: a new finish reason must decide here instead of falling into
+    // "served" or "not served" by accident.
+    match outcome.finish_reason {
+        FinishReason::Stop | FinishReason::ToolUse | FinishReason::Length => true,
+        FinishReason::Error | FinishReason::ContentFilter | FinishReason::Cancelled => false,
+    }
+}
+
+/// Whether the reply carries a body this turn may hand over as its **answer**: a complete
+/// `Stop` with prose.
+///
+/// Narrower than [`outcome_served`], and the two are not interchangeable. A tool-use reply is
+/// served but asks for work instead of answering; a `Length` reply is served but its body is a
+/// draft the continuation must finish; a failure finish may carry text the endpoint had already
+/// streamed, and handing that over would present a refused or aborted reply as the turn's
+/// delivery.
+pub(super) fn outcome_delivers_body(outcome: &ProviderOutcome) -> bool {
+    outcome.finish_reason == FinishReason::Stop && !outcome.text.trim().is_empty()
 }
 
 /// The stage a provider failure came from, as a reason-detail prefix (H0-A20).
@@ -209,6 +261,7 @@ struct StreamingSink<'a> {
     reasoning: String,
     tool_calls: Vec<ToolCallDraft>,
     usage: Usage,
+    pruned_tool_calls: usize,
 }
 
 impl<'a> StreamingSink<'a> {
@@ -229,6 +282,7 @@ impl<'a> StreamingSink<'a> {
             reasoning: String::new(),
             tool_calls: Vec::new(),
             usage: Usage::default(),
+            pruned_tool_calls: 0,
         }
     }
 }
@@ -285,6 +339,10 @@ impl ProviderSink for StreamingSink<'_> {
         }
     }
 
+    fn on_pruned_tool_calls(&mut self, count: usize) {
+        self.pruned_tool_calls += count;
+    }
+
     fn on_wire_event(&mut self) {
         // The framing layer's narrower signal: a complete payload arrived even
         // when it produced no delta (a role frame, an unknown field). Stamped
@@ -312,6 +370,10 @@ struct BookedRequest<'a> {
     fact: RequestFact<'a>,
     /// Which HTTP attempt this row is; `None` lets the provider's own count decide.
     ordinal: Option<u32>,
+    /// Whether this request asked the provider to think (the wire offer).
+    reasoning_enabled: bool,
+    /// Whether this request attached the turn's tool declarations.
+    tools_offered: bool,
 }
 
 impl<'a> TurnSession<'a> {
@@ -412,17 +474,10 @@ impl<'a> TurnSession<'a> {
             // The ceiling in force, not the one the turn started with: a top-up that landed
             // mid-turn raised it, and a reading that ignored that would tell the user they
             // had less room than they do.
-            max_model_requests: self.runner.request_limit().unwrap_or(0),
-            // The gate the turn is actually held to. A derived gate is resolved per turn
-            // (`budget.token_ceiling`), so the reading asks the same expression the spend
-            // check asks instead of recomputing a window of its own.
-            // The gate the turn is actually held to; `0` when the window is not declared
-            // (the reading then says "no token ceiling" instead of inventing one — the
-            // turn itself refuses to run in that state long before this is asked).
-            max_tokens: self
-                .model_limits()
-                .map(|limits| self.runner.config.budget.token_ceiling(limits))
-                .unwrap_or(0),
+            max_model_requests: self.runner.request_limit(),
+            // The gate the turn is actually held to, if the caller stated one; `None` says
+            // there is no whole-turn cumulative token ceiling.
+            max_tokens: self.runner.config.budget.token_ceiling(),
             tokens_spent: self.tokens_spent(),
             tokens_measured: self.tokens_measured,
             tokens_estimated: self.tokens_estimated,
@@ -491,10 +546,52 @@ impl<'a> TurnSession<'a> {
         })
     }
 
-    pub(super) async fn record_model_message(
+    /// Keep text and/or reasoning a `Round` request already streamed to the display when
+    /// its outcome will not go through `record_served_reply` (cancel, transport/stream
+    /// error, `ContentFilter`/`Error`/`Cancelled` finish). Accepts text-only, text+reasoning
+    /// and reasoning-only partials (never invents a text block for reasoning-only), and
+    /// skips only when both are blank. Never carries `tool_calls`, never books usage again,
+    /// and only accepts a non-served `finishReason` marker.
+    fn note_unserved_partial_stream(
+        &mut self,
+        intent: RequestIntent,
+        request_id: &str,
+        text: &str,
+        reasoning: &str,
+        finish_reason: FinishReason,
+    ) {
+        if intent != RequestIntent::Round || (text.trim().is_empty() && reasoning.trim().is_empty())
+        {
+            return;
+        }
+        let finish_reason = match finish_reason {
+            FinishReason::ContentFilter | FinishReason::Error | FinishReason::Cancelled => {
+                finish_reason
+            }
+            _ => FinishReason::Error,
+        };
+        let mut blocks = Vec::with_capacity(2);
+        if !reasoning.trim().is_empty() {
+            blocks.push(Block::reasoning(reasoning));
+        }
+        if !text.trim().is_empty() {
+            blocks.push(Block::text(text));
+        }
+        if let Ok(payload) = serde_json::to_value(ModelMessagePayload {
+            request_id: request_id.to_string(),
+            provider_id: self.runner.config.provider_id.clone(),
+            model_id: self.model_id(),
+            finish_reason: Some(finish_reason),
+            blocks,
+        }) {
+            self.pending_partial_assistant = Some(payload);
+        }
+    }
+
+    fn model_message_payload(
         &mut self,
         outcome: &ProviderOutcome,
-    ) -> Result<EventEnvelope, LoopError> {
+    ) -> Result<(String, serde_json::Value, Option<pet_store::BlobPut>), LoopError> {
         let mut blocks = Vec::new();
         if !outcome.reasoning.is_empty() {
             blocks.push(Block::reasoning(&outcome.reasoning));
@@ -527,6 +624,7 @@ impl<'a> TurnSession<'a> {
         // The event carries the request's usage row, so the durable log holds the same
         // per-request facts the report does: a turn total without its rows is exactly the
         // number nobody could explain.
+        let mut raw_put = None;
         if let Some(index) = self
             .request_usage
             .iter()
@@ -544,15 +642,99 @@ impl<'a> TurnSession<'a> {
                             "the provider's usage object cannot be persisted: {error}"
                         ))
                     })?;
-                    row.with_provider_raw_ref(self.store().put_blob(&bytes)?)
+                    // Owned by the caller: the model message committed by
+                    // `record_served_reply` is the row that names this digest.
+                    let put = self.store().put_blob_owned(&bytes)?;
+                    let row = row.with_provider_raw_ref(put.reference().clone());
+                    raw_put = Some(put);
+                    row
                 }
                 None => row,
             };
             payload["usage"] = row.to_event_block();
             self.request_usage[index] = row;
         }
+        Ok((request_id, payload, raw_put))
+    }
+
+    /// Records a served reply and the async-input receipts that request actually consumed.
+    ///
+    /// The model message and one `async_consumed` lane fact per receipt are one Store
+    /// transaction and one publish batch, with the reply first. A crash or a failed legacy
+    /// acceptance write after this commit therefore still leaves the consumption replayable:
+    /// every projection filters on these facts, and the local `accepted_child_refs` set only
+    /// receives receipts whose durable consumption row was written and published here.
+    pub(super) async fn record_served_reply(
+        &mut self,
+        outcome: &ProviderOutcome,
+    ) -> Result<(), LoopError> {
+        let (request_id, payload, provider_raw) = self.model_message_payload(outcome)?;
+        let mut seen = std::collections::HashSet::new();
+        let pending: Vec<String> = self
+            .pending_child_refs
+            .iter()
+            .filter(|receipt| !receipt.trim().is_empty())
+            .filter(|receipt| seen.insert((*receipt).clone()))
+            .filter(|receipt| !self.accepted_child_refs.contains(*receipt))
+            .cloned()
+            .collect();
         let identity = self.identity.clone();
-        self.emit(Category::ModelMessage, &identity, payload).await
+        let mut entries = Vec::with_capacity(1 + pending.len());
+        entries.push((Category::ModelMessage, identity.clone(), payload));
+        for receipt in &pending {
+            entries.push((
+                Category::Branch,
+                identity.clone(),
+                serde_json::json!({
+                    "kind": ASYNC_CONSUMED_EVENT_KIND,
+                    "requestId": request_id,
+                    "receipt": receipt,
+                }),
+            ));
+        }
+        let written = self.emit_batch(entries).await?;
+        // The model message above names the provider's usage object, so the claim on those
+        // bytes ends with its commit.
+        if let Some(put) = provider_raw {
+            put.adopt();
+        }
+        self.pending_child_refs.clear();
+        let confirmed: Vec<String> = written
+            .iter()
+            .filter(|event| {
+                event.category == Category::Branch
+                    && event
+                        .payload
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(ASYNC_CONSUMED_EVENT_KIND)
+            })
+            .filter_map(|event| {
+                event
+                    .payload
+                    .get("receipt")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+        let confirmed_set: std::collections::HashSet<&str> =
+            confirmed.iter().map(String::as_str).collect();
+        let refs: Vec<String> = pending
+            .into_iter()
+            .filter(|reference| {
+                !self.accepted_child_refs.contains(reference)
+                    && confirmed_set.contains(reference.as_str())
+            })
+            .collect();
+        self.accepted_child_refs.extend(confirmed);
+        if refs.is_empty() {
+            return Ok(());
+        }
+        let Some(source) = self.runner.children.clone() else {
+            return Ok(());
+        };
+        source.accepted(&TurnRunner::child_scope(&self.identity), &refs);
+        Ok(())
     }
 
     /// The model this turn is talking to.
@@ -679,7 +861,8 @@ impl<'a> TurnSession<'a> {
         // The epoch this request is booked under follows the **tool table it really attaches**.
         // A finalization (and a summary) sends no `tools` array, so the identity the assembly
         // recorded — the round's, with the turn's declarations — does not describe it. The
-        // request itself is untouched: same messages, same system prompt, same cut.
+        // request itself is untouched: same messages, same system prompt, same cut. The summary
+        // keeps that no-tools identity even while it reuses the conversation's system prefix.
         let restated = if offer_tools {
             None
         } else {
@@ -693,15 +876,16 @@ impl<'a> TurnSession<'a> {
         let budget = self.context_budget(limits);
         let max_tokens = self.request_output_tokens(&budget, prompt_tokens)?;
         self.last_request_max_tokens = max_tokens;
+        self.last_round_pruned_tool_calls = 0;
         // What this request's prompt is made of (AUTO-MODEL Task D). Three facts belong to this
         // site and to no other: whether the request really attaches the turn's tool table,
         // which output room it asked for, and what it carries beyond the assembly (image
         // payloads, a notice appended after it). Everything else is the assembly's own split,
         // which cannot drift from the estimate because both were computed from one expression.
         let composition = match intent {
-            // A summary ask is composed over a frozen cut: its prompt is the material below
-            // and nothing of the conversation's messages or tool table, so repeating the
-            // assembly's numbers here would describe bytes never sent.
+            // A summary ask is composed over a frozen cut: its prompt is the reused system
+            // prefix plus the material below, with no conversation messages or tool table, so
+            // repeating the assembly's numbers here would describe bytes never sent.
             RequestIntent::Summary => Some(pet_context::standalone_composition(
                 &messages, &budget, max_tokens,
             )),
@@ -780,10 +964,9 @@ impl<'a> TurnSession<'a> {
             attempts_remaining: match intent {
                 // A round is bounded by what the user's ceiling has left, retries included.
                 RequestIntent::Round => self.remaining_request_attempts(),
-                // The bounded recovery requests — the length finalization and the budget
-                // wrap-up — are the "one extra request" the budget's rules allow, and they
-                // are exactly one: a retry of a recovery is not a recovery, it is a second
-                // attempt the ceiling never granted (H0-A10).
+                // Without a request ceiling the adapter may retry a transient refusal
+                // inside the same continuation. A capped recovery still gets one POST.
+                RequestIntent::Finalization if self.runner.request_limit().is_none() => u32::MAX,
                 RequestIntent::ParentWrapUp
                 | RequestIntent::Finalization
                 | RequestIntent::Checkpoint => 1,
@@ -793,7 +976,13 @@ impl<'a> TurnSession<'a> {
             },
             deadline_ms: deadline.map(|value| value.as_millis().min(u128::from(u64::MAX)) as u64),
         };
+        // Delivery proofs are only for pictures this final request actually carries: the
+        // turn's admitted state can still name a picture folded out of the assembly.
+        self.retain_pending_wire_tool_media(&request.messages);
         self.last_request_id = Some(request_id.clone());
+        if let Some(observer) = &self.runner.request_observer {
+            observer.observe(&self.identity, intent, &request);
+        }
         // The intent is the fact a transport needs to tell the two kinds of streamed text
         // apart; it is read here because this is the only place that states it.
         let purpose = match intent {
@@ -869,8 +1058,19 @@ impl<'a> TurnSession<'a> {
             display: self.control.display.clone(),
             identity: self.identity.clone(),
         };
+        // Clear a previous attempt's unserved partial only here, when this Round's stream
+        // is actually about to start. A cancel or pre-stream refusal before this point
+        // still commits the earlier partial under its own requestId; once this stream
+        // starts, the old value must not bleed into it.
+        if intent == RequestIntent::Round {
+            self.pending_partial_assistant = None;
+        }
         let driven = idle::drive_stream(streamed, &watch).await;
+        self.last_round_pruned_tool_calls = sink.pruned_tool_calls;
+        let streamed_text = std::mem::take(&mut sink.text);
+        let streamed_reasoning = std::mem::take(&mut sink.reasoning);
         let observed = &std::mem::take(&mut sink.usage);
+        drop(sink);
         let sent = ledger.sent();
         let transport_entered = ledger.transport_entered();
         let dispatched = !sent.is_empty();
@@ -888,6 +1088,8 @@ impl<'a> TurnSession<'a> {
             self.book_request(BookedRequest {
                 request_id: &request_id,
                 intent,
+                reasoning_enabled,
+                tools_offered: offer_tools,
                 epoch_id: &context.cache_epoch,
                 prompt_tokens: frame.prompt_tokens,
                 composition: attempt_composition(frame.delta),
@@ -923,6 +1125,8 @@ impl<'a> TurnSession<'a> {
                     self.book_request(BookedRequest {
                         request_id: &request_id,
                         intent,
+                        reasoning_enabled,
+                        tools_offered: offer_tools,
                         epoch_id: &context.cache_epoch,
                         prompt_tokens,
                         composition: composition.clone(),
@@ -939,6 +1143,13 @@ impl<'a> TurnSession<'a> {
                 // The provider was streaming when the turn's own bound fired: the request was
                 // sent (only its report is missing), so its prefix is on the wire.
                 self.note_dispatch(intent, bookable, context).await?;
+                self.note_unserved_partial_stream(
+                    intent,
+                    &request_id,
+                    &streamed_text,
+                    &streamed_reasoning,
+                    FinishReason::Error,
+                );
                 return Ok(ModelCall::TimedOut);
             }
             idle::StreamDrive::CancelUnconfirmed => {
@@ -947,6 +1158,8 @@ impl<'a> TurnSession<'a> {
                     self.book_request(BookedRequest {
                         request_id: &request_id,
                         intent,
+                        reasoning_enabled,
+                        tools_offered: offer_tools,
                         epoch_id: &context.cache_epoch,
                         prompt_tokens,
                         composition: composition.clone(),
@@ -961,6 +1174,13 @@ impl<'a> TurnSession<'a> {
                     });
                 }
                 self.note_dispatch(intent, bookable, context).await?;
+                self.note_unserved_partial_stream(
+                    intent,
+                    &request_id,
+                    &streamed_text,
+                    &streamed_reasoning,
+                    FinishReason::Cancelled,
+                );
                 return Ok(ModelCall::Cancelled);
             }
             idle::StreamDrive::IdleTimeout(fact) => {
@@ -970,6 +1190,8 @@ impl<'a> TurnSession<'a> {
                     self.book_request(BookedRequest {
                         request_id: &request_id,
                         intent,
+                        reasoning_enabled,
+                        tools_offered: offer_tools,
                         epoch_id: &context.cache_epoch,
                         prompt_tokens,
                         composition: composition.clone(),
@@ -981,6 +1203,13 @@ impl<'a> TurnSession<'a> {
                 // The request really went out — its silence is the endpoint's fact,
                 // not a refusal decided before dispatch.
                 self.note_dispatch(intent, bookable, context).await?;
+                self.note_unserved_partial_stream(
+                    intent,
+                    &request_id,
+                    &streamed_text,
+                    &streamed_reasoning,
+                    FinishReason::Error,
+                );
                 return Ok(ModelCall::IdleTimeout(error, fact));
             }
         };
@@ -996,6 +1225,8 @@ impl<'a> TurnSession<'a> {
                     self.book_request(BookedRequest {
                         request_id: &request_id,
                         intent,
+                        reasoning_enabled,
+                        tools_offered: offer_tools,
                         epoch_id: &context.cache_epoch,
                         prompt_tokens,
                         composition: composition.clone(),
@@ -1006,7 +1237,23 @@ impl<'a> TurnSession<'a> {
                 self.note_dispatch(intent, dispatched || legacy, context)
                     .await?;
                 if self.cancelled() {
+                    self.note_unserved_partial_stream(
+                        intent,
+                        &request_id,
+                        &outcome.text,
+                        &outcome.reasoning,
+                        FinishReason::Cancelled,
+                    );
                     return Ok(ModelCall::Cancelled);
+                }
+                if !outcome_served(&outcome) {
+                    self.note_unserved_partial_stream(
+                        intent,
+                        &request_id,
+                        &outcome.text,
+                        &outcome.reasoning,
+                        outcome.finish_reason,
+                    );
                 }
                 Ok(ModelCall::Answered(outcome))
             }
@@ -1022,6 +1269,8 @@ impl<'a> TurnSession<'a> {
                     self.book_request(BookedRequest {
                         request_id: &request_id,
                         intent,
+                        reasoning_enabled,
+                        tools_offered: offer_tools,
                         epoch_id: &context.cache_epoch,
                         prompt_tokens,
                         composition: composition.clone(),
@@ -1037,6 +1286,13 @@ impl<'a> TurnSession<'a> {
                     context,
                 )
                 .await?;
+                self.note_unserved_partial_stream(
+                    intent,
+                    &request_id,
+                    &streamed_text,
+                    &streamed_reasoning,
+                    FinishReason::Cancelled,
+                );
                 Ok(ModelCall::Cancelled)
             }
             // The caller's own bound fired: the same fact as a timed-out future above, so
@@ -1048,6 +1304,8 @@ impl<'a> TurnSession<'a> {
                     self.book_request(BookedRequest {
                         request_id: &request_id,
                         intent,
+                        reasoning_enabled,
+                        tools_offered: offer_tools,
                         epoch_id: &context.cache_epoch,
                         prompt_tokens,
                         composition: composition.clone(),
@@ -1061,6 +1319,13 @@ impl<'a> TurnSession<'a> {
                     context,
                 )
                 .await?;
+                self.note_unserved_partial_stream(
+                    intent,
+                    &request_id,
+                    &streamed_text,
+                    &streamed_reasoning,
+                    FinishReason::Error,
+                );
                 Ok(ModelCall::TimedOut)
             }
             // A refusal decided **before dispatch** is not a model call. Only the runner can
@@ -1115,6 +1380,8 @@ impl<'a> TurnSession<'a> {
                     self.book_request(BookedRequest {
                         request_id: &request_id,
                         intent,
+                        reasoning_enabled,
+                        tools_offered: offer_tools,
                         epoch_id: &context.cache_epoch,
                         prompt_tokens,
                         composition: composition.clone(),
@@ -1131,6 +1398,13 @@ impl<'a> TurnSession<'a> {
                     context,
                 )
                 .await?;
+                self.note_unserved_partial_stream(
+                    intent,
+                    &request_id,
+                    &streamed_text,
+                    &streamed_reasoning,
+                    FinishReason::Error,
+                );
                 Ok(ModelCall::Failed(error))
             }
         }
@@ -1153,27 +1427,28 @@ impl<'a> TurnSession<'a> {
     /// comparison describe a prompt the endpoint never saw, so a clean prefix would be measured
     /// against a phantom and a real prefix break could be hidden behind it.
     ///
-    /// Two request kinds are excluded even when they were dispatched. A **summary ask** is
-    /// composed over a frozen cut and not over the conversation's prefix, so the next round's
-    /// prompt is not an extension of it. A **finalization** request deliberately sends no tool
-    /// declarations, while the state it was composed from states the full table — the projection
-    /// would describe a request shape that never existed.
+    /// Requests that are not a formal Round are excluded even when they were dispatched. A
+    /// **summary ask** is composed over a frozen cut and not over the conversation's prefix, so
+    /// the next round's prompt is not an extension of it. A **checkpoint** carries the gate's own
+    /// instruction appended after the conversation, and a **finalization** request deliberately
+    /// sends no tool declarations while the state it was composed from states the full table —
+    /// the projection would describe a request shape that never existed.
     async fn note_dispatch(
         &mut self,
         intent: RequestIntent,
         dispatched: bool,
         context: &pet_context::ContextState,
     ) -> Result<(), LoopError> {
-        self.rejection_replay.note_dispatch(
-            &self.rejected_calls,
-            dispatched && intent == RequestIntent::Round,
-        );
         if !dispatched || intent != RequestIntent::Round {
             return Ok(());
         }
         // The wire has now seen this prompt, so the assembly it was built from is a comparison
-        // point the next round (or the next turn, through the runner's memory) may name.
-        self.context_was_requested = true;
+        // point the next round (or the next turn, through the runner's memory) may name. A
+        // later draft (checkpoint, forced fold, refusal rebuild) does not replace it until it
+        // is itself dispatched.
+        if let Some(baseline) = context.prefix_baseline() {
+            self.last_dispatched_round = Some(baseline);
+        }
         self.runner.remember_baseline(context);
         // The durable half (CACHE Task 2): the epoch this request was booked under, what it
         // carried and the guard's verdict, so a restart can compare its first request against
@@ -1211,9 +1486,14 @@ impl<'a> TurnSession<'a> {
             RequestIntent::Checkpoint => "request:checkpoint",
             RequestIntent::Summary => "request:summary",
         };
-        let detail =
-            self.snapshot
-                .audit_detail(stage, Some(self.turn_id.as_str()), Some(request_id));
+        let turn_ref = self
+            .identity
+            .turn_id
+            .as_deref()
+            .or(self.identity.operation_id.as_deref());
+        let detail = self
+            .snapshot
+            .audit_detail(stage, turn_ref, Some(request_id));
         if let Err(error) = self.store().audit("runtime_snapshot", detail) {
             // This used to go into a per-turn list nothing read. The failure is a thing a
             // person has to be told: a turn that cannot say which snapshot it ran under must
@@ -1245,6 +1525,8 @@ impl<'a> TurnSession<'a> {
             composition,
             fact,
             ordinal,
+            reasoning_enabled,
+            tools_offered,
         } = booking;
         // The snapshot this request went out under, recorded before anything else about it:
         // a question asked later ("was the model told about a tool the dispatch refused?")
@@ -1270,7 +1552,9 @@ impl<'a> TurnSession<'a> {
             fact.usage(),
             attempt,
             outcome,
-            self.request_usage.last(),
+            Some(reasoning_enabled),
+            Some(tools_offered),
+            usage::previous_round_usage(&self.request_usage),
         );
         if row.usage.is_measured() {
             self.tokens_measured += row.usage.total();
@@ -1299,28 +1583,33 @@ impl<'a> TurnSession<'a> {
         usage::unanswered_requests(&self.request_usage)
     }
 
-    /// Whether this turn may ask once more after an empty completion.
+    /// Whether this turn may ask again after an empty completion.
     ///
     /// The gate is turn state, not provider state, which is why the decision lives here
-    /// rather than in the adapter's retry policy: the adapter cannot see whether a tool
-    /// has already run, and re-sending a request whose side effect is on disk is exactly
-    /// the replay this harness refuses. Every condition is a fact:
+    /// rather than in the adapter's retry policy: a retry is booked as a real request
+    /// and bounded by the turn's own allowance. Every condition is a fact:
     ///
-    /// * nothing was dispatched (`tool_executions == 0`) — no side effect to replay;
     /// * no operation came back unknown — the workspace is not a state to build on;
     /// * not cancelled — a cancelled turn sends nothing further;
     /// * the request ceiling still allows one — a retry is a real request and is booked
     ///   as one;
-    /// * it has not been tried already — once, never a loop.
-    pub(super) fn empty_completion_retry_allowed(&self, limits: ModelLimits) -> bool {
-        self.bounded_retry_gate(self.empty_completions, limits)
+    /// * the class has retries left — [`EMPTY_COMPLETION_RETRY_LIMIT`] bounded re-asks.
+    ///
+    /// Whether a tool already ran this turn does **not** gate a re-ask: a request that
+    /// produced no output replayed nothing, and the tool calls of earlier requests are
+    /// already in the transcript with their results. Refusing on `tool_executions > 0`
+    /// turned a long turn's transient silence into a terminal failure (2026-12-18).
+    pub(super) fn empty_completion_retry_allowed(&self) -> bool {
+        self.bounded_retry_gate(self.empty_completions, EMPTY_COMPLETION_RETRY_LIMIT)
     }
 
-    /// Why the one retry an empty completion is allowed did not happen, in words a reader
-    /// can act on.
-    pub(super) fn empty_completion_retry_refusal(&self, limits: ModelLimits) -> String {
-        if self.empty_completions > 0 {
-            return "the one retry this turn may make has been made".to_string();
+    /// Why an empty completion was not asked again, in words a reader can act on.
+    pub(super) fn empty_completion_retry_refusal(&self) -> String {
+        if self.empty_completions >= EMPTY_COMPLETION_RETRY_LIMIT {
+            return format!(
+                "the {EMPTY_COMPLETION_RETRY_LIMIT} retries this turn may make for an empty \
+                 completion have been made"
+            );
         }
         if self.cancelled() {
             return "the turn was cancelled, so no further request was made".to_string();
@@ -1330,66 +1619,96 @@ impl<'a> TurnSession<'a> {
                     rebuild from"
                 .to_string();
         }
-        if self.tool_executions > 0 {
-            return format!(
-                "{} tool call(s) already ran, so re-sending the request would replay side \
-                 effects",
-                self.tool_executions
-            );
-        }
-        match self.spent_ceiling(limits) {
+        match self.spent_ceiling() {
             Some((code, detail)) => format!("{code} is spent ({detail})"),
             None => "the request ceiling leaves no room for another request".to_string(),
         }
     }
 
-    /// Whether the one retry an unreadable tool call may get is allowed *now*.
+    /// Whether an unreadable tool call may be retried *now*.
     ///
-    /// The same five questions the empty-completion retry asks, for the same reason, and
-    /// deliberately the same shape: this is one bounded retry in the turn's own state, not
-    /// a second retry framework. What differs is what the retry *carries* — a note, never
-    /// the identical prompt (see [`TurnSession::write_malformed_call_note`]).
+    /// The same questions the empty-completion retry asks, for the same reason, and
+    /// deliberately the same shape: this is bounded model-output recovery in the turn's
+    /// own state, not a second retry framework. What differs is what the retry *carries* —
+    /// a note, never the identical prompt (see [`TurnSession::write_malformed_call_note`]).
     ///
     /// The failure this exists for is on the record twice in one real-provider batch
     /// (`evidence/45/d1-coding/runs/d1c-s2d`, `d1c-s2f`): a long `exec.run` argument
     /// string whose JSON was corrupted in transit, 3 693 and 4 103 completion tokens
     /// against an 8 192-token request ceiling, and a turn that died `provider_error` with
     /// the work going fine.
-    pub(super) fn malformed_call_retry_allowed(&self, limits: ModelLimits) -> bool {
-        self.bounded_retry_gate(self.malformed_call_retries, limits)
+    pub(super) fn malformed_call_retry_allowed(&self) -> bool {
+        self.bounded_retry_gate(self.malformed_call_retries, MALFORMED_CALL_RETRY_LIMIT)
     }
 
-    /// The five facts every one-shot retry of this turn is gated on, written once.
+    /// The facts every bounded retry of this turn is gated on, written once.
     ///
     /// The gate is the same for an empty completion, an unreadable tool call and a
     /// stream that never spoke, because the question is the same: may *this turn*
-    /// spend one more request asking again? What differs between the three is what
-    /// the retry carries and which counter says it already happened — both stay with
-    /// the caller. `retries_used` is that counter.
-    fn bounded_retry_gate(&self, retries_used: u32, limits: ModelLimits) -> bool {
-        retries_used == 0
-            && self.tool_executions == 0
+    /// spend another request asking again? What differs between the three is what
+    /// the retry carries, which counter says it already happened and the class's own
+    /// allowance — all stay with the caller. `retries_used` is that counter and `limit`
+    /// is the class allowance.
+    ///
+    /// `tool_executions` is deliberately **not** part of this gate: a request that
+    /// produced no output (empty completion, unreadable call, silence before the first
+    /// chunk) replayed nothing, and tool calls from earlier requests are already in the
+    /// transcript with their results. Gating on `tool_executions == 0` made all three
+    /// recoveries dead in every long turn — one provider silence after the first tool
+    /// call ended the whole turn (S2/S4/S5, 2026-12-18).
+    fn bounded_retry_gate(&self, retries_used: u32, limit: u32) -> bool {
+        retries_used < limit
             && !self.side_effect_unknown
             && !self.cancelled()
-            && self.spent_ceiling(limits).is_none()
+            && self.spent_ceiling().is_none()
     }
 
-    /// Whether the one re-ask a pre-content silence may get is allowed *now*.
+    /// Wait the configured retry backoff before another attempt, returning `false` when
+    /// Stop cancelled the turn during the wait. The wait is cancelled promptly because it
+    /// races the turn's cancel token directly; an explicit turn wall budget that runs out
+    /// during the wait ends the wait too (the next call then reports the wall-clock bound
+    /// instead of sleeping through a backoff the turn can no longer afford).
+    pub(super) async fn wait_retry_backoff(&mut self, retries_used: u32) -> bool {
+        if self.cancelled() {
+            return false;
+        }
+        let delay = self
+            .runner
+            .config
+            .retry_backoff
+            .delay(retries_used, RetryBackoff::clock_sample());
+        let wall_left = self.wall_clock_remaining();
+        tokio::select! {
+            biased;
+            _ = self.control.cancel.cancelled() => false,
+            _ = async {
+                match wall_left {
+                    Some(remaining) => tokio::time::sleep(remaining).await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => true,
+            _ = tokio::time::sleep(delay) => !self.cancelled(),
+        }
+    }
+
+    /// Whether a pre-content silence may be re-asked *now*.
     ///
     /// Same gate, same reason: a stream that never produced a byte is the endpoint
     /// never pronouncing on the request, so a re-ask replays nothing the user saw —
     /// but it is still a real request on the wire, spent from the same budget. The
     /// phase decides whether this is even asked: a mid-stream silence is never
     /// re-asked at all (see the `IdleTimeout` arm of `run_model_rounds`).
-    pub(super) fn stream_idle_retry_allowed(&self, limits: ModelLimits) -> bool {
-        self.bounded_retry_gate(self.stream_idle_retries, limits)
+    pub(super) fn stream_idle_retry_allowed(&self) -> bool {
+        self.bounded_retry_gate(self.stream_idle_retries, STREAM_IDLE_RETRY_LIMIT)
     }
 
-    /// Why that re-ask did not happen, in words a reader can act on.
-    pub(super) fn stream_idle_retry_refusal(&self, limits: ModelLimits) -> String {
-        if self.stream_idle_retries > 0 {
-            return "the one re-ask this turn may make for a silent stream has been made"
-                .to_string();
+    /// Why a silent stream's re-ask did not happen, in words a reader can act on.
+    pub(super) fn stream_idle_retry_refusal(&self) -> String {
+        if self.stream_idle_retries >= STREAM_IDLE_RETRY_LIMIT {
+            return format!(
+                "the {STREAM_IDLE_RETRY_LIMIT} re-asks this turn may make for a silent stream \
+                 have been made"
+            );
         }
         if self.cancelled() {
             return "the turn was cancelled, so no further request was made".to_string();
@@ -1399,25 +1718,19 @@ impl<'a> TurnSession<'a> {
                     rebuild from"
                 .to_string();
         }
-        if self.tool_executions > 0 {
-            return format!(
-                "{} tool call(s) already ran, so re-sending the request would replay side \
-                 effects",
-                self.tool_executions
-            );
-        }
-        match self.spent_ceiling(limits) {
+        match self.spent_ceiling() {
             Some((code, detail)) => format!("{code} is spent ({detail})"),
             None => "the request ceiling leaves no room for another request".to_string(),
         }
     }
 
-    /// Why that retry did not happen, in words a reader can act on.
-    pub(super) fn malformed_call_retry_refusal(&self, limits: ModelLimits) -> String {
-        if self.malformed_call_retries > 0 {
-            return "the one retry this turn may make for an unreadable tool call has been \
-                    made"
-                .to_string();
+    /// Why a malformed tool call retry did not happen, in words a reader can act on.
+    pub(super) fn malformed_call_retry_refusal(&self) -> String {
+        if self.malformed_call_retries >= MALFORMED_CALL_RETRY_LIMIT {
+            return format!(
+                "the {MALFORMED_CALL_RETRY_LIMIT} retries this turn may make for an unreadable \
+                 tool call have been made"
+            );
         }
         if self.cancelled() {
             return "the turn was cancelled, so no further request was made".to_string();
@@ -1427,14 +1740,7 @@ impl<'a> TurnSession<'a> {
                     rebuild from"
                 .to_string();
         }
-        if self.tool_executions > 0 {
-            return format!(
-                "{} tool call(s) already ran, so asking again would continue a turn whose \
-                 facts the model has already read",
-                self.tool_executions
-            );
-        }
-        match self.spent_ceiling(limits) {
+        match self.spent_ceiling() {
             Some((code, detail)) => format!("{code} is spent ({detail})"),
             None => "the request ceiling leaves no room for another request".to_string(),
         }
@@ -1451,6 +1757,8 @@ pub(super) fn attempt_usage_row(
     usage: Usage,
     attempt: u32,
     outcome: Option<&ProviderOutcome>,
+    reasoning_enabled: Option<bool>,
+    tools_offered: Option<bool>,
     previous: Option<&RequestUsageRecord>,
 ) -> RequestUsageRecord {
     let request_kind = match intent {
@@ -1462,12 +1770,7 @@ pub(super) fn attempt_usage_row(
         // carried it, because compaction issued no request at all.
         RequestIntent::Summary => RequestKind::Compaction,
         RequestIntent::Round => match outcome {
-            Some(outcome)
-                if outcome.finish_reason == FinishReason::Stop
-                    && !outcome.text.trim().is_empty() =>
-            {
-                RequestKind::Answer
-            }
+            Some(outcome) if outcome_delivers_body(outcome) => RequestKind::Answer,
             _ => RequestKind::Planner,
         },
     };
@@ -1486,7 +1789,14 @@ pub(super) fn attempt_usage_row(
             usage::RequestAnswer::NoAnswer => reserved = Some(charge),
         }
     }
-    let cache = CacheObservation::observe(previous, epoch_id, &usage);
+    let cache = CacheObservation::observe(previous, epoch_id, request_kind, &usage);
+    let shape = RequestShape::observe(
+        intent.wire_word(),
+        request_kind.is_round(),
+        reasoning_enabled,
+        tools_offered,
+        previous,
+    );
     let mut row = RequestUsageRecord::for_request(
         request_id,
         request_kind,
@@ -1495,7 +1805,8 @@ pub(super) fn attempt_usage_row(
         attempt,
         estimated,
         cache,
-    );
+    )
+    .with_request_shape(shape);
     if let Some(reserved) = reserved {
         row = row.with_reserved(reserved);
     }

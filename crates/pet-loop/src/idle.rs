@@ -45,40 +45,36 @@ use crate::DisplaySink;
 
 /// The default first-response allowance, in milliseconds.
 ///
-/// Thirty seconds. This is an initial operational heuristic, not a measured
-/// percentile: the repository has no representative first-token latency data
-/// across providers, regions, or proxy paths. It bounds a silent non-reasoning
-/// request while leaving substantial room for ordinary setup latency; production
-/// telemetry must calibrate it before treating it as an empirically safe limit.
-const DEFAULT_FIRST_RESPONSE_MS: u64 = 30_000;
+/// Five minutes, matching the DeepSeek adapter's 300 s stream-idle default in
+/// `dsh-src` (`_research/dsh-src`). Any valid chunk, usage frame or observable
+/// reasoning delta resets the silence clock, so a healthy stream keeps itself alive
+/// across arbitrarily long responses. The allowance exists to end a connection that
+/// has genuinely stopped saying anything.
+const DEFAULT_FIRST_RESPONSE_MS: u64 = 300_000;
 
 /// The default mid-stream allowance, in milliseconds.
 ///
-/// Forty-five seconds. This is also an initial heuristic, not a measured
-/// inter-chunk percentile. Provider buffering, slow token generation, and proxy
-/// behavior can all create longer legitimate gaps; production telemetry must
-/// establish those distributions before this limit can be called safe.
-const DEFAULT_MID_STREAM_MS: u64 = 45_000;
+/// Five minutes for the same reason: a stream that already delivered output gets the
+/// same 300 s no-activity allowance per phase, reset by every valid chunk. Provider
+/// buffering, slow token generation and proxy behavior create legitimate gaps, and the
+/// watchdog must not classify a live stream as dead before the endpoint itself has been
+/// silent for that long.
+const DEFAULT_MID_STREAM_MS: u64 = 300_000;
 
 /// The default bounded wait granted to a mid-stream silence, in milliseconds.
 ///
-/// Fifteen seconds, granted exactly once per silence episode. A mid-stream
-/// cutoff abandons output the person has already read, so it gets one short
-/// grace window to absorb a single proxy hiccup — but the wait is *bounded*,
-/// because a grace that re-arms forever is the hang this module exists to end.
-const DEFAULT_MID_STREAM_GRACE_MS: u64 = 15_000;
+/// Thirty seconds, granted once per silence episode after the mid-stream allowance is
+/// spent. A mid-stream cutoff abandons output the person has already read, so it gets
+/// one grace window to absorb a proxy hiccup; a chunk during the grace re-arms the
+/// episode, and the grace is bounded so a truly silent stream still ends.
+const DEFAULT_MID_STREAM_GRACE_MS: u64 = 30_000;
 
 /// The default long-thinking allowance, in milliseconds.
 ///
-/// Ninety seconds. This is an initial compatibility allowance, not a value
-/// supported by measured reasoning-latency data: the repository has no such
-/// cross-provider measurements. It is deliberately wider than
-/// [`DEFAULT_FIRST_RESPONSE_MS`] so the same silent interval is not classified
-/// identically for reasoning and non-reasoning requests, and below the default
-/// request cap so the watchdog can name its own cutoff. Real provider and proxy
-/// telemetry must calibrate it; a synthetic test cannot establish that 90 s is
-/// safe for production.
-const DEFAULT_THINKING_MS: u64 = 90_000;
+/// Five minutes, the same 300 s initial allowance as every other phase. A reasoning
+/// request that streams nothing yet is indistinguishable from a silent endpoint; once
+/// any valid chunk or observable reasoning arrives the clock resets.
+const DEFAULT_THINKING_MS: u64 = 300_000;
 
 /// The bounds of the watchdog's own tick: often enough that a fired threshold is
 /// noticed promptly, rare enough that a healthy two-minute stream is not woken
@@ -150,12 +146,12 @@ fn phase_for(saw_content: bool, reasoning_enabled: bool) -> IdlePhase {
 /// Zero disables the phase's watch: a caller that wants the pre-watchdog
 /// behaviour for one phase sets its allowance to 0, and a policy of all zeros
 /// is exactly the old loop — one deadline race and nothing else. That is a
-/// per-phase override. The host must opt in before these initial values apply.
+/// per-phase override. The watchdog is enabled by default (`LoopConfig::
+/// stream_idle_enabled` defaults to `true`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamIdlePolicy {
     /// [`IdlePhase::BeforeFirstChunk`]: nothing at all arrived after the
-    /// request was sent. See [`DEFAULT_FIRST_RESPONSE_MS`] for why thirty
-    /// seconds.
+    /// request was sent. See [`DEFAULT_FIRST_RESPONSE_MS`].
     pub first_response_ms: u64,
     /// [`IdlePhase::MidStream`]: content had started and then stopped. See
     /// [`DEFAULT_MID_STREAM_MS`].
@@ -309,7 +305,7 @@ impl IdleFact {
     }
 
     /// The detail a `stream_idle_timeout` terminal carries: the summary, what
-    /// was preserved, and why no retry followed (or that the one retry was it).
+    /// was preserved, and why no retry followed (or that the retry allowance was spent).
     pub(crate) fn terminal_detail(&self, retry_note: &str) -> String {
         let preserved = match self.phase {
             IdlePhase::MidStream => {
@@ -446,32 +442,8 @@ where
             grace_started = None;
             continue;
         }
-        match phase {
-            IdlePhase::BeforeFirstChunk | IdlePhase::LongThinking => {
-                if watch.cancel.is_cancelled() {
-                    break;
-                }
-                watch.request_cancel.cancel(
-                    "stream_idle_timeout",
-                    &pet_kernel::time::now_rfc3339_millis(),
-                );
-                let attempts = tokio::select! {
-                    biased;
-                    result = &mut streamed => Some(match result {
-                        Ok(outcome) => outcome.attempts,
-                        Err(error) => error.attempts,
-                    }),
-                    _ = &mut deadline => None,
-                    _ = tokio::time::sleep(CANCEL_ACK_WINDOW) => None,
-                };
-                return StreamDrive::IdleTimeout(IdleFact {
-                    phase,
-                    idle,
-                    threshold,
-                    waited_grace: Duration::ZERO,
-                    stopped_attempts: attempts,
-                });
-            }
+        let waited_grace = match phase {
+            IdlePhase::BeforeFirstChunk | IdlePhase::LongThinking => Duration::ZERO,
             IdlePhase::MidStream => match grace_started {
                 None => {
                     grace_started = Some(Instant::now());
@@ -485,26 +457,35 @@ where
                             policy.grace().as_millis(),
                         ),
                     );
+                    continue;
                 }
-                Some(started) if started.elapsed() >= policy.grace() => {
-                    if watch.cancel.is_cancelled() {
-                        break;
-                    }
-                    watch.request_cancel.cancel(
-                        "stream_idle_timeout",
-                        &pet_kernel::time::now_rfc3339_millis(),
-                    );
-                    return StreamDrive::IdleTimeout(IdleFact {
-                        phase,
-                        idle,
-                        threshold,
-                        waited_grace: started.elapsed(),
-                        stopped_attempts: None,
-                    });
-                }
-                Some(_) => {}
+                Some(started) if started.elapsed() >= policy.grace() => started.elapsed(),
+                Some(_) => continue,
             },
+        };
+        if watch.cancel.is_cancelled() {
+            break;
         }
+        watch.request_cancel.cancel(
+            "stream_idle_timeout",
+            &pet_kernel::time::now_rfc3339_millis(),
+        );
+        let stopped_attempts = tokio::select! {
+            biased;
+            result = &mut streamed => Some(match result {
+                Ok(outcome) => outcome.attempts,
+                Err(error) => error.attempts,
+            }),
+            _ = &mut deadline => None,
+            _ = tokio::time::sleep(CANCEL_ACK_WINDOW) => None,
+        };
+        return StreamDrive::IdleTimeout(IdleFact {
+            phase,
+            idle,
+            threshold,
+            waited_grace,
+            stopped_attempts,
+        });
     }
     let reason = watch.cancel.reason();
     let at = watch.cancel.cancelled_at();
@@ -853,6 +834,63 @@ pub(super) mod tests {
         // a pre-first-chunk concept only.
         assert_eq!(phase_for(true, false), IdlePhase::MidStream);
         assert_eq!(phase_for(true, true), IdlePhase::MidStream);
+    }
+
+    #[test]
+    fn the_default_policy_uses_the_300_second_allowances() {
+        let policy = StreamIdlePolicy::default();
+        assert_eq!(policy.first_response_ms, 300_000);
+        assert_eq!(policy.mid_stream_ms, 300_000);
+        assert_eq!(policy.thinking_ms, 300_000);
+        assert_eq!(policy.mid_stream_grace_ms, 30_000);
+    }
+
+    /// A slow thinker is not cut inside the 300 s default allowance, and every valid
+    /// chunk resets the silence clock — a stream that keeps producing chunks survives
+    /// well past any old whole-request deadline.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_thinker_and_ongoing_chunks_survive_the_default_allowances() {
+        let activity = StreamActivity::new();
+        let watch = watch_for(&activity, StreamIdlePolicy::default(), true);
+        let stamps = [250_000u64, 250_000, 250_000, 250_000];
+        let drive = drive_stream(
+            fake_stream(activity.clone(), &stamps, Some(answered())),
+            &watch,
+        )
+        .await;
+        let StreamDrive::Completed(Ok(outcome)) = drive else {
+            panic!("valid chunks must keep the stream alive: {drive:?}");
+        };
+        assert_eq!(outcome.text, "the answer");
+    }
+
+    /// Complete silence is still cut at the 300 s default, exactly as the policy states.
+    #[tokio::test(start_paused = true)]
+    async fn complete_silence_is_cut_at_the_300_second_default() {
+        let activity = StreamActivity::new();
+        let watch = watch_for(&activity, StreamIdlePolicy::default(), true);
+        let drive = drive_stream(fake_stream(activity.clone(), &[], None), &watch).await;
+        let StreamDrive::IdleTimeout(fact) = drive else {
+            panic!("300 s of silence must be cut: {drive:?}");
+        };
+        assert_eq!(fact.phase, IdlePhase::LongThinking);
+        assert_eq!(fact.threshold, Duration::from_millis(300_000));
+        assert!(fact.idle >= Duration::from_millis(300_000));
+    }
+
+    /// A mid-stream silence waits through the 30 s default grace after the 300 s
+    /// allowance before the cutoff is declared.
+    #[tokio::test(start_paused = true)]
+    async fn a_mid_stream_silence_uses_the_30_second_default_grace() {
+        let activity = StreamActivity::new();
+        activity.note_valid_chunk(true);
+        let watch = watch_for(&activity, StreamIdlePolicy::default(), false);
+        let drive = drive_stream(fake_stream(activity.clone(), &[], None), &watch).await;
+        let StreamDrive::IdleTimeout(fact) = drive else {
+            panic!("mid-stream silence must cut after allowance and grace: {drive:?}");
+        };
+        assert_eq!(fact.phase, IdlePhase::MidStream);
+        assert!(fact.waited_grace >= Duration::from_millis(30_000));
     }
 
     #[test]

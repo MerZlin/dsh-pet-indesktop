@@ -27,8 +27,8 @@ pub use server::{
     SessionSummaryData, SessionTerminalData, TaskPort, TurnUsageData,
 };
 pub use transport::{
-    endpoint_id_for, pipe_name_for, run_named_pipe, run_stdio, run_unix_socket,
-    unix_socket_path_for,
+    endpoint_id_for, legacy_pipe_name_for, normalized_store_root, pipe_name_for, run_named_pipe,
+    run_stdio, run_unix_socket, unix_socket_path_for,
 };
 
 /// A display update on its way to the transport. The loop's sink converts its

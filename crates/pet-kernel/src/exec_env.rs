@@ -15,15 +15,17 @@
 //!
 //! This module is also the single statement of what "credential-shaped" means: the verifier's
 //! child (`pet-loop`'s `is_denied_env`) asks [`is_credential_shaped`] instead of keeping its own
-//! copy of the tables, so a check's environment and a tool's environment cannot disagree about
-//! it. The verifier's own exact-name denylist stays a **superset** (it may refuse more, never
-//! less).
+//! copy of the tables, and builds its environment from [`exec_environment`] as `exec.run` does,
+//! so a check's environment and a tool's environment cannot disagree about it. The verifier's
+//! own exact-name denylist stays a **superset** applied on top (it may refuse more, never less).
 
-/// Variables a Windows (and, where meaningful, POSIX) program needs to start.
+/// Variables a Windows (and, where meaningful, POSIX) program needs to start, plus
+/// explicitly named non-credential tool policy.
 ///
 /// Compared case-insensitively, because the Windows environment block is. Everything
-/// that is not listed is dropped — including `CARGO_*`, `RUST*`, `PYTHON*`, `NODE*`,
-/// which is exactly what "the child does not inherit the harness's identity" means.
+/// that is not listed is dropped — including `CARGO_*`, `RUST*`, interpreter identity
+/// such as `PYTHONHOME`/`PYTHONPATH`/`PYTHONUSERBASE`, and `NODE_*` — which is exactly what
+/// "the child does not inherit the harness's identity" means.
 pub const ALLOWED_NAMES: &[&str] = &[
     // Windows: process start, shell, temp, profile, architecture.
     "SYSTEMROOT",
@@ -58,6 +60,8 @@ pub const ALLOWED_NAMES: &[&str] = &[
     "LC_ALL",
     "LC_CTYPE",
     "TZ",
+    // Explicit test-runner policy, not interpreter identity or a credential.
+    "PYTEST_DISABLE_PLUGIN_AUTOLOAD",
 ];
 
 /// Names this list used to carry and no longer does.
@@ -152,9 +156,105 @@ pub fn exec_environment() -> Vec<(String, String)> {
     environment
 }
 
+/// A stable digest of the environment a child is given, for diagnostics.
+///
+/// Names and values are one-way hashed in sorted, case-folded name order. Each field is
+/// length-prefixed as a byte sequence, so a value containing `=` or a newline cannot
+/// fabricate an extra entry and collide with a different environment. Two children handed
+/// the same environment have the same fingerprint and no value is copied into a record.
+/// This is the fingerprint a verification result carries to explain a future divergence
+/// between the verifier child and the `exec.run` contract.
+pub fn environment_fingerprint(environment: &[(String, String)]) -> String {
+    let mut entries: Vec<(String, &str)> = environment
+        .iter()
+        .map(|(name, value)| (name.to_ascii_uppercase(), value.as_str()))
+        .collect();
+    entries.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(right.1)));
+    let mut material = Vec::new();
+    material.extend_from_slice(b"pet-exec-env/v2\n");
+    for (name, value) in entries {
+        material.extend_from_slice(&(name.len() as u64).to_be_bytes());
+        material.extend_from_slice(name.as_bytes());
+        material.extend_from_slice(&(value.len() as u64).to_be_bytes());
+        material.extend_from_slice(value.as_bytes());
+    }
+    crate::canonical::sha256_digest(&material)
+}
+
+/// Key names whose values differ between the actual child environment and the expected
+/// contract, compared case-insensitively as names only. Values never leave either
+/// environment.
+///
+/// A key present on both sides with different values is a divergence even though the key
+/// sets match; the diagnostic uses this to say `valueChanged=true` instead of reporting
+/// `keyDiff ... none`.
+pub fn environment_value_changed(
+    actual: &[(String, String)],
+    contract: &[(String, String)],
+) -> Vec<String> {
+    fn values_by_name(
+        environment: &[(String, String)],
+    ) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut map: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        for (name, value) in environment {
+            map.entry(name.to_ascii_uppercase())
+                .or_default()
+                .push(value.clone());
+        }
+        for values in map.values_mut() {
+            values.sort();
+        }
+        map
+    }
+    let actual_values = values_by_name(actual);
+    let contract_values = values_by_name(contract);
+    let mut changed = std::collections::BTreeSet::new();
+    for (name, values) in &actual_values {
+        if let Some(expected) = contract_values.get(name) {
+            if expected != values {
+                changed.insert(name.clone());
+            }
+        }
+    }
+    changed.into_iter().collect()
+}
+
+/// Key names that differ between an actual child environment and the expected contract,
+/// compared case-insensitively as names only. Values never leave either environment.
+///
+/// Returns `(added, withheld)`: names the actual child received that the contract does not
+/// pass, and names the contract passes that the actual child was not given. Both lists are
+/// sorted and upper-cased, so a diagnostic shows which side drifted without carrying any
+/// value.
+pub fn environment_key_diff(
+    actual: &[(String, String)],
+    contract: &[(String, String)],
+) -> (Vec<String>, Vec<String>) {
+    let actual_names: std::collections::BTreeSet<String> = actual
+        .iter()
+        .map(|(name, _)| name.to_ascii_uppercase())
+        .collect();
+    let contract_names: std::collections::BTreeSet<String> = contract
+        .iter()
+        .map(|(name, _)| name.to_ascii_uppercase())
+        .collect();
+    let added = actual_names.difference(&contract_names).cloned().collect();
+    let withheld = contract_names.difference(&actual_names).cloned().collect();
+    (added, withheld)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_env() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     #[test]
     fn the_allow_list_is_not_a_credential_list() {
@@ -207,6 +307,7 @@ mod tests {
 
     #[test]
     fn the_child_environment_has_windows_basics_and_no_credentials() {
+        let _lock = lock_env();
         // Two rules refuse these names to an `exec.run` child — they are not allow-listed,
         // and they are credential-shaped — so what this asserts is the outcome both rules
         // produce: the value never reaches the child. Which rule fired is the table test's
@@ -254,10 +355,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pytest_plugin_isolation_choice_reaches_the_child() {
+        let _lock = lock_env();
+        let saved = std::env::var_os("PYTEST_DISABLE_PLUGIN_AUTOLOAD");
+        std::env::set_var("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1");
+        let environment = exec_environment();
+        match saved {
+            Some(value) => std::env::set_var("PYTEST_DISABLE_PLUGIN_AUTOLOAD", value),
+            None => std::env::remove_var("PYTEST_DISABLE_PLUGIN_AUTOLOAD"),
+        }
+        assert!(environment
+            .iter()
+            .any(|(name, value)| name == "PYTEST_DISABLE_PLUGIN_AUTOLOAD" && value == "1"));
+    }
+
     /// The identity variables were withdrawn, and the two lists cannot drift back together:
     /// a name that is allow-listed is handed over, so it may not also be a withdrawn one.
     #[test]
     fn machine_identity_is_not_handed_over() {
+        let _lock = lock_env();
         let environment = exec_environment();
         let names = environment
             .iter()
@@ -276,6 +393,112 @@ mod tests {
         assert!(
             names.iter().any(|name| name == "USERPROFILE"),
             "the profile path is kept: build tools find their own configuration through it"
+        );
+    }
+
+    /// Interpreter identity injected into the harness process is not handed to any child:
+    /// the verifier uses this same environment, so it no longer sees a different Python
+    /// user-site than `exec.run`.
+    #[test]
+    fn injected_python_identity_is_not_handed_over() {
+        let _lock = lock_env();
+        let names_to_guard = [
+            "PYTHONUSERBASE",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "DSH_PET_HARNESS_API_KEY",
+        ];
+        let saved: Vec<(String, Option<std::ffi::OsString>)> = names_to_guard
+            .iter()
+            .map(|name| ((*name).to_string(), std::env::var_os(name)))
+            .collect();
+        for name in names_to_guard {
+            std::env::set_var(name, "injected-value");
+        }
+        let environment = exec_environment();
+        for (name, value) in saved {
+            match value {
+                Some(value) => std::env::set_var(&name, value),
+                None => std::env::remove_var(&name),
+            }
+        }
+        let names = environment
+            .iter()
+            .map(|(name, _)| name.to_ascii_uppercase())
+            .collect::<Vec<_>>();
+        for refused in [
+            "PYTHONUSERBASE",
+            "PYTHONPATH",
+            "PYTHONHOME",
+            "DSH_PET_HARNESS_API_KEY",
+        ] {
+            assert!(
+                !names.iter().any(|name| name == refused),
+                "{refused} reached a child"
+            );
+        }
+        assert!(names.iter().any(|name| name == "PATH"));
+    }
+
+    /// The diagnostic fingerprint is order- and case-insensitive over names, changes with a
+    /// value, and the key diff names differences without copying either value.
+    #[test]
+    fn the_environment_diagnostic_is_stable_and_name_only() {
+        let first = vec![
+            ("Path".to_string(), "C:/bin".to_string()),
+            ("TEMP".to_string(), "t".to_string()),
+        ];
+        let reordered = vec![
+            ("TEMP".to_string(), "t".to_string()),
+            ("PATH".to_string(), "C:/bin".to_string()),
+        ];
+        assert_eq!(
+            environment_fingerprint(&first),
+            environment_fingerprint(&reordered)
+        );
+        let changed = vec![
+            ("PATH".to_string(), "C:/other".to_string()),
+            ("TEMP".to_string(), "t".to_string()),
+        ];
+        assert_ne!(
+            environment_fingerprint(&first),
+            environment_fingerprint(&changed)
+        );
+        assert!(environment_value_changed(&first, &reordered).is_empty());
+        assert_eq!(
+            environment_value_changed(&first, &changed),
+            vec!["PATH".to_string()]
+        );
+        let actual = vec![
+            ("PATH".to_string(), "C:/bin".to_string()),
+            (
+                "EXTRA_TOOL_VAR".to_string(),
+                "do-not-copy-this-value".to_string(),
+            ),
+        ];
+        let (added, withheld) = environment_key_diff(&actual, &first);
+        assert_eq!(added, vec!["EXTRA_TOOL_VAR".to_string()]);
+        assert_eq!(withheld, vec!["TEMP".to_string()]);
+        assert!(!format!("{added:?}{withheld:?}").contains("do-not-copy-this-value"));
+    }
+
+    /// A value containing the line separator and `NAME=` text cannot fabricate a second
+    /// entry and collide with a different environment. The encoding is length-prefixed,
+    /// so entry boundaries are part of the hashed material.
+    #[test]
+    fn the_environment_fingerprint_does_not_collide_across_entry_boundaries() {
+        let first = vec![
+            ("A".to_string(), "x\nB=y".to_string()),
+            ("B".to_string(), "z".to_string()),
+        ];
+        let second = vec![
+            ("A".to_string(), "x".to_string()),
+            ("B".to_string(), "y\nB=z".to_string()),
+        ];
+        assert_ne!(
+            environment_fingerprint(&first),
+            environment_fingerprint(&second),
+            "two different environments produced the same fingerprint"
         );
     }
 }

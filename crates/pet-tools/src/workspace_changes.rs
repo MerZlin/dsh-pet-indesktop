@@ -15,8 +15,9 @@
 //! * a per-file ceiling ([`WORKSPACE_SCAN_MAX_FILE_BYTES`]) — a large file is refused, not
 //!   digested;
 //! * a deadline — a slow share ends the walk rather than the turn;
-//! * dependency and cache directories are never entered, so `node_modules` and `target`
-//!   cannot turn a one-file experiment into a ten-thousand-file scan.
+//! * dependency and cache directories are never entered, so `node_modules`, `target` or an
+//!   installed Playwright browser cannot turn a one-file experiment into a
+//!   ten-thousand-file scan.
 //!
 //! Two more rules matter for what a scan may *claim*. Links are never followed: a
 //! junction inside the workspace can point anywhere, so every entry is resolved and one
@@ -24,7 +25,7 @@
 //! early reports `truncated`, because "no file changed" is only a statement about the tree
 //! if the whole tree was read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -41,11 +42,17 @@ use pet_kernel::CancelToken;
 /// Only dependency and cache trees are here. A build *output* directory (`build`,
 /// `dist`, `out`) is deliberately not: those are where an experiment's deliverable
 /// often lands, and skipping them would hide the very files the check exists to see.
-const SKIPPED_DIRS: [&str; 12] = [
+///
+/// `.browsers` is Playwright's default in-workspace browser install: hundreds of
+/// downloaded files, several of them large binaries, none of them a deliverable of the
+/// execution that installed them.
+const SKIPPED_DIRS: [&str; 14] = [
     ".git",
     ".hg",
     ".svn",
     "node_modules",
+    ".browsers",
+    ".dsh-delivery-evidence",
     "__pycache__",
     "venv",
     ".venv",
@@ -104,6 +111,7 @@ pub(crate) struct Snapshot {
 /// the checker both take, so a ledger entry needs no rewriting between the two.
 pub(crate) fn scan(root: &str, limits: &ScanLimits, cancel: &CancelToken) -> Snapshot {
     let started = Instant::now();
+    pet_kernel::failpoint::hit(&format!("workspace_changes.scan.after_start.{root}"));
     let deadline = started + limits.deadline;
     let display_root = root.trim_end_matches('/').to_string();
     let physical_root = crate::resolve_physical(&display_root);
@@ -245,26 +253,48 @@ pub(crate) fn scan(root: &str, limits: &ScanLimits, cancel: &CancelToken) -> Sna
 
 /// The difference between two scans of the same root.
 ///
-/// `removed` is only computed when both scans reached the end of the tree: a file that a
-/// truncated walk did not reach is not a file that vanished, and reporting it as removed
-/// would be a claim the scan cannot support.
+/// `removed` is only computed when both scans reached the end of the tree and neither
+/// refused an entry it could not measure: a file that a truncated walk did not reach, or
+/// one the scan refused to digest, is not a file that vanished, and reporting it as
+/// removed would be a claim the scan cannot support. For the same reason `complete` is
+/// false when either scan refused an entry: the lists are then not the whole difference.
 pub(crate) fn changes(
     tool: &str,
     operation_id: &str,
     before: &Snapshot,
     after: &Snapshot,
 ) -> WorkspaceChanges {
-    let complete = !before.summary.truncated && !after.summary.truncated;
+    let complete = !before.summary.truncated
+        && !after.summary.truncated
+        && before.refused.is_empty()
+        && after.refused.is_empty();
+    // Paths are compared by file identity (`containment_key`), not by raw string:
+    // on Windows a case-only rename is the same file and must stay a modification
+    // carrying the old digest instead of one `added` plus one `removed` pair.
+    let before_by_identity: HashMap<String, (&String, &Fingerprint)> = before
+        .files
+        .iter()
+        .map(|(path, fingerprint)| (containment_key(path), (path, fingerprint)))
+        .collect();
+    let after_identities: BTreeSet<String> = after
+        .files
+        .keys()
+        .map(|path| containment_key(path))
+        .collect();
     let mut added = Vec::new();
     let mut modified = Vec::new();
     for (path, fingerprint) in &after.files {
-        match before.files.get(path) {
+        let identity = containment_key(path);
+        match before_by_identity.get(&identity) {
             None => added.push(WorkspaceFileFingerprint {
                 path: path.clone(),
                 sha256: fingerprint.sha256.clone(),
                 bytes: fingerprint.bytes,
             }),
-            Some(previous) if previous.sha256 != fingerprint.sha256 => {
+            Some((previous_path, previous))
+                if previous.sha256 != fingerprint.sha256
+                    || previous_path.as_str() != path.as_str() =>
+            {
                 modified.push(WorkspaceFileChange {
                     path: path.clone(),
                     sha256: fingerprint.sha256.clone(),
@@ -279,7 +309,7 @@ pub(crate) fn changes(
     let mut removed = Vec::new();
     if complete {
         for (path, fingerprint) in &before.files {
-            if !after.files.contains_key(path) {
+            if !after_identities.contains(&containment_key(path)) {
                 removed.push(WorkspaceFileFingerprint {
                     path: path.clone(),
                     sha256: fingerprint.sha256.clone(),
@@ -309,6 +339,37 @@ pub(crate) fn changes(
         refused,
         complete,
     }
+}
+
+/// Whether the broad workspace scan visits `path` when rooted at `root`.
+///
+/// The walk skips [`SKIPPED_DIRS`] on purpose, so a path under one of them is never
+/// fingerprinted by the broad scan. This exposes that same rule to capacity decisions for
+/// point fingerprinting without introducing a second list.
+pub fn path_is_covered_by_scan(root: &str, path: &str) -> bool {
+    let root_display = pet_kernel::paths::display_path(std::path::Path::new(root));
+    let path_display = pet_kernel::paths::display_path(std::path::Path::new(path));
+    path_is_covered_by_scan_display(&root_display, &path_display)
+}
+
+/// Same rule as [`path_is_covered_by_scan`] for callers that already hold display forms
+/// (absolute, forward-slashed): it performs no filesystem canonicalization.
+pub fn path_is_covered_by_scan_display(root_display: &str, path_display: &str) -> bool {
+    let root_key = containment_key(root_display);
+    let path_key = containment_key(path_display);
+    let root_key = root_key.trim_end_matches('/');
+    let Some(rest) = path_key.strip_prefix(root_key) else {
+        return false;
+    };
+    let Some(relative) = rest.strip_prefix('/') else {
+        return false;
+    };
+    if relative.is_empty() {
+        return false;
+    }
+    !relative
+        .split('/')
+        .any(|component| SKIPPED_DIRS.contains(&component))
 }
 
 fn entry_key(root: &str, relative: &str) -> String {
@@ -405,6 +466,135 @@ mod tests {
     }
 
     #[test]
+    fn scan_coverage_follows_the_same_skipped_directory_list() {
+        let root = temp_dir("coverage");
+        let display_root = pet_kernel::paths::display_path(&root);
+        assert!(path_is_covered_by_scan(
+            &display_root,
+            &key(&root, "src/main.rs")
+        ));
+        assert!(!path_is_covered_by_scan(
+            &display_root,
+            &key(&root, "target/report.txt")
+        ));
+        assert!(!path_is_covered_by_scan(
+            &display_root,
+            &key(&root, "node_modules/pkg/index.js")
+        ));
+        assert!(
+            !path_is_covered_by_scan(
+                &display_root,
+                &key(&root, ".browsers/chromium-1200/chrome-win/chrome.exe")
+            ),
+            "an installed browser is a dependency, not a deliverable"
+        );
+        assert!(
+            path_is_covered_by_scan(&display_root, &key(&root, "build/report.html")),
+            "a build output directory stays covered"
+        );
+        assert!(
+            path_is_covered_by_scan(&display_root, &key(&root, "dist/app.js")),
+            "a dist output directory stays covered"
+        );
+        assert!(!path_is_covered_by_scan(
+            &display_root,
+            "/somewhere/else/outside.txt"
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_playwright_browser_install_is_not_walked_but_deliverables_are() {
+        let root = temp_dir("browsers");
+        let binary: Vec<u8> = (0..4096u32).map(|index| (index % 251) as u8).collect();
+        write(
+            &root
+                .join(".browsers")
+                .join("chromium-1200")
+                .join("chrome-win")
+                .join("chrome.exe"),
+            &binary,
+        );
+        write(
+            &root
+                .join(".browsers")
+                .join("chromium-1200")
+                .join("INSTALLATION_COMPLETE"),
+            b"",
+        );
+        write(&root.join("dist").join("app.js"), b"console.log('ok')\n");
+        write(&root.join("build").join("report.html"), b"<html></html>\n");
+        write(&root.join("report.md"), b"# report\n");
+
+        let snapshot = scan_of(&root, ScanLimits::default());
+        assert!(
+            !snapshot
+                .files
+                .keys()
+                .any(|path| path.contains("/.browsers/")),
+            "an installed browser is never fingerprinted: {:?}",
+            snapshot.files.keys()
+        );
+        assert!(
+            snapshot.refused.is_empty(),
+            "a skipped directory is not a refusal: {:?}",
+            snapshot.refused
+        );
+        let dist = &snapshot.files[&key(&root, "dist/app.js")];
+        assert_eq!(dist.sha256, sha256_digest(b"console.log('ok')\n"));
+        assert_eq!(dist.bytes, 18);
+        assert_eq!(
+            snapshot.files[&key(&root, "build/report.html")].sha256,
+            sha256_digest(b"<html></html>\n")
+        );
+        assert_eq!(
+            snapshot.files[&key(&root, "report.md")].sha256,
+            sha256_digest(b"# report\n")
+        );
+        assert_eq!(snapshot.summary.files, 3, "{:?}", snapshot.files.keys());
+        assert_eq!(snapshot.summary.bytes, 18 + 14 + 9);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_browser_install_between_scans_neither_changes_nor_empties_the_difference() {
+        let root = temp_dir("browsers-difference");
+        write(&root.join("dist").join("app.js"), b"console.log('ok')\n");
+        let limits = ScanLimits {
+            // Real chromium binaries are far over this; the ceiling is only here to show
+            // that an unskipped binary would be refused and leave the difference partial.
+            max_file_bytes: 32,
+            ..ScanLimits::default()
+        };
+        let before = scan_of(&root, limits);
+        let before_fingerprint = before.files[&key(&root, "dist/app.js")].clone();
+        write(
+            &root
+                .join(".browsers")
+                .join("chromium-1200")
+                .join("chrome-win")
+                .join("chrome.exe"),
+            &[7u8; 64],
+        );
+        let after = scan_of(&root, limits);
+        assert!(after.refused.is_empty(), "{:?}", after.refused);
+        assert_eq!(
+            after.files[&key(&root, "dist/app.js")],
+            before_fingerprint,
+            "installing a browser must not change a deliverable's fingerprint"
+        );
+        let changes = changes("exec.run", "operation:o1", &before, &after);
+        assert!(changes.added.is_empty(), "{:?}", changes.added);
+        assert!(changes.modified.is_empty(), "{:?}", changes.modified);
+        assert!(changes.removed.is_empty(), "{:?}", changes.removed);
+        assert!(
+            changes.complete,
+            "an installed browser that was never read leaves the difference complete"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn dependency_and_cache_directories_are_never_walked() {
         let root = temp_dir("skipped");
         write(&root.join("main.py"), b"x = 1\n");
@@ -422,6 +612,25 @@ mod tests {
             snapshot.refused.is_empty(),
             "a skipped directory is not a refusal: {:?}",
             snapshot.refused
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ordinary_extra_directories_stay_covered() {
+        let root = temp_dir("ordinary-dirs");
+        write(&root.join("qa").join("check.py"), b"assert 1\n");
+        write(&root.join("shots").join("shot.png"), b"\x89PNG");
+        write(&root.join("assets").join("logo.svg"), b"<svg/>");
+        let snapshot = scan_of(&root, ScanLimits::default());
+        assert_eq!(
+            snapshot.files.keys().cloned().collect::<Vec<_>>(),
+            vec![
+                key(&root, "assets/logo.svg"),
+                key(&root, "qa/check.py"),
+                key(&root, "shots/shot.png"),
+            ],
+            "only dependency and cache trees are skipped, never ordinary project directories"
         );
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -451,6 +660,32 @@ mod tests {
             snapshot.refused
         );
         assert_eq!(snapshot.summary.files, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_refused_file_keeps_the_difference_from_claiming_completeness() {
+        let root = temp_dir("refused-complete");
+        write(&root.join("archive.bin"), &[7u8; 64]);
+        let limits = ScanLimits {
+            max_file_bytes: 16,
+            ..ScanLimits::default()
+        };
+        let before = scan_of(&root, limits);
+        write(&root.join("archive.bin"), &[9u8; 64]);
+        let after = scan_of(&root, limits);
+        let changes = changes("exec.run", "operation:o1", &before, &after);
+        assert!(
+            !changes.complete,
+            "a file the scan refused to digest leaves the difference incomplete"
+        );
+        assert!(changes.added.is_empty());
+        assert!(changes.modified.is_empty());
+        assert!(changes.removed.is_empty());
+        assert!(changes
+            .refused
+            .iter()
+            .any(|entry| entry.reason == WorkspaceScanRefusal::TooLarge));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -580,6 +815,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_case_only_rename_keeps_the_old_digest_on_the_same_identity() {
+        let root = temp_dir("case-rename");
+        write(&root.join("Notes.md"), b"first");
+        let before = scan_of(&root, ScanLimits::default());
+        let rename_from = root.join("Notes.md");
+        let temp = root.join("rename-temp.md");
+        let rename_to = root.join("notes.md");
+        std::fs::rename(&rename_from, &temp).expect("rename away");
+        std::fs::rename(&temp, &rename_to).expect("rename case");
+        write(&rename_to, b"second");
+        let after = scan_of(&root, ScanLimits::default());
+        let changes = changes("exec.run", "operation:o1", &before, &after);
+
+        assert!(
+            changes.added.is_empty(),
+            "a case-only rename is the same file identity, not an added file: {:?}",
+            changes.added
+        );
+        assert!(
+            changes.removed.is_empty(),
+            "a case-only rename must not report the old-case name as removed: {:?}",
+            changes.removed
+        );
+        assert_eq!(changes.modified.len(), 1, "{:?}", changes.modified);
+        let modified = &changes.modified[0];
+        assert_eq!(modified.path, key(&root, "notes.md"));
+        assert_eq!(modified.sha256, sha256_digest(b"second"));
+        assert_eq!(modified.bytes, 6);
+        assert_eq!(
+            modified.previous_sha256.as_deref(),
+            Some(sha256_digest(b"first").as_str()),
+            "the old digest must survive the case-only rename"
+        );
+        assert_eq!(modified.previous_bytes, Some(5));
+        assert!(changes.complete);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_case_only_rename_with_unchanged_content_is_still_a_delivery_change() {
+        let root = temp_dir("case-rename-same-bytes");
+        write(&root.join("site").join("Index.html"), b"<html>same</html>");
+        let before = scan_of(&root, ScanLimits::default());
+        let temp = root.join("site").join("tmp-entry.html");
+        std::fs::rename(root.join("site").join("Index.html"), &temp).expect("rename away");
+        std::fs::rename(&temp, root.join("site").join("index.html")).expect("rename case");
+        let after = scan_of(&root, ScanLimits::default());
+        let changes = changes("exec.run", "operation:o1", &before, &after);
+
+        assert_eq!(changes.added.len(), 0, "{:?}", changes.added);
+        assert_eq!(changes.removed.len(), 0, "{:?}", changes.removed);
+        assert_eq!(
+            changes.modified.len(),
+            1,
+            "a Windows case-only rename is a real path change even with identical bytes: {:?}",
+            changes.modified
+        );
+        let modified = &changes.modified[0];
+        assert_eq!(modified.path, key(&root, "site/index.html"));
+        assert_eq!(modified.sha256, sha256_digest(b"<html>same</html>"));
+        assert_eq!(
+            modified.previous_sha256.as_deref(),
+            Some(modified.sha256.as_str())
+        );
+        assert_eq!(modified.previous_bytes, Some(modified.bytes));
+        assert!(changes.complete);
+        assert!(changes.changed() > 0);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn a_truncated_scan_never_claims_the_tree_was_unchanged() {
         let root = temp_dir("truncated-claim");
@@ -598,5 +906,13 @@ mod tests {
             "a cut-short walk cannot claim completeness"
         );
         assert!(changes.added.is_empty());
+        assert!(
+            changes
+                .refused
+                .iter()
+                .any(|entry| entry.reason == WorkspaceScanRefusal::LimitReached),
+            "{:?}",
+            changes.refused
+        );
     }
 }

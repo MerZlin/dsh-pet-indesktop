@@ -40,7 +40,16 @@ fn control() -> TurnControl {
 
 fn harness(root: &Path, target: &Path) -> Harness {
     let workspace = root.join("workspace");
-    let config = HarnessConfig::new(root.join("store"), &workspace);
+    let mut config = HarnessConfig::new(root.join("store"), &workspace);
+    config.loop_config.progress = pet_loop::progress::ProgressLimits {
+        max_stall_steps: 2,
+        max_repeats: 2,
+        max_consecutive_failures: 2,
+        cumulative_repeat_warning_thresholds: vec![],
+        repeat_warning_thresholds: vec![],
+        stall_warning_thresholds: vec![],
+        failure_warning_thresholds: vec![],
+    };
     let script = Script::new(
         (0..4)
             .map(|_| {
@@ -109,7 +118,33 @@ async fn wait_for_turn(harness: &Harness, turn_id: &str) {
 async fn completed_rpc_duplicate_replays_without_grant_or_new_turn() {
     let root = temp_root("rpc-idempotent-complete");
     let target = root.join("workspace").join("once.txt");
-    let harness = harness(&root, &target);
+    let workspace = root.join("workspace");
+    let mut config = HarnessConfig::new(root.join("store"), &workspace);
+    config.loop_config.budget.max_model_requests = Some(4);
+    config.loop_config.progress = pet_loop::progress::ProgressLimits {
+        max_stall_steps: 2,
+        max_repeats: 2,
+        max_consecutive_failures: 2,
+        cumulative_repeat_warning_thresholds: vec![],
+        repeat_warning_thresholds: vec![],
+        stall_warning_thresholds: vec![],
+        failure_warning_thresholds: vec![],
+    };
+    let script = Script::new(
+        (0..4)
+            .map(|_| {
+                ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                    name: "fs.write".to_string(),
+                    arguments: json!({"path": display(&target), "content": "must not be written"}),
+                    delay_ms: None,
+                }])
+            })
+            .collect(),
+    );
+    let harness = Harness::open(config)
+        .expect("harness opens")
+        .with_workflow(ApprovalPolicy::Allow)
+        .with_provider(Arc::new(ScriptedProvider::new(script)));
     let identity = identity(&harness);
     harness
         .run_once(

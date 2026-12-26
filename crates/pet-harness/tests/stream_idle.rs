@@ -26,11 +26,11 @@ use pet_kernel::ports::{
 };
 use pet_kernel::{AcceptOutcome, CancelToken, DedupKey, Identity};
 use pet_loop::{
-    ApprovalDecision, DisplayStream, DisplayUpdate, LoopConfig, ProcessVerifier, ScriptedBroker,
-    SharedSteering, StreamIdlePolicy, TurnControl, TurnRequest, TurnRunner,
+    ApprovalDecision, DisplayStream, DisplayUpdate, LoopConfig, ProcessVerifier, RetryBackoff,
+    ScriptedBroker, SharedSteering, StreamIdlePolicy, TurnControl, TurnRequest, TurnRunner,
 };
 use pet_permission::PolicyConfig;
-use pet_providers::{Script, ScriptedProvider, ScriptedTurn};
+use pet_providers::{Script, ScriptedProvider, ScriptedToolCall, ScriptedTurn};
 use pet_store::{Store, StoreOptions};
 use tokio::sync::Notify;
 
@@ -185,9 +185,16 @@ impl Fixture {
             ui_available: true,
             ..LoopConfig::default()
         };
+        // Tests exercise the retry boundaries in virtual/millisecond time rather than
+        // sleeping through the production 500 ms -> 10 s backoff.
+        config.retry_backoff = RetryBackoff {
+            initial_ms: 1,
+            max_ms: 5,
+            jitter_ratio: 0.0,
+        };
         configure(&mut config);
         config.budget.max_tokens = None;
-        config.budget.max_model_requests = 8;
+        config.budget.max_model_requests = Some(8);
         let workspace = self.root.join("workspace");
         let runner = TurnRunner::new(
             self.store.clone(),
@@ -270,6 +277,51 @@ async fn silence_before_the_first_chunk_is_reasked_once() {
     fixture.cleanup();
 }
 
+/// Silence before the first chunk **after a tool has already run**: the request that
+/// went silent produced nothing, so it is still asked again. Tool calls of earlier
+/// requests are already in the transcript with their results; re-asking replays
+/// nothing. (Before 2026-12-18 the gate refused here — `tool_executions == 0` — and
+/// ended a long turn on its first provider silence: real runs S2/S4/S5.)
+#[tokio::test(flavor = "multi_thread")]
+async fn silence_before_the_first_chunk_after_a_tool_ran_is_still_reasked() {
+    let fixture = Fixture::new(
+        "reask-after-tool",
+        non_thinking(vec![
+            ScriptedTurn::tool_use(vec![ScriptedToolCall {
+                name: "fs.list".to_string(),
+                arguments: json!({"path": "."}),
+                delay_ms: None,
+            }]),
+            // Ten seconds of silence: far past the 300 ms allowance.
+            ScriptedTurn {
+                delay_ms: Some(10_000),
+                ..ScriptedTurn::text("never sent")
+            },
+            ScriptedTurn::text("the answer, once re-asked"),
+        ]),
+    );
+    let report = fixture.run("say something", CancelToken::new()).await;
+
+    assert_eq!(
+        report.tool_executions, 1,
+        "the tool really ran before the silence: {:?}",
+        report.reason_codes
+    );
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "the re-ask answered and the turn delivered (no verification declared): {:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.answer, "the answer, once re-asked");
+    assert_eq!(
+        fixture.provider.call_count(),
+        3,
+        "the tool round, the silent round, and the one bounded re-ask"
+    );
+    fixture.cleanup();
+}
+
 /// Silence twice in a row: the re-ask was already spent, so the turn stops —
 /// and the terminal says *stream idle*, with the numbers, not a generic
 /// provider error.
@@ -304,17 +356,17 @@ async fn silence_before_the_first_chunk_twice_is_an_idle_terminal() {
     );
     assert!(
         detail.contains("re-ask"),
-        "the detail says the one re-ask was spent: {detail}"
+        "the detail says the re-ask allowance was spent: {detail}"
     );
     assert_eq!(
         fixture.provider.call_count(),
-        2,
-        "one try, one re-ask, done"
+        6,
+        "one try plus five bounded re-asks, then the watchdog terminal"
     );
-    // The turn ended in bounded time: two ~300 ms allowances, not two 10 s
-    // sleeps and not the 120 s request cap.
+    // The turn ended in bounded time: six ~300 ms allowances, not 10 s sleeps
+    // and not a request cap.
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        started.elapsed() < Duration::from_secs(12),
         "the watchdog ended the turn promptly: {:?}",
         started.elapsed()
     );
@@ -625,10 +677,14 @@ async fn stop_during_failure_settlement_reselects_the_terminal() {
     assert_eq!(report.reason_codes[0].code, "user_cancelled");
     assert_eq!(report.request_usage.len(), 1);
     assert_eq!(report.request_usage[0].attempt, 1);
-    assert!(!report.execution_quiescent);
+    assert!(
+        report.execution_quiescent,
+        "the watchdog waited for the provider to acknowledge the stop, so the cancelled \
+         turn can attest quiescence"
+    );
     assert_eq!(
         report.cancel_resolution.unwrap()["quiescenceAttested"],
-        false
+        true
     );
     assert_eq!(
         fixture
@@ -658,7 +714,10 @@ async fn the_default_waits_past_the_idle_allowance_for_valid_slow_chunks() {
             fixture.provider.clone(),
             pet_tools::registry(&fixture.root.join("workspace")),
             |config| {
-                config.stream_idle = test_policy();
+                config.stream_idle = StreamIdlePolicy {
+                    mid_stream_ms: 2_000,
+                    ..test_policy()
+                };
                 config.request_timeout_ms = 5_000;
             },
         )
@@ -666,6 +725,81 @@ async fn the_default_waits_past_the_idle_allowance_for_valid_slow_chunks() {
     assert_eq!(report.terminal_state, TerminalState::DeliveredUnverified);
     assert_eq!(report.answer, "slow but valid");
     assert_eq!(report.model_calls, 1);
+    fixture.cleanup();
+}
+
+/// Five pre-output silences are still inside the transient allowance: the sixth
+/// request answers and the turn completes, with every retry booked as its own request.
+#[tokio::test(flavor = "multi_thread")]
+async fn silence_before_the_first_chunk_is_reasked_up_to_five_times() {
+    let mut turns: Vec<ScriptedTurn> = (0..5)
+        .map(|_| ScriptedTurn {
+            delay_ms: Some(10_000),
+            ..ScriptedTurn::text("never sent")
+        })
+        .collect();
+    turns.push(ScriptedTurn::text("the answer, after five re-asks"));
+    let fixture = Fixture::new("five-reasks", non_thinking(turns));
+    let report = fixture.run("say something", CancelToken::new()).await;
+
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::DeliveredUnverified,
+        "{:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.answer, "the answer, after five re-asks");
+    assert_eq!(fixture.provider.call_count(), 6);
+    assert_eq!(report.request_usage.len(), 6);
+    fixture.cleanup();
+}
+
+/// Stop interrupts a retry backoff promptly instead of waiting it out.
+#[tokio::test(flavor = "multi_thread")]
+async fn stop_interrupts_the_retry_backoff() {
+    let fixture = Fixture::new(
+        "backoff-stop",
+        non_thinking(vec![ScriptedTurn {
+            delay_ms: Some(10_000),
+            ..ScriptedTurn::text("never sent")
+        }]),
+    );
+    let cancel = CancelToken::new();
+    let provider = fixture.provider.clone();
+    let token = cancel.clone();
+    tokio::spawn(async move {
+        provider.wait_for_call().await;
+        // Wait until the first silent stream has been cut and the long backoff has
+        // begun (test_policy allows 300 ms + 200 ms grace at most before a second
+        // request could arrive).
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        token.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+    });
+    let started = Instant::now();
+    let report = fixture
+        .run_configured(
+            "say something",
+            cancel,
+            fixture.provider.clone(),
+            pet_tools::registry(&fixture.root.join("workspace")),
+            |config| {
+                config.stream_idle = test_policy();
+                config.retry_backoff = RetryBackoff {
+                    initial_ms: 5_000,
+                    max_ms: 5_000,
+                    jitter_ratio: 0.0,
+                };
+            },
+        )
+        .await;
+    assert_eq!(report.terminal_state, TerminalState::Cancelled);
+    assert_eq!(report.reason_codes[0].code, "user_cancelled");
+    assert_eq!(fixture.provider.call_count(), 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "Stop must interrupt the backoff: {:?}",
+        started.elapsed()
+    );
     fixture.cleanup();
 }
 

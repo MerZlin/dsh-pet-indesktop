@@ -1,8 +1,9 @@
-//! The shell's alias of a search is refused at the entrance, not discovered by the deadline.
+//! The shell's alias of a search is refused at the entrance, not discovered when it ends.
 //!
-//! `exec.run` has a ten-minute ceiling, and a model that does not know that ceiling writes
-//! `rg needle C:/` and waits for it. The mistake is cheap to make and expensive to pay: one
-//! call can spend a whole turn's budget on a walk whose answer nobody reads.
+//! `exec.run` lets an active command run as long as it keeps making progress, so a model that
+//! writes `rg needle C:/` can wait for a very long time while it scans. The mistake is cheap to
+//! make and expensive to pay: one call can spend a whole turn's budget on a walk whose answer
+//! nobody reads.
 //!
 //! The rule this module enforces is narrow on purpose — it refuses **a search command aimed at
 //! a target a search must not scan**, and never a normal command:

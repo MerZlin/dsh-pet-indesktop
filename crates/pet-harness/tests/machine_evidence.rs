@@ -181,6 +181,8 @@ fn seed_settled_success(store: &Store) {
                     operation_id: OPERATION.to_string(),
                     outcome: Outcome::Succeeded,
                     pair_state: PairState::Paired,
+                    tool_name: None,
+                    target: None,
                     output_ref: None,
                     output_digest: None,
                     summary: Some("the tool reported success".to_string()),
@@ -191,6 +193,7 @@ fn seed_settled_success(store: &Store) {
                     late_notice: None,
                     media: None,
                     artifacts: None,
+                    plan_revision: None,
                 })
                 .expect("tool result payload"),
             ),

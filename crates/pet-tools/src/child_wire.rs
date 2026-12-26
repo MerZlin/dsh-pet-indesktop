@@ -26,7 +26,9 @@
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -34,9 +36,16 @@ use pet_kernel::CancelToken;
 
 use crate::process_tree::{Attached, ProcessTree};
 
-/// A reader thread's handle plus the lines it hands over: one name instead of a tuple every
-/// call site has to spell out.
-pub(crate) type LineReader = (JoinHandle<(Vec<u8>, bool)>, Receiver<Vec<u8>>);
+/// A reader thread's handle, the lines it hands over, and the count of bytes seen on the pipe:
+/// one name instead of a tuple every call site has to spell out.
+///
+/// `observed` counts bytes as they arrive rather than only complete lines, so a caller whose
+/// idle window is reset by output growth can see a partial line that has not ended yet.
+pub(crate) struct LineReader {
+    handle: JoinHandle<(Vec<u8>, bool)>,
+    receiver: Receiver<Vec<u8>>,
+    observed: Arc<AtomicU64>,
+}
 
 /// One byte-stream reader's handle: the bytes it kept and whether it kept all of them.
 pub(crate) type ByteReader = JoinHandle<(Vec<u8>, bool)>;
@@ -149,6 +158,8 @@ pub(crate) fn spawn_line_reader(
     limit: usize,
 ) -> LineReader {
     let (sender, receiver) = mpsc::channel();
+    let observed = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&observed);
     let handle = std::thread::spawn(move || {
         let mut collected: Vec<u8> = Vec::new();
         let mut pending: Vec<u8> = Vec::new();
@@ -158,6 +169,7 @@ pub(crate) fn spawn_line_reader(
             match reader.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(read) => {
+                    counter.fetch_add(read as u64, Ordering::SeqCst);
                     if collected.len() < limit {
                         let room = limit - collected.len();
                         collected.extend_from_slice(&chunk[..read.min(room)]);
@@ -187,7 +199,11 @@ pub(crate) fn spawn_line_reader(
         }
         (collected, whole)
     });
-    (handle, receiver)
+    LineReader {
+        handle,
+        receiver,
+        observed,
+    }
 }
 
 /// Reads a byte stream to its end, keeping at most `limit` bytes.
@@ -226,11 +242,11 @@ pub(crate) fn spawn_byte_reader(
 /// Joins a line reader, keeping the bytes it collected for diagnostics.
 pub(crate) fn drain_line_reader(reader: Option<LineReader>) -> (Vec<u8>, bool) {
     reader
-        .map(|(handle, receiver)| {
-            let (bytes, whole) = handle.join().unwrap_or_else(|_| (Vec::new(), false));
+        .map(|lines| {
+            let (bytes, whole) = lines.handle.join().unwrap_or_else(|_| (Vec::new(), false));
             // Anything after the last line we acted on is not ours to interpret; keep it for
             // diagnostics only.
-            drop(receiver);
+            drop(lines.receiver);
             (bytes, whole)
         })
         .unwrap_or((Vec::new(), true))
@@ -260,6 +276,58 @@ pub(crate) fn tail_text(bytes: &[u8], limit: usize) -> String {
         .collect::<String>()
         .trim_start()
         .to_string()
+}
+
+/// How `read_frame_wait` decides the helper has stopped being worth waiting for.
+enum FrameWait {
+    /// A fixed time by which the caller needed its answer.
+    Absolute(Instant),
+    /// An inactivity window reset by stdout growth, with an optional absolute deadline over it.
+    Idle {
+        window: Duration,
+        absolute_deadline: Option<Instant>,
+        last_activity: Instant,
+        last_bytes: u64,
+    },
+}
+
+impl FrameWait {
+    fn expired_reason(&mut self, observed_bytes: u64, elapsed_ms: u64) -> Option<String> {
+        match self {
+            FrameWait::Absolute(deadline) => (Instant::now() >= *deadline).then(|| {
+                format!(
+                    "the helper did not answer in time and was stopped ({elapsed_ms} ms since it \
+                     started)"
+                )
+            }),
+            FrameWait::Idle {
+                window,
+                absolute_deadline,
+                last_activity,
+                last_bytes,
+            } => {
+                if observed_bytes > *last_bytes {
+                    *last_bytes = observed_bytes;
+                    *last_activity = Instant::now();
+                }
+                if let Some(deadline) = absolute_deadline {
+                    if Instant::now() >= *deadline {
+                        return Some(format!(
+                            "the helper exceeded its explicit deadline and was stopped ({elapsed_ms} \
+                             ms since it started)"
+                        ));
+                    }
+                }
+                (last_activity.elapsed() >= *window).then(|| {
+                    format!(
+                        "the helper produced no progress for {} ms and was stopped ({elapsed_ms} ms \
+                         since it started)",
+                        window.as_millis()
+                    )
+                })
+            }
+        }
+    }
 }
 
 /// Why a frame could not be read.
@@ -375,7 +443,7 @@ impl ChildWire {
         self.child.stdin.take();
     }
 
-    /// Waits for the next frame.
+    /// Waits for the next frame under an absolute deadline.
     ///
     /// `Ok(Some(line))` is a frame; `Ok(None)` is "the helper will not send another" (its stdout
     /// ended, or it exited) — the caller turns that into a diagnosis. `Err` is a cancel, a
@@ -385,9 +453,40 @@ impl ChildWire {
         deadline: Instant,
         cancel: &CancelToken,
     ) -> Result<Option<Vec<u8>>, WireFault> {
+        self.read_frame_wait(FrameWait::Absolute(deadline), cancel)
+    }
+
+    /// Waits for the next frame with the deadline reset by observed progress.
+    ///
+    /// The idle window restarts whenever stdout bytes arrive or a frame is returned; a caller
+    /// that uses this for a long parse can keep the helper alive across any number of quiet
+    /// pauses shorter than `idle`. An optional absolute deadline still bounds the whole call.
+    pub(crate) fn read_frame_with_idle(
+        &mut self,
+        idle: Duration,
+        absolute_deadline: Option<Instant>,
+        cancel: &CancelToken,
+    ) -> Result<Option<Vec<u8>>, WireFault> {
+        let last_bytes = self.observed_stdout_bytes();
+        self.read_frame_wait(
+            FrameWait::Idle {
+                window: idle,
+                absolute_deadline,
+                last_activity: Instant::now(),
+                last_bytes,
+            },
+            cancel,
+        )
+    }
+
+    fn read_frame_wait(
+        &mut self,
+        mut wait: FrameWait,
+        cancel: &CancelToken,
+    ) -> Result<Option<Vec<u8>>, WireFault> {
         loop {
-            if let Some((_, receiver)) = self.lines.as_ref() {
-                match receiver.recv_timeout(Duration::from_millis(20)) {
+            if let Some(lines) = self.lines.as_ref() {
+                match lines.receiver.recv_timeout(Duration::from_millis(20)) {
                     Ok(line) => return Ok(Some(line)),
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => {
@@ -403,8 +502,8 @@ impl ChildWire {
                 Ok(Some(_)) => {
                     // The pipe may still hold the last line; the reader thread hands it over
                     // and then disconnects, so one more drain pass is enough.
-                    if let Some((_, receiver)) = self.lines.as_ref() {
-                        if let Ok(line) = receiver.try_recv() {
+                    if let Some(lines) = self.lines.as_ref() {
+                        if let Ok(line) = lines.receiver.try_recv() {
                             return Ok(Some(line));
                         }
                     }
@@ -425,16 +524,21 @@ impl ChildWire {
                 self.stop();
                 return Err(WireFault::Cancelled(reason));
             }
-            if Instant::now() >= deadline {
-                let elapsed = self.started_at.elapsed().as_millis() as u64;
-                let reason = format!(
-                    "the helper did not answer in time and was stopped ({elapsed} ms since it \
-                     started)"
-                );
+            let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
+            let observed = self.observed_stdout_bytes();
+            if let Some(reason) = wait.expired_reason(observed, elapsed_ms) {
                 self.stop();
                 return Err(WireFault::Timeout(reason));
             }
         }
+    }
+
+    /// Bytes read from the helper's stdout so far, including an incomplete line.
+    pub(crate) fn observed_stdout_bytes(&self) -> u64 {
+        self.lines
+            .as_ref()
+            .map(|lines| lines.observed.load(Ordering::SeqCst))
+            .unwrap_or(self.stdout_bytes.len() as u64)
     }
 
     /// Finished with its work: let the helper end on its own, then make sure nothing is left.

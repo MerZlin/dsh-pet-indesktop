@@ -26,9 +26,11 @@ pub mod budget;
 pub mod fold;
 pub mod merge;
 pub mod model;
+pub mod roles;
 pub mod runner;
 pub mod service;
 pub mod stored;
+mod usage;
 
 pub use bridge::{TaskControlBridge, TaskWiring};
 pub use budget::{BudgetError, BudgetPool, RequestBound, SpendLedger};
@@ -38,18 +40,22 @@ pub use merge::{
     MergeOutcome, MergePlan, ParentChanges,
 };
 pub use model::{
-    child_workspace, diff_snapshots, file_shas, snapshot_tree, tree_digest, ArtifactRef,
-    BatchItemOutcome, BatchItemRequest, BatchOutcome, BatchRequest, ChangedPath, ChildBrief,
-    ChildIdentity, ChildLimits, ChildPhase, ChildState, ResultKind, SpawnRequest, TaskBudget,
-    TaskEvent, TaskEventKind, TaskId, TaskIdentity, TaskResult, ToolCallRecord, ToolClock,
-    VerificationState, WorkspaceMode, CANCEL_REASON_DEADLINE, CANCEL_REASON_TOOL_TIME,
-    DEFAULT_CHILD_TOOL_IDLE_SECONDS, DEFAULT_PARALLEL_CHILDREN, MAX_DELEGATION_DEPTH,
-    MAX_PARALLEL_CHILDREN, MAX_RECORDED_TOOL_CALLS, MIN_CHILD_TOOL_SECONDS,
+    child_workspace, diff_snapshots, file_shas, snapshot_tree, tree_digest, tree_digest_from_files,
+    ArtifactRef, BatchItemOutcome, BatchItemRequest, BatchOutcome, BatchRequest, ChangedPath,
+    ChildBrief, ChildIdentity, ChildLimits, ChildPhase, ChildState, ResultKind, SpawnRequest,
+    TaskBudget, TaskEvent, TaskEventKind, TaskId, TaskIdentity, TaskOrigin, TaskResult,
+    ToolCallRecord, ToolClock, VerificationState, WorkspaceMode, CANCEL_REASON_DEADLINE,
+    CANCEL_REASON_TOOL_TIME, DEFAULT_CHILD_TOOL_IDLE_SECONDS, DEFAULT_PARALLEL_CHILDREN,
+    MAX_DELEGATION_DEPTH, MAX_PARALLEL_CHILDREN, MAX_RECORDED_TOOL_CALLS, MIN_CHILD_TOOL_SECONDS,
     MIN_CHILD_WALL_CLOCK_MS, MIN_PARALLEL_CHILDREN,
 };
+pub use roles::{
+    auto_role_for, builtin_role, role_section, template_for_kind, RoleTemplate, DISPATCHABLE_ROLES,
+};
 pub use runner::{
-    child_loop_config, child_system_section, child_tool_table, read_only_table, with_tool_clock,
-    TaskRunnerParts, TurnChildPlan, TurnChildRunner, READ_ONLY_WITHHELD,
+    child_loop_config, child_system_section, child_tool_table, child_tool_table_for,
+    evaluator_table, read_only_table, reviewer_table, with_tool_clock, TaskRunnerParts,
+    TurnChildPlan, TurnChildRunner, READ_ONLY_WITHHELD, REVIEWER_TOOL_ALLOWLIST,
 };
 pub use service::{
     ChildCancelOutcome, ChildPlan, ChildRunContext, ChildRunOutcome, ChildRunner, ChildSpawnFacts,

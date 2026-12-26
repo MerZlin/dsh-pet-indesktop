@@ -5,13 +5,19 @@
 //! is mocked. Where a test needs damage it damages real bytes on disk.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use pet_kernel::canonical::payload_digest;
 use pet_kernel::event::{Category, Stage};
 use pet_kernel::ids::{DedupKey, Identity};
 use pet_kernel::ports::AcceptOutcome;
 use pet_kernel::{BlobRef, EventEnvelope, FsyncScope};
-use pet_store::{schema, NewEvent, Store, StoreError, StoreOptions};
+use pet_store::{
+    schema, NewEvent, PendingSteeringSave, RetentionPolicy, SteeringReceiptAppend, Store,
+    StoreError, StoreOptions,
+};
 use serde_json::json;
 
 fn temp_root(label: &str) -> PathBuf {
@@ -72,6 +78,51 @@ fn user_intent_event(
     )
 }
 
+fn steering_state_event(
+    identity: &Identity,
+    submission_id: &str,
+    status: &str,
+    reason: Option<&str>,
+) -> NewEvent {
+    NewEvent::new(
+        format!(
+            "event:{}-{status}",
+            submission_id.replace("submission:", "")
+        ),
+        Category::SteeringReceipt,
+        identity,
+        json!({
+            "submissionId": submission_id,
+            "acceptedAt": "2026-01-01T00:00:00.000Z",
+            "targetTurnId": identity.turn_id,
+            "status": status,
+            "reason": reason,
+        }),
+    )
+}
+
+/// Writes the two events a steering admission commits together: the intent and the
+/// `accepted` receipt. Everything before a terminal state, and nothing after it.
+fn admitted_steering(store: &Store, identity: &Identity, submission_id: &str, receipt_id: &str) {
+    let key = DedupKey::from_identity(identity, submission_id);
+    store
+        .accept_submission(&key, &json!({"text": "steer"}), receipt_id, None)
+        .expect("accept steering");
+    let mut intent = user_intent_event(identity, submission_id, receipt_id, "steer");
+    intent.payload["intentKind"] = json!("steering");
+    store
+        .append_admitted_intent_with_events(
+            intent,
+            vec![steering_state_event(
+                identity,
+                submission_id,
+                "accepted",
+                None,
+            )],
+        )
+        .expect("admit steering");
+}
+
 fn model_message_event(identity: &Identity, request: &str, text: &str) -> NewEvent {
     NewEvent::new(
         format!("event:msg-{}", request.replace("request:", "")),
@@ -85,6 +136,20 @@ fn model_message_event(identity: &Identity, request: &str, text: &str) -> NewEve
             "blocks": [{"kind": "text", "text": text}],
         }),
     )
+}
+
+/// Writes `count` model messages to one branch in a single batch.
+fn append_messages(store: &Store, identity: &Identity, prefix: &str, count: u64) {
+    let batch: Vec<NewEvent> = (1..=count)
+        .map(|index| {
+            model_message_event(
+                identity,
+                &format!("request:{prefix}{index}"),
+                &format!("{prefix}{index}"),
+            )
+        })
+        .collect();
+    store.append_events(batch).expect("append messages");
 }
 
 #[test]
@@ -261,6 +326,173 @@ fn acceptance_survives_a_reopen_and_stays_accepted_without_an_event() {
         matches!(duplicate, AcceptOutcome::Duplicate(_)),
         "an accepted-but-not-admitted submission is replayed, not rejected: {duplicate:?}"
     );
+}
+
+#[test]
+fn admitted_intent_and_receipt_event_commit_together() {
+    let root = temp_root("intent-receipt-batch");
+    let store = open(&root);
+    let identity = identity("session:batch", "branch:main").with_turn("turn:batch");
+    let key = DedupKey::from_identity(&identity, "submission:steer");
+    store
+        .accept_submission(&key, &json!({"text":"steer"}), "receipt:steer", None)
+        .expect("accept");
+    let mut intent = user_intent_event(&identity, "submission:steer", "receipt:steer", "steer");
+    intent.payload["intentKind"] = json!("steering");
+    let receipt = NewEvent::new(
+        "event:receipt-steer",
+        Category::SteeringReceipt,
+        &identity,
+        json!({"submissionId":"submission:steer","acceptedAt":"2026-01-01T00:00:00.000Z","status":"accepted"}),
+    );
+    let written = store
+        .append_admitted_intent_with_events(intent, vec![receipt])
+        .expect("atomic append");
+    assert_eq!(written.len(), 2);
+    drop(store);
+    let reopened = open(&root);
+    let events = reopened
+        .read_all_events("session:batch", "branch:main")
+        .expect("events");
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event.category)
+            .collect::<Vec<_>>(),
+        [Category::UserIntent, Category::SteeringReceipt]
+    );
+    assert!(reopened
+        .admission(&key)
+        .expect("admission")
+        .unwrap()
+        .is_admitted());
+}
+
+#[test]
+fn steering_receipt_transitions_are_conditional_and_never_double_write() {
+    let root = temp_root("steering-transition");
+    let store = open(&root);
+    let identity = identity("session:steer", "branch:main").with_turn("turn:steer");
+    admitted_steering(&store, &identity, "submission:steer", "receipt:steer");
+
+    let accepted = store
+        .steering_receipt("session:steer", "branch:main", "submission:steer")
+        .expect("read receipt")
+        .expect("receipt exists");
+    assert_eq!(accepted.status, "accepted");
+    assert_eq!(accepted.target_turn_id.as_deref(), Some("turn:steer"));
+
+    let first = store
+        .append_steering_receipt(
+            steering_state_event(&identity, "submission:steer", "drained", None),
+            Some("accepted"),
+        )
+        .expect("first transition");
+    assert!(matches!(first, SteeringReceiptAppend::Appended(_)));
+    let events_after_first = store
+        .read_all_events("session:steer", "branch:main")
+        .expect("events")
+        .len();
+
+    let retry = store
+        .append_steering_receipt(
+            steering_state_event(&identity, "submission:steer", "drained", None),
+            Some("accepted"),
+        )
+        .expect("a retry answers instead of failing");
+    assert!(matches!(
+        retry,
+        SteeringReceiptAppend::Unchanged(ref record)
+            if record.status == "drained" && record.event_id == "event:steer-drained"
+    ));
+    let other = store
+        .append_steering_receipt(
+            steering_state_event(&identity, "submission:steer", "deferred", None),
+            Some("accepted"),
+        )
+        .expect("a stale predecessor answers instead of appending");
+    assert!(matches!(
+        other,
+        SteeringReceiptAppend::Unchanged(ref record) if record.status == "drained"
+    ));
+    let missing = store
+        .append_steering_receipt(
+            steering_state_event(&identity, "submission:absent", "drained", None),
+            Some("accepted"),
+        )
+        .expect_err("a transition with no predecessor is an error, not an append");
+    assert_eq!(missing.code(), "illegal_state");
+    assert_eq!(
+        store
+            .read_all_events("session:steer", "branch:main")
+            .expect("events")
+            .len(),
+        events_after_first,
+        "only the first transition is allowed to write"
+    );
+}
+
+#[test]
+fn racing_steering_transitions_converge_on_one_terminal_event() {
+    let root = temp_root("steering-race");
+    let store = open(&root);
+    let identity = identity("session:race", "branch:main").with_turn("turn:race");
+    admitted_steering(&store, &identity, "submission:race", "receipt:race");
+
+    let drain = {
+        let store = store.clone();
+        let identity = identity.clone();
+        std::thread::spawn(move || {
+            store
+                .append_steering_receipt(
+                    steering_state_event(&identity, "submission:race", "drained", None),
+                    Some("accepted"),
+                )
+                .expect("drain transition")
+        })
+    };
+    let close = {
+        let store = store.clone();
+        let identity = identity.clone();
+        std::thread::spawn(move || {
+            store
+                .append_steering_receipt(
+                    steering_state_event(
+                        &identity,
+                        "submission:race",
+                        "deferred",
+                        Some("closed for the next turn"),
+                    ),
+                    Some("accepted"),
+                )
+                .expect("close transition")
+        })
+    };
+    let drain = drain.join().expect("drain thread");
+    let close = close.join().expect("close thread");
+    let appended = [&drain, &close]
+        .into_iter()
+        .filter(|outcome| matches!(outcome, SteeringReceiptAppend::Appended(_)))
+        .count();
+    assert_eq!(appended, 1, "one expected predecessor may be spent once");
+    let (drain, close) = match (drain, close) {
+        (SteeringReceiptAppend::Appended(drain), SteeringReceiptAppend::Unchanged(close))
+        | (SteeringReceiptAppend::Unchanged(close), SteeringReceiptAppend::Appended(drain)) => {
+            (drain, close)
+        }
+        other => panic!("one side must lose the race: {other:?}"),
+    };
+    assert_eq!(drain.event_id, close.event_id);
+    assert_eq!(drain.status, close.status);
+
+    let states: Vec<String> = store
+        .read_all_events("session:race", "branch:main")
+        .expect("events")
+        .into_iter()
+        .filter(|event| event.category == Category::SteeringReceipt)
+        .map(|event| event.payload["status"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(states, ["accepted", drain.status.as_str()]);
 }
 
 #[test]
@@ -648,6 +880,318 @@ fn a_fully_unpublished_bad_suffix_within_the_bound_is_truncated_and_audited() {
     let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw again");
     assert_eq!(recovery_event_count(&conn), 1);
     assert_eq!(tail_truncation_audit_count(&conn), 1);
+}
+
+/// One branch (the *long* one) publishes far ahead of the other, whose damaged row is
+/// the last physical row. Publishing is branch-local, so that row is an unpublished
+/// tail of its own branch however far the other branch got.
+fn recover_damaged_short_tail(label: &str, long: &str, short: &str) {
+    let root = temp_root(label);
+    let session = "session:boundaries";
+    {
+        let store = open(&root);
+        append_messages(&store, &identity(session, long), "longmsg", 1_000);
+        append_messages(&store, &identity(session, short), "shortmsg", 3);
+        store
+            .publish_through(session, long, 1_000)
+            .expect("publish the long branch");
+        store
+            .publish_through(session, short, 2)
+            .expect("publish the short branch");
+    }
+    {
+        let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw");
+        assert_eq!(
+            conn.execute(
+                "UPDATE events SET envelope = 'broken' \
+                 WHERE session_id = ?1 AND branch_id = ?2 AND sequence = 3",
+                rusqlite::params![session, short],
+            )
+            .expect("damage the short branch's unpublished tail row"),
+            1
+        );
+    }
+
+    let store = open(&root);
+    let truncation = store
+        .recovery_report()
+        .truncation
+        .as_ref()
+        .expect("the short branch's unpublished tail is a tail, not mid-log corruption");
+    assert_eq!(truncation.dropped_rows, 1);
+    assert_eq!(truncation.first_dropped_sequence, 3);
+    assert_eq!(truncation.last_sequence, 2);
+    assert_eq!(
+        store.high_watermark(session, short).expect("short hw"),
+        2,
+        "the short branch keeps everything it published"
+    );
+    assert_eq!(
+        store
+            .read_all_events(session, short)
+            .expect("short events")
+            .len(),
+        2
+    );
+    assert_eq!(
+        store.high_watermark(session, long).expect("long hw"),
+        1_000,
+        "the long branch keeps its published history"
+    );
+    assert_eq!(
+        store
+            .read_all_events(session, long)
+            .expect("long events")
+            .len(),
+        1_000
+    );
+    assert!(
+        !root.join(schema::OPEN_FAILURE_FILE).is_file(),
+        "a branch-local tail truncation is a normal open, not a refusal"
+    );
+}
+
+#[test]
+fn a_damaged_unpublished_tail_of_a_short_branch_survives_a_long_branch_publishing_far_ahead() {
+    recover_damaged_short_tail("tail-boundary-long-first", "branch:a", "branch:b");
+}
+
+#[test]
+fn the_short_branch_tail_is_still_a_tail_when_the_branch_roles_are_swapped() {
+    recover_damaged_short_tail("tail-boundary-short-first", "branch:b", "branch:a");
+}
+
+#[test]
+fn a_damaged_published_tail_row_of_a_short_branch_is_still_refused() {
+    let root = temp_root("published-short-tail");
+    let session = "session:boundaries";
+    {
+        let store = open(&root);
+        append_messages(&store, &identity(session, "branch:long"), "long", 1_000);
+        append_messages(&store, &identity(session, "branch:short"), "short", 3);
+        store
+            .publish_through(session, "branch:long", 1_000)
+            .expect("publish the long branch");
+        store
+            .publish_through(session, "branch:short", 3)
+            .expect("publish the short branch");
+    }
+    {
+        let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw");
+        assert_eq!(
+            conn.execute(
+                "UPDATE events SET envelope = 'broken' \
+                 WHERE session_id = ?1 AND branch_id = 'branch:short' AND sequence = 3",
+                [session],
+            )
+            .expect("damage the short branch's published tail row"),
+            1
+        );
+    }
+
+    let error = Store::open(StoreOptions::new(&root, "profile:test", "instance:w", 1))
+        .expect_err("a published row of the short branch is not a truncatable tail");
+    assert_eq!(error.code(), "storage_corrupt");
+    assert!(matches!(
+        error,
+        StoreError::Corrupt {
+            kind: pet_store::CorruptionKind::MidLogRow,
+            ..
+        }
+    ));
+    let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw again");
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE branch_id = 'branch:short'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("short row count"),
+        3,
+        "no row of the refused branch is dropped"
+    );
+    assert_eq!(
+        conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE branch_id = 'branch:long'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .expect("long row count"),
+        1_000
+    );
+}
+
+#[test]
+fn an_unpublished_bad_row_in_front_of_later_good_rows_is_mid_log_not_a_tail() {
+    // The same branch-local boundary must not turn a mid-log row into a tail: the row
+    // is unpublished and beyond its branch's boundary, but good rows follow it
+    // physically, so the physical tail test still refuses the open.
+    let root = temp_root("mid-log-short-row");
+    let session = "session:boundaries";
+    {
+        let store = open(&root);
+        append_messages(&store, &identity(session, "branch:short"), "short", 3);
+        store
+            .publish_through(session, "branch:short", 2)
+            .expect("publish the short branch");
+        append_messages(&store, &identity(session, "branch:long"), "long", 1_000);
+        store
+            .publish_through(session, "branch:long", 1_000)
+            .expect("publish the long branch");
+    }
+    {
+        let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw");
+        assert_eq!(
+            conn.execute(
+                "UPDATE events SET envelope = 'broken' \
+                 WHERE session_id = ?1 AND branch_id = 'branch:short' AND sequence = 3",
+                [session],
+            )
+            .expect("damage a row that is followed by good rows"),
+            1
+        );
+    }
+
+    let error = Store::open(StoreOptions::new(&root, "profile:test", "instance:w", 1))
+        .expect_err("a bad row that is not the physical tail is mid-log corruption");
+    assert_eq!(error.code(), "storage_corrupt");
+    let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw again");
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .expect("row count"),
+        1_003,
+        "nothing is deleted by a refused open"
+    );
+    assert_eq!(tail_truncation_audit_count(&conn), 0);
+}
+
+#[test]
+fn a_sequence_gap_beyond_a_short_branchs_published_boundary_is_audited_not_refused() {
+    let root = temp_root("gap-branch-boundary");
+    let session = "session:boundaries";
+    {
+        let store = open(&root);
+        append_messages(&store, &identity(session, "branch:long"), "long", 1_000);
+        append_messages(&store, &identity(session, "branch:short"), "short", 4);
+        store
+            .publish_through(session, "branch:long", 1_000)
+            .expect("publish the long branch");
+        store
+            .publish_through(session, "branch:short", 2)
+            .expect("publish the short branch");
+    }
+    {
+        let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw");
+        assert_eq!(
+            conn.execute(
+                "DELETE FROM events \
+                 WHERE session_id = ?1 AND branch_id = 'branch:short' AND sequence = 3",
+                [session],
+            )
+            .expect("remove a never-published row"),
+            1
+        );
+    }
+
+    let store = open(&root);
+    let gaps = &store.recovery_report().gaps;
+    assert_eq!(gaps.len(), 1, "one hole, one report: {gaps:?}");
+    assert_eq!(gaps[0].session_id, session);
+    assert_eq!(gaps[0].branch_id, "branch:short");
+    assert_eq!(gaps[0].missing_after_sequence, 2);
+    assert!(
+        gaps[0].beyond_published_boundary,
+        "the hole starts above the short branch's own published boundary, not the store's"
+    );
+    assert!(
+        store
+            .audit_log(10)
+            .expect("audit")
+            .iter()
+            .any(|entry| entry.kind == "sequence_gap_beyond_published"),
+        "the gap is recorded, not silently hidden"
+    );
+    assert_eq!(
+        store
+            .high_watermark(session, "branch:short")
+            .expect("short hw"),
+        2
+    );
+}
+
+#[test]
+fn an_oversized_damaged_tail_is_refused_instead_of_truncated() {
+    let root = temp_root("tail-bound");
+    let session = "session:boundaries";
+    let tail_rows = 260u64;
+    {
+        let store = open(&root);
+        append_messages(&store, &identity(session, "branch:long"), "long", 1_000);
+        append_messages(&store, &identity(session, "branch:short"), "short", 300);
+        store
+            .publish_through(session, "branch:long", 1_000)
+            .expect("publish the long branch");
+        store
+            .publish_through(session, "branch:short", 300 - tail_rows)
+            .expect("publish the short branch");
+    }
+    {
+        let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw");
+        assert_eq!(
+            conn.execute(
+                "UPDATE events SET envelope = 'broken' \
+                 WHERE session_id = ?1 AND branch_id = 'branch:short' AND sequence > ?2",
+                rusqlite::params![session, (300 - tail_rows) as i64],
+            )
+            .expect("damage the whole unpublished tail"),
+            tail_rows as usize
+        );
+    }
+
+    let error = Store::open(StoreOptions::new(&root, "profile:test", "instance:w", 1))
+        .expect_err("a tail above the row bound is not truncated");
+    assert_eq!(error.code(), "storage_corrupt");
+    let note = std::fs::read_to_string(root.join(schema::OPEN_FAILURE_FILE)).expect("failure note");
+    assert!(note.contains("256-row tail bound"), "{note}");
+    let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw again");
+    assert_eq!(recovery_event_count(&conn), 1_300, "no row is dropped");
+}
+
+#[test]
+fn a_sequence_gap_inside_a_short_branchs_published_region_is_refused() {
+    let root = temp_root("gap-inside-published");
+    let session = "session:boundaries";
+    {
+        let store = open(&root);
+        append_messages(&store, &identity(session, "branch:long"), "long", 1_000);
+        append_messages(&store, &identity(session, "branch:short"), "short", 3);
+        store
+            .publish_through(session, "branch:long", 1_000)
+            .expect("publish the long branch");
+        store
+            .publish_through(session, "branch:short", 3)
+            .expect("publish the short branch");
+    }
+    {
+        let conn = rusqlite::Connection::open(schema::db_path(&root)).expect("raw");
+        assert_eq!(
+            conn.execute(
+                "DELETE FROM events \
+                 WHERE session_id = ?1 AND branch_id = 'branch:short' AND sequence = 2",
+                [session],
+            )
+            .expect("remove a published row"),
+            1
+        );
+    }
+
+    let error = Store::open(StoreOptions::new(&root, "profile:test", "instance:w", 1))
+        .expect_err("a hole inside the published region is mid-log corruption");
+    assert_eq!(error.code(), "storage_corrupt");
+    let note = std::fs::read_to_string(root.join(schema::OPEN_FAILURE_FILE)).expect("failure note");
+    assert!(note.contains("sequence gap"), "{note}");
 }
 
 #[test]
@@ -1157,6 +1701,126 @@ fn a_listing_enumerates_branches_pages_by_keyset_and_reports_terminals() {
 }
 
 #[test]
+fn a_listing_uses_the_start_event_attribution_not_a_session_name_prefix() {
+    let root = temp_root("listing-side-marker");
+    let store = open(&root);
+    let backend = "backend:local-harness";
+    let ordinary = identity("session:side-user-owned", "branch:main").with_turn("turn:ordinary");
+    let internal = identity("session:any-internal-id", "branch:any-branch");
+    store
+        .append_events(vec![
+            user_intent_event(
+                &ordinary,
+                "submission:ordinary",
+                "receipt:ordinary",
+                "a user-owned session whose name begins with side",
+            ),
+            NewEvent::new(
+                "event:side-started",
+                Category::SideQuestionStarted,
+                &ordinary,
+                json!({
+                    "sideQuestionId": "side:continuous",
+                    "sideConversationId": "side:continuous",
+                    "sideSessionId": internal.session_id,
+                    "sideBranchId": internal.branch_id,
+                    "questionPreview": "read only",
+                    "status": "started",
+                    "cache": {"usedSnapshot": false},
+                    "durationMs": 0,
+                }),
+            ),
+        ])
+        .expect("append ordinary history and the side conversation attribution");
+
+    let rows = store
+        .list_sessions("profile:test", backend, None, 10)
+        .expect("user-facing history listing");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].session_id, "session:side-user-owned");
+    assert_eq!(rows[0].branch_id, "branch:main");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_listing_keeps_side_sessions_hidden_after_retention_removes_the_start_event() {
+    let root = temp_root("listing-side-retention");
+    let mut options = StoreOptions::new(&root, "profile:test", "instance:writer", 1);
+    options.retention = Some(RetentionPolicy::from_limits(1, 365 * 86_400));
+    let store = Store::open(options).expect("store with retention");
+    let backend = "backend:local-harness";
+    let ordinary = identity("session:side-user-owned", "branch:main").with_turn("turn:ordinary");
+    let internal = identity("session:any-internal-id", "branch:any-branch").with_turn("turn:side");
+    let mut events = vec![
+        user_intent_event(
+            &ordinary,
+            "submission:ordinary",
+            "receipt:ordinary",
+            "ordinary",
+        ),
+        NewEvent::new(
+            "event:side-started",
+            Category::SideQuestionStarted,
+            &ordinary,
+            json!({
+                "sideQuestionId": "side:continuous",
+                "sideConversationId": "side:continuous",
+                "sideSessionId": internal.session_id,
+                "sideBranchId": internal.branch_id,
+                "questionPreview": "read only",
+                "status": "started",
+                "cache": {"usedSnapshot": false},
+                "durationMs": 0,
+            }),
+        ),
+        user_intent_event(
+            &internal,
+            "submission:side-sample-1",
+            "receipt:side-sample-1",
+            "read only",
+        ),
+    ];
+    for index in 0..2 {
+        events.push(user_intent_event(
+            &ordinary,
+            &format!("submission:later-{index}"),
+            &format!("receipt:later-{index}"),
+            "later main history",
+        ));
+    }
+    store.append_events(events).expect("append histories");
+    store
+        .accept_submission(
+            &DedupKey::from_identity(&internal, "submission:side-sample-1"),
+            &json!({"text": "read only"}),
+            "receipt:side-sample-1",
+            None,
+        )
+        .expect("durable side acceptance");
+    store
+        .publish_through(&ordinary.session_id, &ordinary.branch_id, 4)
+        .expect("publish main history");
+    store
+        .publish_through(&internal.session_id, &internal.branch_id, 1)
+        .expect("publish side history");
+    store.prune().expect("prune the parent start event");
+    assert!(store
+        .read_all_events(&ordinary.session_id, &ordinary.branch_id)
+        .unwrap()
+        .iter()
+        .all(|event| event.category != Category::SideQuestionStarted));
+
+    let rows = store
+        .list_sessions("profile:test", backend, None, 10)
+        .expect("listing after retention");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].session_id, "session:side-user-owned");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn a_listing_without_a_limit_is_refused() {
     let root = temp_root("listing-zero");
     let store = open(&root);
@@ -1211,6 +1875,132 @@ fn a_blob_read_is_gated_on_a_reference_that_the_log_actually_carries() {
         .blob_is_referenced("profile:test", "not-a-digest")
         .is_err());
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn pending_steering_commits_its_text_ref_target_and_generation_once() {
+    let root = temp_root("pending-steering");
+    let store = open(&root);
+    let identity = identity("session:steer", "branch:main").with_turn("turn:steer");
+    let payload = json!({"text": "keep this correction"});
+    let key = DedupKey::from_identity(&identity, "submission:pending-1");
+    let receipt = match store
+        .accept_submission(&key, &payload, "receipt:pending-1", None)
+        .expect("accept")
+    {
+        AcceptOutcome::New(receipt) | AcceptOutcome::Duplicate(receipt) => receipt,
+        AcceptOutcome::Conflict { .. } => panic!("unexpected conflict"),
+    };
+    let content = store
+        .put_blob(b"keep this correction")
+        .expect("content blob");
+    let save = |submission: &str, text: &[u8]| PendingSteeringSave {
+        dedup: DedupKey::from_identity(&identity, submission),
+        target_turn_id: "turn:steer".to_string(),
+        receipt_id: format!("receipt:{}", submission.replace(':', "-")),
+        accepted_at: receipt.accepted_at.clone(),
+        payload_digest: receipt.payload_digest.clone(),
+        content_ref: store.put_blob(text).expect("blob"),
+        source_kind: "ui".to_string(),
+        machine_subtype: None,
+    };
+    let first = store
+        .save_pending_steering(PendingSteeringSave {
+            dedup: key.clone(),
+            receipt_id: receipt.receipt_id.clone(),
+            content_ref: content.clone(),
+            ..save("submission:pending-1", b"keep this correction")
+        })
+        .expect("save pending");
+    assert_eq!(first.generation, 1);
+    assert_eq!(first.target_turn_id, "turn:steer");
+    assert_eq!(first.content_ref.digest, content.digest);
+    assert_eq!(first.state, pet_store::PENDING_STEERING_PENDING);
+
+    let retry = store
+        .save_pending_steering(PendingSteeringSave {
+            dedup: key.clone(),
+            receipt_id: receipt.receipt_id.clone(),
+            content_ref: content.clone(),
+            ..save("submission:pending-1", b"keep this correction")
+        })
+        .expect("idempotent retry");
+    assert_eq!(
+        retry, first,
+        "a duplicate submission answers the original row without advancing the generation"
+    );
+
+    let second = store
+        .save_pending_steering(save("submission:pending-2", b"second correction"))
+        .expect("second pending");
+    assert_eq!(
+        second.generation, 2,
+        "a second real steering advances the target turn's user generation"
+    );
+
+    store
+        .resolve_pending_steering(&key, pet_store::PENDING_STEERING_DEFERRED, None)
+        .expect("resolve first");
+    let after = store
+        .pending_steering_for_turn("session:steer", "branch:main", "turn:steer")
+        .expect("pending for turn");
+    assert_eq!(
+        after
+            .iter()
+            .map(|row| row.submission_id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["submission:pending-2"]
+    );
+    drop(store);
+
+    let reopened = open(&root);
+    let stored = reopened
+        .pending_steering(&key)
+        .expect("read pending")
+        .expect("row survives reopen");
+    assert_eq!(stored.state, pet_store::PENDING_STEERING_DEFERRED);
+    assert_eq!(stored.content_ref.digest, content.digest);
+    assert_eq!(stored.generation, 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_machine_pending_steering_does_not_advance_the_user_generation() {
+    let root = temp_root("pending-steering-machine");
+    let store = open(&root);
+    let identity = identity("session:steer", "branch:main").with_turn("turn:steer");
+    let content = store.put_blob(b"machine guidance").expect("blob");
+    let save = |submission: &str, source_kind: &str, subtype: Option<&str>| PendingSteeringSave {
+        dedup: DedupKey::from_identity(&identity, submission),
+        target_turn_id: "turn:steer".to_string(),
+        receipt_id: format!("receipt:{}", submission.replace(':', "-")),
+        accepted_at: "2026-01-01T00:00:00.000Z".to_string(),
+        payload_digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            .to_string(),
+        content_ref: content.clone(),
+        source_kind: source_kind.to_string(),
+        machine_subtype: subtype.map(str::to_string),
+    };
+    let user = store
+        .save_pending_steering(save("submission:user-1", "ui", None))
+        .expect("user pending");
+    assert_eq!(user.generation, 1);
+    let machine = store
+        .save_pending_steering(save(
+            "submission:machine-1",
+            "integration",
+            Some("checkpoint"),
+        ))
+        .expect("machine pending");
+    assert_eq!(
+        machine.generation, 1,
+        "machine guidance does not advance the target turn's user generation"
+    );
+    let second_user = store
+        .save_pending_steering(save("submission:user-2", "ui", None))
+        .expect("second user pending");
+    assert_eq!(second_user.generation, 2);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -1271,6 +2061,71 @@ fn the_recent_read_returns_the_newest_events_not_the_oldest() {
         .read_recent_events("session:s1", "branch:b1", 100)
         .expect("recent read");
     assert_eq!(all.len(), 5);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+// -- branch publication gates ------------------------------------------------
+
+/// A branch's publication gate exists while a writer holds it, and no longer.
+///
+/// The gate is what keeps one writer's `append + publish` pair from being split by another
+/// writer's publish, and a long-running deployment visits branch after branch. A gate kept after
+/// its last writer pins one mutex per branch ever touched; two gates created for the same branch
+/// at the same time stop being a gate at all. Both are pinned here, because the cheap way to fix
+/// the first is to break the second.
+#[test]
+fn a_branch_publication_gate_lives_only_while_it_is_held() {
+    let root = temp_root("publish-gates");
+    let store = open(&root);
+    for index in 0..128u64 {
+        store
+            .publish_through("session:gates", &format!("branch:visit-{index}"), 0)
+            .expect("publish");
+    }
+    assert!(
+        store.branch_publish_gate_count() <= 1,
+        "128 branches were visited, so only the one just used may still hold a gate: {}",
+        store.branch_publish_gate_count()
+    );
+
+    // Contention: eight writers, one branch, one gate. A second writer inside the window means
+    // two gates existed for the same branch, which is the split the gate exists to prevent.
+    let inside = Arc::new(AtomicUsize::new(0));
+    let overlaps = Arc::new(AtomicUsize::new(0));
+    let mut writers = Vec::new();
+    for _ in 0..8 {
+        let store = store.clone();
+        let inside = Arc::clone(&inside);
+        let overlaps = Arc::clone(&overlaps);
+        writers.push(std::thread::spawn(move || {
+            for _ in 0..64 {
+                store
+                    .with_branch_publish_lock("session:race", "branch:one", |_| {
+                        if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                            overlaps.fetch_add(1, Ordering::SeqCst);
+                        }
+                        std::thread::sleep(Duration::from_micros(50));
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        Ok(())
+                    })
+                    .expect("gate");
+            }
+        }));
+    }
+    for writer in writers {
+        writer.join().expect("writer");
+    }
+    assert_eq!(
+        overlaps.load(Ordering::SeqCst),
+        0,
+        "two writers held one branch's publication window at the same time"
+    );
+    assert!(
+        store.branch_publish_gate_count() <= 1,
+        "a released gate is not kept for its branch: {}",
+        store.branch_publish_gate_count()
+    );
 
     let _ = std::fs::remove_dir_all(&root);
 }

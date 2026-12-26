@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pet_harness::{Harness, HarnessConfig};
@@ -276,10 +276,59 @@ async fn steering_for_an_old_turn_fails_after_that_turn_exits() {
         )
         .expect_err("steering must not become a new turn");
     assert_eq!(refused.code, RpcCode::NotAttached);
+    let data = refused.data.expect("stale turn details");
+    assert_eq!(data["requestedTurnId"], old_identity.turn_id.unwrap());
+    assert_eq!(data["deliveryStatus"]["status"], "undelivered");
+    let receipts: Vec<_> = fixture
+        .harness
+        .store()
+        .read_all_events(&fixture.identity.session_id, &fixture.identity.branch_id)
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            event.category == pet_kernel::event::Category::SteeringReceipt
+                && event.payload["submissionId"] == "submission:stale-steering"
+        })
+        .collect();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].payload["status"], "undelivered");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_repeated_stale_steering_returns_the_durable_receipt() {
+    let mut fixture = Fixture::new("stale-steering-retry");
+    let old_turn = fixture.submit("old").expect("old turn");
+    fixture.finish(&old_turn, "user_stop", true).await;
+    let payload = json!({"text": "late steering", "intentKind": "steering", "turnId": old_turn});
+    let first = fixture
+        .submit_with_id("submission:stale-steering-retry", payload.clone())
+        .expect_err("steering must not become a new turn");
+    let retry = fixture
+        .submit_with_id("submission:stale-steering-retry", payload)
+        .expect_err("the retry is refused the same way");
+    assert_eq!(first.code, RpcCode::NotAttached);
+    assert_eq!(retry.code, RpcCode::NotAttached);
     assert_eq!(
-        refused.data.expect("stale turn details")["requestedTurnId"],
-        old_identity.turn_id.unwrap()
+        first.data, retry.data,
+        "a retry must answer with the receipt that is already durable"
     );
+    let receipts: Vec<_> = fixture
+        .harness
+        .store()
+        .read_all_events(&fixture.identity.session_id, &fixture.identity.branch_id)
+        .unwrap()
+        .into_iter()
+        .filter(|event| {
+            event.category == pet_kernel::event::Category::SteeringReceipt
+                && event.payload["submissionId"] == "submission:stale-steering-retry"
+        })
+        .collect();
+    assert_eq!(
+        receipts.len(),
+        1,
+        "a retry must not append a second receipt"
+    );
+    assert_eq!(receipts[0].payload["status"], "undelivered");
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -578,4 +627,216 @@ async fn steering_accepted_before_cancel_has_one_persisted_body_before_terminal(
     assert!(terminal.payload["pendingItems"]
         .to_string()
         .contains(submission));
+}
+
+fn receipt_ids(events: &[EventEnvelope], submission: &str) -> Vec<String> {
+    events
+        .iter()
+        .filter(|event| {
+            event.category == Category::SteeringReceipt
+                && event.payload["submissionId"] == submission
+        })
+        .map(|event| event.event_id.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn late_steering_after_a_finished_turn_publishes_its_refusal_and_allows_immediate_recall() {
+    let mut fixture = Fixture::new("late-steering-publish");
+    let first = fixture.submit("first").expect("first turn");
+    fixture.finish(&first, "user_stop", true).await;
+    let turn = fixture.submit("old").expect("old turn");
+    fixture.finish(&turn, "user_stop", true).await;
+    let old_identity = fixture.identity.with_turn(&turn);
+    let anchor = fixture
+        .harness
+        .store()
+        .read_all_events(&fixture.identity.session_id, &fixture.identity.branch_id)
+        .expect("events")
+        .into_iter()
+        .find(|event| {
+            event.category == Category::UserIntent
+                && event.payload["submissionId"] == "submission:old"
+        })
+        .expect("old user intent")
+        .event_id;
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let harness = Arc::downgrade(&fixture.harness);
+    fixture
+        .harness
+        .store()
+        .set_branch_published_notifier(Arc::new(move |event: &EventEnvelope| {
+            // A durable fanout callback may re-enter the harness. The turn-start path must
+            // not hold the settlement running lock across publication or this deadlocks.
+            if event.category == Category::SteeringReceipt {
+                if let Some(harness) = harness.upgrade() {
+                    let _ = Backend::running_turn(
+                        harness.as_ref(),
+                        &event.identity.session_id,
+                        &event.identity.branch_id,
+                    );
+                }
+            }
+            sink.lock().expect("seen").push(event.event_id.clone());
+        }));
+    fixture
+        .harness
+        .store()
+        .append_events(vec![NewEvent::new(
+            "event:foreign-unpublished",
+            Category::Branch,
+            &old_identity,
+            json!({
+                "kind": "background_started",
+                "taskId": "bg-foreign",
+                "revision": 1,
+                "program": "probe",
+            }),
+        )])
+        .expect("foreign durable row");
+
+    let submission = "submission:late-steer";
+    let refused = fixture
+        .submit_with_id(
+            submission,
+            json!({"text": "late steering", "intentKind": "steering", "turnId": turn}),
+        )
+        .expect_err("late steering is refused");
+    assert_eq!(refused.code, RpcCode::NotAttached);
+    let data = refused.data.expect("late steering details");
+    assert_eq!(data["requestedTurnId"], json!(turn));
+    assert_eq!(data["deliveryStatus"]["status"], "undelivered");
+
+    let events = fixture
+        .harness
+        .store()
+        .read_all_events(&fixture.identity.session_id, &fixture.identity.branch_id)
+        .expect("events");
+    let receipt = receipt_ids(&events, submission);
+    assert_eq!(receipt.len(), 1, "one durable refusal receipt");
+    assert!(
+        events
+            .iter()
+            .all(|event| event.watermark.published_at.is_some()),
+        "the refusal must not leave an unpublished tail: {:?}",
+        events
+            .iter()
+            .filter(|event| event.watermark.published_at.is_none())
+            .map(|event| &event.event_id)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        *seen.lock().expect("seen"),
+        vec!["event:foreign-unpublished".to_string(), receipt[0].clone()],
+        "the whole published batch is announced once in sequence order"
+    );
+
+    let recall = Backend::recall(fixture.harness.as_ref(), &old_identity, &anchor)
+        .await
+        .expect("recall after the finished turn");
+    assert_eq!(
+        recall.status, "forked",
+        "a late steering refusal must not block an immediate recall/fork: {recall:?}"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_retry_publishes_an_existing_unpublished_steering_refusal_once() {
+    let mut fixture = Fixture::new("late-steering-retry-publish");
+    let turn = fixture.submit("old").expect("old turn");
+    fixture.finish(&turn, "user_stop", true).await;
+    let old_identity = fixture.identity.with_turn(&turn);
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    fixture
+        .harness
+        .store()
+        .set_branch_published_notifier(Arc::new(move |event: &EventEnvelope| {
+            sink.lock().expect("seen").push(event.event_id.clone());
+        }));
+
+    let submission = "submission:late-steer-retry";
+    let payload = json!({"text": "late steering", "intentKind": "steering", "turnId": turn});
+    let accepted = Backend::accept(
+        fixture.harness.as_ref(),
+        &fixture.identity,
+        submission,
+        &payload,
+        None,
+    )
+    .expect("accept");
+    let receipt_id = pet_loop::recovery::steering_receipt_event_id(
+        &fixture.identity,
+        submission,
+        pet_loop::SteeringStatus::Undelivered.as_str(),
+    );
+    fixture
+        .harness
+        .store()
+        .append_events(vec![
+            NewEvent::new(
+                "event:foreign-unpublished",
+                Category::Branch,
+                &old_identity,
+                json!({
+                    "kind": "background_started",
+                    "taskId": "bg-foreign",
+                    "revision": 1,
+                    "program": "probe",
+                }),
+            ),
+            NewEvent::new(
+                receipt_id.clone(),
+                Category::SteeringReceipt,
+                &old_identity,
+                json!({
+                    "submissionId": submission,
+                    "acceptedAt": accepted.receipt().accepted_at,
+                    "targetTurnId": turn,
+                    "status": "undelivered",
+                    "reason": "no attached model turn accepted this steering",
+                }),
+            ),
+        ])
+        .expect("durable unpublished refusal");
+
+    let first = Backend::start_turn(
+        fixture.harness.as_ref(),
+        &fixture.identity,
+        accepted.receipt(),
+        submission,
+        &payload,
+    )
+    .expect_err("late steering is refused");
+    let second = Backend::start_turn(
+        fixture.harness.as_ref(),
+        &fixture.identity,
+        accepted.receipt(),
+        submission,
+        &payload,
+    )
+    .expect_err("the retry is refused the same way");
+    assert_eq!(first.code, RpcCode::NotAttached);
+    assert_eq!(first.data, second.data);
+
+    let events = fixture
+        .harness
+        .store()
+        .read_all_events(&fixture.identity.session_id, &fixture.identity.branch_id)
+        .expect("events");
+    assert_eq!(receipt_ids(&events, submission), vec![receipt_id.clone()]);
+    assert!(
+        events
+            .iter()
+            .all(|event| event.watermark.published_at.is_some()),
+        "the retry publishes the durable receipt and every earlier unpublished row"
+    );
+    assert_eq!(
+        *seen.lock().expect("seen"),
+        vec!["event:foreign-unpublished".to_string(), receipt_id],
+        "the retried receipt is announced exactly once with its batch"
+    );
 }

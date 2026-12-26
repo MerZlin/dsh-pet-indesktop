@@ -447,8 +447,8 @@
             "attempts": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 1,
-              "description": "Number of controlled downgrade/continuation attempts consumed. Never more than one per turn."
+              "maximum": 3,
+              "description": "Number of bounded downgrade/continuation attempts consumed. At most three per turn."
             },
             "phaseRequired": {"type": "boolean"},
             "phaseCompleted": {
@@ -958,8 +958,8 @@
         "attemptIndex": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 1,
-          "description": "0 = the ordinary finalization request. 1 = the single allowed controlled downgrade/continuation. There is no index 2."
+          "maximum": 3,
+          "description": "0 = the ordinary finalization request. 1..=3 = a bounded controlled downgrade/continuation attempt."
         },
         "trigger": {
           "type": "string",
@@ -1064,7 +1064,11 @@
           "additionalProperties": false,
           "required": ["deadlineMs", "elapsedMs"],
           "properties": {
-            "deadlineMs": {"type": "integer", "minimum": 1},
+            "deadlineMs": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "The effective absolute deadline in milliseconds, 0 when the attempt was bounded only by the request/idle policy."
+            },
             "elapsedMs": {"type": "integer", "minimum": 0}
           }
         },
@@ -1167,7 +1171,10 @@
           }
         },
         {
-          "if": {"required": ["attemptIndex"], "properties": {"attemptIndex": {"const": 1}}},
+          "if": {
+            "required": ["attemptIndex"],
+            "properties": {"attemptIndex": {"oneOf": [{"const": 1}, {"const": 2}, {"const": 3}]}}
+          },
           "then": {
             "properties": {
               "downgrade": {
@@ -1771,7 +1778,7 @@
                 },
                 "preservedProgressRef": {"$ref": "#/$defs/blobRef"},
                 "pendingItems": {"type": "array", "items": {"type": "string", "maxLength": 512}},
-                "finalizationAttempts": {"type": "integer", "minimum": 0, "maximum": 1}
+                "finalizationAttempts": {"type": "integer", "minimum": 0, "maximum": 3}
               }
             }
           ]

@@ -43,6 +43,32 @@ pub fn is_drive_path(text: &str) -> bool {
     bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
 }
 
+/// The stable, logical workspace an isolated child owns, derived from the physical directory a
+/// run generation works in.
+///
+/// Every run generation of an isolated child keeps its tree in a `workspace-g<N>` sibling (see
+/// `pet-harness`'s `workspace_for_generation`) so a stale admission cannot write into, or delete,
+/// a newer generation's copy. That suffix is an **isolation detail, not part of the workspace's
+/// identity**: the prompt names the logical `workspace`, so a resumed child books the same cache
+/// epoch its first run was booked under instead of opening a new domain for a directory rename.
+///
+/// Only a trailing path segment that is exactly `workspace-g<digits>` is rewritten; every other
+/// path is returned unchanged, so a parent's own workspace — and a directory that merely ends in
+/// `-g` — is never touched.
+pub fn logical_workspace_root(text: &str) -> String {
+    let (head, segment) = match text.rfind(['/', '\\']) {
+        Some(at) => text.split_at(at + 1),
+        None => ("", text),
+    };
+    let Some(rest) = segment.strip_prefix("workspace-g") else {
+        return text.to_string();
+    };
+    if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
+        return text.to_string();
+    }
+    format!("{head}workspace")
+}
+
 pub fn to_path(text: &str) -> PathBuf {
     PathBuf::from(text)
 }

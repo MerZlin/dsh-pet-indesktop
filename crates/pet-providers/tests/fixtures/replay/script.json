@@ -1,0 +1,6 @@
+{
+  "providerId": "fixture:scripted",
+  "modelId": "fixture-model",
+  "limits": {"contextWindow": 131072, "maxOutputTokens": 8192},
+  "turns": [{"text": "replay fixture ok", "inputTokens": 11, "outputTokens": 5}]
+}

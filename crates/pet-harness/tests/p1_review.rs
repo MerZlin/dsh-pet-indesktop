@@ -22,8 +22,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use pet_harness::review::{
-    read_review, review_turn, MaterialSource, ParseState, ReviewError, ReviewEvidence,
-    ReviewSubject, ReviewVerdict, Severity, REVIEW_MAX_TOKENS,
+    output_budget, read_review, review_turn, review_turn_with_budget, MaterialSource, ParseState,
+    ReviewBudget, ReviewError, ReviewEvidence, ReviewSubject, ReviewVerdict, Severity,
+    DEFAULT_REVIEW_IDLE_MS,
 };
 use pet_kernel::canonical::sha256_digest;
 use pet_kernel::event::{
@@ -42,15 +43,16 @@ use pet_store::{NewEvent, Store, StoreOptions};
 const SESSION: &str = "session:review";
 const BRANCH: &str = "branch:main";
 
+#[path = "../../../test-support/non_git_temp.rs"]
+mod non_git_temp;
+
 fn temp_root(label: &str) -> PathBuf {
-    let root = std::env::temp_dir().join(format!(
+    let name = format!(
         "pet-review-{label}-{}-{}",
         std::process::id(),
         pet_kernel::time::now_epoch_millis()
-    ));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(root.join("workspace")).expect("workspace");
-    root
+    );
+    non_git_temp::create_root(&name, true)
 }
 
 fn identity() -> Identity {
@@ -418,7 +420,21 @@ async fn the_reviewer_request_carries_no_tools_and_no_conversation() {
     assert_eq!(request.messages[0].role, Role::User);
     assert!(request.messages[0].tool_calls.is_empty());
     assert!(request.messages[0].images.is_empty());
-    assert!(request.max_tokens <= REVIEW_MAX_TOKENS);
+    assert_eq!(
+        request.max_tokens,
+        output_budget(reviewer.provider.as_ref(), None),
+        "the model's declared output ceiling is used unless a configured cap narrows it"
+    );
+    assert_eq!(evidence.record.reviewer.max_tokens, request.max_tokens);
+    assert_eq!(
+        request.deadline_ms, None,
+        "no fixed wall-clock deadline by default"
+    );
+    assert_eq!(evidence.record.reviewer.deadline_ms, None);
+    assert_eq!(
+        evidence.record.reviewer.idle_ms,
+        Some(DEFAULT_REVIEW_IDLE_MS)
+    );
     // What the record says about the request is the request.
     assert_eq!(evidence.record.reviewer.tools_offered, 0);
     assert_eq!(evidence.record.reviewer.message_count, 1);
@@ -431,6 +447,177 @@ async fn the_reviewer_request_carries_no_tools_and_no_conversation() {
     let prompt = reviewer.prompt();
     assert!(prompt.contains("Review requirement"), "{prompt}");
     assert!(prompt.contains("values.iter().copied()"), "{prompt}");
+    let _ = std::fs::remove_dir_all(workspace.parent().expect("root"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_declared_large_output_ceiling_is_not_clipped_and_a_configured_cap_only_narrows() {
+    let workspace = repo_with_change(
+        "output-ceiling",
+        "src/sum.rs",
+        "pub fn sum(values: &[i64]) -> i64 { values.iter().sum() }\n",
+        "pub fn sum(values: &[i64]) -> i64 { values.iter().copied().sum() }\n",
+    );
+    let store = open_store(workspace.parent().expect("root"));
+    let scripted = Arc::new(ScriptedProvider::new(
+        Script::new(vec![
+            ScriptedTurn::text(r#"{"verdict":"pass","findings":[]}"#),
+            ScriptedTurn::text(r#"{"verdict":"pass","findings":[]}"#),
+            ScriptedTurn::text(r#"{"verdict":"pass","findings":[]}"#),
+        ])
+        .with_limits(pet_kernel::ports::ModelLimits {
+            context_window: 1_048_576,
+            max_output_tokens: 393_216,
+        }),
+    ));
+    let provider: Arc<dyn Provider> = scripted.clone();
+
+    let subject = ReviewSubject::new(identity(), &workspace);
+    let evidence = review_turn_with_budget(
+        &provider,
+        &store,
+        &subject,
+        CancelToken::new(),
+        &ReviewBudget::default(),
+    )
+    .await
+    .expect("review");
+    let asked = scripted.last_request().expect("the reviewer was asked");
+    assert_eq!(
+        asked.max_tokens, 393_216,
+        "the model declares 393216 output tokens and no default ceiling may clip it"
+    );
+    assert_eq!(evidence.record.reviewer.max_tokens, 393_216);
+    assert_eq!(asked.deadline_ms, None);
+    assert_eq!(
+        evidence.record.reviewer.idle_ms,
+        Some(DEFAULT_REVIEW_IDLE_MS)
+    );
+
+    let capped = ReviewBudget {
+        deadline_ms: Some(600_000),
+        ..ReviewBudget::default()
+    };
+    let subject = ReviewSubject::new(identity().with_turn("turn:t2"), &workspace);
+    let evidence =
+        review_turn_with_budget(&provider, &store, &subject, CancelToken::new(), &capped)
+            .await
+            .expect("review");
+    let asked = scripted.last_request().expect("the reviewer was asked");
+    assert_eq!(asked.max_tokens, 393_216);
+    assert_eq!(
+        asked.deadline_ms,
+        Some(600_000),
+        "a configured long deadline reaches the provider as stated, not capped at 120s"
+    );
+    assert_eq!(evidence.record.reviewer.deadline_ms, Some(600_000));
+
+    let narrowed = ReviewBudget {
+        max_output_tokens: Some(4_096),
+        ..ReviewBudget::default()
+    };
+    let subject = ReviewSubject::new(identity().with_turn("turn:t3"), &workspace);
+    let evidence =
+        review_turn_with_budget(&provider, &store, &subject, CancelToken::new(), &narrowed)
+            .await
+            .expect("review");
+    let asked = scripted.last_request().expect("the reviewer was asked");
+    assert_eq!(
+        asked.max_tokens, 4_096,
+        "an explicit cap only narrows the declaration"
+    );
+    assert_eq!(evidence.record.reviewer.max_tokens, 4_096);
+    let _ = std::fs::remove_dir_all(workspace.parent().expect("root"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_review_idle_watch_stops_a_silent_stream_and_progress_resets_it() {
+    struct IdleProvider {
+        silent: bool,
+    }
+
+    impl Provider for IdleProvider {
+        fn provider_id(&self) -> &str {
+            "idle-reviewer"
+        }
+        fn default_model_id(&self) -> &str {
+            "idle-model"
+        }
+        fn model_limits(&self) -> Option<pet_kernel::ports::ModelLimits> {
+            Some(pet_kernel::ports::ModelLimits {
+                context_window: 8_192,
+                max_output_tokens: 512,
+            })
+        }
+        fn stream<'a>(
+            &'a self,
+            _request: pet_kernel::ports::ProviderRequest,
+            sink: &'a mut dyn pet_kernel::ports::ProviderSink,
+            _cancel: CancelToken,
+        ) -> pet_kernel::ports::BoxFut<
+            'a,
+            Result<pet_kernel::ports::ProviderOutcome, pet_kernel::ports::ProviderError>,
+        > {
+            Box::pin(async move {
+                if self.silent {
+                    return std::future::pending().await;
+                }
+                for _ in 0..3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                    sink.on_wire_event();
+                }
+                sink.on_text(r#"{"verdict":"pass","findings":[]}"#);
+                Ok(pet_kernel::ports::ProviderOutcome {
+                    finish_reason: pet_kernel::ports::FinishReason::Stop,
+                    usage: pet_kernel::ports::Usage::reported(1, 1),
+                    text: String::new(),
+                    reasoning: String::new(),
+                    tool_calls: Vec::new(),
+                    attempts: 1,
+                })
+            })
+        }
+    }
+
+    let workspace = repo_with_change(
+        "idle-watch",
+        "src/sum.rs",
+        "pub fn sum(values: &[i64]) -> i64 { values.iter().sum() }
+",
+        "pub fn sum(values: &[i64]) -> i64 { values.iter().copied().sum() }
+",
+    );
+    let store = open_store(workspace.parent().expect("root"));
+    let budget = ReviewBudget {
+        idle_ms: Some(80),
+        ..ReviewBudget::default()
+    };
+
+    let silent: Arc<dyn Provider> = Arc::new(IdleProvider { silent: true });
+    let subject = ReviewSubject::new(identity(), &workspace);
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        review_turn_with_budget(&silent, &store, &subject, CancelToken::new(), &budget),
+    )
+    .await
+    .expect("the idle watch stops a silent stream")
+    .expect_err("a silent reviewer cannot produce evidence");
+    let message = format!("{error:?}");
+    assert!(message.contains("idle timeout"), "{message}");
+    assert!(message.contains("80 ms"), "{message}");
+
+    // Three wire events 40 ms apart exceed the 80 ms window in total, but every event
+    // resets the idle clock, so the request lives to its answer.
+    let live: Arc<dyn Provider> = Arc::new(IdleProvider { silent: false });
+    let subject = ReviewSubject::new(identity().with_turn("turn:live"), &workspace);
+    let evidence = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        review_turn_with_budget(&live, &store, &subject, CancelToken::new(), &budget),
+    )
+    .await
+    .expect("a progressing stream is not cut off")
+    .expect("review");
+    assert_eq!(evidence.record.verdict, ReviewVerdict::Pass);
     let _ = std::fs::remove_dir_all(workspace.parent().expect("root"));
 }
 
@@ -486,6 +673,8 @@ async fn a_workspace_without_git_is_reviewed_from_the_turn_s_own_write_records()
                     operation_id: "operation:write-1".to_string(),
                     outcome: Outcome::Succeeded,
                     pair_state: PairState::Paired,
+                    tool_name: None,
+                    target: None,
                     output_ref: None,
                     output_digest: None,
                     summary: Some("the script reported success".to_string()),
@@ -495,6 +684,7 @@ async fn a_workspace_without_git_is_reviewed_from_the_turn_s_own_write_records()
                     execution_quiescent: Some(true),
                     late_notice: None,
                     media: None,
+                    plan_revision: None,
                     artifacts: Some(ToolArtifactSummary {
                         version: "pet-workspace-changes-v1".to_string(),
                         complete: true,

@@ -380,12 +380,19 @@ async fn the_declared_search_backend_is_on_the_wire_and_only_that_endpoint_is_gr
         _ => final_text_body("I searched, one page read was refused, one was allowed"),
     });
     let endpoint = Endpoint::start(reply).await;
-    let limits = ModelLimits::declared(16_384, 400).expect("limits");
+    // Keep the 80% fold threshold (~25.9k tokens) clear of these three rounds; at 16_384 its
+    // threshold is 12,787 against ~12.5k initial tokens, so budget compaction inserts a summary
+    // request to Endpoint and consumes one of the scripted replies.
+    let limits = ModelLimits::declared(32_768, 400).expect("limits");
     let harness = harness_with(&root, endpoint.provider(limits), Some(declaration));
     run_turn(&harness, 0, "look up how cancellation works").await;
 
     let bodies = endpoint.bodies();
-    assert!(bodies.len() >= 2, "{bodies:?}");
+    assert_eq!(
+        bodies.len(),
+        4,
+        "three tool rounds plus the final answer, with no compaction summary request"
+    );
     let offered = offered_tools(&bodies[0]);
     assert!(
         offered.iter().any(|name| name == "web_search"),
@@ -622,7 +629,7 @@ async fn a_skill_that_asks_for_powers_gets_none_of_them() {
         _ => final_text_body("done"),
     });
     let endpoint = Endpoint::start(reply).await;
-    let limits = ModelLimits::declared(16_384, 400).expect("limits");
+    let limits = ModelLimits::declared(32_768, 400).expect("limits");
     let harness = harness_with(&root, endpoint.provider(limits), None);
     run_turn(&harness, 0, "use that skill").await;
 

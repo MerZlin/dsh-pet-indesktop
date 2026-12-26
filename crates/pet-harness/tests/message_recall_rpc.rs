@@ -270,6 +270,42 @@ fn category_label(category: Category) -> &'static str {
     }
 }
 
+fn contract_schema(name: &str) -> Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|path| path.parent())
+        .expect("workspace root")
+        .join("contracts")
+        .join(name);
+    serde_json::from_str(&std::fs::read_to_string(&path).expect("schema file"))
+        .expect("schema json")
+}
+
+fn assert_schema_valid(schema: &Value, instance: &Value, what: &str) {
+    let validator = jsonschema::validator_for(schema).expect("schema compiles");
+    let errors: Vec<String> = validator
+        .iter_errors(instance)
+        .map(|error| format!("{error} at {}", error.instance_path))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{what} is not schema-valid:\n{}\nvalue: {instance}",
+        errors.join("\n")
+    );
+}
+
+fn assert_recall_result_valid(result: &pet_rpc::RecallData) {
+    let schema = contract_schema("ipc.schema.json");
+    let recall_result = json!({
+        "$schema": schema["$schema"],
+        "$defs": schema["$defs"],
+        "$ref": "#/$defs/recallResult",
+    });
+    let mut value = serde_json::to_value(result).expect("recall result serializes");
+    value["kind"] = json!("recall");
+    assert_schema_valid(&recall_result, &value, "recallResult");
+}
+
 /// The messages one turn on `branch` would send, assembled from the canonical history by the
 /// same assembler the loop uses.
 fn provider_messages(fixture: &Fixture, branch: &str) -> Vec<(String, String)> {
@@ -288,6 +324,7 @@ fn provider_messages(fixture: &Fixture, branch: &str) -> Vec<(String, String)> {
     let state = pet_context::assemble(
         "you are a test assistant",
         pet_context::History {
+            seed: None,
             events: &history.events,
             earlier_compaction: history.earlier_compaction.as_ref(),
             truncated_before: history.truncated_before,
@@ -531,6 +568,193 @@ async fn asking_twice_names_the_same_branch_and_leaves_one_record() {
         fixture.branch_records(BRANCH).len(),
         1,
         "one declaration, however many times it is asked for"
+    );
+    fixture.cleanup();
+}
+
+/// A recall may target a user message inherited from an ancestor. The new head cuts the
+/// visible lineage at that message, so intermediate-branch records after it disappear.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inherited_user_message_can_be_recalled_from_the_current_head() {
+    let fixture = Fixture::new("inherited-anchor");
+    let _first = fixture
+        .run_turn(BRANCH, "submission:one", "第一句：保留")
+        .await;
+    let second = fixture
+        .run_turn(BRANCH, "submission:two", "第二句：保留")
+        .await;
+    let third = fixture
+        .run_turn(BRANCH, "submission:three", "第三句：撤回")
+        .await;
+    let second_anchor = fixture.user_event(BRANCH, &second);
+    let third_anchor = fixture.user_event(BRANCH, &third);
+    let first_recall = fixture
+        .recall(BRANCH, &third, &third_anchor.event_id)
+        .await
+        .expect("first recall");
+    let branch_b = first_recall.branch_id.expect("branch b");
+    fixture
+        .run_turn(&branch_b, "submission:four", "第四句：新输入")
+        .await;
+
+    let inherited = fixture
+        .recall(&branch_b, &second, &second_anchor.event_id)
+        .await
+        .expect("inherited anchor recall");
+    assert_eq!(inherited.status, "forked", "{inherited:?}");
+    assert_eq!(
+        inherited.parent_branch_id.as_deref(),
+        Some(branch_b.as_str())
+    );
+    assert_eq!(inherited.forked_at_sequence, Some(0), "{inherited:?}");
+    let stated = inherited.anchor.clone().expect("anchor facts");
+    assert_eq!(stated.event_id, second_anchor.event_id);
+    assert_eq!(
+        stated.sequence, second_anchor.sequence,
+        "the anchor carries its lineage position"
+    );
+    assert_recall_result_valid(&inherited);
+    let branch_c = inherited.branch_id.expect("branch c");
+    let repeated = fixture
+        .recall(&branch_b, &second, &second_anchor.event_id)
+        .await
+        .expect("repeated inherited recall");
+    assert_eq!(repeated.status, "forked");
+    assert_eq!(repeated.branch_id.as_deref(), Some(branch_c.as_str()));
+    assert_eq!(repeated.forked_at_sequence, Some(0));
+    assert_eq!(repeated.anchor, Some(stated));
+    assert_eq!(
+        fixture.branch_records(&branch_b).len(),
+        1,
+        "one inherited recall leaves one declaration on the parent it forked"
+    );
+    assert_eq!(
+        fixture.branch_records(BRANCH).len(),
+        1,
+        "the ancestor that owns the anchor is never written to again"
+    );
+
+    let declaration = fixture
+        .branch_records(&branch_b)
+        .into_iter()
+        .find(|event| event.payload["branchId"] == json!(branch_c))
+        .expect("the inherited fork declaration");
+    assert_eq!(
+        declaration.payload["anchorBranchId"],
+        json!(BRANCH),
+        "{declaration:?}"
+    );
+    assert_eq!(
+        declaration.payload["anchorSequence"],
+        json!(second_anchor.sequence)
+    );
+    assert_eq!(
+        declaration.payload["anchorLineagePosition"],
+        json!(second_anchor.sequence)
+    );
+    assert_eq!(
+        declaration.payload["lineageCut"],
+        json!(second_anchor.sequence - 1)
+    );
+    assert_schema_valid(
+        &contract_schema("events.schema.json"),
+        &serde_json::to_value(&declaration).expect("declaration serializes"),
+        "inherited branch fork declaration",
+    );
+
+    let _fifth = fixture
+        .run_turn(&branch_c, "submission:five", "第五句：改写第二句")
+        .await;
+    let messages = provider_messages(&fixture, &branch_c);
+    assert_eq!(
+        messages,
+        vec![
+            ("user".to_string(), "第一句：保留".to_string()),
+            ("assistant".to_string(), "answer 0".to_string()),
+            ("user".to_string(), "第五句：改写第二句".to_string()),
+            ("assistant".to_string(), "answer 4".to_string()),
+        ],
+        "the ancestor prefix before the recalled second message remains visible and the new \
+         input is appended after it; the target and newer intermediate content is gone"
+    );
+    fixture.cleanup();
+}
+
+/// Recalling the *first* inherited message cuts at zero: nothing of the ancestor prefix survives,
+/// the new head starts at lineage position 1 for its own input, and the declaration stays on the
+/// parent rather than the branch that owns the anchor.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_inherited_first_message_forks_at_zero_without_touching_the_ancestor() {
+    let fixture = Fixture::new("inherited-first");
+    let first = fixture
+        .run_turn(BRANCH, "submission:one", "第一句：旧原话")
+        .await;
+    let second = fixture
+        .run_turn(BRANCH, "submission:two", "第二句：保留")
+        .await;
+    let second_anchor = fixture.user_event(BRANCH, &second);
+    let first_anchor = fixture.user_event(BRANCH, &first);
+    let first_recall = fixture
+        .recall(BRANCH, &second, &second_anchor.event_id)
+        .await
+        .expect("the parent fork");
+    let branch_b = first_recall.branch_id.expect("branch b");
+
+    let inherited = fixture
+        .recall(&branch_b, &first, &first_anchor.event_id)
+        .await
+        .expect("the inherited first message can be taken back");
+    assert_eq!(inherited.status, "forked", "{inherited:?}");
+    assert_eq!(
+        inherited.parent_branch_id.as_deref(),
+        Some(branch_b.as_str())
+    );
+    assert_eq!(inherited.forked_at_sequence, Some(0), "{inherited:?}");
+    let stated = inherited.anchor.clone().expect("anchor facts");
+    assert_eq!(stated.event_id, first_anchor.event_id);
+    assert_eq!(stated.sequence, 1);
+    assert_recall_result_valid(&inherited);
+    let branch_c = inherited.branch_id.expect("branch c");
+
+    assert_eq!(fixture.branch_records(BRANCH).len(), 1);
+    assert_eq!(fixture.branch_records(&branch_b).len(), 1);
+    let declaration = fixture
+        .branch_records(&branch_b)
+        .into_iter()
+        .find(|event| event.payload["branchId"] == json!(branch_c))
+        .expect("the inherited fork declaration");
+    assert_eq!(declaration.payload["anchorBranchId"], json!(BRANCH));
+    assert_eq!(declaration.payload["anchorLineagePosition"], json!(1));
+    assert_eq!(declaration.payload["lineageCut"], json!(0));
+    assert_schema_valid(
+        &contract_schema("events.schema.json"),
+        &serde_json::to_value(&declaration).expect("declaration serializes"),
+        "inherited first-message fork declaration",
+    );
+
+    let again = fixture
+        .recall(&branch_b, &first, &first_anchor.event_id)
+        .await
+        .expect("a repeated first-message inherited recall");
+    assert_eq!(again.branch_id.as_deref(), Some(branch_c.as_str()));
+    assert_eq!(again.forked_at_sequence, Some(0));
+    assert_eq!(again.anchor, Some(stated));
+    assert_eq!(fixture.branch_records(&branch_b).len(), 1);
+
+    assert!(
+        provider_messages(&fixture, &branch_c).is_empty(),
+        "cut=0 inside the inherited lineage leaves no old message before the new input"
+    );
+    let _third = fixture
+        .run_turn(&branch_c, "submission:three", "第一句：改写")
+        .await;
+    assert_eq!(
+        provider_messages(&fixture, &branch_c),
+        vec![
+            ("user".to_string(), "第一句：改写".to_string()),
+            ("assistant".to_string(), "answer 2".to_string()),
+        ],
+        "the new branch starts with the edited first message alone"
     );
     fixture.cleanup();
 }

@@ -23,9 +23,14 @@ use pet_kernel::canonical::sha256_digest;
 /// A child task's identity. Stable across the spawn and every later read of the same task.
 pub type TaskId = String;
 
-/// Children that may run at once by default. The user's advanced setting moves it within
-/// [`MIN_PARALLEL_CHILDREN`]..=[`MAX_PARALLEL_CHILDREN`]; there is no value that means
-/// "unbounded".
+/// Children that may run at once by default. The stored `harness.execution.taskChildren` setting
+/// overrides it and accepts **`0..=4`**: `0` is a real tier ("subtasks are off" — the task tools
+/// leave the table rather than staying there and always refusing), and `1..=4` is how many may
+/// run at once. [`MIN_PARALLEL_CHILDREN`] is the floor for a *running* cap, not for the setting.
+///
+/// The product's settings page only **reads** a stored `0`; it offers `1..=4`, so a workspace that
+/// saved `0` must keep it legible here instead of having it folded into "unset" (which would run
+/// the launch default). There is no value that means "unbounded".
 pub const DEFAULT_PARALLEL_CHILDREN: usize = 2;
 pub const MIN_PARALLEL_CHILDREN: usize = 1;
 pub const MAX_PARALLEL_CHILDREN: usize = 4;
@@ -81,8 +86,9 @@ pub const MIN_CHILD_WALL_CLOCK_MS: u64 = 1_000;
 /// idle clock), so a long child may spend hours inside tools as long as no single call goes
 /// quiet for this long.
 ///
-/// The number is the old five-minute default kept as an **idle** bound rather than a cumulative
-/// one; it is not a larger total hidden behind the same name.
+/// The legacy five-minute allowance is retained per idle spell pending measurements of
+/// tool progress gaps. The product's `pet/assistant/turn_watchdog.py` only enforces an
+/// explicit turn wall clock; child tool inactivity is owned here.
 pub const DEFAULT_CHILD_TOOL_IDLE_SECONDS: u64 = 300;
 
 /// Zero tool seconds would mean "the child may not call a tool at all", which is not a
@@ -591,6 +597,15 @@ pub struct ExecSnapshot {
     /// nothing was declared, which is a fact, not a default.
     #[serde(default)]
     pub facts: serde_json::Value,
+    /// Why the automatic role model selector picked this target. Absent for a child that ran
+    /// without an automatic selection (school off, parent's own model), and for rows written
+    /// before this field existed. Contains no credentials or raw arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_reason: Option<String>,
+    /// Summary of the candidates skipped before this one was selected, as the selector
+    /// recorded them (names and reasons; never key values). Empty when nothing was skipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_candidates: Vec<String>,
 }
 
 impl ExecSnapshot {
@@ -659,6 +674,53 @@ impl BatchOutcome {
     }
 }
 
+/// Where a child task came from.
+///
+/// Recorded on the spawn request, copied to the durable child row, and carried unchanged by a
+/// resume. It is the only source for cost attribution: prompt wording and role ids are user
+/// data, not provenance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOrigin {
+    /// The model called `task.spawn` (or its batch form).
+    #[default]
+    ModelTaskSpawn,
+    /// The harness's automatic whole-delivery reviewer (`fish_review`).
+    AutoReviewer,
+    /// A goals evaluator child started through `TaskService::spawn_evaluator`.
+    GoalsEvaluator,
+    /// A durable row written before `origin` existed. Never guessed from prompt or role.
+    Unknown,
+}
+
+impl TaskOrigin {
+    pub const ALL: &'static [TaskOrigin] = &[
+        TaskOrigin::ModelTaskSpawn,
+        TaskOrigin::AutoReviewer,
+        TaskOrigin::GoalsEvaluator,
+        TaskOrigin::Unknown,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TaskOrigin::ModelTaskSpawn => "model_task_spawn",
+            TaskOrigin::AutoReviewer => "auto_reviewer",
+            TaskOrigin::GoalsEvaluator => "goals_evaluator",
+            TaskOrigin::Unknown => "unknown",
+        }
+    }
+
+    /// Parses a recorded value; a missing or unrecognised value is [`TaskOrigin::Unknown`].
+    pub fn parse(value: Option<&str>) -> TaskOrigin {
+        match value.map(str::trim) {
+            Some("model_task_spawn") => TaskOrigin::ModelTaskSpawn,
+            Some("auto_reviewer") => TaskOrigin::AutoReviewer,
+            Some("goals_evaluator") => TaskOrigin::GoalsEvaluator,
+            _ => TaskOrigin::Unknown,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpawnRequest {
@@ -680,11 +742,12 @@ pub struct SpawnRequest {
     /// was added to end (design §8.3 "deadline" is a gate for allowing subtasks at all).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_ms: Option<u64>,
-    /// Which fish-school role the parent asked for (F2). `None` = the old behaviour: the child
-    /// is built exactly as it was before the school existed, and the durable row records no
-    /// role at all (which reads as "unknown", not as "no role was configured").
+    /// A legacy fish-school role hint. With the school off, `None` keeps the pre-school
+    /// behaviour (the child runs on the parent's provider and records no role). With the school
+    /// on, the harness picks a built-in role from the job and `workspaceMode` when this is
+    /// `None`; a legacy id maps to the built-in template by its id or old kind.
     ///
-    /// The id is a **selection key**, never a model: the model comes from the committed role
+    /// It is never a model: the automatic selector picks the connection/model from the committed
     /// directory, so a caller cannot name a model the user never configured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role_id: Option<String>,
@@ -696,6 +759,10 @@ pub struct SpawnRequest {
     /// user Stop still stops it. All it changes is what the parent's *normal delivery* does.
     #[serde(default)]
     pub detach: bool,
+    /// Who asked for this child. Defaults to [`TaskOrigin::ModelTaskSpawn`]; internal callers
+    /// (`fish_review`, `spawn_evaluator`) stamp their own origin before the row is written.
+    #[serde(default)]
+    pub origin: TaskOrigin,
 }
 
 impl Default for SpawnRequest {
@@ -708,6 +775,7 @@ impl Default for SpawnRequest {
             deadline_ms: None,
             detach: false,
             role_id: None,
+            origin: TaskOrigin::ModelTaskSpawn,
         }
     }
 }
@@ -977,6 +1045,14 @@ pub struct TaskResult {
     pub requests_used: u64,
 }
 
+pub(super) fn run_leaf(task_id: &str, run_index: u32) -> String {
+    if run_index == 0 {
+        task_id.to_owned()
+    } else {
+        format!("{task_id}--run{run_index}")
+    }
+}
+
 impl TaskResult {
     /// The value a parent (or the UI) sees: summary plus references, no transcript.
     pub fn to_view(&self) -> serde_json::Value {
@@ -1180,17 +1256,21 @@ fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, String>, depth: usiz
     }
 }
 
-/// The digest of a whole tree: one number that changes when any file in it does.
-pub fn tree_digest(root: &Path) -> String {
-    let files = file_shas(root);
+/// The digest of an already-snapshotted file map: one number that changes when any file does.
+pub fn tree_digest_from_files(files: &BTreeMap<String, String>) -> String {
     let mut canonical = String::new();
     for (path, sha) in files {
-        canonical.push_str(&path);
+        canonical.push_str(path);
         canonical.push('\0');
-        canonical.push_str(&sha);
+        canonical.push_str(sha);
         canonical.push('\n');
     }
     sha256_digest(canonical.as_bytes())
+}
+
+/// The digest of a whole tree: one number that changes when any file in it does.
+pub fn tree_digest(root: &Path) -> String {
+    tree_digest_from_files(&file_shas(root))
 }
 
 /// What changed between two snapshots of the same tree, restricted to `allowed_paths`.

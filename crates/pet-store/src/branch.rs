@@ -40,7 +40,7 @@ use pet_kernel::ids::Identity;
 
 use crate::error::{classify_sqlite, StoreError};
 use crate::recovery::decode_envelope;
-use crate::{NewEvent, Store};
+use crate::{NewEvent, ReadCounters, Store};
 
 /// How many forks one lineage may chain through.
 ///
@@ -55,11 +55,18 @@ pub struct BranchFork {
     /// The branch this record creates.
     pub branch_id: String,
     pub parent_branch_id: String,
-    /// The last parent record the child inherits.
+    /// The last parent-local record the child inherits. For an ancestor anchor this is 0;
+    /// `lineage_cut` carries the actual visible-lineage cut.
     pub forked_at_sequence: u64,
-    /// The user record the cut sits in front of (`forked_at_sequence + 1`).
+    /// The user record the cut sits in front of (`forked_at_sequence + 1` for legacy/local forks).
     pub anchor_event_id: String,
     pub anchor_sequence: u64,
+    /// The branch that owns the anchor. `None` means the legacy parent-local form.
+    pub anchor_branch_id: Option<String>,
+    /// The anchor's position in the parent's visible lineage.
+    pub anchor_lineage_position: Option<u64>,
+    /// The last visible lineage position inherited by the child.
+    pub lineage_cut: Option<u64>,
     pub from_turn_id: String,
     pub reason: String,
     pub actor: String,
@@ -192,6 +199,55 @@ impl CanonicalHistory {
     }
 }
 
+/// One branch's slice of a lineage, as the visibility coordinate states it.
+///
+/// This is the same span the lane read selects from — the retained floor, the cut and the
+/// newest record — stated as data instead of as the rows it produces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisibilitySegment {
+    pub branch_id: String,
+    /// The last record of this branch the lineage takes; `None` for the leaf.
+    pub inherited_through: Option<u64>,
+    /// The oldest record of this branch the store still has (`retention` moves it).
+    pub retained_from: u64,
+    /// The newest record this segment contributes (a cut lowers it).
+    pub last_sequence: u64,
+    /// How many records this segment contributes.
+    pub records: u64,
+}
+
+/// One bounded page from [`Store::read_recent_visible_events_of_categories`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisibleCategoryPage {
+    /// Matching visible records, newest first.
+    pub events: Vec<EventEnvelope>,
+    /// Row cursor to pass back as `before_row_id` for the next older page, or `None`
+    /// when no older matching record exists in the visible lineage.
+    pub next_before_row_id: Option<u64>,
+}
+
+/// What decides which lane records one branch can see, as one comparable value.
+///
+/// A branch's own watermark is not enough: an empty branch inherits its parent's lanes, and
+/// its own watermark stays 0 forever while the fork declaration, the parent's later records,
+/// retention and a history clear all move what it sees. So the coordinate is the whole
+/// visibility: the branch's watermark, the fork chain with each cut, the retained floor of
+/// every segment, and the history boundary the memory authority set for the session.
+///
+/// Equality is the only operation callers need: a cache entry stored at one coordinate may be
+/// served at the same one and must be rebuilt at any other.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchVisibility {
+    /// The branch's own published watermark.
+    pub watermark: u64,
+    /// History boundary (an events row id): records at or below it are not visible.
+    pub boundary_row: u64,
+    /// The session's history was cleared outright, not merely moved forward.
+    pub boundary_deleted: bool,
+    /// Root first, leaf last.
+    pub segments: Vec<VisibilitySegment>,
+}
+
 pub(crate) fn verify_visible_fork_anchor(
     connection: &rusqlite::Connection,
     event: &NewEvent,
@@ -216,16 +272,20 @@ pub(crate) fn verify_visible_fork_anchor(
             "parent acquired unpublished events before branch commit".into(),
         ));
     }
+    let anchor_branch = event.payload["anchorBranchId"]
+        .as_str()
+        .unwrap_or(identity.branch_id.as_str());
     let visible: bool = connection
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM visible_history_events WHERE event_id=?1
-         AND session_id=?2 AND branch_id=?3 AND category='user_intent'
+         AND session_id=?2 AND category='user_intent'
+         AND json_extract(envelope,'$.identity.branchId')=?3
          AND json_extract(envelope,'$.identity.profileId')=?4
          AND json_extract(envelope,'$.identity.backendId')=?5)",
             rusqlite::params![
                 event.payload["anchorEventId"].as_str(),
                 identity.session_id,
-                identity.branch_id,
+                anchor_branch,
                 identity.profile_id,
                 identity.backend_id
             ],
@@ -293,18 +353,21 @@ pub(crate) fn recall_declaration_row(
                 "ambiguous fork declaration for history coordinate".into(),
             ));
         }
+        let anchor_branch = fork.anchor_branch_id.as_deref().unwrap_or(&parent);
         let anchor_exists: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM events WHERE event_id=?1 AND session_id=?2 AND branch_id=?3
              AND sequence=?4 AND row_id<?5 AND category='user_intent' AND published_at IS NOT NULL
              AND json_extract(envelope,'$.identity.profileId')=?6
              AND json_extract(envelope,'$.identity.backendId')=?7
              AND (turn_id IS NULL OR turn_id=?8))",
-            rusqlite::params![fork.anchor_event_id, current.session_id, parent, fork.anchor_sequence,
+            rusqlite::params![fork.anchor_event_id, current.session_id, anchor_branch, fork.anchor_sequence,
                 row_id, current.profile_id, current.backend_id, fork.from_turn_id],
             |anchor| anchor.get(0),
         ).map_err(|error| classify_sqlite(&error))?;
-        let floor = crate::retention::read_floor(connection, &current.session_id, &parent)?;
-        if !anchor_exists || (floor != 0 && floor >= fork.forked_at_sequence) {
+        let floor = crate::retention::read_floor(connection, &current.session_id, anchor_branch)?;
+        let cut_below_floor =
+            fork.anchor_branch_id.is_none() && floor != 0 && floor >= fork.forked_at_sequence;
+        if !anchor_exists || cut_below_floor {
             return Err(StoreError::IllegalState(
                 "fork anchor was pruned or cannot be read".into(),
             ));
@@ -317,7 +380,78 @@ pub(crate) fn recall_declaration_row(
     ))
 }
 
+/// One branch's fork chain, linearised for the history readers.
+///
+/// `branches` is root-first and includes the leaf; `cuts[i]` is the sequence the segment's
+/// inherited prefix ends at (`None` for the leaf), aligned with `branches`.
+struct LineageChain {
+    forks: Vec<BranchFork>,
+    branches: Vec<String>,
+    cuts: Vec<Option<u64>>,
+}
+
+impl LineageChain {
+    fn ancestor_caps(&self) -> Vec<Option<u64>> {
+        let anchors: Vec<(String, u64, String)> = self
+            .forks
+            .iter()
+            .filter_map(|fork| {
+                fork.anchor_branch_id
+                    .as_ref()
+                    .map(|branch| (branch.clone(), fork.anchor_sequence, fork.branch_id.clone()))
+            })
+            .collect();
+        ancestor_anchor_caps(&self.branches, &anchors)
+    }
+}
+
+/// The cap each ancestor anchor places on its branch segments, aligned with `branches`.
+///
+/// A fork whose anchor lives on an earlier branch contributes none of the branches from the
+/// anchor branch through the fork's parent above the cut: the anchor branch keeps records
+/// before the anchor's own sequence, and every intermediate branch contributes nothing.
+/// Taking the minimum over every such fork is what makes stacked ancestor cuts compose.
+pub(crate) fn ancestor_anchor_caps(
+    branches: &[String],
+    anchors: &[(String, u64, String)],
+) -> Vec<Option<u64>> {
+    let mut caps: Vec<Option<u64>> = vec![None; branches.len()];
+    for (anchor_branch, anchor_sequence, child_branch) in anchors {
+        let Some(anchor_index) = branches.iter().position(|branch| branch == anchor_branch) else {
+            continue;
+        };
+        let Some(child_index) = branches.iter().position(|branch| branch == child_branch) else {
+            continue;
+        };
+        for (index, cap) in caps.iter_mut().enumerate() {
+            if anchor_index <= index && index < child_index {
+                let value = if index == anchor_index {
+                    anchor_sequence.saturating_sub(1)
+                } else {
+                    0
+                };
+                *cap = Some(cap.map_or(value, |current| current.min(value)));
+            }
+        }
+    }
+    caps
+}
+
 impl Store {
+    /// Locate one event in the current branch's visible lineage and return its lineage position.
+    pub fn visible_event_in_lineage(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        event_id: &str,
+    ) -> Result<Option<EventEnvelope>, StoreError> {
+        Ok(self
+            .canonical_history(session_id, branch_id, 0)?
+            .events
+            .into_iter()
+            .find(|event| event.event_id == event_id))
+    }
+
     pub fn current_history_head(&self, identity: &Identity) -> Result<Option<String>, StoreError> {
         let mut reader = self.reader()?;
         let snapshot = reader
@@ -460,16 +594,17 @@ impl Store {
                 ),
             });
         }
-        if anchor.identity.session_id != session || anchor.identity.branch_id != parent {
+        if anchor.identity.session_id != session {
             return Err(StoreError::BranchUnrecoverable {
                 branch_id: request.branch_id.clone(),
                 reason: "anchor_foreign",
                 detail: format!(
-                    "record {} belongs to {} ({}), not to the branch being left ({parent})",
-                    request.anchor_event_id, anchor.identity.branch_id, anchor.identity.session_id
+                    "record {} belongs to session {}, not to the session being left ({session})",
+                    request.anchor_event_id, anchor.identity.session_id
                 ),
             });
         }
+
         if anchor.category != Category::UserIntent {
             return Err(StoreError::BranchUnrecoverable {
                 branch_id: request.branch_id.clone(),
@@ -510,7 +645,29 @@ impl Store {
                 ),
             });
         }
-        let cut = anchor.sequence - 1;
+        let history = self.canonical_history(&session, &parent, 0)?;
+        let Some(anchor_in_lineage) = history
+            .events
+            .iter()
+            .find(|event| event.event_id == request.anchor_event_id)
+        else {
+            return Err(StoreError::BranchUnrecoverable {
+                branch_id: request.branch_id.clone(),
+                reason: "anchor_not_visible",
+                detail: format!(
+                    "record {} is not visible in the active head {parent}; the fork cannot cut an unseen ancestor",
+                    request.anchor_event_id
+                ),
+            });
+        };
+        let anchor_branch_id = anchor.identity.branch_id.clone();
+        let ancestor_anchor = anchor_branch_id != parent;
+        let lineage_cut = ancestor_anchor.then(|| anchor_in_lineage.sequence.saturating_sub(1));
+        let cut = if ancestor_anchor {
+            0
+        } else {
+            anchor.sequence - 1
+        };
 
         let floor = self.retention_floor(&session, &parent)?;
         if cut >= 1 && cut < floor {
@@ -544,7 +701,9 @@ impl Store {
                  settle the turn before forking, so the switch does not publish them"
             )));
         }
-        if let Some(competing) = self.competing_head(&session, &parent, cut, &request.branch_id)? {
+        if let Some(competing) =
+            self.competing_head(&session, &parent, cut, lineage_cut, &request.branch_id)?
+        {
             return Err(StoreError::BranchUnrecoverable {
                 branch_id: request.branch_id.clone(),
                 reason: "competing_head",
@@ -555,7 +714,7 @@ impl Store {
             });
         }
 
-        let payload = json!({
+        let mut payload = json!({
             "branchId": request.branch_id,
             "parentBranchId": parent,
             "forkedAtSequence": cut,
@@ -565,6 +724,11 @@ impl Store {
             "anchorSequence": anchor.sequence,
             "actor": request.actor.as_str(),
         });
+        if ancestor_anchor {
+            payload["anchorBranchId"] = json!(anchor_branch_id);
+            payload["anchorLineagePosition"] = json!(anchor_in_lineage.sequence);
+            payload["lineageCut"] = json!(lineage_cut);
+        }
         let mut new_event = NewEvent::new(
             request.event_id,
             Category::Branch,
@@ -706,6 +870,300 @@ impl Store {
     /// `window` is an I/O ceiling, not a conversation limit: `0` reads the whole
     /// lineage, and a window that cuts the head says so (`truncated_before`) instead of
     /// pretending the older records never existed.
+    /// Published branch-lane records of the named payload kinds along this branch's visible
+    /// lineage, in lineage order.
+    ///
+    /// This is the narrow reader for facts that only need a few lane kinds (background exec
+    /// facts, task messages): it resolves the same fork chain, cuts, retention floor and
+    /// history boundary as [`Store::canonical_history`], but selects only the matching rows and
+    /// decodes only those — a long conversation's ordinary messages are never materialised.
+    /// The fork chain above one branch, with the cut each segment ends at.
+    ///
+    /// One walk, three readers: the lane projection, the canonical history and the visibility
+    /// coordinate all need the same root/cut chain, and a second copy of this arithmetic is a
+    /// second answer to "what does this branch inherit".
+    fn lineage_chain(&self, session_id: &str, branch_id: &str) -> Result<LineageChain, StoreError> {
+        let forks = self.lineage(session_id, branch_id)?;
+        let root = forks
+            .first()
+            .map(|fork| fork.parent_branch_id.clone())
+            .unwrap_or_else(|| branch_id.to_string());
+        let mut chain: Vec<String> = vec![root];
+        for fork in &forks {
+            chain.push(fork.branch_id.clone());
+        }
+        let cuts: Vec<Option<u64>> = forks
+            .iter()
+            .map(|fork| Some(fork.forked_at_sequence))
+            .chain(std::iter::once(None))
+            .collect();
+        Ok(LineageChain {
+            forks,
+            branches: chain,
+            cuts,
+        })
+    }
+
+    /// Each chain segment's visible span, refusing the same unreadable cuts the lane read
+    /// refuses: a segment that contributes nothing is stated as such rather than shortening
+    /// the chain.
+    fn visibility_segments(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        lineage: &LineageChain,
+    ) -> Result<Vec<VisibilitySegment>, StoreError> {
+        let ancestor_caps = lineage.ancestor_caps();
+        let chain = &lineage.branches;
+        let cuts = &lineage.cuts;
+        let mut segments = Vec::with_capacity(chain.len());
+        for (index, segment_branch) in chain.iter().enumerate() {
+            let cut = cuts[index];
+            if cut == Some(0) {
+                // Taking back the first message a forked branch itself sent: this branch
+                // contributes none of its own records.
+                segments.push(VisibilitySegment {
+                    branch_id: segment_branch.clone(),
+                    inherited_through: cut,
+                    retained_from: 0,
+                    last_sequence: 0,
+                    records: 0,
+                });
+                continue;
+            }
+            match self.segment_span(session_id, segment_branch, cut)? {
+                None if cut.is_none() => segments.push(VisibilitySegment {
+                    // The branch on the end of the chain has written nothing yet: reading it
+                    // must answer "the prefix it inherited", not "the branch is broken".
+                    branch_id: segment_branch.clone(),
+                    inherited_through: None,
+                    retained_from: 0,
+                    last_sequence: 0,
+                    records: 0,
+                }),
+                None => {
+                    return Err(StoreError::BranchUnrecoverable {
+                        branch_id: branch_id.to_string(),
+                        reason: "parent_absent",
+                        detail: format!(
+                            "branch {segment_branch} has no published records{}: there is no \
+                             history to inherit at this cut",
+                            cut.map(|cut| format!(" through sequence {cut}"))
+                                .unwrap_or_default()
+                        ),
+                    })
+                }
+                Some((retained_from, last_sequence, records)) => {
+                    let capped_last = ancestor_caps[index]
+                        .map(|cap| last_sequence.min(cap))
+                        .unwrap_or(last_sequence);
+                    let capped_records = if capped_last < retained_from {
+                        0
+                    } else {
+                        capped_last
+                            .saturating_add(1)
+                            .saturating_sub(retained_from)
+                            .min(records)
+                    };
+                    segments.push(VisibilitySegment {
+                        branch_id: segment_branch.clone(),
+                        inherited_through: cut,
+                        retained_from,
+                        last_sequence: capped_last,
+                        records: capped_records,
+                    });
+                }
+            }
+        }
+        Ok(segments)
+    }
+
+    /// The coordinate a branch's lane projection is cached at.
+    ///
+    /// Read it *before* the lanes: every record the coordinate states is then guaranteed to be
+    /// in a lane read that starts afterwards, so a cache entry labelled with it can never omit
+    /// a fact the label already promised. A lane read that starts before a coordinate changes
+    /// is what lets an old, slow computation be recognised instead of overwriting a newer one.
+    ///
+    /// The boundary is read for the whole session rather than for one backend: the visibility
+    /// view filters by `identity.backendId`, and a floor from a sibling backend can only make
+    /// this coordinate move when nothing changed — which costs a rebuild, never a stale serve.
+    pub fn branch_visibility(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+    ) -> Result<BranchVisibility, StoreError> {
+        let watermark = self.high_watermark(session_id, branch_id)?;
+        let lineage = self.lineage_chain(session_id, branch_id)?;
+        let segments = self.visibility_segments(session_id, branch_id, &lineage)?;
+        let (boundary_row, boundary_deleted) = {
+            let reader = self.reader()?;
+            reader
+                .query_row(
+                    "SELECT COALESCE(MAX(floor), 0), COALESCE(MAX(deleted), 0) \
+                     FROM history_boundaries WHERE profile_id = ?1 AND session_id = ?2",
+                    rusqlite::params![self.profile_id(), session_id],
+                    |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .map_err(|error| classify_sqlite(&error))?
+        };
+        Ok(BranchVisibility {
+            watermark,
+            boundary_row: boundary_row.max(0) as u64,
+            boundary_deleted: boundary_deleted != 0,
+            segments,
+        })
+    }
+
+    /// One bounded page of the newest visible records of the requested categories along
+    /// `branch_id`'s inherited history, newest first.
+    ///
+    /// The read uses the same visibility boundary as every other lineage reader: inherited
+    /// ancestors only through their fork cut, the branch's own records after it, retention
+    /// floors applied, and rows hidden by a history clear/delete boundary excluded. It never
+    /// materialises unrelated categories, and it hands back a row cursor so a caller that does
+    /// not find what it needs walks the matching records in bounded pages instead of asking
+    /// for a wider all-category window.
+    pub fn read_recent_visible_events_of_categories(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        categories: &[Category],
+        before_row_id: Option<u64>,
+        limit: u32,
+    ) -> Result<VisibleCategoryPage, StoreError> {
+        if categories.is_empty() || limit == 0 {
+            return Ok(VisibleCategoryPage {
+                events: Vec::new(),
+                next_before_row_id: None,
+            });
+        }
+        let segments: Vec<VisibilitySegment> = self
+            .branch_visibility(session_id, branch_id)?
+            .segments
+            .into_iter()
+            .filter(|segment| segment.records > 0)
+            .collect();
+        if segments.is_empty() {
+            return Ok(VisibleCategoryPage {
+                events: Vec::new(),
+                next_before_row_id: None,
+            });
+        }
+        let category_placeholders = vec!["?"; categories.len()].join(",");
+        let segment_conditions =
+            vec!["(branch_id = ? AND sequence >= ? AND sequence <= ?)"; segments.len()]
+                .join(" OR ");
+        let sql = format!(
+            "SELECT envelope, row_digest, published_at, row_id FROM visible_history_events \
+             WHERE session_id = ? AND row_id < ? AND category IN ({category_placeholders}) \
+               AND ({segment_conditions}) \
+             ORDER BY row_id DESC LIMIT ?"
+        );
+        let mut params: Vec<rusqlite::types::Value> = vec![
+            session_id.to_string().into(),
+            i64::try_from(before_row_id.unwrap_or(i64::MAX as u64))
+                .unwrap_or(i64::MAX)
+                .into(),
+        ];
+        for category in categories {
+            params.push(crate::recovery::category_name(*category).to_string().into());
+        }
+        for segment in &segments {
+            params.push(segment.branch_id.clone().into());
+            params.push((segment.retained_from as i64).into());
+            params.push((segment.last_sequence as i64).into());
+        }
+        params.push((i64::from(limit) + 1).into());
+        let reader = self.reader()?;
+        let mut statement = reader
+            .prepare(&sql)
+            .map_err(|error| classify_sqlite(&error))?;
+        let rows = statement
+            .query_map(rusqlite::params_from_iter(params), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|error| classify_sqlite(&error))?
+            .collect::<Result<Vec<_>, rusqlite::Error>>()
+            .map_err(|error| classify_sqlite(&error))?;
+        let has_more = rows.len() > limit as usize;
+        let mut events = Vec::with_capacity(rows.len().min(limit as usize));
+        let mut last_row_id = None;
+        for (text, digest, published_at, row_id) in rows.into_iter().take(limit as usize) {
+            events.push(decode_envelope(&text, &digest, published_at.as_deref())?);
+            last_row_id = Some(row_id.max(0) as u64);
+        }
+        ReadCounters::add(&self.inner.read_counters.event_rows, events.len());
+        Ok(VisibleCategoryPage {
+            events,
+            next_before_row_id: if has_more { last_row_id } else { None },
+        })
+    }
+
+    pub fn branch_lane_events_in_lineage(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        kinds: &[&str],
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        if kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let segments = self.branch_visibility(session_id, branch_id)?.segments;
+        let kind_list = kinds
+            .iter()
+            .map(|kind| format!("'{}'", kind.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT envelope, row_digest, published_at FROM visible_history_events \
+             WHERE session_id = ?1 AND branch_id = ?2 AND sequence >= ?3 AND sequence <= ?4 \
+               AND category = ?5 \
+               AND json_extract(envelope, '$.payload.kind') IN ({kind_list}) \
+             ORDER BY sequence"
+        );
+        let mut events = Vec::new();
+        for segment in &segments {
+            if segment.records == 0 {
+                continue;
+            }
+            let reader = self.reader()?;
+            let mut statement = reader
+                .prepare(&sql)
+                .map_err(|error| classify_sqlite(&error))?;
+            let rows = statement
+                .query_map(
+                    rusqlite::params![
+                        session_id,
+                        segment.branch_id,
+                        segment.retained_from as i64,
+                        segment.last_sequence as i64,
+                        crate::recovery::category_name(Category::Branch)
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, Option<String>>(2)?,
+                        ))
+                    },
+                )
+                .map_err(|error| classify_sqlite(&error))?
+                .collect::<Result<Vec<_>, rusqlite::Error>>()
+                .map_err(|error| classify_sqlite(&error))?;
+            for (text, digest, published_at) in rows {
+                events.push(decode_envelope(&text, &digest, published_at.as_deref())?);
+            }
+        }
+        ReadCounters::add(&self.inner.read_counters.event_rows, events.len());
+        Ok(events)
+    }
+
     pub fn canonical_history(
         &self,
         session_id: &str,
@@ -713,6 +1171,39 @@ impl Store {
         window: u32,
     ) -> Result<CanonicalHistory, StoreError> {
         self.canonical_history_before(session_id, branch_id, window, None)
+    }
+
+    /// The canonical lineage `branch_id` inherits, followed by `branch_id`'s own durable
+    /// records whether published or not, all stated in ascending lineage order.
+    ///
+    /// Readers of published history use [`Store::canonical_history`]. A writer deciding the
+    /// next version of a record also has to see the records this branch wrote earlier in the
+    /// same process before they were published, while still seeing the ancestor records it
+    /// inherited through a fork cut. The branch's own leaf records are re-stated at their
+    /// lineage positions past the inherited prefix, so a same-revision own record still
+    /// supersedes the ancestor it followed.
+    pub fn writer_history_events(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let history = self.canonical_history(session_id, branch_id, 0)?;
+        let own = self.read_all_events(session_id, branch_id)?;
+        let (ancestors, _): (Vec<_>, Vec<_>) = history.events.into_iter().partition(|event| {
+            event.identity.session_id != session_id || event.identity.branch_id != branch_id
+        });
+        let offset = ancestors
+            .iter()
+            .map(|event| event.sequence)
+            .max()
+            .unwrap_or(0);
+        let mut events = ancestors;
+        events.reserve(own.len());
+        for mut event in own {
+            event.sequence += offset;
+            events.push(event);
+        }
+        Ok(events)
     }
 
     pub(crate) fn canonical_history_before(
@@ -733,88 +1224,42 @@ impl Store {
         before: Option<u64>,
         visible_page: bool,
     ) -> Result<CanonicalHistory, StoreError> {
-        let forks = self.lineage(session_id, branch_id)?;
-        let root = forks
-            .first()
-            .map(|fork| fork.parent_branch_id.clone())
-            .unwrap_or_else(|| branch_id.to_string());
-        // The chain root-first: the root itself, then one segment per fork.
-        let mut chain: Vec<String> = vec![root];
-        for fork in &forks {
-            chain.push(fork.branch_id.clone());
-        }
-        // The cut each non-leaf segment stops at.
-        let mut cuts: Vec<Option<u64>> = forks
-            .iter()
-            .map(|fork| Some(fork.forked_at_sequence))
-            .collect();
-        cuts.push(None);
+        let lineage = self.lineage_chain(session_id, branch_id)?;
+        let base_segments = self.visibility_segments(session_id, branch_id, &lineage)?;
+        let forks = lineage.forks;
 
-        let mut segments: Vec<LineageSegment> = Vec::with_capacity(chain.len());
+        let mut segments: Vec<LineageSegment> = Vec::with_capacity(base_segments.len());
         let mut offset = 0u64;
-        for (index, segment_branch) in chain.iter().enumerate() {
-            let cut = cuts[index];
-            if cut == Some(0) {
-                // Taking back the first message a forked branch itself sent: this branch
-                // contributes none of its own records, and what stands in front of it is the
-                // prefix it inherited. The chain still applies — which is the whole reason
-                // this is a segment and not a shorter lineage.
-                segments.push(LineageSegment {
-                    branch_id: segment_branch.clone(),
-                    inherited_through: cut,
-                    retained_from: 0,
-                    last_sequence: 0,
-                    first_position: offset + 1,
-                    records: 0,
-                });
-                continue;
-            }
-            let span = self.segment_span(session_id, segment_branch, cut)?;
-            if span.is_none() && cut.is_none() {
-                // The branch on the end of the chain has written nothing yet: that is the
-                // state a fork is in *before* the user resends, and reading the branch then
-                // must answer "the prefix it inherited", not "the branch is broken".
-                segments.push(LineageSegment {
-                    branch_id: segment_branch.clone(),
-                    inherited_through: None,
-                    retained_from: 0,
-                    last_sequence: 0,
-                    first_position: offset + 1,
-                    records: 0,
-                });
-                continue;
-            }
-            let Some((retained_from, last_sequence, records)) = span else {
-                return Err(StoreError::BranchUnrecoverable {
-                    branch_id: branch_id.to_string(),
-                    reason: "parent_absent",
-                    detail: format!(
-                        "branch {segment_branch} has no published records{}: there is no \
-                         history to inherit at this cut",
-                        cut.map(|cut| format!(" through sequence {cut}"))
-                            .unwrap_or_default()
-                    ),
-                });
+        for segment in base_segments {
+            let cut = segment.inherited_through;
+            let lineage_last = segment.last_sequence;
+            let page_last = before.map_or(lineage_last, |position| {
+                lineage_last.min(position.saturating_sub(offset).saturating_sub(1))
+            });
+            let effective_records = if page_last < segment.retained_from {
+                0
+            } else {
+                page_last
+                    .saturating_add(1)
+                    .saturating_sub(segment.retained_from)
+                    .min(segment.records)
             };
-            let page_last = before.map_or(last_sequence, |position| {
-                last_sequence.min(position.saturating_sub(offset).saturating_sub(1))
-            });
+            let empty_branch = segment.records == 0
+                && (cut == Some(0) || (cut.is_none() && segment.retained_from == 0));
+            let first_position = if empty_branch {
+                offset.saturating_add(1)
+            } else {
+                offset.saturating_add(segment.retained_from)
+            };
             segments.push(LineageSegment {
-                branch_id: segment_branch.clone(),
+                branch_id: segment.branch_id,
                 inherited_through: cut,
-                retained_from,
+                retained_from: segment.retained_from,
                 last_sequence: page_last,
-                first_position: offset + retained_from,
-                records: if before.is_some() {
-                    page_last
-                        .saturating_add(1)
-                        .saturating_sub(retained_from)
-                        .min(records)
-                } else {
-                    records
-                },
+                first_position,
+                records: effective_records,
             });
-            offset = offset.saturating_add(last_sequence);
+            offset = offset.saturating_add(lineage_last);
         }
 
         if visible_page {
@@ -826,21 +1271,22 @@ impl Store {
                 if remaining == 0 {
                     break;
                 }
-                if segment.records == 0 {
+                if segment.records == 0 || segment.last_sequence < segment.retained_from {
                     continue;
                 }
                 let reader = self.reader()?;
                 let mut statement = reader
                     .prepare(
                         "SELECT envelope, row_digest, published_at FROM visible_history_events
-                     WHERE session_id=?1 AND branch_id=?2 AND sequence<=?3
-                     ORDER BY sequence DESC LIMIT ?4",
+                     WHERE session_id=?1 AND branch_id=?2 AND sequence>=?3 AND sequence<=?4
+                     ORDER BY sequence DESC LIMIT ?5",
                     )
                     .map_err(|error| classify_sqlite(&error))?;
                 let mut rows = statement
                     .query(rusqlite::params![
                         session_id,
                         segment.branch_id,
+                        segment.retained_from,
                         segment.last_sequence,
                         remaining as u32,
                     ])
@@ -868,62 +1314,93 @@ impl Store {
             });
         }
 
-        // Take the newest `window` records, walking the chain from the leaf backwards so
-        // the read is bounded by the window and not by the length of the log.
-        let mut budget = if window == 0 { u64::MAX } else { window as u64 };
-        let mut take: Vec<u64> = vec![0; segments.len()];
-        for index in (0..segments.len()).rev() {
-            let wanted = segments[index].records.min(budget);
-            take[index] = wanted;
-            budget -= wanted;
-            if budget == 0 {
-                break;
+        if window == 0 {
+            // Read each segment from its actual retained floor through its last sequence:
+            // retention may leave gaps, so neither the row count nor an arithmetic tail
+            // names where the oldest visible row really sits.
+            let mut events: Vec<EventEnvelope> = Vec::new();
+            for segment in &segments {
+                if segment.records == 0 || segment.last_sequence < segment.retained_from {
+                    continue;
+                }
+                let mut records = self.read_visible_segment_range(
+                    session_id,
+                    &segment.branch_id,
+                    segment.retained_from,
+                    segment.last_sequence,
+                )?;
+                let shift = segment.first_position - segment.retained_from;
+                for event in &mut records {
+                    event.sequence += shift;
+                }
+                events.append(&mut records);
             }
-        }
-        let truncated_before = segments
-            .iter()
-            .zip(take.iter())
-            .any(|(segment, taken)| *taken < segment.records)
-            || segments
+            let truncated_before = segments
                 .first()
                 .map(|segment| segment.retained_from > 1)
                 .unwrap_or(false);
+            let earlier_compaction = if truncated_before {
+                let first_position = events
+                    .first()
+                    .map(|event| event.sequence)
+                    .unwrap_or(u64::MAX);
+                self.newest_compaction_below(session_id, &segments, first_position)?
+            } else {
+                None
+            };
+            return Ok(CanonicalHistory {
+                branch_id: branch_id.to_string(),
+                events,
+                segments,
+                forks,
+                truncated_before,
+                earlier_compaction,
+            });
+        }
 
-        let mut events: Vec<EventEnvelope> = Vec::new();
-        for (index, segment) in segments.iter().enumerate() {
-            let wanted = take[index];
-            if wanted == 0 {
+        // Take the newest `window` real visible rows, walking the chain from the leaf
+        // backwards so the read is bounded by the window and not by the length of the log.
+        // The per-segment count is never used to infer a contiguous sequence range.
+        let mut remaining = window as u64;
+        let mut truncated_before = false;
+        let mut chunks: Vec<Vec<EventEnvelope>> = Vec::new();
+        for segment in segments.iter().rev() {
+            if segment.records == 0 || segment.last_sequence < segment.retained_from {
                 continue;
             }
-            let limit = u32::try_from(wanted).unwrap_or(u32::MAX);
-            let mut records = self.read_visible_events(
+            if remaining == 0 {
+                truncated_before = true;
+                break;
+            }
+            let fetch = remaining.saturating_add(1).min(u32::MAX as u64) as u32;
+            let mut rows = self.read_visible_segment_tail(
                 session_id,
                 &segment.branch_id,
-                segment.last_sequence - wanted + 1,
-                limit,
+                segment.retained_from,
+                segment.last_sequence,
+                fetch,
             )?;
-            if (records.len() as u64) < wanted && wanted < segment.records {
-                // A sequence is missing inside the segment (a torn log, which the log's own
-                // readers report rather than hide), so "wanted records back from
-                // last - wanted + 1" is not the range that holds them. Ask the log where the
-                // newest `wanted` really start instead of shortening the history.
-                let floor = self.nth_newest_sequence(
-                    session_id,
-                    &segment.branch_id,
-                    segment.last_sequence,
-                    wanted,
-                )?;
-                records = self.read_visible_events(session_id, &segment.branch_id, floor, limit)?;
+            if rows.len() as u64 > remaining {
+                truncated_before = true;
+                rows.truncate(remaining as usize);
             }
-            // Visibility may hide rows from the requested range. Never fill those
-            // slots with records above the page boundary or an ancestor's fork cut.
-            records.retain(|event| event.sequence <= segment.last_sequence);
+            remaining = remaining.saturating_sub(rows.len() as u64);
+            rows.reverse();
             let shift = segment.first_position - segment.retained_from;
-            for event in &mut records {
+            for event in &mut rows {
                 event.sequence += shift;
             }
-            events.append(&mut records);
+            chunks.push(rows);
         }
+        chunks.reverse();
+        let mut events: Vec<EventEnvelope> = Vec::new();
+        for mut chunk in chunks {
+            events.append(&mut chunk);
+        }
+        truncated_before |= segments
+            .first()
+            .map(|segment| segment.retained_from > 1)
+            .unwrap_or(false);
 
         let earlier_compaction = if truncated_before {
             let first_position = events
@@ -958,6 +1435,14 @@ impl Store {
                     detail: format!("the fork chain revisits branch {current}"),
                 });
             }
+            // Ask whether the next edge exists *before* counting it. The cap bounds edges,
+            // not the number of branches visited: a chain of `MAX_LINEAGE_DEPTH` forks has
+            // a root with no edge above it, and checking the length first refused that
+            // root's absence as "one hop too many" — a legal 64-deep lineage read as a
+            // corrupted one.
+            let Some(fork) = self.branch_fork(session_id, &current)? else {
+                break;
+            };
             if chain.len() >= MAX_LINEAGE_DEPTH {
                 return Err(StoreError::BranchUnrecoverable {
                     branch_id: branch_id.to_string(),
@@ -968,9 +1453,6 @@ impl Store {
                     ),
                 });
             }
-            let Some(fork) = self.branch_fork(session_id, &current)? else {
-                break;
-            };
             self.verify_fork_anchor(session_id, &fork)?;
             current = fork.parent_branch_id.clone();
             chain.push(fork);
@@ -1012,13 +1494,21 @@ impl Store {
             ));
         }
         if anchor.identity.session_id != session_id
-            || anchor.identity.branch_id != fork.parent_branch_id
+            || fork
+                .anchor_branch_id
+                .as_deref()
+                .unwrap_or(fork.parent_branch_id.as_str())
+                != anchor.identity.branch_id
         {
             return Err(unrecoverable(
                 "anchor_foreign",
                 format!(
-                    "record {} belongs to branch {}, but the fork names {} as its parent",
-                    fork.anchor_event_id, anchor.identity.branch_id, fork.parent_branch_id
+                    "record {} belongs to branch {}, but the fork names {} as its anchor owner",
+                    fork.anchor_event_id,
+                    anchor.identity.branch_id,
+                    fork.anchor_branch_id
+                        .as_deref()
+                        .unwrap_or(fork.parent_branch_id.as_str())
                 ),
             ));
         }
@@ -1032,8 +1522,17 @@ impl Store {
                 ),
             ));
         }
-        if anchor.sequence != fork.anchor_sequence
-            || fork.forked_at_sequence + 1 != fork.anchor_sequence
+        if anchor.sequence != fork.anchor_sequence {
+            return Err(unrecoverable(
+                "cut_mismatch",
+                format!(
+                    "record {} is at sequence {}, but the fork says anchor {}",
+                    fork.anchor_event_id, anchor.sequence, fork.anchor_sequence
+                ),
+            ));
+        }
+        if fork.anchor_branch_id.is_none()
+            && fork.forked_at_sequence.checked_add(1) != Some(fork.anchor_sequence)
         {
             return Err(unrecoverable(
                 "cut_mismatch",
@@ -1046,6 +1545,17 @@ impl Store {
                     fork.forked_at_sequence
                 ),
             ));
+        }
+        if let Some(lineage_cut) = fork.lineage_cut {
+            if fork.anchor_lineage_position != lineage_cut.checked_add(1) {
+                return Err(unrecoverable(
+                    "cut_mismatch",
+                    format!(
+                        "fork {} states lineage cut {} but anchor position {:?}",
+                        fork.branch_id, lineage_cut, fork.anchor_lineage_position
+                    ),
+                ));
+            }
         }
         let anchor_turn = anchor.identity.turn_id.clone().unwrap_or_default();
         if !anchor_turn.is_empty() && anchor_turn != fork.from_turn_id {
@@ -1078,30 +1588,79 @@ impl Store {
         Ok(())
     }
 
-    /// The sequence of the `nth` newest published record at or below `through`.
-    ///
-    /// Used only when a segment is not contiguous: with gaps the arithmetic lower bound of a
-    /// window ("last - wanted + 1") names a sequence that does not exist, and a plain read
-    /// from there returns fewer rows than the window asked for.
-    fn nth_newest_sequence(
+    fn read_visible_segment_range(
         &self,
         session_id: &str,
         branch_id: &str,
+        from: u64,
         through: u64,
-        nth: u64,
-    ) -> Result<u64, StoreError> {
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
         let reader = self.reader()?;
-        let offset = nth.saturating_sub(1);
-        let sequence: Option<i64> = reader
-            .query_row(
-                "SELECT sequence FROM events \
-                 WHERE session_id = ?1 AND branch_id = ?2 AND published_at IS NOT NULL \
-                 AND sequence <= ?3 ORDER BY sequence DESC LIMIT 1 OFFSET ?4",
-                rusqlite::params![session_id, branch_id, through as i64, offset as i64],
-                |row| row.get(0),
+        let mut statement = reader
+            .prepare(
+                "SELECT envelope, row_digest, published_at FROM visible_history_events \
+                 WHERE session_id=?1 AND branch_id=?2 AND sequence>=?3 AND sequence<=?4 \
+                 ORDER BY sequence",
             )
-            .ok();
-        Ok(sequence.map(|value| value.max(1) as u64).unwrap_or(1))
+            .map_err(|error| classify_sqlite(&error))?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![session_id, branch_id, from as i64, through as i64],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .map_err(|error| classify_sqlite(&error))?
+            .collect::<Result<Vec<_>, rusqlite::Error>>()
+            .map_err(|error| classify_sqlite(&error))?;
+        let mut events = Vec::with_capacity(rows.len());
+        for (text, digest, published_at) in rows {
+            events.push(decode_envelope(&text, &digest, published_at.as_deref())?);
+        }
+        ReadCounters::add(&self.inner.read_counters.event_rows, events.len());
+        Ok(events)
+    }
+
+    fn read_visible_segment_tail(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+        from: u64,
+        through: u64,
+        limit: u32,
+    ) -> Result<Vec<EventEnvelope>, StoreError> {
+        let reader = self.reader()?;
+        let mut statement = reader
+            .prepare(
+                "SELECT envelope, row_digest, published_at FROM visible_history_events \
+                 WHERE session_id=?1 AND branch_id=?2 AND sequence>=?3 AND sequence<=?4 \
+                 ORDER BY sequence DESC LIMIT ?5",
+            )
+            .map_err(|error| classify_sqlite(&error))?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![session_id, branch_id, from as i64, through as i64, limit],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .map_err(|error| classify_sqlite(&error))?
+            .collect::<Result<Vec<_>, rusqlite::Error>>()
+            .map_err(|error| classify_sqlite(&error))?;
+        let mut events = Vec::with_capacity(rows.len());
+        for (text, digest, published_at) in rows {
+            events.push(decode_envelope(&text, &digest, published_at.as_deref())?);
+        }
+        ReadCounters::add(&self.inner.read_counters.event_rows, events.len());
+        Ok(events)
     }
 
     /// `(oldest retained, newest published, count)` for one segment, `None` when empty.
@@ -1244,6 +1803,7 @@ impl Store {
         session_id: &str,
         parent_branch_id: &str,
         cut: u64,
+        lineage_cut: Option<u64>,
         branch_id: &str,
     ) -> Result<Option<String>, StoreError> {
         let reader = self.reader()?;
@@ -1278,6 +1838,7 @@ impl Store {
                 continue;
             };
             if payload.forked_at_sequence == cut
+                && payload.lineage_cut == lineage_cut
                 && payload.branch_id != branch_id
                 && payload.branch_id != parent_branch_id
             {
@@ -1307,6 +1868,9 @@ fn fork_from_payload(
         forked_at_sequence: payload.forked_at_sequence,
         anchor_event_id: payload.anchor_event_id.clone(),
         anchor_sequence: payload.anchor_sequence,
+        anchor_branch_id: payload.anchor_branch_id.clone(),
+        anchor_lineage_position: payload.anchor_lineage_position,
+        lineage_cut: payload.lineage_cut,
         from_turn_id: payload.from_turn_id.clone(),
         reason: payload.reason.as_str().to_string(),
         actor: payload.actor.as_str().to_string(),

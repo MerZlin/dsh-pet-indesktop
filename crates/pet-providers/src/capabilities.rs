@@ -89,7 +89,7 @@ impl DeclaredCapabilities {
                     return Err(format!(
                         "names {key:?}, which is not a capability this build knows; the ones it \
                          knows are imageInput (vision), toolCalling, thinking and \
-                         reasoningEfforts (low/medium/high)"
+                         reasoningEfforts (none/minimal/low/medium/high/xhigh/max)"
                     ))
                 }
             };
@@ -126,6 +126,10 @@ impl DeclaredCapabilities {
                 }
                 continue;
             }
+            if let Some(efforts) = provider_efforts(key, raw) {
+                declared.reasoning_efforts = Some(efforts);
+                continue;
+            }
             if let Some(slot) = canonical_key(key) {
                 read(slot, Some(raw), &mut declared);
             }
@@ -139,6 +143,10 @@ impl DeclaredCapabilities {
                     if let Ok(efforts) = parse_efforts(raw) {
                         declared.reasoning_efforts = Some(efforts);
                     }
+                    continue;
+                }
+                if let Some(efforts) = provider_efforts(key, raw) {
+                    declared.reasoning_efforts = Some(efforts);
                     continue;
                 }
                 if let Some(slot) = canonical_key(key) {
@@ -221,6 +229,52 @@ fn is_efforts_key(key: &str) -> bool {
     )
 }
 
+/// Reads the effort declaration out of a provider's own listing entry.
+///
+/// Two shapes are in the wild:
+/// * the official DeepSeek `/models` entry: `"effort": {"supported_levels": ["low","high","max"],
+///   "default_level": "high"}`;
+/// * the models.dev record: `"reasoning_options": [{"type": "toggle"}, {"type": "effort",
+///   "values": ["low","high","max"]}]`.
+///
+/// Only the level list is read here; the default level is the product's default-choice matter
+/// and the launch intent (`--reasoning-effort`) is always explicit. `None` means the key is not
+/// this shape at all (a descriptor is allowed to carry unrelated fields); a malformed level list
+/// is treated exactly like an unknown key in [`DeclaredCapabilities::from_descriptor`] — not
+/// declared, never a guess.
+fn provider_efforts(key: &str, raw: &Value) -> Option<ReasoningEfforts> {
+    match fold_key(key).as_str() {
+        "effort" => {
+            let levels = raw
+                .as_object()
+                .and_then(|object| object.get("supported_levels"))
+                .or_else(|| raw.as_object().and_then(|object| object.get("levels")))?;
+            parse_efforts(levels).ok()
+        }
+        "reasoningoptions" => {
+            let items = raw.as_array()?;
+            let mut found: Option<ReasoningEfforts> = None;
+            for item in items {
+                let Some(object) = item.as_object() else {
+                    continue;
+                };
+                let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
+                if !kind.eq_ignore_ascii_case("effort") {
+                    continue;
+                }
+                let Some(values) = object.get("values") else {
+                    continue;
+                };
+                if let Ok(efforts) = parse_efforts(values) {
+                    found = Some(efforts);
+                }
+            }
+            found
+        }
+        _ => None,
+    }
+}
+
 /// 一份档位声明：`["low", "high"]` 或 `"low,high"`。
 ///
 /// 严格：这份声明是“写不写 `reasoning_effort`”的唯一依据，一份读不懂的声明如果被当成
@@ -234,7 +288,7 @@ fn parse_efforts(raw: &Value) -> Result<ReasoningEfforts, String> {
                 let name = item.as_str().ok_or_else(|| {
                     format!(
                         "is {item}, which is not a reasoning level name; use \
-                         [\"low\", \"medium\", \"high\"]"
+                         [\"low\", \"medium\", \"high\", \"max\"]"
                     )
                 })?;
                 names.push(name);
@@ -244,7 +298,7 @@ fn parse_efforts(raw: &Value) -> Result<ReasoningEfforts, String> {
         Value::String(text) => ReasoningEfforts::parse_names(text.split(',')),
         other => Err(format!(
             "is {other}, which is not a list of reasoning levels; use \
-             [\"low\", \"medium\", \"high\"] or \"low,medium,high\""
+             [\"low\", \"medium\", \"high\", \"max\"] or \"low,medium,high\""
         )),
     }
 }
@@ -543,8 +597,8 @@ mod tests {
                 declared.reasoning_efforts,
                 Some(ReasoningEfforts {
                     low: true,
-                    medium: false,
                     high: true,
+                    ..ReasoningEfforts::NONE
                 }),
                 "{text}"
             );
@@ -557,7 +611,7 @@ mod tests {
         // 不认识的档位名与认不出的形状都是错：一份被默默半读懂的声明，
         // 是操作者以为自己声明了、harness 却没当回事的那种声明。
         for text in [
-            r#"{"reasoningEfforts": ["max"]}"#,
+            r#"{"reasoningEfforts": ["ultra"]}"#,
             r#"{"reasoningEfforts": 3}"#,
             r#"{"reasoningEfforts": true}"#,
         ] {
@@ -579,9 +633,9 @@ mod tests {
         assert_eq!(
             declared.reasoning_efforts,
             Some(ReasoningEfforts {
-                low: false,
                 medium: true,
                 high: true,
+                ..ReasoningEfforts::NONE
             }),
             "嵌套在 capabilities 里的那一份也算"
         );
@@ -592,8 +646,69 @@ mod tests {
     }
 
     #[test]
+    fn a_providers_own_listing_shapes_declare_levels_including_max_and_xhigh() {
+        // DeepSeek 官方 /models：{"effort": {"supported_levels": ["low","high","max"], ...}}
+        let declared = DeclaredCapabilities::from_descriptor(&serde_json::json!({
+            "effort": {"supported_levels": ["low", "high", "max"], "default_level": "high"},
+        }));
+        assert_eq!(
+            declared.reasoning_efforts,
+            Some(ReasoningEfforts {
+                low: true,
+                high: true,
+                max: true,
+                ..ReasoningEfforts::NONE
+            })
+        );
+        // models.dev 的 reasoning_options（toggle 项不算档位）。
+        let declared = DeclaredCapabilities::from_descriptor(&serde_json::json!({
+            "reasoning_options": [
+                {"type": "toggle"},
+                {"type": "effort", "values": ["minimal", "low", "high", "xhigh"]},
+            ],
+        }));
+        assert_eq!(
+            declared.reasoning_efforts,
+            Some(ReasoningEfforts {
+                minimal: true,
+                low: true,
+                high: true,
+                xhigh: true,
+                ..ReasoningEfforts::NONE
+            })
+        );
+        // 写坏了的档位名 = 没声明（描述符路径宽容），绝不按名字猜。
+        let declared = DeclaredCapabilities::from_descriptor(&serde_json::json!({
+            "effort": {"supported_levels": ["ultra"]},
+        }));
+        assert_eq!(declared.reasoning_efforts, None);
+        // 没有 effort 项（只有 toggle）的 reasoning_options 不编档位。
+        let declared = DeclaredCapabilities::from_descriptor(&serde_json::json!({
+            "reasoning_options": [{"type": "toggle"}],
+        }));
+        assert_eq!(declared.reasoning_efforts, None);
+        // 命令行声明里的新名字同样合法。
+        let declared =
+            DeclaredCapabilities::from_declaration_json(r#"{"reasoningEfforts": ["low", "max"]}"#)
+                .expect("max is a provider-declared level");
+        assert_eq!(
+            declared.reasoning_efforts,
+            Some(ReasoningEfforts {
+                low: true,
+                max: true,
+                ..ReasoningEfforts::NONE
+            })
+        );
+    }
+
+    #[test]
     fn the_declared_levels_resolve_by_the_same_precedence_as_the_other_facts() {
-        let levels = |low: bool, medium: bool, high: bool| ReasoningEfforts { low, medium, high };
+        let levels = |low: bool, medium: bool, high: bool| ReasoningEfforts {
+            low,
+            medium,
+            high,
+            ..ReasoningEfforts::NONE
+        };
         let resolved = resolve(
             limits(),
             DeclaredCapabilities::default(),

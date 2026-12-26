@@ -1311,20 +1311,24 @@ pub fn import_bundle(
     // Landing the bytes is not optional: a committed reference to bytes that were
     // never fsynced is exactly the dangling-blob shape the durability contract
     // forbids. Verified above, so this is a copy.
+    //
+    // Each landed blob keeps its claim until the records that name them are written by
+    // `import_bundle` below: the bundle's payloads are the references, and a collection that
+    // ran between the landing and that commit would leave them pointing at nothing.
     let mut blobs_landed = 0u64;
+    let mut landed: Vec<pet_store::BlobPut> = Vec::new();
     if !options.dry_run {
         for data in bundle.blobs.values() {
-            let reference = store.put_blob(data)?;
-            if !bundle.blobs.contains_key(&reference.digest[7..]) {
+            let put = store.put_blob_owned(data)?;
+            let digest = put.digest().to_string();
+            if !bundle.blobs.contains_key(&digest[7..]) {
                 return Err(ImportError::new(
                     "blob_digest_mismatch",
-                    format!(
-                        "landed blob {} is not the bundle's digest",
-                        reference.digest
-                    ),
+                    format!("landed blob {digest} is not the bundle's digest"),
                 ));
             }
             blobs_landed += 1;
+            landed.push(put);
         }
     }
 
@@ -1361,6 +1365,10 @@ pub fn import_bundle(
     } else {
         store.import_bundle(batch)?
     };
+    // The imported records are durable and they are what names these digests.
+    for put in landed {
+        put.adopt();
+    }
 
     Ok(ImportReport {
         bundle_id: bundle.bundle_id.clone(),

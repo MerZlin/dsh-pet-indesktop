@@ -21,6 +21,9 @@ impl TurnSession<'_> {
         let mut events = self
             .emit_batch(vec![(category, identity.clone(), payload)])
             .await?;
+        // One written event in, one envelope matched by that written event's id out. The
+        // number of rows *this* publish call happened to mark is not the answer: another
+        // writer may already have published the row while keeping its notification ordered.
         events
             .pop()
             .ok_or_else(|| LoopError::Internal("an emit produced no event".to_string()))
@@ -45,13 +48,10 @@ impl TurnSession<'_> {
             return Ok(Vec::new());
         }
         let new_events = self.prepare_events(entries);
-        let written = match projection {
-            Some(projection) => self
-                .store()
-                .append_operation_settlement(new_events, vec![projection])?,
-            None => self.store().append_events(new_events)?,
-        };
-        self.publish_written(&written)
+        self.write_and_publish(move |gate| match projection {
+            Some(projection) => gate.append_operation_settlement(new_events, vec![projection]),
+            None => gate.append_events(new_events),
+        })
     }
 
     pub(super) fn prepare_events(
@@ -68,38 +68,88 @@ impl TurnSession<'_> {
 
     pub(super) fn emit_intent(&mut self, payload: Value) -> Result<EventEnvelope, LoopError> {
         let event_id = self.next_event_id();
-        let written = self.store().append_admitted_intent(NewEvent::new(
-            event_id,
-            Category::UserIntent,
-            &self.identity,
-            payload,
-        ))?;
-        self.publish_written(&written)?;
+        let identity = self.identity.clone();
+        let written = self.write_and_publish(move |gate| {
+            gate.append_admitted_intent(NewEvent::new(
+                event_id,
+                Category::UserIntent,
+                &identity,
+                payload,
+            ))
+        })?;
         written
             .into_iter()
             .next()
             .ok_or_else(|| LoopError::Internal("missing intent".into()))
     }
 
-    pub(super) fn publish_written(
+    /// Appends prepared events and publishes them inside one per-branch gate, returning the
+    /// published envelope for every written event id.
+    pub(super) fn append_events_published(
         &mut self,
-        written: &[EventEnvelope],
+        entries: Vec<NewEvent>,
     ) -> Result<Vec<EventEnvelope>, LoopError> {
-        let max_sequence = written
-            .iter()
-            .map(|event| event.sequence)
-            .max()
-            .unwrap_or(0);
+        self.write_and_publish(move |gate| gate.append_events(entries))
+    }
+
+    fn write_and_publish(
+        &mut self,
+        append: impl FnOnce(
+            &pet_store::BranchPublish<'_>,
+        ) -> Result<Vec<EventEnvelope>, pet_store::StoreError>,
+    ) -> Result<Vec<EventEnvelope>, LoopError> {
         let session = self.identity.session_id.clone();
         let branch = self.identity.branch_id.clone();
-        let published = self
-            .store()
-            .publish_through(&session, &branch, max_sequence)?;
-        for event in &published {
-            self.control.display.durable(event);
-        }
-        self.events_written += published.len() as u64;
-        Ok(published)
+        let store = self.store().clone();
+        let display = self.control.display.clone();
+        let (returned, published_count) =
+            store.with_branch_publish_lock(&session, &branch, |gate| {
+                let written = append(gate)?;
+                if written.is_empty() {
+                    return Ok((Vec::new(), 0u64));
+                }
+                pet_kernel::failpoint::hit(pet_kernel::failpoint::EMIT_AFTER_APPEND);
+                let max_sequence = written
+                    .iter()
+                    .map(|event| event.sequence)
+                    .max()
+                    .unwrap_or(0);
+                let published = gate.publish_through(&session, &branch, max_sequence)?;
+                for event in &published {
+                    display.durable(event);
+                }
+                let mut returned = Vec::with_capacity(written.len());
+                for original in &written {
+                    if let Some(found) = published
+                        .iter()
+                        .find(|event| event.event_id == original.event_id)
+                    {
+                        returned.push(found.clone());
+                        continue;
+                    }
+                    // The row was written by this batch but another publisher (`publish_through`
+                    // also takes this gate, so only a direct pre-publish can do this) had already
+                    // marked it published. Still answer for the written id, and require the
+                    // durable row to show it really is published.
+                    let stored = gate.event_by_id(&original.event_id)?.ok_or_else(|| {
+                        pet_store::StoreError::IllegalState(format!(
+                            "event {} disappeared after append",
+                            original.event_id
+                        ))
+                    })?;
+                    if stored.watermark.published_at.is_none() {
+                        return Err(pet_store::StoreError::IllegalState(format!(
+                            "event {} was written but is not published",
+                            original.event_id
+                        )));
+                    }
+                    returned.push(stored);
+                }
+                let written_count = returned.len() as u64;
+                Ok((returned, written_count))
+            })?;
+        self.events_written += published_count;
+        Ok(returned)
     }
 
     /// The turn's transport, as the contract names it.
@@ -130,7 +180,9 @@ impl TurnSession<'_> {
     ) -> Result<(), LoopError> {
         let submission_id = format!("submission:{}-{marker}-{ordinal}", self.turn_suffix);
         let receipt_id = format!("receipt:{}-{marker}-{ordinal}", self.turn_suffix);
-        let content_ref = self.store().put_blob(text.as_bytes())?;
+        // The note's bytes are this pass's, so the claim lasts until the intent that names
+        // them is published below.
+        let content = self.store().put_blob_owned(text.as_bytes())?;
         let payload = json!({"text": text});
         let dedup = DedupKey::from_identity(&self.identity, &submission_id);
         let receipt = match self
@@ -146,16 +198,24 @@ impl TurnSession<'_> {
         };
         let payload_digest = payload_digest(&payload)
             .map_err(|error| LoopError::Internal(format!("note digest: {error}")))?;
+        // Machine notes are loop-injected steering-class records, not human CLI input.
+        // Reuse existing schema enum values (`steering` / `integration`, same pair the
+        // checkpoint machine path already writes) plus `applicationSource.machine` so
+        // store readers, history recall and summary task pinning all distinguish them
+        // without changing the wire contract. `write_note` emits no user steering
+        // submission and expects no `SteeringReceipt` pairing for these internal notes.
         let intent_payload = json!({
             "submissionId": submission_id,
             "acceptanceReceiptRef": receipt.receipt_id,
-            "intentKind": "user_message",
-            "sourceKind": self.source_kind_name(),
+            "intentKind": "steering",
+            "sourceKind": "integration",
             "payloadDigest": payload_digest,
             "canonicalizationVersion": "g1-cjson-v1",
-            "contentRef": content_ref,
+            "applicationSource": {"machine": {"source": "harness", "subtype": marker}},
+            "contentRef": content.reference().clone(),
         });
         self.emit_intent(intent_payload)?;
+        content.adopt();
         Ok(())
     }
 }

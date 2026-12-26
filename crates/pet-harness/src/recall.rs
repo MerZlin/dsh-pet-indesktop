@@ -29,6 +29,14 @@
 //! * the store cannot rebuild the cut (pruned records, a competing head) → `anchor_unrecoverable`
 //!   with the store's own machine token. Guessing a nearby cut is how a recall would silently
 //!   send the wrong history.
+//!
+//! Concurrency with manual compaction: the final head check and `record_branch_fork` run under
+//! the same per-branch publication gate the compaction's cut publish takes, and the recall holds
+//! a branch-operation registration in the harness registry (so no new turn can start between the
+//! check and the declaration). A recall that wins against an in-flight summary leaves that
+//! compaction stale (`branch_changed`, no cut written); a completed durable compaction is
+//! inherited by the child only when its parent event position is at or below the fork cut — the
+//! canonical reader decides that from the event log, not from the order of API calls.
 
 use std::time::{Duration, Instant};
 
@@ -51,6 +59,77 @@ pub const DEFAULT_RECALL_QUIESCENCE_WINDOW_MS: u64 = 5_000;
 /// The poll interval while waiting. The claim is a few atomics; 10 ms costs nothing and keeps
 /// the answer within ~10 ms of the truth.
 const QUIESCENCE_POLL: Duration = Duration::from_millis(10);
+
+/// What the locked recheck-and-declare step found after the branch was proven quiescent.
+///
+/// The store fork is held in a box because it carries every field a branch declaration
+/// states; the other variants are small control outcomes. Keeping the refusal mapping in
+/// [`ForkAttempt::into_recall`] keeps the store call itself free of RPC shape concerns.
+enum ForkAttempt {
+    Forked(Box<pet_store::BranchFork>),
+    Unrecoverable {
+        reason: &'static str,
+        detail: String,
+    },
+    HistoryUnavailable,
+    AnchorCleared,
+    HeadReplaced,
+}
+
+impl ForkAttempt {
+    fn into_recall(
+        self,
+        turn_id: &str,
+        facts: RecallQuiescenceData,
+        anchor: RecallAnchorData,
+    ) -> Result<RecallData, RpcFault> {
+        match self {
+            ForkAttempt::Forked(fork) => Ok(RecallData {
+                status: "forked".to_string(),
+                turn_id: turn_id.to_string(),
+                quiescence: facts,
+                branch_id: Some(fork.branch_id),
+                parent_branch_id: Some(fork.parent_branch_id),
+                from_turn_id: Some(fork.from_turn_id),
+                forked_at_sequence: Some(fork.forked_at_sequence),
+                declaration_sequence: Some(fork.declaration_sequence),
+                anchor: Some(anchor),
+                refusal: None,
+            }),
+            ForkAttempt::Unrecoverable { reason, detail } => Ok(RecallData {
+                status: "anchor_unrecoverable".to_string(),
+                turn_id: turn_id.to_string(),
+                quiescence: facts,
+                branch_id: None,
+                parent_branch_id: None,
+                from_turn_id: None,
+                forked_at_sequence: None,
+                declaration_sequence: None,
+                anchor: None,
+                refusal: Some(RecallRefusalData {
+                    reason: reason.to_string(),
+                    detail,
+                }),
+            }),
+            ForkAttempt::HistoryUnavailable => Ok(RecallData::refused(
+                turn_id,
+                facts,
+                "history_unavailable",
+                "the active head cannot be established; refusing to fall back to the default branch",
+            )),
+            ForkAttempt::AnchorCleared => Err(RpcFault::new(
+                RpcCode::NotAttached,
+                "recall anchor has been cleared or deleted",
+            )),
+            ForkAttempt::HeadReplaced => Ok(RecallData::refused(
+                turn_id,
+                facts,
+                "head_replaced",
+                "the session is deleted or the parent is no longer the active head",
+            )),
+        }
+    }
+}
 
 impl Harness {
     /// Takes `anchor_event_id` (a `user_intent` of `identity.turn_id`) back out of the branch.
@@ -79,54 +158,14 @@ impl Harness {
 
         // The anchor is checked **before** the stop: a request that names a message this branch
         // does not have must not stop a running turn on its way to being refused.
-        let anchor = self.recall_anchor(&session, &branch, &turn_id, anchor_event_id)?;
-        let visible = self
-            .inner
-            .store
-            .read_visible_events(&session, &branch, anchor.sequence, 1)
-            .map_err(store_fault)?;
-        if !visible
-            .iter()
-            .any(|event| event.event_id == anchor_event_id)
-        {
-            return Err(RpcFault::new(
-                RpcCode::NotAttached,
-                "recall anchor has been cleared or deleted",
-            ));
-        }
+        let (anchor, anchor_branch) =
+            self.recall_anchor(&session, &branch, &turn_id, anchor_event_id)?;
 
-        let started = Instant::now();
-        let mut cancel_requested = false;
-        let (mut quiescent, running_here) = self.quiescence_now(&session, &branch, &turn_id)?;
-        if !quiescent && running_here {
-            // The existing entry point, not a second cancel path: it is the one that also
-            // closes the turn's children and records the intent atomically.
-            pet_rpc::Backend::cancel(self, identity, Some(turn_id.as_str()), "user_stop")?;
-            cancel_requested = true;
-        }
-        if !quiescent {
-            let window =
-                Duration::from_millis(self.inner.config.recall_quiescence_window_ms.max(1));
-            let deadline = started + window;
-            while Instant::now() < deadline {
-                tokio::time::sleep(QUIESCENCE_POLL).await;
-                let (still_quiescent, _) = self.quiescence_now(&session, &branch, &turn_id)?;
-                if still_quiescent {
-                    quiescent = true;
-                    break;
-                }
-            }
-        }
-        let waited_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
-        let facts = RecallQuiescenceData {
-            cancel_requested,
-            execution_quiescent: quiescent,
-            waited_ms,
-        };
-        if !quiescent {
-            let (reason, detail) =
-                self.quiescence_refusal(&session, &branch, &turn_id, waited_ms)?;
-            return Ok(RecallData::refused(&turn_id, facts, reason, detail));
+        let (facts, refused) = self
+            .recall_quiescence(identity, &session, &anchor_branch, &turn_id)
+            .await?;
+        if let Some(refused) = refused {
+            return Ok(refused);
         }
 
         // Appended only now: the switch is the last step, so a refused recall leaves no record.
@@ -146,7 +185,6 @@ impl Harness {
             recorded_at: None,
         };
         let key = format!("{session}:{branch}");
-        let claim = self.inner.settlement.branch(&key);
         let head = self
             .inner
             .store
@@ -160,70 +198,142 @@ impl Harness {
                 "the active head cannot be established; refusing to fall back to the default branch",
             ));
         }
-        if claim.current().is_some_and(|turn| !turn.takeable()) {
-            return Ok(RecallData::refused(
-                &turn_id,
-                RecallQuiescenceData {
-                    execution_quiescent: false,
-                    ..facts
-                },
-                "new_claim",
-                "the parent branch is no longer quiescent",
-            ));
+        // The recall's final check-and-declare phase shares the branch operation registry
+        // with manual compaction and turn admission. The settlement guard is taken only for
+        // the ordered claim check + registry insert, then dropped before the publication
+        // gate: a gated publish can re-enter the harness and must never run under the running
+        // lock. The registry entry keeps new turns out until this fork finishes.
+        let reservation = loop {
+            // Subscribe before the state check; the watch version retains any release that
+            // lands between this check and the await, so no notification can be lost.
+            let mut changed = self.inner.compacting.subscribe();
+            let reserved = {
+                let claim = self.inner.settlement.branch(&key);
+                if claim.current().is_some_and(|turn| !turn.takeable()) {
+                    return Ok(RecallData::refused(
+                        &turn_id,
+                        RecallQuiescenceData {
+                            execution_quiescent: false,
+                            ..facts
+                        },
+                        "new_claim",
+                        "the parent branch is no longer quiescent",
+                    ));
+                }
+                crate::compact::try_reserve_recall(self, &key)?
+            };
+            match reserved {
+                Some(guard) => break guard,
+                None => {
+                    pet_kernel::failpoint::hit("recall.reserve.after_check_before_wait");
+                    changed.changed().await.map_err(|_| {
+                        RpcFault::new(
+                            RpcCode::InternalError,
+                            "branch operation registry notification closed",
+                        )
+                    })?;
+                }
+            }
+        };
+        let attempt =
+            self.fork_under_publish_lock(identity, &session, &branch, anchor_event_id, request)?;
+        if matches!(&attempt, ForkAttempt::Forked(_)) {
+            self.inner.compacting.notify_branch_changed();
         }
-        let visible = self
-            .inner
-            .store
-            .read_visible_events(&session, &branch, anchor.sequence, 1)
-            .map_err(store_fault)?;
-        if !visible
-            .iter()
-            .any(|event| event.event_id == anchor_event_id)
-        {
-            return Err(RpcFault::new(
-                RpcCode::NotAttached,
-                "recall anchor has been cleared or deleted",
-            ));
+        drop(reservation);
+        attempt.into_recall(&turn_id, facts, anchor)
+    }
+
+    /// Stops the anchor turn when this process still holds its claim and waits until its
+    /// execution is proven stopped. A refusal is returned as a ready answer so the caller
+    /// writes nothing.
+    async fn recall_quiescence(
+        &self,
+        identity: &Identity,
+        session: &str,
+        anchor_branch: &str,
+        turn_id: &str,
+    ) -> Result<(RecallQuiescenceData, Option<RecallData>), RpcFault> {
+        let started = Instant::now();
+        let mut cancel_requested = false;
+        let (mut quiescent, running_here) = self.quiescence_now(session, anchor_branch, turn_id)?;
+        if !quiescent && running_here {
+            // The existing entry point, not a second cancel path: it is the one that also
+            // closes the turn's children and records the intent atomically. The turn belongs
+            // to the branch that owns the anchor, which may be an ancestor of the head.
+            let cancel_identity = Identity {
+                branch_id: anchor_branch.to_string(),
+                ..identity.clone()
+            };
+            pet_rpc::Backend::cancel(self, &cancel_identity, Some(turn_id), "user_stop")?;
+            cancel_requested = true;
         }
-        if !matches!(head.as_deref(), Some(current) if current == branch || current == request.branch_id)
-        {
-            return Ok(RecallData::refused(
-                &turn_id,
-                facts,
-                "head_replaced",
-                "the session is deleted or the parent is no longer the active head",
-            ));
+        if !quiescent {
+            let window =
+                Duration::from_millis(self.inner.config.recall_quiescence_window_ms.max(1));
+            let deadline = started + window;
+            while Instant::now() < deadline {
+                tokio::time::sleep(QUIESCENCE_POLL).await;
+                let (still_quiescent, _) = self.quiescence_now(session, anchor_branch, turn_id)?;
+                if still_quiescent {
+                    quiescent = true;
+                    break;
+                }
+            }
         }
-        match self.inner.store.record_branch_fork(request) {
-            Ok(fork) => Ok(RecallData {
-                status: "forked".to_string(),
-                turn_id: turn_id.clone(),
-                quiescence: facts,
-                branch_id: Some(fork.branch_id),
-                parent_branch_id: Some(fork.parent_branch_id),
-                from_turn_id: Some(fork.from_turn_id),
-                forked_at_sequence: Some(fork.forked_at_sequence),
-                declaration_sequence: Some(fork.declaration_sequence),
-                anchor: Some(anchor),
-                refusal: None,
-            }),
-            Err(StoreError::BranchUnrecoverable { reason, detail, .. }) => Ok(RecallData {
-                status: "anchor_unrecoverable".to_string(),
-                turn_id: turn_id.clone(),
-                quiescence: facts,
-                branch_id: None,
-                parent_branch_id: None,
-                from_turn_id: None,
-                forked_at_sequence: None,
-                declaration_sequence: None,
-                anchor: None,
-                refusal: Some(RecallRefusalData {
-                    reason: reason.to_string(),
-                    detail,
-                }),
-            }),
-            Err(error) => Err(store_fault(error)),
+        let waited_ms = started.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let facts = RecallQuiescenceData {
+            cancel_requested,
+            execution_quiescent: quiescent,
+            waited_ms,
+        };
+        if quiescent {
+            return Ok((facts, None));
         }
+        let (reason, detail) =
+            self.quiescence_refusal(session, anchor_branch, turn_id, waited_ms)?;
+        Ok((
+            facts.clone(),
+            Some(RecallData::refused(turn_id, facts, reason, detail)),
+        ))
+    }
+
+    /// Re-checks the head and anchor and records the fork under the branch publication gate,
+    /// so a concurrent clear, replacement head or fork cannot sneak between the check and the
+    /// declaration.
+    fn fork_under_publish_lock(
+        &self,
+        identity: &Identity,
+        session: &str,
+        branch: &str,
+        anchor_event_id: &str,
+        request: BranchForkRequest,
+    ) -> Result<ForkAttempt, RpcFault> {
+        let store = &self.inner.store;
+        store
+            .with_branch_publish_lock(session, branch, |_gate| {
+                let head = store.current_history_head(identity)?;
+                let Some(head) = head else {
+                    return Ok(ForkAttempt::HistoryUnavailable);
+                };
+                if store
+                    .visible_event_in_lineage(session, branch, anchor_event_id)?
+                    .is_none()
+                {
+                    return Ok(ForkAttempt::AnchorCleared);
+                }
+                if !(head == branch || head == request.branch_id) {
+                    return Ok(ForkAttempt::HeadReplaced);
+                }
+                match store.record_branch_fork(request) {
+                    Ok(fork) => Ok(ForkAttempt::Forked(Box::new(fork))),
+                    Err(StoreError::BranchUnrecoverable { reason, detail, .. }) => {
+                        Ok(ForkAttempt::Unrecoverable { reason, detail })
+                    }
+                    Err(error) => Err(error),
+                }
+            })
+            .map_err(store_fault)
     }
 
     /// The user record the cut is anchored in front of, checked the way this layer can prove
@@ -235,7 +345,7 @@ impl Harness {
         branch: &str,
         turn_id: &str,
         anchor_event_id: &str,
-    ) -> Result<RecallAnchorData, RpcFault> {
+    ) -> Result<(RecallAnchorData, String), RpcFault> {
         let anchor = self
             .inner
             .store
@@ -250,15 +360,12 @@ impl Harness {
             )
             .with_data(serde_json::json!({"reason": "anchor_missing"})));
         };
-        // Ownership, stated as the two scopes the caller cannot fake: the record is this
-        // session's and this branch's. A recall that names another branch's message is about
-        // somebody else's conversation.
-        if anchor.identity.session_id != session || anchor.identity.branch_id != branch {
+        if anchor.identity.session_id != session {
             return Err(RpcFault::new(
                 RpcCode::NotAttached,
                 format!(
-                    "record {anchor_event_id} belongs to {} ({}), not to this session/branch",
-                    anchor.identity.branch_id, anchor.identity.session_id
+                    "record {anchor_event_id} belongs to session {}, not to this session",
+                    anchor.identity.session_id
                 ),
             )
             .with_data(serde_json::json!({
@@ -267,6 +374,26 @@ impl Harness {
                 "anchorSessionId": anchor.identity.session_id,
             })));
         }
+        let visible = self
+            .inner
+            .store
+            .visible_event_in_lineage(session, branch, anchor_event_id)
+            .map_err(store_fault)?
+            .ok_or_else(|| {
+                let reason = if anchor.identity.branch_id == branch {
+                    "anchor_not_visible"
+                } else {
+                    "anchor_foreign"
+                };
+                RpcFault::new(
+                    RpcCode::NotAttached,
+                    "recall anchor is not visible on the active branch",
+                )
+                .with_data(serde_json::json!({
+                    "reason": reason,
+                    "anchorBranchId": anchor.identity.branch_id,
+                }))
+            })?;
         if anchor.category != Category::UserIntent {
             return Err(RpcFault::new(
                 RpcCode::InvalidParams,
@@ -291,16 +418,19 @@ impl Harness {
                 "anchorTurnId": anchor_turn,
             })));
         }
-        Ok(RecallAnchorData {
-            event_id: anchor.event_id.clone(),
-            sequence: anchor.sequence,
-            turn_id: anchor_turn,
-            content_digest: anchor
-                .payload
-                .pointer("/contentRef/digest")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-        })
+        Ok((
+            RecallAnchorData {
+                event_id: anchor.event_id.clone(),
+                sequence: visible.sequence,
+                turn_id: anchor_turn,
+                content_digest: anchor
+                    .payload
+                    .pointer("/contentRef/digest")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string),
+            },
+            anchor.identity.branch_id.clone(),
+        ))
     }
 
     /// `(proven stopped?, is this process holding a claim on that very turn?)`.

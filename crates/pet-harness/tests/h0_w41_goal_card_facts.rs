@@ -80,12 +80,19 @@ fn judged(store: &pet_store::Store) -> (GoalRecord, String) {
             evidence_ref: blob.digest,
             independence,
             passed,
+            proof_source: (criterion_id == "check:output").then(|| {
+                pet_harness::goals::ProofSource::verifier(
+                    pet_loop::verify::VERIFIER_ID,
+                    pet_loop::verify::VERIFIER_VERSION,
+                )
+            }),
         });
     }
     goal.finish_turn(TurnObservation {
         turn_id: TURN.into(),
         attempt: ATTEMPT,
         workspace_digest: digest.clone(),
+        content_digest: digest.clone(),
         action_digest: "action:w41".into(),
         artifact_digest: "artifact:w41".into(),
         new_facts_digest: "facts:w41".into(),

@@ -36,7 +36,7 @@ Three of these names are also **tools the model calls**, and the tool is the nar
 |---|---|---|
 | `memory.query` | read | one page, ≤ 50 rows (default 20), 16 KiB; `scope` / `query` (case-insensitive substring) / `cursor`; archived rows are never returned |
 | `memory.read` | read | one row by id, 8 KiB |
-| `memory.remember` | write (a proposal) | one line, ≤ 500 characters, `origin: extracted` |
+| `memory.remember` | write (a proposal) | one line, ≤ 500 characters; `origin: extracted` by default, or `explicit_user` with a matching explicit request in the current user message |
 
 The tool binds the identity itself (the store's profile, the process's workspace and
 character, this turn's session) and the model cannot name another one; a `session` row is
@@ -78,7 +78,51 @@ profile: the authority binds it to the profile that is writing.
   `preference|fact|lesson|topic`.
 - **Automatic promotion** — an `extracted` / `observed_tool` line pointed at the shared
   `user` profile. Promotion needs the user's own act, so a persona line cannot become "a
-  real thing that happened to the user".
+  real thing that happened to the user". An `explicit_user` proposal is the exception: the
+  current user message (the harness's recorded original user text, not model arguments)
+  must use an explicit direct request form — a direct prefix（`记住…`、`请帮我记住…`、
+  `我要你记住…`、`帮我记住…`）or a trailing request form（`…，帮我记住`）— with only a small
+  closed set of lead-ins（如 `同时`/`另外`）. Request/blocking grammar — `禁止记住`、`我会记住`、
+  `我已经记住`、`不要记住`、`请不要帮我记住` 等, questions, quotes/reporting and translation —
+  is refused. Quoted spans (all single/double/Chinese quote forms; apostrophes such as
+  `don't` are preserved) are tracked by their original byte positions. Sentence splitting
+  happens only outside quotes (Chinese/English sentence punctuation and newlines), while
+  structural checks use a mask that hides quoted characters; remembered content is always
+  sliced from the original string, so quotes inside content（如 `我的编号是‘A-17’`）are
+  preserved verbatim. A directive inside a quoted span never authorizes anything. Material
+  context persists after a material-introducing sentence（如 `请翻译以下内容：`）across lines
+  until an outside-quote task connector（`另外`/`同时`/`还有`/`然后` 等） begins a sentence
+  that itself contains a valid direct remember request; connector-free material（如
+  `然后继续工作。`、`同时，第二句。`）does not end material, while
+  `请翻译：‘hello’。另外记住我的编号是 A-17。` and `另外，记住我的编号是 A-17。` accept the
+  new task after stripping the connector and its surrounding comma/colon/whitespace. A
+  retraction inside quotes is ignored. After a direct request is found, any outside-quote
+  withdrawal/cancel/stop/forget/delete clause in the same comma-separated sentence or a later
+  sentence（如 `请撤回`、`请取消`、`不需要记住`、`无需记住`、`不必再记住`、`请忘记`、
+  `请把我的编号删掉`、`请把这条记忆忘掉`、`删除这条`、`删掉刚才那条`、`移除这条记忆`、
+  `去掉这条`、`不记了`、`这条不要了`、`Don't store it`、`Don't record this`、
+  `Delete this memory`、`把这条删了`、`删了这条记忆`）cancels the whole authorization.
+  Deletion polarity is judged by negation immediately tied to the deletion verb:
+  `请不要删除这条记忆` / `不要删掉它` is a negated deletion and is not a withdrawal, while
+  negation inside the object（`请删除我不喜欢蓝色这条记忆`）or `别忘了删除这条记忆` /
+  `Don't forget to delete this memory` does not negate the deletion. Explicit file/other
+  objects such as `临时文件`/`file` without a memory object（记忆/fact/编号/内容）do not
+  withdraw the remembered memory（`删除这个临时文件`、`Delete this file`）; referential
+  targets（这条/刚才/它/此/该/其/this/that）still point to the current memory. Negated
+  memory/save instructions cover Chinese `记/记住/记得/保存/记忆` and English
+  `remember/store/record/save/keep`, while a plain negated fact sentence（如 `我不喜欢蓝色`）
+  is not a retraction. Curly apostrophe U+2019 inside words such as `don’t` does not close a
+  quote span; only a right quote at a non-word boundary closes it. That check applies to the request form, not to the remembered content itself:
+  a direct request may remember a negated fact such as 「记住我不喜欢蓝色」, and the content
+  keeps its original characters, including signs (`-17` is not `17`) and negation words.
+  Memory text consistency is exact: only outer whitespace and explicit sentence-final
+  punctuation are trimmed from both sides, then the remembered content and the proposal
+  must be equal character for character.
+  No pronoun substitution, case folding, stemming (`ABCS` ≠ `ABC`), substring/truncation
+  (`A-17` ≠ `A`/`17`), clause reordering or negation rewriting is allowed; the tool
+  description tells the model to copy the remembered content verbatim. Machine-authored
+  turns — scheduler/goal continuations, integration and child-task instructions — cannot
+  supply that authorization even when their generated text contains "记住".
 
 ## 4. Revisions, duplicates, contradictions
 

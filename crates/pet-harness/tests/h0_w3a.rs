@@ -293,12 +293,14 @@ async fn run_turn(harness: &Arc<Harness>, ordinal: usize, text: &str) -> String 
     panic!("the branch still claims a running turn");
 }
 
-/// The `sha256:…` digest an earlier answer printed, taken out of the request body the
-/// endpoint just received — this is the model reading a citation it was given, not a
-/// number the test already knew.
-fn last_digest(body: &str) -> Option<String> {
+/// The `sha256:…` digest of the first record an earlier recall listing printed, taken out
+/// of the request body the endpoint just received — this is the model reading a citation
+/// it was given, not a number the test already knew. The listing now carries every
+/// model-visible record (the old raw log stopped inside the first turn's plumbing), so the
+/// first printed digest is the first ledger's result, where the evidence lives.
+fn first_listing_digest(body: &str) -> Option<String> {
     const HINT: &str = "read it with recall digest=sha256:";
-    let at = body.rfind(HINT)? + HINT.len();
+    let at = body.find(HINT)? + HINT.len();
     let hex: String = body[at..]
         .chars()
         .take_while(|c| c.is_ascii_hexdigit())
@@ -356,7 +358,7 @@ async fn a_compacted_turn_reads_its_own_evidence_back_through_recall() {
         4 => tool_call_body("fs_read", &json!({"path": "ledger3.txt"})),
         5 => final_text_body("read ledger 3"),
         6 => tool_call_body("recall", &json!({"fromSequence": 1, "limit": 20})),
-        7 => match last_digest(body) {
+        7 => match first_listing_digest(body) {
             Some(digest) => tool_call_body("recall", &json!({"digest": digest})),
             None => final_text_body("no digest was printed"),
         },
@@ -540,8 +542,9 @@ fn last_tool_content(body: &str) -> Option<String> {
 
 fn recall_page(content: &str) -> Option<(usize, &str)> {
     let (summary, page) = content.split_once("\n\n")?;
-    let (_, offset) = summary.strip_suffix(']')?.rsplit_once(" offset=")?;
-    Some((offset.parse().ok()?, page))
+    let (_, cursor) = summary.rsplit_once("continue with recall ")?;
+    let cursor: Value = serde_json::from_str(cursor.trim_end_matches(']')).ok()?;
+    Some((cursor["offset"].as_u64()? as usize, page))
 }
 
 // ---------------------------------------------------------------------------
@@ -564,12 +567,17 @@ async fn a_real_turn_follows_the_read_pointer_and_sees_the_second_window() {
     std::fs::write(workspace.join("big.txt"), &big).expect("seed file");
 
     // The model reads a window, then follows the pointer the answer printed, then answers.
+    // The script stops after the final window (691 lines at 73 per window = 10 reads): the
+    // body still carries older pointer lines in its history, so scanning the whole body
+    // would keep re-reading the last pointed window forever.
     let reply: Reply = Arc::new(|index: usize, body: &str| {
         if index == 0 {
             return tool_call_body("fs_read", &json!({"path": "big.txt", "lineCount": 73}));
         }
-        // Follow the pointer the answer printed, window after window, until it stops
-        // printing one: that is what "read the file to the end" means for a model.
+        if index >= 10 {
+            return final_text_body("read to the end");
+        }
+        // Follow the pointer the answer printed, window after window.
         match last_continuation_line(body) {
             Some(line) => tool_call_body(
                 "fs_read",

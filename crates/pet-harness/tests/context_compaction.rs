@@ -65,17 +65,22 @@ const SMALL_WINDOW: ModelLimits = ModelLimits {
 ///   bytes of schema) — a fixed charge the history has to fit around, so the room a window
 ///   leaves for history is roughly `window − 400 (reserved output) − 8 241 − 1 138 (system
 ///   prompt)`; one long tool description moves all of it;
+/// * the proportional fold trigger is 0.8 of the window, so "the twenty uncut turns fold"
+///   requires their ~18 600 prompt tokens to exceed `0.8 * window − 400`, while "the restart
+///   does not fold again" requires the post-cut prompt (~12 044) plus one turn (~305) to stay
+///   under the same trigger;
 /// * at 12 000 that room was 173 tokens after one cut — less than the ~300-token message the
-///   restarted process submits — so the restart cut a second time, correctly, and this test
-///   failed on the fixture's window instead of on the record it exists to check;
-/// * at 16 000 the same history still cuts (the twenty uncut turns do not fit) and the cut
-///   assembly states 12 044 tokens, leaving 3 556 tokens — ten times one message — so exactly
-///   one cut happens and the restart reads it instead of folding again.
+///   restarted process submits — so the restart cut a second time, correctly;
+/// * at 16 000 the old exact-window trigger left 3 556 tokens, but the 0.8 trigger leaves only
+///   ~356 tokens after the cut, and one restart turn (~305 tokens) together with the reserve
+///   crossed it. At 22 000 the twenty uncut turns still fold (their prompt plus reserve is
+///   over the 22 000-token window) and the post-cut 12 044-token prompt keeps ~4 800 tokens
+///   of headroom to the 0.8 trigger, so exactly one cut happens and the restart reads it.
 ///
 /// Re-read those two numbers off the record (`toolSchemaTokens`, `estimatedInputTokens`) when
 /// a tool's description changes; the digits here are the measurement, not the rule.
 const ONE_CUT_WINDOW: ModelLimits = ModelLimits {
-    context_window: 16_000,
+    context_window: 22_000,
     max_output_tokens: 400,
 };
 
@@ -429,7 +434,7 @@ fn assert_schema_valid(event: &EventEnvelope) {
         .collect();
     assert!(
         errors.is_empty(),
-        "context_compaction {} is not schema-valid:\n{}\nrecord: {}",
+        "event {} is not schema-valid:\n{}\nrecord: {}",
         event.event_id,
         errors.join("\n"),
         serde_json::to_string_pretty(&value).unwrap_or_default()
@@ -493,8 +498,8 @@ fn full_summary(fixture: &Fixture, payload: &Value) -> String {
 // ---------------------------------------------------------------------------
 
 /// Over the window: the turn folds, the fold is one durable record with a summary
-/// blob and a range, and the request that follows carries the summary instead of the
-/// records it folded.
+/// blob and a range, and the next request carries the summary instead of replaying
+/// ordinary folded messages; the original goal and real steering remain in live blocks.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fold_is_one_durable_record_and_the_request_carries_its_summary() {
     let layout = Layout::new("writes-record");
@@ -577,8 +582,8 @@ async fn a_fold_is_one_durable_record_and_the_request_carries_its_summary() {
         "the record states its summary without a blob fetch"
     );
 
-    // The request the model received is the prefix + the summary + the kept turns,
-    // and the task of this turn is in it.
+    // The request is the prefix + summary + kept turns + live goal blocks, and the
+    // current task is present without replaying the folded ordinary messages.
     let request = fixture.provider.last_request().expect("a request");
     assert!(
         request.messages[1]
@@ -601,15 +606,42 @@ async fn a_fold_is_one_durable_record_and_the_request_carries_its_summary() {
         "the current turn is never folded away: {:#?}",
         request.messages
     );
-    assert!(
-        request
-            .messages
-            .iter()
-            .skip(2)
-            .all(|message| !message.text.contains("seeded task 1 ")),
-        "the folded records are not re-sent (the summary quotes the ask, and only that):          {:#?}",
+    let live_blocks: Vec<_> = request
+        .messages
+        .iter()
+        .skip(2)
+        .filter(|message| message.text.starts_with("[live context:"))
+        .collect();
+    assert_eq!(
+        live_blocks.len(),
+        1,
+        "the request has one live goal/environment block: {:#?}",
         request.messages
     );
+    let live = live_blocks[0].text.as_str();
+    assert!(
+        live.contains("[live context] goal.objective") && live.contains("seeded task 1 "),
+        "the original objective survives compaction verbatim in the live block: {live}"
+    );
+    assert!(
+        live.contains("goal.steering")
+            && live.contains("seeded task 18 ")
+            && live.contains("seeded task 19 "),
+        "accepted steering remains live rather than being reduced to the fold summary: {live}"
+    );
+    for index in 1..=19 {
+        let folded = format!("seeded task {index} ");
+        assert!(
+            request
+                .messages
+                .iter()
+                .skip(2)
+                .filter(|message| !message.text.starts_with("[live context:"))
+                .all(|message| !message.text.contains(&folded)),
+            "folded ordinary message {index} is replayed after the summary: {:#?}",
+            request.messages
+        );
+    }
     fixture.cleanup();
 }
 
@@ -1235,4 +1267,97 @@ async fn attach_snapshot_does_not_expose_the_compaction_summary_as_assistant_tex
         "the real compaction summary must stream"
     );
     assert!(snapshots.iter().all(Option::is_none), "{snapshots:?}");
+}
+
+// ---------------------------------------------------------------------------
+// A prompt the endpoint counted over the window is not sent again
+// ---------------------------------------------------------------------------
+
+/// The window this test declares: room for one request that carries the tool
+/// declarations (about 9 400 tokens on this registry) and nothing like the 22 000 tokens the
+/// endpoint reports having counted.
+const OVER_WINDOW_LIMITS: ModelLimits = ModelLimits {
+    context_window: 20_000,
+    max_output_tokens: 400,
+};
+
+/// `CTX-01` reduced to one tool round.
+///
+/// On the real run the estimator said the prompt fit (41 818 against a 45 056-token window)
+/// while the endpoint counted 47 808 for the same request; the next request went out with a
+/// squeezed answer ceiling and the turn failed seven requests later as
+/// `length_limit_exhausted`. Here round one reports a count past the declared window, and the
+/// second work request must never be sent: the assembler is asked for a cut, finds none (one
+/// turn, one round), records why, and the turn stops with `context_overflow_unrecoverable`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_prompt_the_endpoint_counted_over_the_window_is_not_sent_again() {
+    let layout = Layout::new("over-window");
+    let mut first = ScriptedTurn::tool_use(vec![ScriptedToolCall {
+        name: "fs.read".to_string(),
+        arguments: json!({
+            "path": pet_kernel::paths::display_path(&layout.workspace.join("input.txt")),
+        }),
+        delay_ms: None,
+    }]);
+    // What the endpoint counts is not what this build estimates: the number a real
+    // endpoint reported on the same failure was 14 % above the estimate.
+    first.input_tokens = Some(OVER_WINDOW_LIMITS.context_window + 2_000);
+    let script = Script::new(vec![first, ScriptedTurn::text("the report is written")])
+        .with_limits(OVER_WINDOW_LIMITS);
+    let fixture = Fixture::new(&layout, 1, script);
+
+    let report = fixture
+        .run(
+            "submission:over-window",
+            "read the file, then write the report",
+        )
+        .await;
+
+    assert_eq!(
+        fixture.provider.call_count(),
+        1,
+        "the second request would have carried a prompt the endpoint already counted past \
+         the declared window"
+    );
+    assert_eq!(
+        report.terminal_state,
+        pet_kernel::event::TerminalState::Failed,
+        "{report:?}"
+    );
+    let code = report
+        .reason_codes
+        .first()
+        .map(|reason| reason.code.as_str())
+        .unwrap_or_default();
+    assert_eq!(code, "context_overflow_unrecoverable", "{report:?}");
+
+    // Why no cut was possible is on the record, not only in the failure: the log used to
+    // say "over budget" and nothing about the fold.
+    let declines: Vec<EventEnvelope> = fixture
+        .events()
+        .into_iter()
+        .filter(|event| event.category == Category::ContextFoldDeclined)
+        .collect();
+    assert_eq!(
+        declines.len(),
+        1,
+        "one standing refusal, one record; got {}",
+        declines.len()
+    );
+    let decline = &declines[0];
+    assert_schema_valid(decline);
+    assert_eq!(decline.payload["reason"], "no_boundary");
+    assert_eq!(decline.payload["need"], "budget");
+    assert_eq!(
+        decline.payload["overBudget"], false,
+        "the assembler's own estimate plus reserve still fits the window; the endpoint's \
+         count forced the cut, and overBudget states the assembler's measure: {}",
+        decline.payload
+    );
+    assert_eq!(
+        decline.payload["windowTokens"],
+        OVER_WINDOW_LIMITS.context_window
+    );
+
+    fixture.cleanup();
 }

@@ -5,8 +5,9 @@
 //! * **Bounded fan-out, one level deep.** At most `taskChildren` from the stored
 //!   `harness.execution` document (0–4), else the launch value (default 2)
 //!   children of one parent run at once, and a child cannot spawn at all: the depth is refused
-//!   here *and* the child's own tool table has no `task.*` in it, so there are two independent
-//!   reasons a second level does not exist.
+//!   here *and* the child's own tool table has no parent scheduling `task.*` tool (only
+//!   `task.respond` for its own coordinator messages), so there are two independent reasons a
+//!   second level does not exist.
 //! * **One budget.** A spawn reserves from the parent's pool; every real model request is
 //!   charged to that same [`BudgetPool`] instance (see [`crate::tasks::runner`]); an unused
 //!   reservation goes back when the child settles or is cancelled.
@@ -16,7 +17,8 @@
 //! * **Cancellation is a sequence, not a flag.** Stop new dispatch → cancel the children's
 //!   tokens → terminate the processes they registered → drain their results → *then* report
 //!   quiescence. `quiescent: true` is only produced when every one of those steps finished; a
-//!   child that ignores its token makes it `false`.
+//!   child that ignores its token makes it `false` and is reported as pending/non-terminal,
+//!   never written down as a fabricated cancelled record.
 //! * **A restart never re-runs a child.** A child left in `spawned`/`running` by a dead process
 //!   is `unknown` — its side effects may or may not have happened — and one left `queued` is
 //!   `settled` with a `cancelled` "never started" result. [`TaskService::reconcile_after_restart`]
@@ -25,38 +27,60 @@
 //!   by the store's process-local registry, not by "does this service hold the child": a second
 //!   service on the same store holds nothing and would otherwise settle the first one's live work.
 
+pub(crate) mod delivery;
+#[cfg(test)]
+mod lineage_tests;
+#[cfg(test)]
+mod merge_gate_tests;
+mod settlement_retry;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use pet_kernel::event::Category;
 use pet_kernel::ports::BoxFut;
 use pet_kernel::CancelToken;
 use pet_store::{Store, StoreError, TaskChildRow, TaskResultRow};
+use pet_tools::tasks::{
+    MessageDelivery, TaskReadRequest, TaskRespondCall, TaskRespondReply, TaskSendCall,
+    TaskSendReply,
+};
+
+use crate::background_journal::PublishedNotifier;
+use crate::task_messages::{ChildResponseBinding, GuidanceRecord, ResponseRecord, TaskMessages};
 
 use crate::tasks::budget::{BudgetError, BudgetPool, RequestBound, SpendLedger};
 use crate::tasks::merge::{
-    check_merge_owner, check_owner_any, merge_path, merge_proposal_of, merge_sha, recheck_frozen,
-    recheck_rebuilt, roll_back_merge, FrozenMerge, MergeWrite,
+    check_merge_owner, check_owner_any, merge_path, merge_proposal_of, merge_sha,
+    physical_display_path, publish_merge_change, recheck_frozen, recheck_rebuilt,
+    recover_merge_backups_for, recover_merge_backups_in, roll_back_merge, FrozenMerge, MergeWrite,
+    PublishError,
 };
 use crate::tasks::model::{
     child_workspace, diff_snapshots, file_shas, namespaced_child_id, snapshot_tree, tree_digest,
-    ArtifactRef, BatchItemOutcome, BatchOutcome, BatchRequest, ChangedPath, ChildBrief,
-    ChildLimits, ChildPhase, ChildState, ExecSnapshot, ResultKind, SpawnRequest, TaskBudget,
-    TaskEvent, TaskEventKind, TaskId, TaskIdentity, TaskResult, VerificationState, WorkspaceMode,
-    CANCEL_REASON_DEADLINE, CANCEL_REASON_TOOL_TIME, MAX_DELEGATION_DEPTH, MAX_PARALLEL_CHILDREN,
+    tree_digest_from_files, ArtifactRef, BatchItemOutcome, BatchOutcome, BatchRequest, ChangedPath,
+    ChildBrief, ChildLimits, ChildPhase, ChildState, ExecSnapshot, ResultKind, SpawnRequest,
+    TaskBudget, TaskEvent, TaskEventKind, TaskId, TaskIdentity, TaskOrigin, TaskResult,
+    VerificationState, WorkspaceMode, CANCEL_REASON_DEADLINE, CANCEL_REASON_TOOL_TIME,
+    MAX_DELEGATION_DEPTH, MAX_PARALLEL_CHILDREN,
 };
 
-/// How long a per-child stop waits for the child to settle itself before the service records
-/// what it can prove instead.
+/// The default idle drain a per-child or parent stop allows before it records
+/// `quiescence_pending` instead of waiting for a child that makes no progress.
 ///
-/// The same bound a parent stop uses, for the same reason: the runner that ignores its cancel
-/// token is the same runner, and a stop that never returns is worse than a stop that admits it
-/// could not confirm anything.
+/// This is an **idle** allowance: task progress, registered-process termination progress and
+/// a fired completion notice all reset it. A parent's explicit wall clock remains a hard
+/// ceiling. It is configurable through [`TaskConfig::with_cancel_drain_idle_ms`].
 pub const SUBTASK_CANCEL_DRAIN: Duration = Duration::from_secs(20);
+
+/// How often a cancel drain re-reads its children's progress. Capped by the idle allowance's
+/// quarter so a short configured drain in a test is polled proportionally.
+const SUBTASK_CANCEL_DRAIN_POLL: Duration = Duration::from_millis(200);
 
 /// What one child cancel did, as the product reads it.
 ///
@@ -78,15 +102,20 @@ pub struct ChildCancelOutcome {
     pub settled: bool,
     pub drained: bool,
     pub quiescent: bool,
+    /// True when the drain ended while the child was still non-terminal: its cancel was
+    /// requested but not proven, so the outcome carries `quiescence_pending` rather than a
+    /// fabricated `cancelled`/quiescent record.
+    pub pending: bool,
     pub processes_still_running: Vec<String>,
     pub note: String,
 }
 
-/// How many children may run at once, and how much the parent and its children may spend
-/// together.
+/// How many children may run at once, how long a cancel drain may stay idle, and how much the
+/// parent and its children may spend together.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TaskConfig {
     max_children: usize,
+    cancel_drain_idle_ms: u64,
 }
 
 impl TaskConfig {
@@ -95,7 +124,19 @@ impl TaskConfig {
     pub fn new(max_children: usize) -> TaskConfig {
         TaskConfig {
             max_children: max_children.min(MAX_PARALLEL_CHILDREN),
+            cancel_drain_idle_ms: SUBTASK_CANCEL_DRAIN.as_millis() as u64,
         }
+    }
+
+    /// Sets the idle drain allowance used by per-child and parent cancellation, in
+    /// milliseconds (`0` is clamped to `1`).
+    pub fn with_cancel_drain_idle_ms(mut self, idle_ms: u64) -> TaskConfig {
+        self.cancel_drain_idle_ms = idle_ms.max(1);
+        self
+    }
+
+    pub fn cancel_drain_idle(&self) -> Duration {
+        Duration::from_millis(self.cancel_drain_idle_ms)
     }
 
     pub fn default_for() -> TaskConfig {
@@ -123,6 +164,59 @@ pub struct ParentScope {
     /// The roots the parent may hand to a child. Empty means "the workspace root, unstated".
     pub parent_scope_roots: Vec<String>,
     pub request_bound: RequestBound,
+}
+
+/// Whether two request bounds describe the same work-request policy for one shared pool.
+///
+/// `Work(n)` and `Exact(n)` share the same `n` work requests; they differ only in the
+/// parent's wrap-up allowance, which is fixed by whoever created the pool (`begin_turn` vs a
+/// standalone scope) and is never widened by a later spawn. `Unbounded` only matches
+/// `Unbounded`, and different caps still conflict.
+/// Whether one message write made the message visible, and so owes a wake.
+///
+/// A row no reader can see yet (its publish was refused, or the write could not confirm it)
+/// must not wake a waiter: the waiter would re-read the same watermark and find nothing, and
+/// the wake belongs to the publication that actually made the fact visible.
+fn write_delivered(delivery: MessageDelivery) -> bool {
+    delivery == MessageDelivery::Published
+}
+
+/// The isolated workspace one run generation owns.
+///
+/// The first generation keeps the historical `child_workspace` path; every resume gets a
+/// generation-scoped sibling so an old admission that is still copying or cleaning up can
+/// never write into, or delete, the workspace of a newer generation with the same task id.
+fn workspace_for_generation(root: &Path, task_id: &str, generation: u64) -> PathBuf {
+    let base = child_workspace(root, task_id);
+    if generation <= pet_store::tasks::FIRST_RUN_GENERATION {
+        return base;
+    }
+    base.parent()
+        .map(|parent| parent.join(format!("workspace-g{generation}")))
+        .unwrap_or(base)
+}
+
+/// A dynamic seam name so a test can stop one admission at one stage without stopping every
+/// other admission hitting the same stage.
+fn admission_seam(stage: &str, task_id: &str, generation: u64) -> String {
+    format!("tasks.admission.{stage}.{task_id}.gen{generation}")
+}
+
+/// The same shape for a settlement seam: one run of one child, so a test can order the threads
+/// that are about to settle it without stopping every other settlement in the process.
+fn settlement_seam(stage: &str, task_id: &str, generation: u64) -> String {
+    format!("tasks.settlement.{stage}.{task_id}.gen{generation}")
+}
+
+fn same_request_policy(left: RequestBound, right: RequestBound) -> bool {
+    match (left, right) {
+        (RequestBound::Unbounded, RequestBound::Unbounded) => true,
+        (RequestBound::Work(a), RequestBound::Work(b))
+        | (RequestBound::Exact(a), RequestBound::Exact(b))
+        | (RequestBound::Work(a), RequestBound::Exact(b))
+        | (RequestBound::Exact(a), RequestBound::Work(b)) => a == b,
+        _ => false,
+    }
 }
 
 impl ParentScope {
@@ -197,19 +291,20 @@ pub enum TaskError {
     /// `task.resume` was asked about a child that cannot be continued (F3 Task 2).
     ///
     /// One variant for every reason — still running or queued, `unknown` (the service cannot
-    /// prove whether its side effects happened), or a child this process no longer holds after a
-    /// restart — because all of them are answered the same way: **refused, with the reason**, and
-    /// nothing is started.
+    /// prove whether its side effects happened), an internal evaluator (its result is bound to
+    /// the review request that started it, see [`TaskService::resume_child`]), or a child this
+    /// process no longer holds after a restart — because all of them are answered the same way:
+    /// **refused, with the reason**, and nothing is started.
     NotResumable {
         task_id: TaskId,
         reason: String,
     },
-    /// The parent named a fish-school role that cannot spawn a child right now (F2).
+    /// The requested fish-school role cannot spawn a child right now (school off, an unknown or
+    /// parent-only role, or a legacy role kind with no built-in template).
     ///
-    /// One variant carries every reason (school off / unknown / disabled / no model / model not
-    /// in the directory) because all five are answered the same way: **refused before any side
-    /// effect**, with a sentence saying what would make it spawnable. A model that is told
-    /// "refused" without "why" retries blindly, and the user never learns what to configure.
+    /// One variant carries every reason because all of them are answered the same way:
+    /// **refused before any side effect**, with a sentence saying what would make it spawnable
+    /// (usually omitting `roleId` and letting the harness pick a built-in role).
     RoleNotAvailable {
         role_id: String,
         reason: String,
@@ -308,13 +403,13 @@ impl std::fmt::Display for TaskError {
             }
             TaskError::RoleNotAvailable { role_id, reason } => write!(
                 formatter,
-                "the role `{role_id}` cannot run a child right now: {reason}. Nothing was spawned and nothing was reserved — the work is yours to do, or the user can fix the role in 设置 › 鱼群"
+                "the role `{role_id}` cannot run a child right now: {reason}. Nothing was spawned and nothing was reserved — omit roleId to let the harness pick a built-in role, or do the work here"
             ),
             TaskError::RoleUnbuildable { role_id, reason } => write!(
                 formatter,
                 "the role `{role_id}` cannot run a child right now: {reason}. Nothing was spawned \
-                 and nothing was reserved — fix the role (or its model) in 设置 › 鱼群 / 模型, or do \
-                 the work here"
+                 and nothing was reserved — fix the model/connection facts or credential in 设置 › \
+                 模型, or do the work here"
             ),
             TaskError::DetachNotAuthorized => write!(
                 formatter,
@@ -361,14 +456,15 @@ fn directory_read_failure(error: &StoreError) -> TaskError {
     }
 }
 
-/// The role directory **as of one spawn**: the fish-school switch, the roles, the connections
-/// they point at, and the revision all of it was read from.
+/// The fish-school directory **as of one spawn**: the switch, any legacy role kinds (readable
+/// for compatibility but never driving new dispatch), the connections document the automatic
+/// model selector reads, and the revision all of it was read from.
 ///
 /// One read, one revision. The spawn records those revision numbers in the durable row, so a
 /// later reader can say "these were the facts at spawn" without asking today's directory.
 struct FishDirectory {
     enabled: bool,
-    roles: Vec<FishRole>,
+    legacy_role_kinds: BTreeMap<String, String>,
     connections: serde_json::Value,
     revision: Option<u64>,
 }
@@ -377,57 +473,132 @@ struct FishRole {
     role_id: String,
     name: String,
     kind: String,
-    enabled: bool,
-    connection_id: String,
-    model_id: String,
+    connection_id: Option<String>,
+    model_id: Option<String>,
+    /// The selector's reason and excluded-candidate summary, frozen into the execution
+    /// snapshot of this spawn; `None` when no model directory was committed (parent fallback).
+    selection: Option<crate::provider_factory::AutoModelChoice>,
+}
+
+impl FishRole {
+    fn model_ref(&self) -> Option<(String, String)> {
+        match (&self.connection_id, &self.model_id) {
+            (Some(connection), Some(model)) => Some((connection.clone(), model.clone())),
+            _ => None,
+        }
+    }
 }
 
 impl FishDirectory {
-    /// The role the parent may spawn, or the sentence that says why it may not.
-    fn ready_role(&mut self, role_id: &str) -> Result<FishRole, TaskError> {
-        let refused = |reason: &str| TaskError::RoleNotAvailable {
-            role_id: role_id.to_string(),
-            reason: reason.to_string(),
-        };
+    /// The role a spawn runs as, or the sentence that says why it may not run.
+    ///
+    /// When the school is off, a spawn without a role keeps the pre-school behaviour byte for
+    /// byte (the parent's provider, no role recorded) and a named role is refused as before.
+    /// When the school is on, the built-in role templates own the duty, scope and model:
+    /// `isolated_write` runs as `executor`, a read-only job is `reviewer` when it reads like a
+    /// check and `planner` otherwise. A legacy `roleId` is mapped to the same built-in table
+    /// (by its id or the old entry's kind); old role models, names and instructions are never
+    /// consulted. Models come from the committed connections document, main model first.
+    fn resolve_role(
+        &self,
+        requested: Option<&str>,
+        workspace_mode: WorkspaceMode,
+        task: &str,
+    ) -> Result<Option<FishRole>, TaskError> {
+        let requested = requested.map(str::trim).filter(|role| !role.is_empty());
         if !self.enabled {
-            return Err(refused(
-                "the fish school is off (设置 › 鱼群 的开关没开). A role can only spawn while the school is enabled",
-            ));
+            return match requested {
+                Some(role_id) => Err(TaskError::RoleNotAvailable {
+                    role_id: role_id.to_string(),
+                    reason: "the fish school is off (设置 › 鱼群 的开关没开). A role can only spawn while the school is enabled".to_string(),
+                }),
+                None => Ok(None),
+            };
         }
-        let Some(role) = self.roles.iter().find(|role| role.role_id == role_id) else {
-            let known: Vec<&str> = self
-                .roles
-                .iter()
-                .map(|role| role.role_id.as_str())
-                .collect();
-            return Err(refused(&format!(
-                "no such role is configured (configured: {known:?})"
-            )));
+        let template = match requested {
+            Some(role_id) => {
+                let template = match crate::tasks::roles::builtin_role(role_id) {
+                    Some(template) if template.id == "coordinator" => {
+                        return Err(TaskError::RoleNotAvailable {
+                            role_id: role_id.to_string(),
+                            reason: "the coordinator is the parent turn itself and is never dispatched as a child; use planner, executor or reviewer, or omit roleId and the harness chooses".to_string(),
+                        });
+                    }
+                    Some(template) => template,
+                    None => match self
+                        .legacy_role_kinds
+                        .get(role_id)
+                        .and_then(|kind| crate::tasks::roles::template_for_kind(kind))
+                    {
+                        Some(template) if template.id == "coordinator" => {
+                            return Err(TaskError::RoleNotAvailable {
+                                role_id: role_id.to_string(),
+                                reason: "the coordinator is the parent turn itself and is never dispatched as a child".to_string(),
+                            });
+                        }
+                        Some(template) => template,
+                        None => {
+                            return Err(TaskError::RoleNotAvailable {
+                                role_id: role_id.to_string(),
+                                reason: "no such built-in role; use planner, executor or reviewer, or omit roleId and the harness picks the duty from the job and workspaceMode".to_string(),
+                            });
+                        }
+                    },
+                };
+                // A legacy role id whose duty does not match the requested workspace scope is
+                // mapped by the same automatic rule as a role-less spawn: the scope is the
+                // authority on whether a child may write.
+                if template.workspace_mode != workspace_mode {
+                    crate::tasks::roles::auto_role_for(workspace_mode, task)
+                } else {
+                    template
+                }
+            }
+            None => crate::tasks::roles::auto_role_for(workspace_mode, task),
         };
-        if !role.enabled {
-            return Err(refused(
-                "the role is disabled in 设置 › 鱼群; enable it there before delegating to it",
-            ));
-        }
-        if role.model_id.is_empty() || role.connection_id.is_empty() {
-            return Err(refused(
-                "the role has no model yet; pick one in 设置 › 鱼群 before delegating to it",
-            ));
-        }
-        if !connections_have_model(&self.connections, &role.connection_id, &role.model_id) {
-            return Err(refused(
-                "the model this role points at is not in the connections directory any more; \
-                 pick a listed model for it in 设置 › 鱼群",
-            ));
-        }
-        Ok(FishRole {
-            role_id: role.role_id.clone(),
-            name: role.name.clone(),
-            kind: role.kind.clone(),
-            enabled: role.enabled,
-            connection_id: role.connection_id.clone(),
-            model_id: role.model_id.clone(),
-        })
+        // When no model directory was ever committed (no `assistantModelRef` and no listed
+        // model), the harness falls back to the process's own launched main model, which the
+        // child runner already holds — `role_model` stays `None` and the parent plan serves
+        // the child. Once a directory exists, an eligible model is mandatory.
+        let choice = if self.has_model_directory() {
+            Some(
+                crate::provider_factory::select_auto_role_model(&self.connections, template.kind)
+                    .map_err(|reason| TaskError::RoleUnbuildable {
+                    role_id: template.id.to_string(),
+                    reason,
+                })?,
+            )
+        } else {
+            None
+        };
+        Ok(Some(FishRole {
+            role_id: template.id.to_string(),
+            name: template.name.to_string(),
+            kind: template.kind.to_string(),
+            connection_id: choice.as_ref().map(|choice| choice.connection_id.clone()),
+            model_id: choice.as_ref().map(|choice| choice.model_id.clone()),
+            selection: choice,
+        }))
+    }
+
+    fn has_model_directory(&self) -> bool {
+        let has_main = self
+            .connections
+            .get("assistantModelRef")
+            .is_some_and(|reference| !reference.is_null());
+        let has_models = self
+            .connections
+            .get("connections")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|connection| {
+                connection
+                    .get("models")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|models| !models.is_empty())
+            });
+        has_main || has_models
     }
 
     /// Which connection/protocol the running model belongs to, from **this** document.
@@ -477,33 +648,6 @@ impl FishDirectory {
     }
 }
 
-fn connections_have_model(
-    connections: &serde_json::Value,
-    connection_id: &str,
-    model_id: &str,
-) -> bool {
-    connections
-        .get("connections")
-        .and_then(serde_json::Value::as_array)
-        .into_iter()
-        .flatten()
-        .any(|connection| {
-            connection
-                .get("connectionId")
-                .and_then(serde_json::Value::as_str)
-                == Some(connection_id)
-                && connection
-                    .get("models")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|models| {
-                        models.iter().any(|model| {
-                            model.get("id").and_then(serde_json::Value::as_str) == Some(model_id)
-                        })
-                    })
-                    .unwrap_or(false)
-        })
-}
-
 /// A process a child started, as something the service can end and then *verify* ended.
 ///
 /// Termination alone is not enough: `stopped()` is the evidence, and quiescence is only
@@ -514,12 +658,22 @@ pub trait RegisteredProcess: Send + Sync {
     fn describe(&self) -> String;
 }
 
+/// One registered process, tagged with the run generation that registered it when the owning
+/// service knew it. `None` is an unscoped registration (a direct registry used without a
+/// service); it belongs to every generation of its task.
+struct RegisteredProcessEntry {
+    task_id: TaskId,
+    generation: Option<u64>,
+    process: Arc<dyn RegisteredProcess>,
+}
+
 /// Every process a child registered, with the task it belongs to.
-type RegisteredProcesses = Vec<(TaskId, Arc<dyn RegisteredProcess>)>;
+type RegisteredProcesses = Vec<RegisteredProcessEntry>;
 
 #[derive(Clone, Default)]
 pub struct ProcessRegistry {
     inner: Arc<Mutex<RegisteredProcesses>>,
+    generations: Arc<Mutex<BTreeMap<TaskId, u64>>>,
 }
 
 impl ProcessRegistry {
@@ -527,11 +681,31 @@ impl ProcessRegistry {
         ProcessRegistry::default()
     }
 
+    /// Records which run generation is currently live for `task_id`, so a registration made
+    /// without an explicit generation belongs to the run that is actually going.
+    pub fn set_current_generation(&self, task_id: impl Into<TaskId>, generation: u64) {
+        self.generations
+            .lock()
+            .expect("process generations")
+            .insert(task_id.into(), generation);
+    }
+
     pub fn register(&self, task_id: impl Into<TaskId>, process: Arc<dyn RegisteredProcess>) {
+        let task_id = task_id.into();
+        let generation = self
+            .generations
+            .lock()
+            .expect("process generations")
+            .get(&task_id)
+            .copied();
         self.inner
             .lock()
             .expect("process registry")
-            .push((task_id.into(), process));
+            .push(RegisteredProcessEntry {
+                task_id,
+                generation,
+                process,
+            });
     }
 
     pub fn len(&self) -> usize {
@@ -542,17 +716,39 @@ impl ProcessRegistry {
         self.len() == 0
     }
 
-    /// Ends every process belonging to `task_id` (all of them when `None`) and returns the
-    /// descriptions of the ones that did **not** prove they stopped.
-    pub fn terminate(&self, task_id: Option<&str>) -> Vec<String> {
-        let entries: Vec<(TaskId, Arc<dyn RegisteredProcess>)> = self
-            .inner
+    fn matching(
+        &self,
+        task_id: Option<&str>,
+        generation: Option<u64>,
+    ) -> Vec<(TaskId, Arc<dyn RegisteredProcess>)> {
+        self.inner
             .lock()
             .expect("process registry")
             .iter()
-            .filter(|(id, _)| task_id.map(|want| want == id).unwrap_or(true))
-            .cloned()
-            .collect();
+            .filter(|entry| {
+                task_id.map(|want| want == entry.task_id).unwrap_or(true)
+                    && match (generation, entry.generation) {
+                        (None, _) | (Some(_), None) => true,
+                        (Some(want), Some(actual)) => want == actual,
+                    }
+            })
+            .map(|entry| (entry.task_id.clone(), Arc::clone(&entry.process)))
+            .collect()
+    }
+
+    /// Ends every process belonging to `task_id` (all of them when `None`) and returns the
+    /// descriptions of the ones that did **not** prove they stopped.
+    pub fn terminate(&self, task_id: Option<&str>) -> Vec<String> {
+        self.terminate_matching(task_id, None)
+    }
+
+    /// Ends only the processes registered by one run generation of `task_id`.
+    pub fn terminate_generation(&self, task_id: &str, generation: u64) -> Vec<String> {
+        self.terminate_matching(Some(task_id), Some(generation))
+    }
+
+    fn terminate_matching(&self, task_id: Option<&str>, generation: Option<u64>) -> Vec<String> {
+        let entries = self.matching(task_id, generation);
         let mut survivors = Vec::new();
         for (id, process) in entries {
             let _ = process.terminate();
@@ -565,13 +761,7 @@ impl ProcessRegistry {
 
     /// Every registered process that cannot prove it stopped.
     pub fn still_running(&self) -> Vec<String> {
-        self.inner
-            .lock()
-            .expect("process registry")
-            .iter()
-            .filter(|(_, process)| !process.stopped())
-            .map(|(id, process)| format!("{}: {}", id, process.describe()))
-            .collect()
+        self.still_running_matching(None, None)
     }
 
     /// The same question for **one** child: what of *this* task cannot prove it stopped.
@@ -579,12 +769,33 @@ impl ProcessRegistry {
     /// A per-child stop must not report the whole registry: another child's stubborn process is
     /// not evidence that the one the user stopped is still running.
     pub fn still_running_for(&self, task_id: &str) -> Vec<String> {
+        self.still_running_matching(Some(task_id), None)
+    }
+
+    /// The same question narrowed to one run generation: a new generation's processes are not
+    /// evidence about the run that was stopped.
+    pub fn still_running_for_generation(&self, task_id: &str, generation: u64) -> Vec<String> {
+        self.still_running_matching(Some(task_id), Some(generation))
+    }
+
+    fn still_running_matching(
+        &self,
+        task_id: Option<&str>,
+        generation: Option<u64>,
+    ) -> Vec<String> {
         self.inner
             .lock()
             .expect("process registry")
             .iter()
-            .filter(|(id, process)| id == task_id && !process.stopped())
-            .map(|(id, process)| format!("{}: {}", id, process.describe()))
+            .filter(|entry| {
+                task_id.map(|want| want == entry.task_id).unwrap_or(true)
+                    && match (generation, entry.generation) {
+                        (None, _) | (Some(_), None) => true,
+                        (Some(want), Some(actual)) => want == actual,
+                    }
+                    && !entry.process.stopped()
+            })
+            .map(|entry| format!("{}: {}", entry.task_id, entry.process.describe()))
             .collect()
     }
 }
@@ -596,12 +807,18 @@ pub struct ChildRunContext {
     pub parent_turn_id: String,
     pub child_session_id: String,
     pub child_branch_id: String,
+    pub role_id: Option<String>,
     pub instruction: String,
     pub workspace_mode: WorkspaceMode,
     /// Where the child works: the shared tree for `read_only`, its own snapshot for
     /// `isolated_write`.
     pub workspace_root: PathBuf,
     pub allowed_paths: Vec<String>,
+    /// `Some` only for an evaluator child (spawned by [`TaskService::spawn_evaluator`]): the files
+    /// this review was given, and the only ones its `fs.read` may touch. `Some(vec![])` is a real
+    /// set — the evaluation was handed no file, so every read is refused. `None` is an ordinary
+    /// child: it keeps the table its workspace mode allows, whatever its role is called.
+    pub evaluator_materials: Option<Vec<String>>,
     pub granted_requests: u64,
     /// The wall clock and tool time this child was given, resolved once at spawn. A runner
     /// reads it to bound its own turn; the service enforces the same numbers from outside,
@@ -626,6 +843,12 @@ pub struct ChildRunContext {
     /// first run therefore keeps the ids it always had, and every later run namespaces them
     /// with its own index.
     pub run_index: u32,
+    /// Durable run generation this run belongs to (`1` at spawn, +1 at each resume). Task
+    /// guidance targets one generation and a resumed run never receives the previous run's.
+    pub run_generation: u64,
+    /// The service this run belongs to, used by the child's `task.respond` port to write the
+    /// durable response and notify the parent's wait. Weak: a child never keeps its parent alive.
+    pub task_service: Option<std::sync::Weak<TaskService>>,
 }
 
 /// What a child runner reports back. The summary is what the parent's context pays for.
@@ -776,6 +999,12 @@ pub struct SpawnReceipt {
     /// True when tool time has no cumulative total; individual calls are bounded by no progress.
     #[serde(default)]
     pub tool_time_unlimited: bool,
+    /// The built-in role id the child actually runs as (`planner` / `executor` / `reviewer`),
+    /// after the fish school resolved it. `None` when the school is off and no role applies.
+    pub role_id: Option<String>,
+    /// Who asked for this child (`model_task_spawn` / `auto_reviewer` / `goals_evaluator`).
+    #[serde(default)]
+    pub origin: TaskOrigin,
 }
 
 /// What the parent must do with children that are still running when it ends.
@@ -791,6 +1020,9 @@ pub enum ParentFinish {
 pub struct ParentFinishReport {
     pub cancelled: Vec<TaskId>,
     pub continued: Vec<TaskId>,
+    /// Cancelled children that were still non-terminal when the drain's idle/deadline bound
+    /// ended. Non-empty ⇒ not quiescent and nothing here claims they stopped.
+    pub pending: Vec<TaskId>,
     pub released_requests: u64,
     pub quiescent: bool,
 }
@@ -808,12 +1040,15 @@ pub struct QuiescenceReport {
     pub processes_registered: usize,
     /// Registered processes that could not prove they stopped. Non-empty ⇒ not quiescent.
     pub processes_still_running: Vec<String>,
+    /// Children still non-terminal when the drain's idle/deadline bound ended. Non-empty ⇒
+    /// `quiescent = false`; their reservations and non-terminal rows stay as they are.
+    pub pending: Vec<TaskId>,
     /// Reservations given back by this cancel: only those of children whose record is **written**.
     /// A child whose settlement the store refused keeps its reservation (and its liveness claim)
     /// until that record lands — see [`TaskService::retry_pending_settlements`].
     pub released_requests: u64,
-    /// True only when every child is terminal, every process proved it stopped, and the drain
-    /// finished inside its bound.
+    /// True only when no child is pending, every child is terminal, and every process proved
+    /// it stopped.
     pub quiescent: bool,
 }
 
@@ -861,6 +1096,84 @@ struct QueuedChild {
     plan: Option<Box<dyn ChildPlan>>,
 }
 
+/// One admission that has left the queue and is preparing its run.
+///
+/// The triple is the ownership token: a later state transition, budget refund or workspace
+/// cleanup may only act while the slot still names this admission for this generation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdmissionClaim {
+    task_id: TaskId,
+    generation: u64,
+    admission_id: u64,
+}
+
+/// What one settlement attempt is entitled to close, frozen before the decision is made.
+///
+/// A settlement is about **one run**: its generation, the cancel token that run was given and
+/// the limits it was bounded by. Freezing all three in the same critical section that took the
+/// slot away from the queue (or from an admission) is what makes a stopped run's record
+/// incapable of landing on a newer one: the decision reads this ticket, never the slot's
+/// current numbers, and refuses when the slot has moved past this generation. `admission` names
+/// the admission that handed the slot over, when one did.
+#[derive(Clone)]
+struct FrozenSettlement {
+    generation: u64,
+    admission: Option<u64>,
+    cancel: CancelToken,
+    limits: ChildLimits,
+}
+
+/// The delivery candidate a seal belongs to.
+///
+/// A turn that has formed its delivery snapshot must not admit a child run behind it: that run
+/// would be work nobody joined. The seal therefore belongs to **one** candidate — the frozen
+/// merge `merge_readiness` formed and the answer it was formed under — and not to the turn. A
+/// later answer means the turn went back to work (a verification follow-up, or a review that
+/// sent it back), so the candidate was abandoned and the seal it carried goes with it.
+struct DeliveryCandidate {
+    /// The frozen merge this candidate would commit; `None` when the delivery had nothing to
+    /// merge (`Ready(None)`).
+    digest: Option<String>,
+    /// The newest published answer on the turn's branch when the candidate was formed. A
+    /// different one at resume time is the turn's rework.
+    answer: Option<String>,
+}
+
+/// What a queued cancellation found, so the caller can report the truth instead of claiming
+/// a queued child always settled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AdmissionState {
+    Ready,
+    /// Still owned by this claim, but the run must not start (cancelled or dispatch closed).
+    Cancelled,
+    /// The slot no longer names this claim: another path settled or advanced the generation.
+    Lost,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QueuedCancelOutcome {
+    /// The FIFO entry or the admitting placeholder was closed and its settlement published.
+    Settled,
+    /// The cancellation was requested but the settlement has not been written/published yet.
+    Pending,
+    /// The child is no longer queued: it has moved to (or is already) running, and the caller
+    /// must take the real running-cancel path.
+    Running,
+    /// The child was already terminal when the cancellation reached the lock.
+    AlreadySettled,
+    /// The slot now names a different run generation: the observed run ended and the caller
+    /// must not act on the generation that replaced it.
+    GenerationMoved,
+    /// There is no such live child.
+    Missing,
+}
+
+struct ChildDeadlineUsage {
+    identity: pet_kernel::Identity,
+    usage: pet_kernel::event::TurnUsage,
+    deadline: pet_loop::recovery::ChildDeadline,
+}
+
 /// A settlement between "decided" and "written down".
 ///
 /// Built before the durable write and cleared only after that write lands, so a refused attempt
@@ -868,8 +1181,6 @@ struct QueuedChild {
 /// lines and the reservation they belong to. Recomputing it on the retry would read a cancel token
 /// that has since been tripped, and would rewrite a run that committed as a stop that never
 /// happened.
-type ChildDeadlineUsage = (pet_kernel::Identity, pet_kernel::event::TurnUsage);
-
 struct PendingSettlement {
     deadline_usage: Option<ChildDeadlineUsage>,
     /// The run this record is about; the store's guard is this number.
@@ -886,12 +1197,123 @@ struct PendingSettlement {
     failure: Option<String>,
 }
 
+/// Why a settlement's durable write did not land.
+enum SettlementWriteFailure {
+    /// The row belongs to another run now (its state or generation moved). Replaying the same
+    /// frozen record cannot succeed until something outside changes the row, so the background
+    /// retry stops; an explicit retry stays possible.
+    Conflict(String),
+    /// A transient store refusal. The frozen record stays pending and is retried.
+    Refused(String),
+}
+
+impl SettlementWriteFailure {
+    fn message(&self) -> &str {
+        match self {
+            SettlementWriteFailure::Conflict(text) | SettlementWriteFailure::Refused(text) => text,
+        }
+    }
+}
+
+/// What one settlement attempt did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SettlementPublish {
+    /// The record is durable and every published fact (phase, result, refund, liveness release,
+    /// listeners, parent reclamation) now reflects it.
+    Published,
+    /// A transient write failure kept the frozen record pending; retry it later.
+    Retryable,
+    /// The row is another generation's now; the record stays pending for an explicit retry but
+    /// automatic retries must stop.
+    Conflict,
+    /// Nothing was pending or the slot/parent state was already gone.
+    Inactive,
+}
+
+struct LiveTaskSnapshot {
+    state: ChildState,
+    identity: TaskIdentity,
+    origin: TaskOrigin,
+    detached: bool,
+}
+
+fn same_frozen_result(existing: &TaskResultRow, expected: &TaskResultRow) -> bool {
+    existing.task_id == expected.task_id
+        && existing.parent_turn_id == expected.parent_turn_id
+        && existing.result_revision == expected.result_revision
+        && existing.kind == expected.kind
+        && existing.summary == expected.summary
+        && existing.result_ref == expected.result_ref
+        && existing.artifact_refs == expected.artifact_refs
+        && existing.verification_state == expected.verification_state
+        && existing.base_digest == expected.base_digest
+        && existing.changed_paths == expected.changed_paths
+        && existing.requests_used == expected.requests_used
+        && existing.recorded_at == expected.recorded_at
+}
+
+/// Whether the durable row and result already hold exactly this frozen settlement.
+///
+/// The settlement transaction commits the terminal row and its result together, guarded by
+/// the run generation; the row's projected state may already be `pending_publication` when
+/// that commit succeeded but its lane publication did not. A different generation, state or
+/// result is not this settlement and stays a real conflict.
+fn committed_settlement_matches(
+    store: &Store,
+    pending: &PendingSettlement,
+) -> Result<bool, StoreError> {
+    if store.task_generation(&pending.row.task_id)? != Some(pending.generation) {
+        return Ok(false);
+    }
+    let rows = store.task_children(&pending.row.parent_turn_id)?;
+    let Some(row) = rows.iter().find(|row| row.task_id == pending.row.task_id) else {
+        return Ok(false);
+    };
+    if row.state != pending.wanted && row.state != pet_store::tasks::PENDING_PUBLICATION_STATE {
+        return Ok(false);
+    }
+    let results = store.task_results(&pending.row.parent_turn_id)?;
+    Ok(results
+        .iter()
+        .any(|result| same_frozen_result(result, &pending.row)))
+}
+
+fn identity_from_task_child(row: &TaskChildRow) -> TaskIdentity {
+    TaskIdentity {
+        role_id: row.role_id.clone(),
+        role_name: row.role_name.clone(),
+        role_kind: row.role_kind.clone(),
+        role_connection_id: row.role_model_connection_id.clone(),
+        role_model_id: row.role_model_id.clone(),
+        provider: row.model_provider.clone(),
+        connection_id: row.model_connection_id.clone(),
+        model_id: row.model_id.clone(),
+        protocol: row.model_protocol.clone(),
+        config_revision: row.config_revision,
+    }
+}
+
+fn read_json_column(text: &str) -> serde_json::Value {
+    if text.trim().is_empty() {
+        return serde_json::Value::Null;
+    }
+    serde_json::from_str(text).unwrap_or(serde_json::Value::Null)
+}
+
+#[derive(Clone)]
+struct StartedLineage {
+    last_generation: u64,
+    base: Arc<BTreeMap<String, String>>,
+}
+
 pub(super) struct ChildSlot {
     pub(super) state: ChildState,
     /// The execution-time snapshot recorded at spawn (§13.1). It lives on the slot rather than
     /// on `ChildState` so the fold's own event payloads do not grow a field none of them read;
     /// `tree()` and `task.read` are the two readers.
     identity: TaskIdentity,
+    /// Where the child came from; survives a resume and every live/durable projection.
+    origin: TaskOrigin,
     cancel: CancelToken,
     /// The resolved wall clock and one tool-time clock for this child. The clock is shared
     /// with the runner's tool wrapper and read here at settlement, which is how the result
@@ -901,7 +1323,13 @@ pub(super) struct ChildSlot {
     /// is spawned: a `JoinHandle` stored afterwards has a window in which a cancel sees `None` and
     /// the child is never awaited, which is exactly how a drain reports `settled: 1` for two
     /// children (W16-D6 red 2).
-    done: Option<tokio::sync::oneshot::Receiver<()>>,
+    ///
+    /// It is a **shared** notice, not a token: every waiter (the evaluator's `wait_evaluator` and a
+    /// cancel's bounded drain) clones the receiver, and the last value stays readable, so a notice
+    /// that already fired answers at once. Nobody `take()`s it — an exclusive hand-off is how a
+    /// waiter that woke first made the cancel blind and let it settle a child that was still
+    /// exiting (Astra P1-3).
+    done: Option<tokio::sync::watch::Receiver<bool>>,
     pub(super) consumed: bool,
     /// The last step this child reported, so a repeated report is a heartbeat rather than a
     /// second history line.
@@ -916,11 +1344,25 @@ pub(super) struct ChildSlot {
     /// `Some` while this child is queued: what `admit_next` needs to start it. Taken (set to
     /// `None`) the moment it is admitted, so a slot can never be started twice.
     queued: Option<Box<QueuedChild>>,
+    /// The admission currently preparing this child's run. A placeholder built under the
+    /// parent-state lock before the queue payload is handed to the admission thread; every
+    /// later state change, refund and workspace cleanup checks this triple.
+    admitting: Option<AdmissionClaim>,
     /// The child's own branch, its instruction and the paths it was scoped to. Kept on the slot
     /// because a **resume** continues this child: same session, same branch, same reach — the
     /// row carries the identity, and these three are what the next run needs to be that child.
     child_branch_id: String,
     allowed_paths: Vec<String>,
+    /// `Some` only when the child was spawned by [`TaskService::spawn_evaluator`]: this is a
+    /// review, and the values are the **only** files it may read (the material set). `None` is an
+    /// ordinary child — its tool table follows its workspace mode, and its role's name decides
+    /// nothing (Astra P2-6).
+    ///
+    /// This flag plus [`ChildSlot::allowed_paths`] is the single source of truth: `spawn_evaluator`
+    /// is the only writer, admission projects it into [`ChildRunContext`], and no resume of an
+    /// evaluator is admitted at all ([`TaskService::resume_child`] refuses it), so there is no
+    /// path on which the material set and the run it is handed to can disagree.
+    evaluator_materials: Option<Vec<String>>,
     /// How many times this child has been started (F3 Task 4). `0` until it runs; a resume
     /// bumps it, and the run namespaces its turn/submission ids with it.
     runs: u32,
@@ -934,6 +1376,10 @@ pub(super) struct ChildSlot {
     /// moves the row's generation and this field is set from what it returned, so a settlement can
     /// never close a run the slot is not about.
     run_generation: u64,
+    /// `Some` exactly when at least one generation has launched (`runs > 0`): holds the last
+    /// started generation and the lineage's immutable original parent base together, so a
+    /// started generation cannot be paired with a separately missing base by construction.
+    started_lineage: Option<StartedLineage>,
     /// The settlement this child is owed and has not had written down yet. `Some` is the service
     /// saying "this child is deliberately left non-terminal": its record was refused, so a
     /// terminal phase published over it would state a fact the store does not have. The retry
@@ -943,6 +1389,11 @@ pub(super) struct ChildSlot {
     /// (a stop racing a child that outlived its own drain) leaves it alone instead of writing it
     /// twice, refunding twice or adding two history lines.
     settle_in_flight: bool,
+    /// `true` while this run generation can still receive messages. The settlement decision
+    /// closes it in the same critical section that marks `settle_in_flight`, so a parent send
+    /// or child respond cannot be accepted after the run has already ended and no next model
+    /// boundary remains to deliver it.
+    accepting_messages: bool,
 }
 
 /// What a parent turn left behind when its state was reclaimed.
@@ -969,11 +1420,19 @@ pub(super) struct ParentState {
     /// owns it is running against a number somebody stated. Read at spawn, so a later top-up
     /// does not retroactively widen a child that already resolved its bounds.
     explicit_wall_clock_ms: Option<u64>,
+    /// The instant the parent's stated wall clock runs out, when one was stated. Used as the
+    /// hard ceiling for a cancel drain; `None` leaves the configured idle drain as the bound.
+    wall_clock_deadline: Option<Instant>,
     dispatch_open: bool,
     /// The parent turn reached its terminal. The state is kept after this only for the
     /// children still running; see [`TaskService::end_turn`] and [`TaskService::settle`].
     parent_finished: bool,
     merge: Option<FrozenMerge>,
+    /// `Some` while the turn holds a delivery candidate: the snapshot `merge_readiness` formed
+    /// and the answer it was formed under. An ordinary resume is refused while the candidate is
+    /// still the turn's current intent, and released (with the frozen merge) the moment the turn
+    /// answers again — the rework a follow-up or a review hands back.
+    delivery: Option<DeliveryCandidate>,
     pub(super) children: BTreeMap<TaskId, ChildSlot>,
     /// Queued children in the order the parent asked for them: admission walks this front to
     /// back, which is what makes "the next one starts" follow the batch's own order rather than
@@ -988,14 +1447,41 @@ impl ParentState {
         ParentState {
             pool: Arc::new(Mutex::new(BudgetPool::with_bound(parent_turn_id, bound))),
             explicit_wall_clock_ms: None,
+            wall_clock_deadline: None,
             dispatch_open: true,
             parent_finished: false,
             merge: None,
+            delivery: None,
             children: BTreeMap::new(),
             queue: VecDeque::new(),
             events: Vec::new(),
             workspace_root,
         }
+    }
+
+    /// Live child duty state shared by the refusal facts and `task.list`: every non-terminal
+    /// child (spawned, running, and queued — a queued child has not settled) and the subset
+    /// waiting in the admission queue. One helper so a refusal and the tree cannot disagree.
+    fn child_duty_counts(&self) -> (u64, u64) {
+        let pending = self
+            .children
+            .values()
+            .filter(|slot| !slot.state.phase.is_terminal())
+            .count() as u64;
+        (pending, self.queue.len() as u64)
+    }
+
+    /// Capacity is held by a running child **and** by an admission that has already left the
+    /// FIFO queue and is preparing its run. Counting only `Running` let a concurrent spawn
+    /// take the same free slot an admission was still preparing.
+    fn active_execution_count(&self) -> usize {
+        self.children
+            .values()
+            .filter(|slot| {
+                !slot.state.phase.is_terminal()
+                    && (slot.state.phase == ChildPhase::Running || slot.admitting.is_some())
+            })
+            .count()
     }
 }
 
@@ -1006,8 +1492,179 @@ pub struct TaskService {
     store: Option<Store>,
     root: PathBuf,
     counter: AtomicU64,
+    next_admission: AtomicU64,
     parents: Mutex<BTreeMap<String, ParentState>>,
     processes: Arc<ProcessRegistry>,
+    /// Waiters that need to know a child's state or result changed; called outside every lock.
+    listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    published: Mutex<Option<PublishedNotifier>>,
+    /// Automatic settlement retries currently running, keyed by `(task, generation)`. One
+    /// frozen record has exactly one retry loop even when several paths observe the same
+    /// `Retryable` outcome; the key is released when the loop ends or the service drops.
+    retrying: Mutex<BTreeSet<(TaskId, u64)>>,
+    /// Per-task message admission gate. A send/respond holds it from the state check through
+    /// the durable write; settlement decision holds it when closing `accepting_messages`.
+    /// Lock order is admission → parents → branch publication gate, so the branch gate a child
+    /// publisher holds never waits behind a sender that is waiting for that same gate.
+    admissions: Mutex<BTreeMap<TaskId, Arc<Mutex<()>>>>,
+}
+
+/// What a cancel drain observes for one child: any change in these fields resets that child's
+/// idle timer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChildDrainFingerprint {
+    phase: ChildPhase,
+    progress_at_ms: u64,
+    progress_total: u64,
+    progress_note: Option<String>,
+    survivors: Vec<String>,
+    high_watermark: Option<u64>,
+}
+
+struct DrainTarget {
+    task_id: TaskId,
+    generation: u64,
+    done: Option<tokio::sync::watch::Receiver<bool>>,
+}
+
+/// Waits until a child's shared completion notice says its run is over.
+///
+/// `false` means the sender disappeared without announcing (the run task is gone, so no
+/// settlement will ever be published). Late waiters are not a problem: the notice is a watch
+/// value, so one that already fired answers immediately.
+async fn await_child_done(receiver: &mut tokio::sync::watch::Receiver<bool>) -> bool {
+    loop {
+        let done = *receiver.borrow_and_update();
+        if done {
+            return true;
+        }
+        if receiver.changed().await.is_err() {
+            return false;
+        }
+    }
+}
+
+/// What a delivery-time merge read found.
+///
+/// This is the **only** delivery-time read: it never waits, so it cannot open a second
+/// close window behind [`TurnSession::await_finished_children`]. The closing wait owns the
+/// idle/wall/cancel budget; this snapshot only reports what that owner left behind.
+/// Pure must-join set of running children from in-memory slots and durable rows (no mutation).
+fn merge_running_joins(state: &ParentState, rows: &[TaskChildRow]) -> Vec<String> {
+    let durable_pending = rows
+        .iter()
+        .filter(|row| delivery::must_join_before_delivery(row.detached, &row.state))
+        .map(|row| row.task_id.clone())
+        .collect::<Vec<_>>();
+    let complete_in_durable = |task_id: &str| {
+        rows.iter()
+            .find(|row| row.task_id == task_id)
+            .is_some_and(|row| delivery::settlement_complete(&row.state))
+    };
+    let mut running = Vec::new();
+    for (task_id, slot) in &state.children {
+        if slot.state.phase.is_terminal() || complete_in_durable(task_id) {
+            continue;
+        }
+        if slot.must_join_before_delivery() {
+            running.push(task_id.clone());
+        }
+    }
+    for task_id in durable_pending {
+        if !running.contains(&task_id) {
+            running.push(task_id);
+        }
+    }
+    running
+}
+
+#[derive(Clone, Debug)]
+pub enum MergeReadiness {
+    /// No child of this turn still holds the delivery join. `Some` is a frozen plan the
+    /// model can be asked to approve; `None` means there is no write-capable result to
+    /// merge.
+    Ready(Option<pet_tools::task_merge::MergeProposal>),
+    /// At least one non-detached child of this turn has not settled. The names are those
+    /// children, so a caller can report the same `quiescence_pending` set the close wait
+    /// reported instead of inventing a second one.
+    Pending { running: Vec<String> },
+    /// A settled, write-capable result has not been adopted by an answered request yet.
+    /// Merging it now would fold work into the tree under an answer that never saw it, so
+    /// the merge is refused and the result stays offered for adoption.
+    Changed {
+        task_id: String,
+        result_revision: u64,
+    },
+}
+
+/// A refused parent charge and the facts frozen at that refusal.
+pub(crate) struct ParentChargeFailure {
+    pub error: BudgetError,
+    pub facts: Option<Box<pet_kernel::ports::ParentBudgetFacts>>,
+}
+
+impl ParentChargeFailure {
+    pub fn into_parts(self) -> (BudgetError, Option<pet_kernel::ports::ParentBudgetFacts>) {
+        (self.error, self.facts.map(|facts| *facts))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MergeFailureKind {
+    None,
+    /// A conditional publish refused because a third-party version (or its absence) won.
+    Conflict,
+    /// A published file's per-file rewind credential could not be recorded.
+    Credential,
+    /// A published file's previous-version backup could not be cleaned up; the backup remains
+    /// as the named recovery clue.
+    Cleanup,
+}
+
+/// One merge commit's file-publishing state: the published files, the rollback records and the
+/// rewind credentials every published file owes. Both the frozen and the rebuilt commit paths
+/// drive this same object so publishing, credential recording and failure handling cannot drift.
+struct MergeBatch {
+    rewind_commits: Vec<pet_kernel::ports::RewindCommit>,
+    applied: Vec<MergeWrite>,
+    written: Vec<String>,
+    deleted: Vec<String>,
+    failure: MergeFailureKind,
+}
+
+impl MergeBatch {
+    fn new() -> MergeBatch {
+        MergeBatch {
+            rewind_commits: Vec::new(),
+            applied: Vec::new(),
+            written: Vec::new(),
+            deleted: Vec::new(),
+            failure: MergeFailureKind::None,
+        }
+    }
+
+    fn applied_paths(&self) -> Vec<String> {
+        self.written
+            .iter()
+            .chain(self.deleted.iter())
+            .map(|path| path.to_string())
+            .collect()
+    }
+}
+
+struct MergePublishContext<'a> {
+    root: &'a Path,
+    plan: &'a FrozenMerge,
+    identity: &'a pet_kernel::Identity,
+    turn: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct MergeFailureContext<'a> {
+    identity: &'a pet_kernel::Identity,
+    turn: &'a str,
+    digest: &'a str,
+    rebuilt: bool,
 }
 
 impl TaskService {
@@ -1022,13 +1679,103 @@ impl TaskService {
             store: None,
             root: root.into(),
             counter: AtomicU64::new(0),
+            next_admission: AtomicU64::new(0),
             parents: Mutex::new(BTreeMap::new()),
             processes: Arc::new(ProcessRegistry::new()),
+            listeners: Mutex::new(Vec::new()),
+            published: Mutex::new(None),
+            retrying: Mutex::new(BTreeSet::new()),
+            admissions: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    fn admission_for(&self, task_id: &str) -> Arc<Mutex<()>> {
+        self.admissions
+            .lock()
+            .expect("message admissions")
+            .entry(task_id.to_string())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .clone()
+    }
+
+    pub fn set_published_notifier(self: &Arc<Self>, notifier: PublishedNotifier) {
+        let service = Arc::downgrade(self);
+        let wrapped: PublishedNotifier = Arc::new(move |event| {
+            notifier(event);
+            // The durable publication is the moment a waiter may observe a new fact. Waking
+            // projection observers here (while keeping the in-memory tail's own notify) closes
+            // the gap where a result was visible but the original waiter was still asleep.
+            if let Some(service) = service.upgrade() {
+                service.notify_changes();
+            }
+        });
+        if let Some(store) = &self.store {
+            store.set_branch_published_notifier(Arc::clone(&wrapped));
+        }
+        *self.published.lock().expect("published notifier") = Some(wrapped);
+    }
+
+    pub fn published_notifier(&self) -> Option<PublishedNotifier> {
+        self.published.lock().expect("published notifier").clone()
+    }
+
+    /// Records a late tool result for a sealed turn and fans the whole published batch to the
+    /// service's live display/fanout.
+    ///
+    /// `TurnRunner::record_late_result` keeps its plain signature for callers with no sink; the
+    /// service owns the production sink so a late fact is delivered to live consumers in the
+    /// same log order replay sees it, including rows this publish incidentally made visible.
+    /// The runner remains the single owner of the durable record and its idempotent claim.
+    pub fn record_late_result_published(
+        &self,
+        runner: &pet_loop::TurnRunner,
+        identity: &pet_kernel::Identity,
+        operation_id: &str,
+        outcome: pet_kernel::event::Outcome,
+        summary: &str,
+    ) -> Result<
+        (
+            pet_kernel::event::EventEnvelope,
+            Vec<pet_kernel::event::EventEnvelope>,
+        ),
+        pet_loop::LoopError,
+    > {
+        let notifier = self.published_notifier();
+        runner.record_late_result_published(identity, operation_id, outcome, summary, &|event| {
+            if let Some(notifier) = &notifier {
+                notifier(event);
+            }
+        })
+    }
+
+    fn task_messages(&self, store: Store) -> TaskMessages {
+        match self.published.lock().expect("published notifier").clone() {
+            Some(notifier) => TaskMessages::with_notifier(store, notifier),
+            None => TaskMessages::new(store),
+        }
+    }
+
+    /// Registers a callback for child starts, settlements, responses and durable progress.
+    /// The unified wait and closing drain use it instead of re-reading projections on a timer.
+    pub fn observe_changes(&self, listener: Arc<dyn Fn() + Send + Sync>) {
+        self.listeners
+            .lock()
+            .expect("task listeners")
+            .push(listener);
+    }
+
+    pub(crate) fn notify_changes(&self) {
+        let listeners = self.listeners.lock().expect("task listeners").clone();
+        for listener in listeners {
+            listener();
+        }
     }
 
     /// The same service with the durable record attached. Called before the service is shared.
     pub fn with_store(mut self: Arc<Self>, store: Store) -> Arc<TaskService> {
+        if let Some(notifier) = self.published_notifier() {
+            store.set_branch_published_notifier(notifier);
+        }
         Arc::get_mut(&mut self)
             .expect("the service is attached to the store before it is shared")
             .store = Some(store);
@@ -1039,11 +1786,11 @@ impl TaskService {
         self.config
     }
 
-    /// The fish-school directory as of *now*, plus the revision it was read at (F2).
+    /// The fish-school directory as of *now*: the switch, legacy role kinds, the connections
+    /// document and the revision it was read at.
     ///
-    /// Read from the store on every spawn rather than cached: a role the user enabled a moment
-    /// ago must be spawnable in the next turn, and a role they disabled must stop being
-    /// spawnable at once. The document is the only source — this never looks at a Python
+    /// Read from the store on every spawn rather than cached: a switch or model change must
+    /// reach the next spawn. The document is the only source — this never looks at a Python
     /// projection, a launch argument or a provider instance.
     ///
     /// A store that **cannot answer** is an [`Err`], never an empty document. `None` is the
@@ -1066,52 +1813,60 @@ impl TaskService {
             .and_then(|school| school.get("enabled"))
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
-        let mut roles = Vec::new();
+        // Legacy `roles[]` documents remain readable so an old profile keeps opening; only the
+        // id→kind mapping is kept to translate an old `roleId` into a built-in template. The
+        // old model references, names and instructions never drive a new dispatch.
+        let mut legacy_role_kinds = BTreeMap::new();
         for role in school
             .and_then(|school| school.get("roles"))
             .and_then(serde_json::Value::as_array)
             .into_iter()
             .flatten()
         {
-            let text = |key: &str| {
-                role.get(key)
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string()
-            };
-            let connection_id = role
-                .get("modelRef")
-                .and_then(|reference| reference.get("connectionId"))
+            let role_id = role
+                .get("roleId")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            let model_id = role
-                .get("modelRef")
-                .and_then(|reference| reference.get("modelId"))
+            let kind = role
+                .get("kind")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            roles.push(FishRole {
-                role_id: text("roleId"),
-                name: text("name"),
-                kind: text("kind"),
-                enabled: role
-                    .get("enabled")
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true),
-                connection_id,
-                model_id,
-            });
+            if !role_id.is_empty() && !kind.is_empty() {
+                legacy_role_kinds.insert(role_id, kind);
+            }
         }
         Ok(FishDirectory {
             enabled,
-            roles,
+            legacy_role_kinds,
             connections: document,
             revision,
         })
+    }
+
+    /// Whether the committed connections document has the fish-school switch on.
+    ///
+    /// Used for the model-facing tool schema: the automatic spawn contract only appears while
+    /// the school is enabled, so a school-off request keeps the legacy task schema byte for
+    /// byte. A store that cannot be read answers `false` (the legacy schema).
+    pub fn fish_school_enabled(&self) -> bool {
+        match &self.store {
+            Some(store) => store
+                .config_get(crate::config_service::CONNECTIONS_NAMESPACE)
+                .ok()
+                .flatten()
+                .and_then(|row| {
+                    row.document
+                        .get("fishSchool")
+                        .and_then(|school| school.get("enabled"))
+                        .and_then(serde_json::Value::as_bool)
+                })
+                .unwrap_or(false),
+            None => false,
+        }
     }
 
     /// The store this service writes its task facts to, when it has one.
@@ -1134,6 +1889,15 @@ impl TaskService {
                     .get(task_id)
                     .map(|slot| slot.identity.clone())
             })
+    }
+
+    /// Where one child this process holds came from (`task.read`).
+    pub fn origin_of(&self, task_id: &str) -> Option<TaskOrigin> {
+        self.parents
+            .lock()
+            .expect("task state")
+            .values()
+            .find_map(|state| state.children.get(task_id).map(|slot| slot.origin))
     }
 
     /// The tool table offers `task.*` only when subtasks are on.
@@ -1162,6 +1926,66 @@ impl TaskService {
         format!("task:{}-{:04}", pet_kernel::time::now_epoch_millis(), n)
     }
 
+    fn next_admission_id(&self) -> u64 {
+        self.next_admission.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// Charges one parent request and, on refusal, freezes the refusal facts in the **same**
+    /// `parents → pool` critical section.
+    ///
+    /// Reading `ParentBudgetFacts` after releasing the pool let a child settle and refund in
+    /// between, turning a real zero-balance refusal into "the pool has 2 left, but the request
+    /// was refused". The pool is found by identity, and both locks are always taken in the
+    /// service's one order (parents first, then pool); no path takes them the other way round.
+    pub(crate) fn charge_parent_pool(
+        &self,
+        pool: &Arc<Mutex<BudgetPool>>,
+        wrap_up: bool,
+    ) -> Result<(), ParentChargeFailure> {
+        let parents = self.parents.lock().expect("task state");
+        let found = parents
+            .values()
+            .find(|state| Arc::ptr_eq(&state.pool, pool));
+        match found {
+            Some(state) => {
+                let (pending_children, queued_children) = state.child_duty_counts();
+                let mut guard = state.pool.lock().expect("budget pool");
+                let charge = if wrap_up {
+                    guard.charge_parent_wrap_up()
+                } else {
+                    guard.charge_parent()
+                };
+                match charge {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        pet_kernel::failpoint::hit(
+                            "tasks.budget.after_charge_failure_before_facts",
+                        );
+                        let facts = guard.refusal_facts(
+                            error.requested,
+                            error.accounting_overflow,
+                            pending_children,
+                            queued_children,
+                        );
+                        Err(ParentChargeFailure {
+                            error,
+                            facts: Some(Box::new(facts)),
+                        })
+                    }
+                }
+            }
+            None => {
+                let mut guard = pool.lock().expect("budget pool");
+                let charge = if wrap_up {
+                    guard.charge_parent_wrap_up()
+                } else {
+                    guard.charge_parent()
+                };
+                charge.map_err(|error| ParentChargeFailure { error, facts: None })
+            }
+        }
+    }
+
     /// Reuse an existing meter only when the caller agrees on its policy.
     pub fn begin_turn(
         &self,
@@ -1183,10 +2007,15 @@ impl TaskService {
         wall_clock_ms: Option<u64>,
     ) -> Result<Arc<Mutex<BudgetPool>>, String> {
         let bound = RequestBound::from_work(work_requests)?;
+        let workspace = workspace_root.into();
+        recover_merge_backups_in(&workspace)
+            .map_err(|error| format!("merge backup recovery failed before turn start: {error}"))?;
         let mut parents = self.parents.lock().expect("task state");
-        let state =
-            self.parent_state(&mut parents, parent_turn_id, workspace_root.into(), bound)?;
+        let state = self.parent_state(&mut parents, parent_turn_id, workspace, bound)?;
         state.explicit_wall_clock_ms = wall_clock_ms.filter(|value| *value > 0);
+        state.wall_clock_deadline = state
+            .explicit_wall_clock_ms
+            .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
         Ok(Arc::clone(&state.pool))
     }
 
@@ -1200,7 +2029,13 @@ impl TaskService {
         use std::collections::btree_map::Entry;
         match parents.entry(owner.to_owned()) {
             Entry::Occupied(entry) => {
-                if entry.get().pool.lock().expect("budget pool").bound() != bound {
+                // `begin_turn(Some(n))` records the production parent's `Work(n)` bound; a
+                // test/caller that builds a standalone `ParentScope::turn(..., n)` asks for the
+                // same work-request ceiling as `Exact(n)`. The two name the same cap for the
+                // shared pool, so they are compatible; `Unbounded` vs finite (and different
+                // numbers) still conflict.
+                let existing = entry.get().pool.lock().expect("budget pool").bound();
+                if !same_request_policy(existing, bound) {
                     return Err(format!("conflicting request policy for {owner}"));
                 }
                 Ok(entry.into_mut())
@@ -1319,7 +2154,7 @@ impl TaskService {
     ///
     /// The pool is never dropped earlier than this: both turn entry points call it after
     /// `run_turn` returned.
-    pub fn end_turn(&self, parent_turn_id: &str) -> EndTurnReport {
+    pub fn end_turn(self: &Arc<Self>, parent_turn_id: &str) -> EndTurnReport {
         // A turn that ended **normally** must not cancel a detached child that was still waiting
         // for a slot: the queue is exactly where the work the user's school authorized sits until
         // capacity frees, and `admit_next` keeps starting it after the turn is gone. A turn that
@@ -1370,7 +2205,7 @@ impl TaskService {
     /// what was dropped, or `None` when the state was kept (a child is still running) or was
     /// never created.
     fn drop_finished_turn(&self, parent_turn_id: &str) -> Option<EndTurnReport> {
-        let (ledger, released, audit_error) = {
+        let (ledger, released, audit_error, task_ids) = {
             let mut parents = self.parents.lock().expect("task state");
             let state = parents.get(parent_turn_id)?;
             if !state.parent_finished
@@ -1392,9 +2227,15 @@ impl TaskService {
             if let Some(error) = &audit_error {
                 eprintln!("task_budget write for {parent_turn_id}: {error}");
             }
+            let task_ids: Vec<TaskId> = state.children.keys().cloned().collect();
             parents.remove(parent_turn_id);
-            (ledger, released, audit_error)
+            (ledger, released, audit_error, task_ids)
         };
+        let mut admissions = self.admissions.lock().expect("message admissions");
+        for task_id in task_ids {
+            admissions.remove(&task_id);
+        }
+        drop(admissions);
         Some(EndTurnReport {
             kept: false,
             live_children: 0,
@@ -1454,6 +2295,36 @@ impl TaskService {
         self.spawn_with_brief(parent, request, None).await
     }
 
+    /// Spawns an **evaluator** child: the review role's one job.
+    ///
+    /// The binding is the evaluator flag. It is the only thing that makes a child a review, and
+    /// it is also where the material set comes from: the request's `allowed_paths` are the files
+    /// the review was handed, and the child's `fs.read` may touch exactly those (an empty set
+    /// reads nothing). A child whose role is merely *called* `reviewer` is an ordinary task and
+    /// keeps its own policy.
+    pub async fn spawn_evaluator(
+        self: &Arc<Self>,
+        parent: &ParentScope,
+        mut request: SpawnRequest,
+        binding: pet_store::tasks::EvaluatorBinding,
+    ) -> Result<SpawnReceipt, TaskError> {
+        if request.workspace_mode != WorkspaceMode::ReadOnly
+            || request.role_id.as_deref() != Some("reviewer")
+            || request.detach
+            || !binding.task_id.is_empty()
+            || binding.parent_turn_id != parent.parent_turn_id
+        {
+            return Err(TaskError::EmptyInstruction);
+        }
+        // This entry is the goals evaluator's child. An explicit origin from a future caller is
+        // kept; a plain default would otherwise misattribute it as a model task.spawn.
+        if request.origin == TaskOrigin::ModelTaskSpawn {
+            request.origin = TaskOrigin::GoalsEvaluator;
+        }
+        self.spawn_with_brief_internal(parent, request, None, Some(binding))
+            .await
+    }
+
     /// Start a **batch** (F3 Task 1): one shared brief, 2–4 role jobs, input order preserved.
     ///
     /// Two phases, and the boundary between them is the whole point:
@@ -1466,10 +2337,10 @@ impl TaskService {
     ///    and is **recorded per item**: `started` with its id, or `not_started` with the reason.
     ///    Nothing is silently dropped: the caller gets one entry per input, always.
     ///
-    /// The write-conflict rule (two `isolated_write` items whose paths overlap) is enforced by
-    /// `pet-tools`, which owns the JSON spelling of those paths; this phase re-checks the shape
-    /// (counts, duplicates, empty brief, ready roles) so a caller that bypasses the tool cannot
-    /// start a batch the tool would have refused.
+    /// The write-conflict rule (two `isolated_write` items whose paths overlap) is owned by
+    /// `pet-tools::tasks::conflicting_write_overlap`; this preflight calls the same function
+    /// with the typed spawn paths so a caller that bypasses the tool cannot start a batch the
+    /// tool would have refused, and the two layers cannot drift apart.
     pub async fn spawn_batch(
         self: &Arc<Self>,
         parent: &ParentScope,
@@ -1484,7 +2355,7 @@ impl TaskService {
         let shared = batch.shared;
         let mut items = Vec::with_capacity(batch.items.len());
         for (index, item) in batch.items.into_iter().enumerate() {
-            let role_id = item.request.role_id.clone().unwrap_or_default();
+            let requested_role = item.request.role_id.clone().unwrap_or_default();
             let brief = shared.narrowed_by(&item.brief);
             match self
                 .spawn_with_brief(parent, item.request, Some(brief))
@@ -1492,6 +2363,7 @@ impl TaskService {
             {
                 Ok(receipt) => {
                     let queued = receipt.status == "queued";
+                    let role_id = receipt.role_id.clone().unwrap_or(requested_role);
                     items.push(BatchItemOutcome {
                         index,
                         role_id,
@@ -1503,7 +2375,7 @@ impl TaskService {
                 }
                 Err(error) => items.push(BatchItemOutcome {
                     index,
-                    role_id,
+                    role_id: requested_role,
                     task_id: None,
                     started: false,
                     queued: false,
@@ -1548,7 +2420,7 @@ impl TaskService {
         // The directory is a store read like any other: a read the store cannot answer refuses
         // the whole batch with the store's own sentence, instead of being read as "no school
         // configured" (every role would look unknown and the refusal would blame a setting).
-        let mut fish = match self.fish_directory() {
+        let fish = match self.fish_directory() {
             Ok(fish) => fish,
             Err(error) => return Some(error.to_string()),
         };
@@ -1557,21 +2429,18 @@ impl TaskService {
             if item.request.task.trim().is_empty() {
                 return Some(format!("tasks[{index}] has no job description"));
             }
-            let role_id = item
-                .request
-                .role_id
-                .as_deref()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if role_id.is_empty() {
-                return Some(format!(
-                    "tasks[{index}] names no `roleId`: a batch is split across roles"
-                ));
-            }
-            if let Err(error) = fish.ready_role(&role_id) {
-                return Some(format!("tasks[{index}]: {error}"));
-            }
+            let role = match fish.resolve_role(
+                item.request.role_id.as_deref(),
+                item.request.workspace_mode,
+                &item.request.task,
+            ) {
+                Ok(role) => role,
+                Err(error) => return Some(format!("tasks[{index}]: {error}")),
+            };
+            let role_id = role
+                .as_ref()
+                .map(|role| role.role_id.clone())
+                .unwrap_or_default();
             let pair = (role_id, item.request.task.trim().to_string());
             if seen.contains(&pair) {
                 return Some(format!(
@@ -1582,6 +2451,32 @@ impl TaskService {
             if let Err(error) = self.narrow_paths(parent, &item.request.allowed_paths) {
                 return Some(format!("tasks[{index}]: {error}"));
             }
+            // Buildability is preflighted too: a batch whose child cannot be built (a model
+            // without a window, a connection without its own key) is refused as a whole before
+            // any reservation or row exists.
+            let facts = ChildSpawnFacts {
+                snapshot: None,
+                role_id: role.as_ref().map(|role| role.role_id.clone()),
+                role_model: role.as_ref().and_then(|role| role.model_ref()),
+                connections: fish.connections.clone(),
+            };
+            if let Err(error) = self.runner.pin(&facts) {
+                return Some(format!("tasks[{index}]: {error}"));
+            }
+        }
+        let writes: Vec<(usize, &[String])> = batch
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.request.workspace_mode.may_write())
+            .map(|(index, item)| (index, item.request.allowed_paths.as_slice()))
+            .collect();
+        if let Some((first, second, path)) = pet_tools::tasks::conflicting_write_overlap(&writes) {
+            return Some(format!(
+                "tasks[{first}] and tasks[{second}] both work in their own copy of `{path}` \
+                 (`isolated_write`): their results would conflict at merge time. Give them \
+                 disjoint paths, or let one of them be `read_only`"
+            ));
         }
         None
     }
@@ -1594,6 +2489,17 @@ impl TaskService {
         parent: &ParentScope,
         request: SpawnRequest,
         brief: Option<ChildBrief>,
+    ) -> Result<SpawnReceipt, TaskError> {
+        self.spawn_with_brief_internal(parent, request, brief, None)
+            .await
+    }
+
+    async fn spawn_with_brief_internal(
+        self: &Arc<Self>,
+        parent: &ParentScope,
+        mut request: SpawnRequest,
+        brief: Option<ChildBrief>,
+        mut evaluator_binding: Option<pet_store::tasks::EvaluatorBinding>,
     ) -> Result<SpawnReceipt, TaskError> {
         let cap = self.child_cap();
         if cap == 0 {
@@ -1608,15 +2514,23 @@ impl TaskService {
         if request.task.trim().is_empty() {
             return Err(TaskError::EmptyInstruction);
         }
-        // F2: the role directory is read **before** anything is created. A refused role must
-        // leave no task id, no reservation, no workspace snapshot and no durable row — a
-        // refusal that half-spawned is how a retry ends up with two children. A directory the
-        // store cannot answer is that same refusal, with the store's own sentence.
-        let mut fish = self.fish_directory()?;
-        let role = match request.role_id.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(role_id) => Some(fish.ready_role(role_id)?),
-        };
+        let origin = request.origin;
+        // The fish-school directory is read **before** anything is created. A refused role or
+        // an unavailable auto model must leave no task id, no reservation, no workspace snapshot
+        // and no durable row — a refusal that half-spawned is how a retry ends up with two
+        // children. A directory the store cannot answer is that same refusal, with the store's
+        // own sentence.
+        let fish = self.fish_directory()?;
+        let role = fish.resolve_role(
+            request.role_id.as_deref(),
+            request.workspace_mode,
+            &request.task,
+        )?;
+        // The resolved built-in role id is what the child, its durable row and any queue
+        // payload record (a legacy id is canonicalised to the template it mapped to).
+        if let Some(role) = &role {
+            request.role_id = Some(role.role_id.clone());
+        }
         // One `pin()` per spawn, taken **before** any side effect: the identity below and the
         // future further down are the same object, so a `set_parts` cannot split them.
         //
@@ -1626,9 +2540,7 @@ impl TaskService {
         let spawn_facts = ChildSpawnFacts {
             snapshot: None,
             role_id: role.as_ref().map(|role| role.role_id.clone()),
-            role_model: role
-                .as_ref()
-                .map(|role| (role.connection_id.clone(), role.model_id.clone())),
+            role_model: role.as_ref().and_then(|role| role.model_ref()),
             connections: fish.connections.clone(),
         };
         // The runner answers with the refusal it can justify (a role child says which role and
@@ -1657,8 +2569,8 @@ impl TaskService {
                 role_id: role.as_ref().map(|role| role.role_id.clone()),
                 role_name: role.as_ref().map(|role| role.name.clone()),
                 role_kind: role.as_ref().map(|role| role.kind.clone()),
-                role_connection_id: role.as_ref().map(|role| role.connection_id.clone()),
-                role_model_id: role.as_ref().map(|role| role.model_id.clone()),
+                role_connection_id: role.as_ref().and_then(|role| role.connection_id.clone()),
+                role_model_id: role.as_ref().and_then(|role| role.model_id.clone()),
                 provider: running
                     .as_ref()
                     .map(|identity| identity.provider.clone())
@@ -1672,6 +2584,11 @@ impl TaskService {
             }
         };
         let allowed_paths = self.narrow_paths(parent, &request.allowed_paths)?;
+        // The evaluator flag is decided here, once, from the binding the review path handed over:
+        // that is the only thing that can make this child a review. The material set is the
+        // child's own scope (the artifact paths), so the runner and the durable row cannot
+        // disagree about what it may read.
+        let evaluator_materials = evaluator_binding.is_some().then(|| allowed_paths.clone());
         // Resolved before anything is reserved: the numbers this returns are the ones the
         // receipt states, the child's system section quotes and the enforcement uses. The
         // parent turn's **effective** wall clock is part of that resolution — a child of a
@@ -1696,25 +2613,45 @@ impl TaskService {
         }
         let detached = request.detach;
         let task_id = self.next_task_id();
+        if let Some(binding) = evaluator_binding.as_mut() {
+            binding.task_id = task_id.clone();
+        }
         let child_session_id = namespaced_child_id("session", &parent.parent_session_id, &task_id);
         let child_branch_id = namespaced_child_id("branch", &child_session_id, &task_id);
         let workspace_mode = request.workspace_mode;
 
         // Workspace preparation happens before any state changes, so a snapshot failure cannot
-        // leave a reservation held for a child that never ran.
-        let base = Arc::new(file_shas(&parent.workspace_root));
-        let base_digest = tree_digest(&parent.workspace_root);
-        let workspace_root = if workspace_mode.may_write() {
-            let isolated = child_workspace(&self.root, &task_id);
-            let _ = std::fs::remove_dir_all(&isolated);
-            snapshot_tree(&parent.workspace_root, &isolated).map_err(|error| {
-                TaskError::Store(format!("the child's snapshot could not be taken: {error}"))
-            })?;
-            isolated
-        } else {
-            parent.workspace_root.clone()
-        };
+        // leave a reservation held for a child that never ran. Hashing/copying a populated
+        // workspace (node_modules, generated assets) is file I/O: keep it off the runtime thread
+        // so RPC pings and heartbeats continue to be answered while a snapshot is taken.
+        let source_root = parent.workspace_root.clone();
+        let write_mode = workspace_mode.may_write();
+        let isolated_root = child_workspace(&self.root, &task_id);
+        let (base, base_digest, workspace_root) = tokio::task::spawn_blocking(move || {
+            let base = file_shas(&source_root);
+            let base_digest = tree_digest_from_files(&base);
+            let workspace_root = if write_mode {
+                let _ = std::fs::remove_dir_all(&isolated_root);
+                snapshot_tree(&source_root, &isolated_root).map_err(|error| {
+                    TaskError::Store(format!("the child's snapshot could not be taken: {error}"))
+                })?;
+                isolated_root
+            } else {
+                source_root
+            };
+            Ok::<_, TaskError>((Arc::new(base), base_digest, workspace_root))
+        })
+        .await
+        .map_err(|error| {
+            TaskError::Store(format!("the child's workspace task failed: {error}"))
+        })??;
 
+        // The free slot this spawn may take is the queue's first, not this request's: hand the
+        // slot to the child that was already waiting before asking for one here. `admit_next`
+        // claims the slot under its own lock (so the admission is already counted when the lock
+        // below is taken) and returns at once when there is no admissible head or no free slot,
+        // which is what keeps an empty queue a fast start.
+        self.admit_next(&parent.parent_turn_id);
         let (granted, pool, child_state, done_tx) = {
             let mut parents = self.parents.lock().expect("task state");
             let state = self
@@ -1738,11 +2675,15 @@ impl TaskService {
                     parent_turn_id: parent.parent_turn_id.clone(),
                 });
             }
-            let running = state
-                .children
-                .values()
-                .filter(|slot| slot.state.phase == ChildPhase::Running)
-                .count();
+            let running = state.active_execution_count();
+            if running >= cap && evaluator_binding.is_some() {
+                return Err(TaskError::TooManyChildren { running, max: cap });
+            }
+            // A direct spawn and a queued admission share **one** selection rule, and it is the
+            // queue's: a slot that is free belongs to the first child that may start. The queue
+            // was handed this one before the lock below was taken (see the `admit_next` call
+            // above), so an admission that can start is already counted here and this spawn
+            // takes the tail instead of the slot it was owed.
             if running >= cap {
                 // F3 Task 2: the cap is a **gate in front of starting work**, not a refusal.
                 // The child is queued: durable row first (`state: "queued"`), then the slot, and
@@ -1777,13 +2718,23 @@ impl TaskService {
                         config_revision: identity.config_revision,
                         brief: brief_json,
                         exec_snapshot: self
-                            .exec_snapshot(&fish, &identity)
+                            .exec_snapshot(
+                                &fish,
+                                &identity,
+                                role.as_ref().and_then(|role| role.selection.as_ref()),
+                            )
                             .and_then(|snapshot| serde_json::to_string(&snapshot).ok()),
                         detached,
                         wall_clock_ms: Some(limits.wall_clock_ms),
                         tool_time_ms: Some(limits.tool_time_ms()),
+                        origin: Some(origin.as_str().to_string()),
                     };
-                    if let Err(error) = store.task_record_spawn(row) {
+                    let persisted = if let Some(binding) = evaluator_binding.as_ref() {
+                        store.task_record_evaluator_spawn(row, binding.clone())
+                    } else {
+                        store.task_record_spawn(row)
+                    };
+                    if let Err(error) = persisted {
                         // The isolated copy was taken above; a child that never runs must not
                         // leave a tree behind. (It is retaken when the child is admitted.)
                         if workspace_mode.may_write() {
@@ -1811,6 +2762,7 @@ impl TaskService {
                             result: None,
                         },
                         identity: identity.clone(),
+                        origin,
                         cancel: CancelToken::new(),
                         limits: limits.clone(),
                         done: None,
@@ -1820,11 +2772,15 @@ impl TaskService {
                         progress_at_ms: 0,
                         child_branch_id: child_branch_id.clone(),
                         allowed_paths: allowed_paths.clone(),
+                        evaluator_materials: evaluator_materials.clone(),
                         runs: 0,
                         detached,
                         run_generation: pet_store::tasks::FIRST_RUN_GENERATION,
+                        started_lineage: None,
                         pending_settle: None,
                         settle_in_flight: false,
+                        accepting_messages: true,
+                        admitting: None,
                         queued: Some(Box::new(QueuedChild {
                             scope: ParentScope {
                                 parent_turn_id: parent.parent_turn_id.clone(),
@@ -1852,16 +2808,27 @@ impl TaskService {
                     child_session_id.clone(),
                     0,
                     0,
-                    Some(format!(
-                        "queued · {} child(ren) already running (cap {cap}) · {ahead} job(s) ahead \
-                         in this queue; it starts when a slot frees",
-                        running
-                    )),
+                    Some(if running >= cap {
+                        format!(
+                            "queued · {} child(ren) already running (cap {cap}) · {ahead} job(s) \
+                             ahead in this queue; it starts when a slot frees",
+                            running
+                        )
+                    } else {
+                        format!(
+                            "queued · {ahead} job(s) ahead in this queue; the free slot is owed \
+                             to the work that was already waiting"
+                        )
+                    }),
                 ));
                 // The isolated copy is retaken at admission: a queued child must not hold a tree.
                 if workspace_mode.may_write() {
                     let _ = std::fs::remove_dir_all(&workspace_root);
                 }
+                self.processes.set_current_generation(
+                    task_id.clone(),
+                    pet_store::tasks::FIRST_RUN_GENERATION,
+                );
                 return Ok(SpawnReceipt {
                     task_id,
                     status: "queued".to_string(),
@@ -1871,6 +2838,8 @@ impl TaskService {
                     wall_clock_unlimited: limits.wall_clock_is_unlimited(),
                     tool_time_ms: limits.tool_time_ms(),
                     tool_time_unlimited: limits.tool_time_is_unlimited(),
+                    role_id: request.role_id.clone(),
+                    origin,
                 });
             }
             let granted = state
@@ -1917,13 +2886,23 @@ impl TaskService {
                         .as_ref()
                         .map(|brief| serde_json::to_string(brief).unwrap_or_default()),
                     exec_snapshot: self
-                        .exec_snapshot(&fish, &identity)
+                        .exec_snapshot(
+                            &fish,
+                            &identity,
+                            role.as_ref().and_then(|role| role.selection.as_ref()),
+                        )
                         .and_then(|snapshot| serde_json::to_string(&snapshot).ok()),
                     detached,
                     wall_clock_ms: Some(limits.wall_clock_ms),
                     tool_time_ms: Some(limits.tool_time_ms()),
+                    origin: Some(origin.as_str().to_string()),
                 };
-                if let Err(error) = store.task_record_spawn(row) {
+                let persisted = if let Some(binding) = evaluator_binding.as_ref() {
+                    store.task_record_evaluator_spawn(row, binding.clone())
+                } else {
+                    store.task_record_spawn(row)
+                };
+                if let Err(error) = persisted {
                     state.pool.lock().expect("budget pool").refund(&task_id);
                     if workspace_mode.may_write() {
                         let _ = std::fs::remove_dir_all(&workspace_root);
@@ -1946,12 +2925,13 @@ impl TaskService {
                 tool_time_ms: limits.tool_time_ms(),
                 result: None,
             };
-            let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+            let (done_tx, done_rx) = tokio::sync::watch::channel(false);
             state.children.insert(
                 task_id.clone(),
                 ChildSlot {
                     state: child_state.clone(),
                     identity: identity.clone(),
+                    origin,
                     cancel: CancelToken::new(),
                     limits: limits.clone(),
                     done: Some(done_rx),
@@ -1962,11 +2942,18 @@ impl TaskService {
                     queued: None,
                     child_branch_id: child_branch_id.clone(),
                     allowed_paths: allowed_paths.clone(),
+                    evaluator_materials: evaluator_materials.clone(),
                     runs: 1,
                     detached,
                     run_generation: pet_store::tasks::FIRST_RUN_GENERATION,
+                    started_lineage: Some(StartedLineage {
+                        last_generation: pet_store::tasks::FIRST_RUN_GENERATION,
+                        base: Arc::clone(&base),
+                    }),
                     pending_settle: None,
                     settle_in_flight: false,
+                    accepting_messages: true,
+                    admitting: None,
                 },
             );
             state.events.push(TaskEvent::new(
@@ -1984,6 +2971,8 @@ impl TaskService {
                     tool_time_note(&limits)
                 )),
             ));
+            self.processes
+                .set_current_generation(task_id.clone(), pet_store::tasks::FIRST_RUN_GENERATION);
             (granted, Arc::clone(&state.pool), child_state, done_tx)
         };
         let _ = &child_state;
@@ -1993,10 +2982,14 @@ impl TaskService {
             parent_turn_id: parent.parent_turn_id.clone(),
             child_session_id: child_session_id.clone(),
             child_branch_id,
+            // The canonical role id the directory answered with, not the caller's spelling: a
+            // role looked up under a trimmed id must not reach execution under the raw one.
+            role_id: role.as_ref().map(|role| role.role_id.clone()),
             instruction: request.task.clone(),
             workspace_mode,
             workspace_root,
             allowed_paths,
+            evaluator_materials,
             granted_requests: granted,
             limits: limits.clone(),
             brief: brief.clone(),
@@ -2005,8 +2998,11 @@ impl TaskService {
             pool: Arc::clone(&pool),
             processes: Arc::clone(&self.processes),
             run_index: 0,
+            run_generation: pet_store::tasks::FIRST_RUN_GENERATION,
+            task_service: Some(Arc::downgrade(self)),
         };
         self.launch(&parent.parent_turn_id, plan, ctx, done_tx);
+        self.notify_changes();
 
         Ok(SpawnReceipt {
             task_id,
@@ -2017,6 +3013,8 @@ impl TaskService {
             wall_clock_unlimited: limits.wall_clock_is_unlimited(),
             tool_time_ms: limits.tool_time_ms(),
             tool_time_unlimited: limits.tool_time_is_unlimited(),
+            role_id: request.role_id.clone(),
+            origin,
         })
     }
 
@@ -2032,7 +3030,7 @@ impl TaskService {
         parent_turn_id: &str,
         plan: Option<Box<dyn ChildPlan>>,
         ctx: ChildRunContext,
-        done_tx: tokio::sync::oneshot::Sender<()>,
+        done_tx: tokio::sync::watch::Sender<bool>,
     ) {
         let task_id = ctx.task_id.clone();
         let limits = ctx.limits.clone();
@@ -2045,12 +3043,21 @@ impl TaskService {
             .and_then(|state| state.children.get(&task_id))
             .map(|slot| slot.cancel.clone())
             .expect("the child was just inserted");
-        let parent_turn_id = parent_turn_id.to_string();
         let service = Arc::clone(self);
         let child_cancel = cancel.clone();
         let settle_task = task_id.clone();
         let settle_base = base_digest.clone();
         let settle_limits = limits.clone();
+        // The run this future settles: the generation it was launched for, read from the context
+        // it was built with. The settlement decision refuses a ticket the slot has moved past, so
+        // a run whose next generation was already admitted cannot have its record written over
+        // that newer run.
+        let settle_frozen = FrozenSettlement {
+            generation: ctx.run_generation,
+            admission: None,
+            cancel: cancel.clone(),
+            limits: limits.clone(),
+        };
         tokio::spawn(async move {
             // The deadline is enforced **here**, from outside the runner, and not by asking
             // the runner to honour it: a runner that hangs is exactly the case a deadline is
@@ -2072,9 +3079,10 @@ impl TaskService {
                 }
             };
             let capture = pet_loop::InterruptedUsage::default();
+            let started = tokio::time::Instant::now();
             let finished = match settle_limits.wall_clock() {
                 // A stated bound is enforced from outside, exactly as before.
-                Some(wall_clock) => match tokio::time::Instant::now().checked_add(wall_clock) {
+                Some(wall_clock) => match started.checked_add(wall_clock) {
                     Some(deadline) => {
                         let run = capture.scope(run);
                         tokio::pin!(run);
@@ -2101,7 +3109,22 @@ impl TaskService {
                     Some(run.await)
                 }
             }; // Drop the runner (and its in-flight request guard) before taking the snapshot.
-            let hard_deadline = finished.is_none();
+            let deadline_usage = if finished.is_none() {
+                let deadline = pet_loop::recovery::ChildDeadline {
+                    wall_clock_ms: settle_limits.wall_clock_ms,
+                    elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    fired_at_ms: pet_kernel::time::now_epoch_millis(),
+                };
+                capture
+                    .terminal_usage()
+                    .map(|(identity, usage)| ChildDeadlineUsage {
+                        identity,
+                        usage,
+                        deadline,
+                    })
+            } else {
+                None
+            };
             let outcome = match finished {
                 Some(outcome) => outcome,
                 None => {
@@ -2119,23 +3142,19 @@ impl TaskService {
                     ))
                 }
             };
-            service.settle_with_deadline_usage(
+            let _ = service.settle_with_deadline_usage(
                 &settle_task,
                 outcome,
-                &child_cancel,
-                &settle_limits,
+                &settle_frozen,
                 None,
                 &settle_base,
-                capture.terminal_usage().filter(|_| hard_deadline),
+                deadline_usage,
             );
-            // F3 Task 2: the slot this child held is free — admit the next queued child
-            // **after** its result is recorded (so the queue never sees a half-settled child)
-            // and before the waiter is told (so a caller that wakes up can already see the next
-            // one running).
-            service.admit_next(&parent_turn_id);
-            // Announced last: a waiter that wakes up sees a recorded result, not a phase that is
-            // about to become terminal.
-            let _ = done_tx.send(());
+            // The runner is done even if the store refused its record. The unified settlement
+            // entry already scheduled the frozen record's retry and, on publication, admitted
+            // the next queued child; the completion notice is sent regardless so a drain can
+            // observe that the run ended.
+            let _ = done_tx.send_replace(true);
         });
     }
 
@@ -2155,8 +3174,12 @@ impl TaskService {
     ///   the child's history;
     /// * it takes a **slot**: with every slot busy the resume joins the same FIFO and starts when
     ///   one frees (`status: "queued"`). It never bypasses the cap;
-    /// * it is refused when the child is still running or queued (one job must not run twice) and
-    ///   when its outcome is `unknown` (nobody can prove the side effects did not already land).
+    /// * it is refused when the child is still running or queued (one job must not run twice),
+    ///   when its outcome is `unknown` (nobody can prove the side effects did not already land),
+    ///   and when it is an **internal evaluator** (`spawn_evaluator`): that child's result is
+    ///   what the review request bound to this task id is waiting to read, and a second
+    ///   generation would replace it. A role child merely *named* `reviewer` is ordinary and is
+    ///   resumed like any other.
     ///
     /// The identity comes from the **row written at spawn**, so renaming the role or pointing a
     /// different model at it afterwards does not change what this child runs: the only thing read
@@ -2278,7 +3301,7 @@ impl TaskService {
             });
         }
         // The snapshot this run must reuse, and whether the turn can still start work at all.
-        let (scope, identity, limits, branch, allowed, mode, session_id) = {
+        let (scope, identity, limits, branch, allowed, mode, session_id, origin) = {
             let mut parents = self.parents.lock().expect("task state");
             let Some(state) = parents.get_mut(parent_turn_id) else {
                 return Err(TaskError::UnknownTask(task_id.to_string()));
@@ -2286,15 +3309,32 @@ impl TaskService {
             if !state.dispatch_open || state.parent_finished {
                 return Err(TaskError::NotResumable {
                     task_id: task_id.to_string(),
-                    reason:
-                        "the parent turn has already ended: nothing can be started for it any more"
-                            .to_string(),
+                    reason: "the parent turn has already ended: nothing can be started for it any \
+                             more"
+                        .to_string(),
                 });
             }
             let request_bound = state.pool.lock().expect("budget pool").bound();
             let Some(slot) = state.children.get_mut(task_id) else {
                 return Err(TaskError::UnknownTask(task_id.to_string()));
             };
+            // An **internal evaluator** is refused here, under the same lock that would admit a
+            // new run (Astra P1-5). Its result is bound to the review request that owns this task
+            // id, and `wait_evaluator` reads the child's *current* result by that id: a second
+            // generation would clear the first one's answer and write its own, so a parent still
+            // waiting on the first generation would consume an answer to a different question.
+            // The flag is the only thing that makes a child a review — a role child merely named
+            // `reviewer` has `None` here and keeps an ordinary resume.
+            if slot.evaluator_materials.is_some() {
+                return Err(TaskError::NotResumable {
+                    task_id: task_id.to_string(),
+                    reason: "it is the internal evaluator for a review: its result belongs to the \
+                             review request that started this task id, and a second run would \
+                             replace the answer that request is waiting to read. Start a new \
+                             review instead of continuing this child"
+                        .to_string(),
+                });
+            }
             (
                 ParentScope {
                     parent_turn_id: child.parent_turn_id.clone(),
@@ -2310,6 +3350,7 @@ impl TaskService {
                 slot.allowed_paths.clone(),
                 slot.state.workspace_mode,
                 slot.state.child_session_id.clone(),
+                slot.origin,
             )
         };
         // The brief is the **durable** one written at spawn: a resume keeps the shared goal it
@@ -2378,6 +3419,7 @@ impl TaskService {
             role_model,
             connections: fish.connections.clone(),
         })?;
+        let queued_allowed_paths = allowed.clone();
         let payload = QueuedChild {
             scope,
             request: SpawnRequest {
@@ -2398,10 +3440,12 @@ impl TaskService {
                         .map(|slot| slot.detached)
                         .unwrap_or(false)
                 },
+                // Keep the original provenance: a resume is the same child, not a new model spawn.
+                origin,
             },
             brief,
             limits,
-            allowed_paths: Vec::new(),
+            allowed_paths: queued_allowed_paths,
             child_branch_id: branch,
             plan,
         };
@@ -2417,10 +3461,34 @@ impl TaskService {
             if !state.dispatch_open || state.parent_finished {
                 return Err(TaskError::NotResumable {
                     task_id: task_id.to_string(),
-                    reason:
-                        "the parent turn has already ended: nothing can be started for it any more"
-                            .to_string(),
+                    reason: "the parent turn has already ended: nothing can be started for it any \
+                             more"
+                        .to_string(),
                 });
+            }
+            // The delivery candidate, if the turn has one. It is released by the turn having
+            // answered again since the candidate was formed — the rework a verification
+            // follow-up or a review handed back — because a resume at that point is exactly the
+            // work the candidate was waiting for. While no newer answer exists the turn is still
+            // delivering that snapshot, and a run admitted behind it would be work nobody joins.
+            if let Some(candidate) = state.delivery.as_ref() {
+                match self.still_delivering(candidate, parent_turn_id) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        return Err(TaskError::NotResumable {
+                            task_id: task_id.to_string(),
+                            reason: "the parent turn is delivering the snapshot it formed: a new \
+                                     child run admitted behind it would be work the delivery \
+                                     nobody joins. It is resumed once the turn is sent back to \
+                                     work (a verification or review follow-up), or not resumed at \
+                                     all if it delivers"
+                                .to_string(),
+                        });
+                    }
+                    // An answer record that cannot be read is not "no new answer": the seal
+                    // stays rather than admitting a run behind a delivery nobody could check.
+                    Err(error) => return Err(store_read_failure(&error)),
+                }
             }
             let Some(slot) = state.children.get_mut(task_id) else {
                 return Err(TaskError::UnknownTask(task_id.to_string()));
@@ -2457,12 +3525,27 @@ impl TaskService {
                                      more (its state or generation moved); nothing was resumed — \
                                      retry once its record is readable"
                                 .to_string(),
-                        })
+                        });
                     }
                     Err(error) => return Err(TaskError::Store(error.to_string())),
                 }
             } else {
                 slot.run_generation = slot.run_generation.saturating_add(1);
+            }
+            self.processes
+                .set_current_generation(task_id, slot.run_generation);
+            // This resume is the accepted rework: the candidate it supersedes is abandoned here,
+            // so the frozen merge it was formed under can no longer be committed as that
+            // candidate (a rebuilt plan answers for what is on disk now, and `commit_merge`
+            // rechecks the plan against the tree and the result revisions before writing a byte).
+            if let Some(candidate) = state.delivery.take() {
+                let abandoned = match (&candidate.digest, state.merge.as_ref()) {
+                    (Some(digest), Some(plan)) => plan.digest == *digest,
+                    _ => false,
+                };
+                if abandoned {
+                    state.merge = None;
+                }
             }
             // The new run owns its cancel scope and its time from before it queues: a stop that
             // lands while it waits must cancel *this* run, never the previous one.
@@ -2473,6 +3556,7 @@ impl TaskService {
             slot.state.result = None;
             slot.state.reserved_requests = 0;
             slot.state.phase = ChildPhase::Queued;
+            slot.accepting_messages = true;
             slot.consumed = false;
             runs_before = slot.runs;
             slot.queued = Some(Box::new(payload));
@@ -2480,6 +3564,7 @@ impl TaskService {
         }
         // Same queue, same cap: a resume is a start, not a privilege.
         self.admit_next(parent_turn_id);
+        self.notify_changes();
         let (phase, runs_after) = {
             let parents = self.parents.lock().expect("task state");
             match parents
@@ -2521,6 +3606,66 @@ impl TaskService {
                 "the resumed run could not be started: {reason}. It is settled and can be \
                  resumed again"
             ),
+        })
+    }
+
+    /// The newest published answer on one branch, as the epoch a delivery candidate belongs to.
+    ///
+    /// `Ok(None)` = nothing has been published there yet (or this service has no store). An
+    /// unreadable record is an `Err`: "no answer" and "could not be read" are different facts,
+    /// and only the first of them may be compared as an identity.
+    fn latest_answer(
+        &self,
+        session_id: &str,
+        branch_id: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(store) = self.store.as_ref() else {
+            return Ok(None);
+        };
+        Ok(store
+            .read_latest_event_of_category(session_id, branch_id, Category::ModelMessage)?
+            .map(|event| event.event_id))
+    }
+
+    /// The same question for a turn whose branch is read from its own durable route.
+    ///
+    /// The resume path names a turn and a session, not a branch: the turn's own row is the one
+    /// place that says which branch its answers were published on.
+    fn latest_answer_of_turn(&self, parent_turn_id: &str) -> Result<Option<String>, StoreError> {
+        let Some(store) = self.store.as_ref() else {
+            return Ok(None);
+        };
+        let Some(route) = store.turn(parent_turn_id)? else {
+            return Ok(None);
+        };
+        self.latest_answer(&route.session_id, &route.branch_id)
+    }
+
+    /// Whether a resume at this moment would land behind a delivery the turn is still making.
+    ///
+    /// The seal belongs to the candidate `merge_readiness` formed. It is released by the turn
+    /// answering **again** since — the verification follow-up or the review that sent it back to
+    /// work — because that answer *is* the decision to rework: the candidate it was formed under
+    /// was abandoned, and a run admitted now is joined by the next delivery.
+    ///
+    /// Either side of the comparison being unknown keeps the seal: a resume must not slip
+    /// behind a snapshot nobody could check.
+    fn still_delivering(
+        &self,
+        candidate: &DeliveryCandidate,
+        parent_turn_id: &str,
+    ) -> Result<bool, StoreError> {
+        let now = self.latest_answer_of_turn(parent_turn_id)?;
+        Ok(match (candidate.answer.as_deref(), now.as_deref()) {
+            // The candidate was formed while an answer was on the branch and the same one is
+            // still the newest: the turn has not answered again.
+            (Some(before), Some(current)) => before == current,
+            // The turn answered after the candidate was formed: whatever the candidate was
+            // attached to no longer describes what the turn is doing.
+            (None, Some(_)) => false,
+            // Nothing to compare — no answer now, or none was recorded then: the seal stays,
+            // because a resume must not slip behind a snapshot nobody could check.
+            (_, None) => true,
         })
     }
 
@@ -2593,7 +3738,12 @@ impl TaskService {
     /// snapshot with its provider/model/protocol, and the
     /// missing pieces stay `None` — which makes `is_executable()` false and a later resume refuse
     /// instead of guessing.
-    fn exec_snapshot(&self, fish: &FishDirectory, identity: &TaskIdentity) -> Option<ExecSnapshot> {
+    fn exec_snapshot(
+        &self,
+        fish: &FishDirectory,
+        identity: &TaskIdentity,
+        selection: Option<&crate::provider_factory::AutoModelChoice>,
+    ) -> Option<ExecSnapshot> {
         let model_id = identity.model_id.clone()?;
         let connection_id = identity.connection_id.clone();
         let facts = connection_id
@@ -2676,6 +3826,10 @@ impl TaskService {
             output_derived: declared_output.is_none() && context_window.is_some(),
             auth_mode,
             facts,
+            selection_reason: selection.map(|choice| choice.selection_reason.clone()),
+            excluded_candidates: selection
+                .map(|choice| choice.excluded_candidates.clone())
+                .unwrap_or_default(),
         })
     }
 
@@ -2719,6 +3873,11 @@ impl TaskService {
     /// here on purpose: `taskChildren` is a gate in front of starting work, so a value saved
     /// while children are running takes effect on the **next** admission and never stops a
     /// child that is already running.
+    ///
+    /// The queue pop, the admission placeholder `(task_id, generation, admission_id)`, the
+    /// capacity reservation and the budget reservation all happen in **one** parent-state
+    /// critical section. From that instant the slot is occupied even though the child is still
+    /// `Queued`, so a concurrent spawn or another admission cannot take the same slot.
     fn admit_next(self: &Arc<Self>, parent_turn_id: &str) {
         let cap = self.child_cap();
         let next = {
@@ -2734,25 +3893,24 @@ impl TaskService {
             if !state.dispatch_open {
                 return;
             }
-            let running = state
-                .children
-                .values()
-                .filter(|slot| slot.state.phase == ChildPhase::Running)
-                .count();
-            if running >= cap {
+            if state.active_execution_count() >= cap {
                 return;
             }
             // The first child that may start, in the order the parent asked for it. Skipped
             // entries stay in the queue (a plain child of a finished turn is settled by the
             // end-turn drain), so this never strands a slot on an entry it may not start.
-            let children = &state.children;
-            let position = state.queue.iter().position(|task_id| {
-                children.get(task_id).is_some_and(|slot| {
-                    slot.state.phase == ChildPhase::Queued
-                        && slot.queued.is_some()
-                        && (!state.parent_finished || slot.detached)
+            let parent_finished = state.parent_finished;
+            let position = {
+                let children = &state.children;
+                state.queue.iter().position(|task_id| {
+                    children.get(task_id).is_some_and(|slot| {
+                        slot.state.phase == ChildPhase::Queued
+                            && slot.queued.is_some()
+                            && slot.admitting.is_none()
+                            && (!parent_finished || slot.detached)
+                    })
                 })
-            });
+            };
             let Some(position) = position else {
                 return;
             };
@@ -2764,179 +3922,498 @@ impl TaskService {
                 .children
                 .get_mut(&task_id)
                 .and_then(|slot| slot.queued.take());
-            match payload {
-                Some(payload) => Some((task_id, payload)),
-                None => return,
+            let Some(payload) = payload else {
+                return;
+            };
+            let generation = state
+                .children
+                .get(&task_id)
+                .map(|slot| slot.run_generation)
+                .unwrap_or(pet_store::tasks::FIRST_RUN_GENERATION);
+            let claim = AdmissionClaim {
+                task_id: task_id.clone(),
+                generation,
+                admission_id: self.next_admission_id(),
+            };
+            if let Some(slot) = state.children.get_mut(&task_id) {
+                slot.admitting = Some(claim.clone());
+            } else {
+                return;
             }
+            // Reserved in the same critical section that took the claim: a cancel that settles
+            // this generation after this point refunds exactly this reservation, and an old
+            // admission that loses ownership can never refund a later generation's.
+            let asked = payload.request.budget.model_requests.max(1);
+            let reservation = state
+                .pool
+                .lock()
+                .expect("budget pool")
+                .reserve(&task_id, asked);
+            (task_id, payload, claim, reservation)
         };
-        let Some((task_id, payload)) = next else {
-            return;
-        };
-        if !self.admit_one(parent_turn_id, &task_id, *payload) {
-            // The head could not start (no budget, or a store that refused). It has been
-            // recorded as failed — try the one behind it rather than stalling the whole queue.
+        let (task_id, payload, claim, reservation) = next;
+        if !self.admit_one(parent_turn_id, &task_id, *payload, claim, reservation) {
+            // The head could not start (no budget, a store that refused, or it lost ownership
+            // to a newer generation). Try the one behind it rather than stalling the queue.
             self.admit_next(parent_turn_id);
         }
     }
 
-    /// Start one queued child: reserve its requests, take its workspace, move the durable row
-    /// from `queued` to `running`, then run it. `false` = it could not start (and has been
-    /// settled with the reason, so nothing is left "queued" but dead).
+    /// The admission's own view of whether it may keep going, under the parent-state lock.
+    fn admission_state(&self, parent_turn_id: &str, claim: &AdmissionClaim) -> AdmissionState {
+        let parents = self.parents.lock().expect("task state");
+        let Some(state) = parents.get(parent_turn_id) else {
+            return AdmissionState::Lost;
+        };
+        let Some(slot) = state.children.get(&claim.task_id) else {
+            return AdmissionState::Lost;
+        };
+        if slot.run_generation != claim.generation
+            || slot.admitting.as_ref() != Some(claim)
+            || slot.state.phase.is_terminal()
+            || slot.settle_in_flight
+        {
+            return AdmissionState::Lost;
+        }
+        if slot.cancel.is_cancelled() || !state.dispatch_open {
+            return AdmissionState::Cancelled;
+        }
+        AdmissionState::Ready
+    }
+
+    /// Freezes what a settlement of this slot must say, from **inside** a critical section that
+    /// already owns it (the queue entry just removed, the admission placeholder just released).
+    ///
+    /// The generation, the cancel token and the limits are read together and then travel with
+    /// the settlement, so nothing re-reads the slot for them afterwards. `admission` names the
+    /// hand-over when one happened.
+    fn freeze_settlement(slot: &ChildSlot, admission: Option<u64>) -> FrozenSettlement {
+        FrozenSettlement {
+            generation: slot.run_generation,
+            admission,
+            cancel: slot.cancel.clone(),
+            limits: slot.limits.clone(),
+        }
+    }
+
+    /// Takes the admission placeholder away **and freezes what a settlement of that run must
+    /// say**, in one critical section: the generation the admission owned, the cancel token that
+    /// run was given and its limits.
+    ///
+    /// One critical section on purpose. Releasing the placeholder and settling in two steps let a
+    /// second path settle this run in the window between them, a resume advance the same slot to
+    /// its next generation, and the old admission's settlement — which had only a task id —
+    /// close the **new** run. What comes back here names the run it may close; `None` means the
+    /// claim no longer owns the slot and there is nothing for this thread to settle.
+    fn release_admission_claim_for_settlement(
+        &self,
+        parent_turn_id: &str,
+        claim: &AdmissionClaim,
+    ) -> Option<FrozenSettlement> {
+        let frozen = {
+            let mut parents = self.parents.lock().expect("task state");
+            let state = parents.get_mut(parent_turn_id)?;
+            let slot = state.children.get_mut(&claim.task_id)?;
+            if slot.admitting.as_ref() != Some(claim) || slot.run_generation != claim.generation {
+                return None;
+            }
+            slot.admitting = None;
+            Self::freeze_settlement(slot, Some(claim.admission_id))
+        };
+        // The placeholder is gone and the ticket is frozen, but nothing is decided yet: the
+        // seam sits here so a test can order this thread against a cancel or a resume that
+        // arrives in exactly this window. The state lock is released before it (the block
+        // above), so a thread stopped here holds nothing.
+        pet_kernel::failpoint::hit(&settlement_seam(
+            "admission_after_freeze",
+            &claim.task_id,
+            claim.generation,
+        ));
+        Some(frozen)
+    }
+
+    /// Removes a workspace this admission created, but only the generation-scoped path and
+    /// only when no live admission/run still owns that exact path.
+    fn cleanup_admission_workspace(
+        &self,
+        parent_turn_id: &str,
+        claim: &AdmissionClaim,
+        isolated_path: Option<&Path>,
+    ) {
+        let Some(path) = isolated_path else {
+            return;
+        };
+        let expected = workspace_for_generation(&self.root, &claim.task_id, claim.generation);
+        if path != expected {
+            return;
+        }
+        let safe = {
+            let parents = self.parents.lock().expect("task state");
+            match parents
+                .get(parent_turn_id)
+                .and_then(|state| state.children.get(&claim.task_id))
+            {
+                Some(slot) => {
+                    let admitting_other = slot.admitting.as_ref().is_some_and(|other| {
+                        other.admission_id != claim.admission_id
+                            && other.generation == claim.generation
+                    });
+                    let owned_by_claim = slot.admitting.as_ref() == Some(claim);
+                    let running_here = slot.state.phase == ChildPhase::Running
+                        && slot.run_generation == claim.generation;
+                    !admitting_other && !owned_by_claim && !running_here
+                }
+                None => true,
+            }
+        };
+        if safe {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+
+    /// Start one queued child: its claim is already holding a slot, its reservation is already
+    /// taken and its generation is fixed. Every later step checks the same ownership triple.
+    /// `false` = it could not start (and was settled with the reason, or lost ownership to a
+    /// newer generation that owns the record now).
     fn admit_one(
         self: &Arc<Self>,
         parent_turn_id: &str,
         task_id: &TaskId,
         payload: QueuedChild,
+        claim: AdmissionClaim,
+        reservation: Result<u64, BudgetError>,
     ) -> bool {
         let asked = payload.request.budget.model_requests.max(1);
-        // The reservation is taken under the same lock as the budget it charges, and that guard
-        // is dropped before anything else happens: a settle must never run holding the
-        // parent-state lock. (The store's writer is a thread of its own and never calls back
-        // into this lock; `spawn` and the resume's durable pre-admission write under it.)
-        let reservation = {
-            let parents = self.parents.lock().expect("task state");
-            match parents.get(parent_turn_id) {
-                Some(state) => {
-                    let mut pool = state.pool.lock().expect("budget pool");
-                    Some(pool.reserve(task_id, asked))
-                }
-                None => None,
-            }
-        };
         let granted = match reservation {
-            Some(result) => result,
-            None => return false,
-        };
-        let granted = match granted {
             Ok(granted) => granted,
             Err(error) => {
                 // `BudgetError` carries the two numbers and has no Display; say them.
-                self.settle_without_running(
-                    task_id,
-                    ChildRunOutcome::failed(format!(
-                        "this child was queued and could not start: the turn's request pool had \
-                         no room for its {} request(s) ({} left)",
-                        asked, error.available
-                    )),
-                );
+                if let Some(frozen) =
+                    self.release_admission_claim_for_settlement(parent_turn_id, &claim)
+                {
+                    let _ = self.settle_without_running(
+                        task_id,
+                        ChildRunOutcome::failed(format!(
+                            "this child was queued and could not start: the turn's request pool \
+                        had no room for its {} request(s) ({} left)",
+                            asked, error.available
+                        )),
+                        frozen,
+                    );
+                }
                 return false;
             }
         };
-        // The workspace is taken **now**, not when the child was queued: the tree a child works
-        // on is the one that exists when work starts.
-        let base = Arc::new(file_shas(&payload.scope.workspace_root));
-        let base_digest = tree_digest(&payload.scope.workspace_root);
-        let workspace_root = if payload.request.workspace_mode.may_write() {
-            let isolated = child_workspace(&self.root, task_id);
-            let _ = std::fs::remove_dir_all(&isolated);
-            match snapshot_tree(&payload.scope.workspace_root, &isolated) {
-                Ok(()) => isolated,
-                Err(error) => {
-                    self.refund(parent_turn_id, task_id);
-                    self.settle_without_running(
+        match self.admission_state(parent_turn_id, &claim) {
+            AdmissionState::Lost => return false,
+            AdmissionState::Cancelled => {
+                if let Some(frozen) =
+                    self.release_admission_claim_for_settlement(parent_turn_id, &claim)
+                {
+                    let _ = self.settle_without_running(
                         task_id,
-                        ChildRunOutcome::failed(format!(
-                            "this child was queued and its snapshot could not be taken: {error}"
-                        )),
+                        ChildRunOutcome::cancelled(
+                            "this child had not started yet (it was queued for a slot): nothing \
+                        ran and no request was spent",
+                        ),
+                        frozen,
+                    );
+                }
+                return false;
+            }
+            AdmissionState::Ready => {}
+        }
+        // Seed and base share one lineage. Prior started runs (`slot.runs > 0`) must carry a
+        // StartedLineage whose base is used verbatim (digest recomputed from that base); a
+        // missing base fails snapshot before runner launch — never falling back to parent
+        // or to an earlier generation. Only a never-started child starts from parent tree.
+        let source_root = payload.scope.workspace_root.clone();
+        let write_mode = payload.request.workspace_mode.may_write();
+        let isolated_path =
+            write_mode.then(|| workspace_for_generation(&self.root, task_id, claim.generation));
+        let (prior_runs, started_lineage) = {
+            let parents = self.parents.lock().expect("task state");
+            parents
+                .get(parent_turn_id)
+                .and_then(|state| state.children.get(task_id))
+                .map(|slot| (slot.runs, slot.started_lineage.clone()))
+                .unwrap_or((0, None))
+        };
+        let seed_plan: Result<(PathBuf, Arc<BTreeMap<String, String>>), String> = if write_mode
+            && prior_runs > 0
+        {
+            match started_lineage {
+                    Some(lineage) => Ok((
+                        workspace_for_generation(&self.root, task_id, lineage.last_generation),
+                        lineage.base,
+                    )),
+                    None => Err(format!(
+                        "lineage base snapshot is missing for an already-started child ({prior_runs} prior started runs)"
+                    )),
+                }
+        } else {
+            Ok((source_root.clone(), Arc::new(file_shas(&source_root))))
+        };
+        let (workspace_root, base) = if let Some(isolated) = &isolated_path {
+            let attempt: Result<Arc<BTreeMap<String, String>>, String> =
+                seed_plan.and_then(|(seed_root, base)| {
+                    if isolated != &seed_root {
+                        let _ = std::fs::remove_dir_all(isolated);
+                    }
+                    if !seed_root.is_dir() {
+                        return Err(format!(
+                            "previous generation workspace {} is missing",
+                            seed_root.display()
+                        ));
+                    }
+                    snapshot_tree(&seed_root, isolated)
+                        .map(|()| base)
+                        .map_err(|error| error.to_string())
+                });
+            let base = match attempt {
+                Ok(base) => base,
+                Err(error) => {
+                    if let Some(frozen) =
+                        self.release_admission_claim_for_settlement(parent_turn_id, &claim)
+                    {
+                        let _ = self.settle_without_running(
+                            task_id,
+                            ChildRunOutcome::failed(format!(
+                                "this child was queued and its snapshot could not be taken: {error}"
+                            )),
+                            frozen,
+                        );
+                    }
+                    self.cleanup_admission_workspace(
+                        parent_turn_id,
+                        &claim,
+                        isolated_path.as_deref(),
                     );
                     return false;
                 }
-            }
+            };
+            pet_kernel::failpoint::hit("tasks.admission.after_workspace_copy");
+            pet_kernel::failpoint::hit(&admission_seam(
+                "after_workspace_copy",
+                task_id,
+                claim.generation,
+            ));
+            (isolated.clone(), base)
         } else {
-            payload.scope.workspace_root.clone()
+            pet_kernel::failpoint::hit("tasks.admission.after_workspace_copy");
+            pet_kernel::failpoint::hit(&admission_seam(
+                "after_workspace_copy",
+                task_id,
+                claim.generation,
+            ));
+            let base = match seed_plan {
+                Ok((_, base)) => base,
+                Err(_) => Arc::new(file_shas(&source_root)),
+            };
+            (source_root.clone(), base)
         };
+        let base_digest = tree_digest_from_files(&base);
+        // The workspace step can be long. Re-check under the state lock: a cancel may have
+        // invalidated this claim, or a resume may have advanced the generation while it ran.
+        match self.admission_state(parent_turn_id, &claim) {
+            AdmissionState::Lost => {
+                self.cleanup_admission_workspace(parent_turn_id, &claim, isolated_path.as_deref());
+                return false;
+            }
+            AdmissionState::Cancelled => {
+                if let Some(frozen) =
+                    self.release_admission_claim_for_settlement(parent_turn_id, &claim)
+                {
+                    let _ = self.settle_without_running(
+                        task_id,
+                        ChildRunOutcome::cancelled(
+                            "this child had not started yet (it was queued for a slot): nothing \
+                        ran and no request was spent",
+                        ),
+                        frozen,
+                    );
+                }
+                self.cleanup_admission_workspace(parent_turn_id, &claim, isolated_path.as_deref());
+                return false;
+            }
+            AdmissionState::Ready => {}
+        }
         // The run this admission starts. A fresh queued spawn was written at run 1; a resume
         // already advanced the generation when it was accepted (`begin_run_queued`), so both
         // cases are `queued` at the generation the slot holds. The move is guarded by that
         // generation: an admission that lost a race with a newer run must not move it.
         if let Some(store) = &self.store {
             let now = pet_kernel::time::now_rfc3339_millis();
-            let expected = {
-                let parents = self.parents.lock().expect("task state");
-                parents
-                    .values()
-                    .find_map(|state| state.children.get(task_id))
-                    .map(|slot| slot.run_generation)
-                    .unwrap_or(pet_store::tasks::FIRST_RUN_GENERATION)
-            };
-            match store.task_set_state_at_generation(task_id, expected, "running", &now) {
-                Ok(true) => {
-                    // The child is live here from this moment: a recovery pass in this process
-                    // (or in a second service on the same store) must leave it alone.
-                    store.task_live_register(task_id);
-                }
+            match store.task_set_state_at_generation(task_id, claim.generation, "running", &now) {
+                Ok(true) => {}
                 Ok(false) => {
-                    // The row is not this run any more: a cancel settled it, or a newer resume
-                    // moved it. Refund and leave the slot alone — settling here would write this
-                    // run's outcome over somebody else's run.
-                    self.refund(parent_turn_id, task_id);
-                    if payload.request.workspace_mode.may_write() {
-                        let _ = std::fs::remove_dir_all(&workspace_root);
+                    if let Some(frozen) =
+                        self.release_admission_claim_for_settlement(parent_turn_id, &claim)
+                    {
+                        let _ = self.settle_without_running(
+                            task_id,
+                            ChildRunOutcome::failed(format!(
+                                "this child was queued and its record is no longer run {}: \
+                            nothing was started",
+                                claim.generation
+                            )),
+                            frozen,
+                        );
                     }
+                    self.cleanup_admission_workspace(
+                        parent_turn_id,
+                        &claim,
+                        isolated_path.as_deref(),
+                    );
                     return false;
                 }
                 Err(error) => {
-                    self.refund(parent_turn_id, task_id);
-                    if payload.request.workspace_mode.may_write() {
-                        let _ = std::fs::remove_dir_all(&workspace_root);
+                    if let Some(frozen) =
+                        self.release_admission_claim_for_settlement(parent_turn_id, &claim)
+                    {
+                        let _ = self.settle_without_running(
+                            task_id,
+                            ChildRunOutcome::failed(format!(
+                                "this child was queued and could not be marked as running: \
+                            {error}. It was not started"
+                            )),
+                            frozen,
+                        );
                     }
-                    self.settle_without_running(
-                        task_id,
-                        ChildRunOutcome::failed(format!(
-                            "this child was queued and could not be marked as running: {error}. \
-                             It was not started"
-                        )),
+                    self.cleanup_admission_workspace(
+                        parent_turn_id,
+                        &claim,
+                        isolated_path.as_deref(),
                     );
                     return false;
                 }
             }
         }
-        let started = {
+        enum Started {
+            Running(
+                Arc<Mutex<BudgetPool>>,
+                tokio::sync::watch::Sender<bool>,
+                String,
+                u32,
+                u64,
+                Option<Vec<String>>,
+            ),
+            /// The slot was taken away before the run started: the freeze travels with it, so
+            /// the settlement names the generation the admission owned.
+            Aborted(Box<FrozenSettlement>),
+        }
+        let transition = {
             let mut parents = self.parents.lock().expect("task state");
-            match parents.get_mut(parent_turn_id) {
-                Some(state) => match state.children.get_mut(task_id) {
-                    // Only a child still waiting for a slot may start. A stop that settled it
-                    // between the queue pop and here is not un-settled by a late admission.
-                    Some(slot) if slot.state.phase == ChildPhase::Queued => {
-                        // A resume brought its own cancel scope and time allowance when it was
-                        // accepted, before it queued; nothing run-scoped is owed here. The tool
-                        // **log** stays as history either way.
-                        slot.state.phase = ChildPhase::Running;
-                        slot.state.reserved_requests = granted;
-                        // This run's ordinal: a fresh child starts at 0, a resumed one continues
-                        // from there, and the run namespaces its turn/submission ids with it.
-                        let run_index = slot.runs;
-                        slot.runs = slot.runs.saturating_add(1);
-                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                        slot.done = Some(done_rx);
-                        Some((
-                            Arc::clone(&state.pool),
-                            done_tx,
-                            slot.state.child_session_id.clone(),
-                            run_index,
-                        ))
-                    }
-                    _ => None,
-                },
-                None => None,
+            let Some(state) = parents.get_mut(parent_turn_id) else {
+                return false;
+            };
+            let dispatch_open = state.dispatch_open;
+            let pool = Arc::clone(&state.pool);
+            let Some(slot) = state.children.get_mut(task_id) else {
+                return false;
+            };
+            let owned = slot.admitting.as_ref() == Some(&claim)
+                && slot.run_generation == claim.generation
+                && slot.state.phase == ChildPhase::Queued
+                && !slot.state.phase.is_terminal()
+                && !slot.settle_in_flight;
+            if !owned {
+                None
+            } else if slot.cancel.is_cancelled() || !dispatch_open {
+                slot.admitting = None;
+                Some(Started::Aborted(Box::new(Self::freeze_settlement(
+                    slot,
+                    Some(claim.admission_id),
+                ))))
+            } else {
+                // The child is live here from this moment: a recovery pass in this process
+                // (or in a second service on the same store) must leave it alone. Registered
+                // under the state lock, so a cancel that already took the slot cannot be
+                // followed by a leaked liveness entry.
+                if let Some(store) = &self.store {
+                    store.task_live_register(task_id);
+                }
+                slot.admitting = None;
+                slot.state.phase = ChildPhase::Running;
+                let lineage_base = match &slot.started_lineage {
+                    Some(existing) => Arc::clone(&existing.base),
+                    None => Arc::clone(&base),
+                };
+                slot.started_lineage = Some(StartedLineage {
+                    last_generation: claim.generation,
+                    base: lineage_base,
+                });
+                slot.accepting_messages = true;
+                slot.state.reserved_requests = granted;
+                let run_index = slot.runs;
+                slot.runs = slot.runs.saturating_add(1);
+                let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+                slot.done = Some(done_rx);
+                Some(Started::Running(
+                    pool,
+                    done_tx,
+                    slot.state.child_session_id.clone(),
+                    run_index,
+                    slot.run_generation,
+                    slot.evaluator_materials.clone(),
+                ))
             }
         };
-        let Some((pool, done_tx, child_session_id, run_index)) = started else {
-            self.refund(parent_turn_id, task_id);
-            if payload.request.workspace_mode.may_write() {
-                let _ = std::fs::remove_dir_all(&workspace_root);
-            }
-            return false;
-        };
+        let (pool, done_tx, child_session_id, run_index, run_generation, evaluator_materials) =
+            match transition {
+                Some(Started::Running(
+                    pool,
+                    done_tx,
+                    child_session_id,
+                    run_index,
+                    run_generation,
+                    evaluator_materials,
+                )) => (
+                    pool,
+                    done_tx,
+                    child_session_id,
+                    run_index,
+                    run_generation,
+                    evaluator_materials,
+                ),
+                Some(Started::Aborted(frozen)) => {
+                    let _ = self.settle_without_running(
+                        task_id,
+                        ChildRunOutcome::cancelled(
+                            "this child was stopped before its run started: nothing ran and no \
+                        request was spent",
+                        ),
+                        *frozen,
+                    );
+                    self.cleanup_admission_workspace(
+                        parent_turn_id,
+                        &claim,
+                        isolated_path.as_deref(),
+                    );
+                    return false;
+                }
+                None => {
+                    self.cleanup_admission_workspace(
+                        parent_turn_id,
+                        &claim,
+                        isolated_path.as_deref(),
+                    );
+                    return false;
+                }
+            };
+        pet_kernel::failpoint::hit("tasks.admission.before_launch");
+        pet_kernel::failpoint::hit(&admission_seam("before_launch", task_id, claim.generation));
         let ctx = ChildRunContext {
             task_id: task_id.clone(),
             parent_turn_id: parent_turn_id.to_string(),
             child_session_id,
             child_branch_id: payload.child_branch_id,
+            role_id: payload.request.role_id.clone(),
             instruction: payload.request.task.clone(),
             workspace_mode: payload.request.workspace_mode,
             workspace_root,
             allowed_paths: payload.allowed_paths,
+            evaluator_materials,
             granted_requests: granted,
             limits: payload.limits.clone(),
             brief: payload.brief,
@@ -2945,69 +4422,139 @@ impl TaskService {
             pool,
             processes: Arc::clone(&self.processes),
             run_index,
+            run_generation,
+            task_service: Some(Arc::downgrade(self)),
         };
         self.launch(parent_turn_id, payload.plan, ctx, done_tx);
         true
     }
 
     /// Records a queued child that will never run. Nothing started, so there is no base tree to
-    /// compare against — and the summary says exactly that.
-    fn settle_without_running(&self, task_id: &TaskId, outcome: ChildRunOutcome) {
-        let (token, limits) = {
-            let parents = self.parents.lock().expect("task state");
-            match parents
-                .values()
-                .find_map(|state| state.children.get(task_id))
-            {
-                Some(slot) => (slot.cancel.clone(), slot.limits.clone()),
-                None => return,
-            }
-        };
-        self.settle(task_id, outcome, &token, &limits, None, "");
+    /// compare against — and the summary says exactly that. Returns what the settlement did so
+    /// a cancellation can report `pending` instead of a fabricated `settled`.
+    ///
+    /// `frozen` is the run this settlement may close, taken in the same critical section that
+    /// removed the child from the queue (or from its admission). The decision never re-reads the
+    /// slot for it, which is what keeps a stopped run's record off a newer generation.
+    fn settle_without_running(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        outcome: ChildRunOutcome,
+        frozen: FrozenSettlement,
+    ) -> SettlementPublish {
+        self.settle(task_id, outcome, &frozen, None, "")
     }
 
-    /// Gives a reservation back to the turn's pool (a queued child that could not start).
-    fn refund(&self, parent_turn_id: &str, task_id: &TaskId) {
-        let parents = self.parents.lock().expect("task state");
-        if let Some(state) = parents.get(parent_turn_id) {
-            state.pool.lock().expect("budget pool").refund(task_id);
+    /// Stops a child that is **still queued**: either its FIFO entry (never popped) or an
+    /// admission that has left the queue and is preparing its run. The admission placeholder
+    /// is invalidated under the same lock, so the old admission thread cannot later start a
+    /// newer generation, refund its budget, or delete its workspace.
+    ///
+    /// The three answers are distinct on purpose: `Running` means the child won the
+    /// queued→running race and needs the real running-cancel path; `Pending` means the cancel
+    /// was requested but the settlement has not been published, so the caller must not report
+    /// a settled/quiescent child.
+    fn cancel_queued(
+        self: &Arc<Self>,
+        task_id: &str,
+        reason: &str,
+        expected_generation: Option<u64>,
+    ) -> QueuedCancelOutcome {
+        enum Work {
+            /// `true` = this thread closed the queue entry (or the admission placeholder) and is
+            /// the one settling it; `false` = it found the entry already closed by somebody else,
+            /// which is the "observe" case and must not stop at the freeze seam.
+            Settle(FrozenSettlement, bool),
+            WaitingToSettle,
+            Running,
+            AlreadySettled,
         }
-    }
-
-    /// Stops a child that is **still queued**: it never ran, so it spends nothing and its result
-    /// is a cancellation with a `not started` summary — never a failure of work it did not do.
-    /// Returns `false` when the child was not queued (a running child needs the full stop).
-    fn cancel_queued(&self, task_id: &str, reason: &str) -> bool {
-        let queued = {
+        let work = {
             let mut parents = self.parents.lock().expect("task state");
-            let Some(state) = parents
-                .values_mut()
-                .find(|state| state.children.contains_key(task_id))
+            let Some((_, state)) = parents
+                .iter_mut()
+                .find(|(_, state)| state.children.contains_key(task_id))
             else {
-                return false;
+                return QueuedCancelOutcome::Missing;
             };
             let Some(slot) = state.children.get_mut(task_id) else {
-                return false;
+                return QueuedCancelOutcome::Missing;
             };
-            if slot.state.phase != ChildPhase::Queued {
-                return false;
+            // The caller may have observed an older run of this slot. Once the generation moved,
+            // the slot belongs to a different run: never close it, cancel its token, or settle it.
+            if expected_generation.is_some_and(|expected| slot.run_generation != expected) {
+                return QueuedCancelOutcome::GenerationMoved;
             }
-            slot.cancel
-                .cancel(reason, &pet_kernel::time::now_rfc3339_millis());
-            state.queue.retain(|id| id != task_id);
-            slot.queued = None;
-            true
+            if slot.state.phase.is_terminal() {
+                Work::AlreadySettled
+            } else if slot.state.phase == ChildPhase::Queued {
+                if slot.admitting.is_some() {
+                    // The admission is in flight: invalidate its ownership before settling so
+                    // its next ownership check sees the loss, and cancel the run's scope.
+                    slot.admitting = None;
+                    slot.cancel
+                        .cancel(reason, &pet_kernel::time::now_rfc3339_millis());
+                    state.queue.retain(|id| id != task_id);
+                    slot.queued = None;
+                    Work::Settle(Self::freeze_settlement(slot, None), true)
+                } else if slot.queued.is_some() {
+                    slot.cancel
+                        .cancel(reason, &pet_kernel::time::now_rfc3339_millis());
+                    state.queue.retain(|id| id != task_id);
+                    slot.queued = None;
+                    Work::Settle(Self::freeze_settlement(slot, None), true)
+                } else if slot.pending_settle.is_some() || slot.settle_in_flight {
+                    // A failure or an earlier cancel already froze this child's settlement.
+                    Work::WaitingToSettle
+                } else {
+                    // Phase queued with neither payload nor admission: nothing can start it,
+                    // so settle it as a not-started cancellation.
+                    slot.cancel
+                        .cancel(reason, &pet_kernel::time::now_rfc3339_millis());
+                    // A second stop reaching the closed entry: it still settles the run (nobody
+                    // else owns it), but it must not wait at the freeze seam — that seam marks
+                    // the thread that took the entry away, and this one is observing it.
+                    Work::Settle(Self::freeze_settlement(slot, None), false)
+                }
+            } else {
+                Work::Running
+            }
         };
-        if queued {
-            self.settle_without_running(
-                &task_id.to_string(),
-                ChildRunOutcome::cancelled(
-                    "this child had not started yet (it was queued for a slot): nothing ran and \
-                     no request was spent",
-                ),
-            );
+        match work {
+            Work::Settle(frozen, closed_entry) => {
+                // The window this seam marks is the one the queue entry was just closed in: a
+                // second stop, or a resume, that arrived after this point must not be closed by
+                // this settlement.
+                if closed_entry {
+                    pet_kernel::failpoint::hit(&settlement_seam(
+                        "cancel_after_freeze",
+                        task_id,
+                        frozen.generation,
+                    ));
+                }
+                let outcome = self.settle_without_running(
+                    &task_id.to_string(),
+                    ChildRunOutcome::cancelled(
+                        "this child had not started yet (it was queued for a slot): nothing ran \
+                         and no request was spent",
+                    ),
+                    frozen,
+                );
+                match outcome {
+                    SettlementPublish::Published => QueuedCancelOutcome::Settled,
+                    _ => QueuedCancelOutcome::Pending,
+                }
+            }
+            Work::WaitingToSettle => {
+                if self.child_settled_for(task_id, expected_generation) {
+                    QueuedCancelOutcome::AlreadySettled
+                } else {
+                    QueuedCancelOutcome::Pending
+                }
+            }
+            Work::Running => QueuedCancelOutcome::Running,
+            Work::AlreadySettled => QueuedCancelOutcome::AlreadySettled,
         }
-        queued
     }
 
     /// Empties the queue of a turn that is finishing, **except** the children in `keep`.
@@ -3016,7 +4563,7 @@ impl TaskService {
     /// the user's school authorized). It stays in the queue, in its original position, so the
     /// next free slot admits it — `admit_next` is what starts it, never this drain. Every other
     /// queued child is settled as a cancellation with a `not-started` summary, in order.
-    fn drain_queue(&self, parent_turn_id: &str, reason: &str, keep: &[TaskId]) {
+    fn drain_queue(self: &Arc<Self>, parent_turn_id: &str, reason: &str, keep: &[TaskId]) {
         // Collected under the lock, settled outside it: `cancel_queued` writes the durable
         // record, and no store write may run holding the parent-state lock.
         let draining: Vec<TaskId> = {
@@ -3032,9 +4579,7 @@ impl TaskService {
                 .collect()
         };
         for task_id in draining {
-            if !self.cancel_queued(&task_id, reason) {
-                continue;
-            }
+            let _ = self.cancel_queued(&task_id, reason, None);
         }
     }
 
@@ -3108,48 +4653,71 @@ impl TaskService {
     /// over", and each of them would be a claim the store contradicts once the write is refused.
     /// A refused write therefore leaves the child exactly as it was — non-terminal, still live,
     /// its reservation still held — with the record it wanted to make kept for the retry.
+    ///
+    /// `frozen` is the **run** this settlement may close — its generation, the token it was given
+    /// and its limits, taken in the critical section that gave this thread the slot. The decision
+    /// refuses a ticket the slot has moved past, so a settlement that lost its run can never
+    /// publish a terminal record (or a refund) over the one that replaced it.
     fn settle(
-        &self,
+        self: &Arc<Self>,
         task_id: &TaskId,
         outcome: ChildRunOutcome,
-        cancel: &CancelToken,
-        limits: &ChildLimits,
+        frozen: &FrozenSettlement,
         forced: Option<(ResultKind, String)>,
         base_digest: &str,
-    ) {
-        self.settle_with_deadline_usage(
-            task_id,
-            outcome,
-            cancel,
-            limits,
-            forced,
-            base_digest,
-            None,
-        );
+    ) -> SettlementPublish {
+        self.settle_with_deadline_usage(task_id, outcome, frozen, forced, base_digest, None)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// The single settlement entry: decide, write, publish, then take the scheduling
+    /// consequences — admit the next queued child on success, or schedule the frozen record's
+    /// automatic retry when the store refused it.
     fn settle_with_deadline_usage(
-        &self,
+        self: &Arc<Self>,
         task_id: &TaskId,
         outcome: ChildRunOutcome,
-        cancel: &CancelToken,
-        limits: &ChildLimits,
+        frozen: &FrozenSettlement,
         forced: Option<(ResultKind, String)>,
         base_digest: &str,
         deadline_usage: Option<ChildDeadlineUsage>,
-    ) {
+    ) -> SettlementPublish {
+        pet_kernel::failpoint::hit("tasks.settlement.before_decide");
+        pet_kernel::failpoint::hit(&settlement_seam(
+            "before_decide",
+            task_id,
+            frozen.generation,
+        ));
         let Some((parent_turn_id, pool, mut pending)) =
-            self.decide_settlement(task_id, outcome, cancel, limits, forced, base_digest)
+            self.decide_settlement(task_id, outcome, frozen, forced, base_digest)
         else {
-            return;
+            return SettlementPublish::Inactive;
         };
+        let generation = pending.generation;
         if let Some(usage) = deadline_usage {
             debug_assert!(pending.deadline_usage.is_none());
             pending.deadline_usage = Some(usage);
         }
         let durable = self.write_settlement(task_id, &pending);
-        self.publish_settlement(task_id, &parent_turn_id, &pool, pending, durable);
+        let outcome = self.publish_settlement(task_id, &parent_turn_id, &pool, pending, durable);
+        pet_kernel::failpoint::hit("tasks.settlement.after_publish_attempt");
+        self.after_settlement(task_id, &parent_turn_id, generation, outcome);
+        outcome
+    }
+
+    fn after_settlement(
+        self: &Arc<Self>,
+        task_id: &TaskId,
+        parent_turn_id: &str,
+        generation: u64,
+        outcome: SettlementPublish,
+    ) {
+        match outcome {
+            SettlementPublish::Published => self.admit_next(parent_turn_id),
+            SettlementPublish::Retryable => {
+                self.schedule_settlement_retry(parent_turn_id, task_id, generation);
+            }
+            SettlementPublish::Conflict | SettlementPublish::Inactive => {}
+        }
     }
 
     /// Decides what the settlement says and marks the slot as being written, publishing nothing.
@@ -3162,11 +4730,12 @@ impl TaskService {
         &self,
         task_id: &TaskId,
         outcome: ChildRunOutcome,
-        cancel: &CancelToken,
-        limits: &ChildLimits,
+        frozen: &FrozenSettlement,
         forced: Option<(ResultKind, String)>,
         base_digest: &str,
     ) -> Option<(String, Arc<Mutex<BudgetPool>>, Box<PendingSettlement>)> {
+        let cancel = &frozen.cancel;
+        let limits = &frozen.limits;
         let limit_reason = limit_reason(cancel);
         let (kind, summary) = match forced {
             // A settlement the service itself decided (a child that outlived its own
@@ -3197,6 +4766,10 @@ impl TaskService {
                 (kind, summary)
             }
         };
+        // Serialized with sends/responds through the per-task admission gate: a message that
+        // passed its check finishes writing before the settlement decision closes acceptance.
+        let admission = self.admission_for(task_id);
+        let _admission = admission.lock().expect("message admission");
         // The pool belongs to the parent turn, so it is read from there rather than passed in:
         // the same lock order the cancellation path uses (parents, then pool).
         let mut parents = self.parents.lock().expect("task state");
@@ -3211,7 +4784,32 @@ impl TaskService {
             // Second settlement, or one already being written: nothing else happens here.
             return None;
         }
+        // The ticket this decision was handed names the run it may close. A slot that has moved
+        // past it is a different run: a newer generation was admitted after this settlement took
+        // its ticket, so writing this record would publish a terminal state (and refund a
+        // reservation) for a run that is really still going. The stale owner observes and
+        // returns — it must never close the new generation.
+        if slot.run_generation != frozen.generation {
+            return None;
+        }
+        // A queued settlement's ticket also names the admission that handed it over. An
+        // admission on the slot for this same generation that is not that one owns the run now,
+        // and this thread has lost the slot.
+        if let Some(admission_id) = frozen.admission {
+            let lost = slot
+                .admitting
+                .as_ref()
+                .is_some_and(|current| current.admission_id != admission_id);
+            if lost {
+                return None;
+            }
+        }
         slot.settle_in_flight = true;
+        slot.accepting_messages = false;
+        // Settling closes any admission placeholder/queue payload this slot still carries:
+        // from here the settlement owns the slot, so a stale admission must fail ownership.
+        slot.admitting = None;
+        slot.queued = None;
         let pending = match slot.pending_settle.take() {
             Some(pending) => pending,
             None => {
@@ -3219,8 +4817,9 @@ impl TaskService {
                 // This run's revision **is** its generation: the first run writes revision 1, the
                 // first resume revision 2, and so on. A fixed `1` made every resumed run collide
                 // with the first one's key, and the dedupe insert then dropped the new outcome
-                // without a word.
-                let run_generation = slot.run_generation;
+                // without a word. The ticket is the authority — it is the run this record is
+                // about — and the slot was checked against it above.
+                let run_generation = frozen.generation;
                 let revision = run_generation.max(pet_store::tasks::FIRST_RUN_GENERATION);
                 let result = TaskResult {
                     task_id: task_id.clone(),
@@ -3332,6 +4931,8 @@ impl TaskService {
         &self,
         task_id: &TaskId,
     ) -> Option<(String, Arc<Mutex<BudgetPool>>, Box<PendingSettlement>)> {
+        let admission = self.admission_for(task_id);
+        let _admission = admission.lock().expect("message admission");
         let mut parents = self.parents.lock().expect("task state");
         let (parent_turn_id, state) = parents
             .iter_mut()
@@ -3343,7 +4944,12 @@ impl TaskService {
             return None;
         }
         let pending = slot.pending_settle.take()?;
+        if pending.generation != slot.run_generation {
+            slot.pending_settle = Some(pending);
+            return None;
+        }
         slot.settle_in_flight = true;
+        slot.accepting_messages = false;
         Some((parent_turn_id, pool, pending))
     }
 
@@ -3359,25 +4965,34 @@ impl TaskService {
         &self,
         task_id: &TaskId,
         pending: &PendingSettlement,
-    ) -> Result<(), String> {
+    ) -> Result<(), SettlementWriteFailure> {
         let Some(store) = &self.store else {
             return Ok(());
         };
-        if let Some((identity, usage)) = &pending.deadline_usage {
+        if let Some(capture) = &pending.deadline_usage {
             for attempt in 1..=3 {
-                match pet_loop::recovery::settle_child_deadline(store, identity, usage) {
+                match pet_loop::recovery::settle_child_deadline(
+                    store,
+                    &capture.identity,
+                    &capture.usage,
+                    capture.deadline,
+                ) {
                     Ok(()) => break,
                     Err(pet_loop::LoopError::Store(error))
                         if error.is_lock_conflict() && attempt < 3 =>
                     {
                         std::thread::sleep(Duration::from_millis(10 * attempt));
                     }
-                    Err(error) => return Err(format!("child turn deadline settlement: {error}")),
+                    Err(error) => {
+                        return Err(SettlementWriteFailure::Refused(format!(
+                            "child turn deadline settlement: {error}"
+                        )))
+                    }
                 }
             }
         }
         let now = pet_kernel::time::now_rfc3339_millis();
-        match store.task_settle_run(
+        let written = match store.task_settle_run(
             task_id,
             pending.generation,
             pending.wanted,
@@ -3385,16 +5000,137 @@ impl TaskService {
             &now,
         ) {
             Ok(pet_store::tasks::SettleOutcome::Written) => Ok(()),
-            Ok(pet_store::tasks::SettleOutcome::Conflict) => Err(format!(
-                "run {} was not written: the row is not that run any more (its state or \
-                 generation moved), so it belongs to another settlement",
-                pending.generation
-            )),
-            Err(error) => Err(format!(
-                "run {} could not be written: {error}",
-                pending.generation
-            )),
+            Ok(pet_store::tasks::SettleOutcome::Conflict) => {
+                match committed_settlement_matches(store, pending) {
+                    Ok(true) => self.finish_committed_settlement(store, pending),
+                    Ok(false) => Err(SettlementWriteFailure::Conflict(format!(
+                        "run {} was not written: the row is not that run any more (its state or \
+                         generation moved), so it belongs to another settlement",
+                        pending.generation
+                    ))),
+                    Err(error) => Err(SettlementWriteFailure::Refused(format!(
+                        "run {} returned a conflict and whether its record is the committed \
+                         settlement could not be read: {error}",
+                        pending.generation
+                    ))),
+                }
+            }
+            Err(error) => match committed_settlement_matches(store, pending) {
+                Ok(true) => self.finish_committed_settlement(store, pending),
+                Ok(false) => Err(SettlementWriteFailure::Refused(format!(
+                    "run {} could not be written: {error}",
+                    pending.generation
+                ))),
+                Err(read_error) => Err(SettlementWriteFailure::Refused(format!(
+                    "run {} could not be written: {error}; confirming whether its settlement \
+                     committed also failed: {read_error}",
+                    pending.generation
+                ))),
+            },
+        };
+        if written.is_ok() {
+            // The row and its result lane are visible now, and that visibility is the fact a
+            // waiter is waiting for. Wake projection observers here rather than only in the
+            // in-memory tail: the tail runs under the parent-state lock and after the phase
+            // update, so a waiter that only listened to it would stay asleep for a result it
+            // could already read, and a tail that later failed would leave it asleep for good.
+            self.notify_changes();
         }
+        written
+    }
+
+    /// Completes a settlement whose transaction committed but whose lane publication did not.
+    ///
+    /// The same frozen record is recognised from the durable row and result, so a retry after a
+    /// publish refusal is not mistaken for a generation conflict. Publishing is retried for the
+    /// lane event the commit wrote; when another publisher already made it visible, this only
+    /// confirms it and lets the caller finish its in-memory tail exactly once.
+    fn finish_committed_settlement(
+        &self,
+        store: &Store,
+        pending: &PendingSettlement,
+    ) -> Result<(), SettlementWriteFailure> {
+        pet_kernel::failpoint::hit("tasks.settlement.after_committed_record_found");
+        let Some(route) = store.turn(&pending.row.parent_turn_id).map_err(|error| {
+            SettlementWriteFailure::Refused(format!(
+                "run {} committed but its parent route could not be read: {error}",
+                pending.generation
+            ))
+        })?
+        else {
+            return Ok(());
+        };
+        let events = store
+            .read_all_events(&route.session_id, &route.branch_id)
+            .map_err(|error| {
+                SettlementWriteFailure::Refused(format!(
+                    "run {} committed but its result lane could not be read: {error}",
+                    pending.generation
+                ))
+            })?;
+        let Some(event) = events.into_iter().find(|event| {
+            event
+                .payload
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+                == Some(pet_store::tasks::TASK_RESULT_EVENT_KIND)
+                && event
+                    .payload
+                    .get("taskId")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(pending.row.task_id.as_str())
+                && event
+                    .payload
+                    .get("resultRevision")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(pending.row.result_revision)
+        }) else {
+            return Ok(());
+        };
+        if event.watermark.published_at.is_some() {
+            return Ok(());
+        }
+        let event_id = event.event_id;
+        let session_id = route.session_id;
+        let branch_id = route.branch_id;
+        let notifier = self.published_notifier();
+        store
+            .with_branch_publish_lock(&session_id, &branch_id, |gate| {
+                let Some(current) = gate.event_by_id(&event_id)? else {
+                    return Err(StoreError::IllegalState(format!(
+                        "the committed result lane `{event_id}` disappeared before publication"
+                    )));
+                };
+                if current.watermark.published_at.is_some() {
+                    return Ok(());
+                }
+                let published = gate.publish_through(&session_id, &branch_id, current.sequence)?;
+                pet_kernel::failpoint::hit("tasks.settlement.after_republish");
+                // The returned batch is the publication fact: verifying it here must not
+                // re-read the store after a successful publish, or a read fault between publish
+                // and notification would drop the live notification for an already-visible row.
+                let visible = published.iter().any(|event| {
+                    event.event_id == event_id && event.watermark.published_at.is_some()
+                });
+                if !visible {
+                    return Err(StoreError::IllegalState(format!(
+                        "the committed result lane `{event_id}` is still not visible after its \
+                         publish step"
+                    )));
+                }
+                if let Some(notifier) = &notifier {
+                    for event in &published {
+                        notifier(event);
+                    }
+                }
+                Ok(())
+            })
+            .map_err(|error| {
+                SettlementWriteFailure::Refused(format!(
+                    "run {} committed but its result lane could not be published: {error}",
+                    pending.generation
+                ))
+            })
     }
 
     /// Publishes a settlement that is now durable — or keeps it for the next attempt.
@@ -3404,23 +5140,35 @@ impl TaskService {
     /// reservation goes back, its liveness claim is given up, a finished turn may be reclaimed).
     /// Every one of them is a claim the row has to back, which is why none of them happens before
     /// [`TaskService::write_settlement`] says the row is there.
-    ///
-    /// `true` = the record is published (the slot is terminal); `false` = it was kept for a retry
-    /// or there was nothing left to publish.
     fn publish_settlement(
         &self,
         task_id: &TaskId,
         parent_turn_id: &str,
         pool: &Arc<Mutex<BudgetPool>>,
         mut pending: Box<PendingSettlement>,
-        durable: Result<(), String>,
-    ) -> bool {
+        durable: Result<(), SettlementWriteFailure>,
+    ) -> SettlementPublish {
+        if durable.is_ok() {
+            pet_kernel::failpoint::hit("tasks.settlement.after_store_publish");
+        }
+        pet_kernel::failpoint::hit("tasks.settlement.before_parent_lock");
         let mut parents = self.parents.lock().expect("task state");
         let Some(state) = parents.get_mut(parent_turn_id) else {
-            return false;
+            return SettlementPublish::Inactive;
         };
         if !state.children.contains_key(task_id) {
-            return false;
+            return SettlementPublish::Inactive;
+        }
+        {
+            let slot = state
+                .children
+                .get(task_id)
+                .expect("the child was just found");
+            if slot.run_generation != pending.generation || !slot.settle_in_flight {
+                // This frozen record names a different generation than the slot now owns.
+                // Publishing it would write one run's phase/refund over another generation.
+                return SettlementPublish::Conflict;
+            }
         }
         let events = {
             let slot = state
@@ -3428,128 +5176,218 @@ impl TaskService {
                 .get_mut(task_id)
                 .expect("the child was just found");
             slot.settle_in_flight = false;
-            if let Err(text) = durable {
+            if let Err(failure) = durable {
                 // Nothing is published. The child stays non-terminal, its liveness claim stands
                 // and its reservation is untouched — all three are still true, because the store
                 // says this run is still open.
+                let text = failure.message().to_string();
+                let outcome = match failure {
+                    SettlementWriteFailure::Conflict(_) => SettlementPublish::Conflict,
+                    SettlementWriteFailure::Refused(_) => SettlementPublish::Retryable,
+                };
                 eprintln!("pet-harness: task {task_id} is still not settled: {text}");
                 pending.failure = Some(text);
                 slot.pending_settle = Some(pending);
-                return false;
+                return outcome;
             }
             slot.state.phase = pending.phase;
             slot.state.result = Some(pending.result.clone());
             slot.pending_settle = None;
+            slot.admitting = None;
             std::mem::take(&mut pending.events)
         };
         state.events.extend(events);
-        drop(parents);
+        // Keep the parent-state lock through the refund and liveness release: a resume that
+        // reads the terminal phase must not start the next generation's reservation and live
+        // claim before this generation has given back its own.
+        pet_kernel::failpoint::hit("tasks.settlement.after_phase_before_refund");
         pool.lock().expect("budget pool").refund(task_id);
         if let Some(store) = &self.store {
             store.task_live_release(task_id);
         }
+        drop(parents);
         // Last child settled, or there was none to wait for: a parent turn that already
         // ended has nothing left to bound.
         self.drop_finished_turn(parent_turn_id);
-        true
+        self.notify_changes();
+        pet_kernel::failpoint::hit("tasks.settlement.after_memory_update");
+        SettlementPublish::Published
     }
 
-    /// Retries every settlement this turn decided but could not write down.
+    /// The delivery-time read behind [`TaskService::prepare_merge`].
     ///
-    /// Only the write is retried, never the decision: what the child did is already on the slot,
-    /// and a turn that ends now has no business reopening it. Called where a turn is about to
-    /// count what is still live — a slot holding an unwritten record would otherwise keep the
-    /// turn from ever being reclaimed — and it is the **explicit** way back for a record a cancel
-    /// could not write: the reservation and the liveness claim stay held until it lands, so a
-    /// parent cancel is not the end of a child whose story never reached the store.
-    ///
-    /// `usize` = how many of them are now published.
-    pub fn retry_pending_settlements(&self, parent_turn_id: &str) -> usize {
-        let ids: Vec<TaskId> = {
-            let parents = self.parents.lock().expect("task state");
-            parents
-                .get(parent_turn_id)
-                .map(|state| {
-                    state
-                        .children
-                        .iter()
-                        .filter(|(_, slot)| slot.pending_settle.is_some() && !slot.settle_in_flight)
-                        .map(|(task_id, _)| task_id.clone())
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let mut published = 0;
-        for task_id in ids {
-            let Some((turn, pool, pending)) = self.claim_pending_settlement(&task_id) else {
-                continue;
-            };
-            let durable = self.write_settlement(&task_id, &pending);
-            if self.publish_settlement(&task_id, &turn, &pool, pending, durable) {
-                published += 1;
-            }
-        }
-        published
-    }
-
-    pub async fn prepare_merge(
+    /// One consistent snapshot: the parent's child slots, the must-join set and the merge
+    /// candidates are read under the same lock, and the durable acceptance rows are read
+    /// before that lock is released, so a settlement cannot slip between the two halves.
+    pub fn merge_readiness(
         &self,
         identity: &pet_kernel::Identity,
-    ) -> Result<Option<pet_tools::task_merge::MergeProposal>, String> {
+    ) -> Result<MergeReadiness, String> {
         let turn = pet_tools::task_merge::parent_turn(identity)?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        while self
-            .list(turn)
-            .iter()
-            .any(|child| !child.phase.is_terminal())
-            && tokio::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        if let Some(root) = self.workspace_root() {
+            recover_merge_backups_in(&root)
+                .map_err(|error| format!("merge backup recovery failed: {error}"))?;
         }
+        let initial_rows = match self.store.as_ref() {
+            Some(store) => store
+                .task_children(turn)
+                .map_err(|error| format!("the child rows could not be read: {error}"))?,
+            None => Vec::new(),
+        };
+        // The durable rows read above may go stale while we wait for the state lock: a resume
+        // can advance a child to a new generation in this window. The rows are re-read under
+        // the lock below; this seam exists so the ordering can be driven deterministically.
+        pet_kernel::failpoint::hit("tasks.merge_readiness.after_durable_rows");
         let mut parents = self.parents.lock().map_err(|_| "task state unavailable")?;
         let Some(state) = parents.get_mut(turn) else {
-            return Ok(None);
+            let durable_pending = initial_rows
+                .iter()
+                .filter(|row| delivery::must_join_before_delivery(row.detached, &row.state))
+                .map(|row| row.task_id.clone())
+                .collect::<Vec<_>>();
+            if !durable_pending.is_empty() {
+                return Ok(MergeReadiness::Pending {
+                    running: durable_pending,
+                });
+            }
+            return Ok(MergeReadiness::Ready(None));
         };
-        if state
-            .children
-            .values()
-            .any(|slot| !slot.state.phase.is_terminal())
-        {
-            return Err("child tasks have not settled; no merge was prepared".into());
+        // Same-generation snapshot: with the parent-state lock held no resume can advance a
+        // generation, so re-reading the durable rows here makes the row set and the live slots
+        // describe the same generation. A stale pre-lock row can no longer hide a new run.
+        let rows = match self.store.as_ref() {
+            Some(store) => store
+                .task_children(turn)
+                .map_err(|error| format!("the child rows could not be read: {error}"))?,
+            None => Vec::new(),
+        };
+        let running = merge_running_joins(state, &rows);
+        if !running.is_empty() {
+            return Ok(MergeReadiness::Pending { running });
         }
-        let inputs: Vec<_> = state
-            .children
-            .values()
-            .filter(|slot| !slot.consumed && slot.state.workspace_mode.may_write())
-            .filter_map(|slot| slot.state.result.clone())
-            .filter(|result| matches!(result.kind, ResultKind::Committed | ResultKind::Conflict))
-            .collect();
+        let inputs = self.merge_gate_inputs(state, &rows, turn)?;
+        // The answer this candidate belongs to. A later one at resume time is the turn going
+        // back to work, which is what releases the seal the candidate carries.
+        //
+        // A branch whose newest answer cannot be read is the store's answer, not "no answer":
+        // recording `Some` from a guess would let a resume read a stale epoch as "the turn
+        // delivered", and recording `None` would seal a rework it can no longer see.
+        let answer = self
+            .latest_answer(&identity.session_id, &identity.branch_id)
+            .map_err(|error| {
+                format!("the turn's newest published answer could not be read: {error}")
+            })?;
         if inputs.is_empty() {
-            return Ok(None);
+            // The delivery snapshot is formed here: close ordinary resume entry behind it so a
+            // new run cannot appear between this snapshot and the parent's delivery.
+            state.delivery = Some(DeliveryCandidate {
+                digest: None,
+                answer,
+            });
+            return Ok(MergeReadiness::Ready(None));
         }
+        if let Some((task_id, result_revision)) =
+            self.unadopted_merge_input(identity, turn, &inputs)?
+        {
+            return Ok(MergeReadiness::Changed {
+                task_id,
+                result_revision,
+            });
+        }
+
+        let frozen = self.freeze_merge(identity, &state.workspace_root, inputs)?;
+        let proposal = merge_proposal_of(&frozen, &state.workspace_root);
+        state.delivery = Some(DeliveryCandidate {
+            digest: Some(frozen.digest.clone()),
+            answer,
+        });
+        state.merge = Some(frozen);
+        Ok(MergeReadiness::Ready(Some(proposal)))
+    }
+
+    /// The directory a finished run's bytes are read from when its result is merged.
+    ///
+    /// New runs keep each generation in its own `workspace-gN` sibling (see
+    /// [`workspace_for_generation`]). An **older** build kept every generation in the historical
+    /// `workspace` path, so a generation>1 result that was committed and left unmerged before an
+    /// upgrade has its bytes there — never in a `workspace-gN` that did not exist yet. Adopt that
+    /// legacy directory only when the generation-scoped path is absent **and** every path this
+    /// revision says it produced is byte-identical to its recorded `after_sha`, so a stale or
+    /// foreign generation's bytes can never be read into the merge.
+    fn child_source_root(&self, input: &TaskResult) -> PathBuf {
+        let generation = input
+            .result_revision
+            .max(pet_store::tasks::FIRST_RUN_GENERATION);
+        let scoped = workspace_for_generation(&self.root, &input.task_id, generation);
+        if scoped.exists() {
+            return scoped;
+        }
+        // The first generation already *is* the historical path (`scoped == legacy`), so this
+        // fallback only ever matters for a resumed result. When the historical directory cannot
+        // be proven to hold exactly this revision's bytes, leave the scoped path in place so the
+        // read fails loudly against the path we actually expected.
+        let legacy = child_workspace(&self.root, &input.task_id);
+        if legacy != scoped && legacy.exists() && self.legacy_revision_matches(&legacy, input) {
+            return legacy;
+        }
+        scoped
+    }
+
+    /// True when `root` holds exactly the bytes `input` says it produced: every path with a
+    /// recorded `after_sha` is present under `root` and hashes to it. A path with no `after_sha`
+    /// (a deletion) reads nothing from the source, so it constrains nothing.
+    fn legacy_revision_matches(&self, root: &Path, input: &TaskResult) -> bool {
+        input.changed_paths.iter().all(|change| {
+            let Some(expected) = &change.after_sha else {
+                return true;
+            };
+            merge_path(root, &change.path)
+                .ok()
+                .and_then(|path| std::fs::read(path).ok())
+                .is_some_and(|bytes| pet_kernel::canonical::sha256_digest(&bytes) == *expected)
+        })
+    }
+
+    /// Builds the frozen merge plan and its bytes from one input set.
+    fn freeze_merge(
+        &self,
+        identity: &pet_kernel::Identity,
+        workspace_root: &Path,
+        inputs: Vec<TaskResult>,
+    ) -> Result<FrozenMerge, String> {
         let mut before = BTreeMap::new();
         let mut parent_changes = BTreeMap::new();
         let mut bytes = BTreeMap::new();
         let mut sources = BTreeMap::new();
         for input in &inputs {
+            let child_root = self.child_source_root(input);
             for change in &input.changed_paths {
-                let live = merge_path(&state.workspace_root, &change.path)?;
+                let live = merge_path(workspace_root, &change.path)?;
+                recover_merge_backups_for(&live).map_err(|error| {
+                    format!("{}: merge backup recovery failed: {error}", change.path)
+                })?;
                 let current = merge_sha(&live)?;
                 before.insert(change.path.clone(), current.clone());
-                if current != change.before_sha {
+                // Parent bytes already equal to the child's target are satisfied (for example
+                // gen1 was merged before gen2 resumed), not a conflicting parent change.
+                if current != change.before_sha && current != change.after_sha {
+                    let kind = if current.is_none() {
+                        crate::tasks::model::ChangeKind::Deleted
+                    } else {
+                        crate::tasks::model::ChangeKind::Modified
+                    };
                     parent_changes.insert(
                         change.path.clone(),
                         ChangedPath {
                             path: change.path.clone(),
                             before_sha: change.before_sha.clone(),
                             after_sha: current,
-                            kind: crate::tasks::model::ChangeKind::Modified,
+                            kind,
                         },
                     );
                 }
                 if let Some(expected) = &change.after_sha {
-                    let source =
-                        merge_path(&child_workspace(&self.root, &input.task_id), &change.path)?;
+                    let source = merge_path(&child_root, &change.path)?;
                     let content = std::fs::read(&source).map_err(|error| {
                         format!("child source {} unreadable: {error}", change.path)
                     })?;
@@ -3567,17 +5405,7 @@ impl TaskService {
                 }
             }
         }
-        let children = inputs
-            .iter()
-            .map(|result| crate::tasks::merge::ChildMergeInput {
-                task_id: result.task_id.clone(),
-                result_ref: result.result_ref.clone(),
-                base_digest: result.base_digest.clone(),
-                changed: result.changed_paths.clone(),
-                kind: result.kind,
-                verification_state: result.verification_state,
-            })
-            .collect::<Vec<_>>();
+        let children = merge_children(&inputs);
         let parent_changes: Vec<_> = parent_changes.into_values().collect();
         let plan = crate::tasks::merge::plan_merge(
             &children,
@@ -3590,7 +5418,7 @@ impl TaskService {
         // rebuilt from the durable rows after this turn's state is reclaimed (or after a
         // restart) and still answer to the same digest.
         let digest = crate::tasks::merge::plan_digest(identity, &inputs, &parent_changes)?;
-        let frozen = FrozenMerge {
+        Ok(FrozenMerge {
             owner: identity.clone(),
             digest,
             plan,
@@ -3598,10 +5426,311 @@ impl TaskService {
             before,
             bytes,
             sources,
+        })
+    }
+
+    /// The write-capable, unmerged results of one turn as the durable rows record them.
+    fn durable_merge_inputs(&self, store: &Store, turn: &str) -> Result<Vec<TaskResult>, String> {
+        let rows = store
+            .task_children(turn)
+            .map_err(|error| format!("the child rows could not be read: {error}"))?;
+        let results = store
+            .task_results(turn)
+            .map_err(|error| format!("the result rows could not be read: {error}"))?;
+        let mut inputs: Vec<TaskResult> = Vec::new();
+        for row in &rows {
+            // Only a child that could write has anything to merge, and only its current result
+            // counts: a consumed one is already in the parent's tree.
+            if !WorkspaceMode::parse(&row.workspace_mode).is_some_and(|mode| mode.may_write()) {
+                continue;
+            }
+            // A resume advances the generation before its result exists. Never fall back
+            // to a previous run, even if its bytes still match the child workspace.
+            let Some(generation) = store
+                .task_generation(&row.task_id)
+                .map_err(|error| format!("the child generation could not be read: {error}"))?
+                .filter(|generation| *generation > 0)
+            else {
+                continue;
+            };
+            // A result is still mergeable when nobody has claimed it **or** when it was
+            // claimed but no merge was ever recorded — the residue of a commit that rolled back
+            // and could not give the claim back. The old rule (`consumed_at IS NULL`) would have
+            // treated that residue as "already merged", which is the other half of the same lie.
+            let Some(result) = results.iter().find(|result| {
+                result.task_id == row.task_id
+                    && result.result_revision == generation
+                    && result.merge_committed_at.is_none()
+                    // A claim this build did **not** make (`consumed_at` set, no
+                    // `merge_claim_at`) is a row from an older build: it may already be
+                    // in the parent's tree, and rebuilding it would merge the same work
+                    // twice. Left out of the rebuild, not guessed at.
+                    && (result.consumed_at.is_none() || result.merge_claim_at.is_some())
+            }) else {
+                continue;
+            };
+            let kind = match result.kind.as_str() {
+                "committed" => ResultKind::Committed,
+                "conflict" => ResultKind::Conflict,
+                // The other terminal kinds contribute no claims (same rule as `plan_merge`).
+                _ => continue,
+            };
+            inputs.push(TaskResult {
+                task_id: row.task_id.clone(),
+                parent_turn_id: row.parent_turn_id.clone(),
+                child_session_id: row.child_session_id.clone(),
+                result_revision: result.result_revision,
+                kind,
+                summary: result.summary.clone(),
+                result_ref: result.result_ref.clone(),
+                artifact_refs: serde_json::from_str(&result.artifact_refs).unwrap_or_default(),
+                verification_state: VerificationState::parse(&result.verification_state)
+                    .unwrap_or(VerificationState::Unverified),
+                base_digest: result.base_digest.clone(),
+                changed_paths: serde_json::from_str(&result.changed_paths).unwrap_or_default(),
+                requests_used: result.requests_used,
+            });
+        }
+        inputs.sort_by(|left, right| left.task_id.cmp(&right.task_id));
+        Ok(inputs)
+    }
+
+    /// Rechecks a frozen plan against the tree, child sources and result facts.
+    ///
+    /// A child whose settlement published in the store but whose in-memory slot has not copied
+    /// the result yet is still that same complete settlement; its durable row and result prove
+    /// the revision instead of the not-yet-updated slot. Anything else keeps the frozen rule.
+    fn recheck_frozen_merge(
+        &self,
+        state: &ParentState,
+        turn: &str,
+        plan: &FrozenMerge,
+    ) -> Result<(), String> {
+        let memory_ready = plan.inputs.iter().all(|input| {
+            state.children.get(&input.task_id).is_some_and(|slot| {
+                !slot.consumed
+                    && slot
+                        .state
+                        .result
+                        .as_ref()
+                        .map(|result| result.result_revision)
+                        == Some(input.result_revision)
+            })
+        });
+        if memory_ready {
+            return recheck_frozen(state, plan);
+        }
+        for (path, sha) in &plan.before {
+            if merge_sha(&merge_path(&state.workspace_root, path)?)? != *sha {
+                return Err(format!("{path}: stale parent preimage"));
+            }
+        }
+        for (source, sha) in plan.sources.values() {
+            if merge_sha(source)?.as_ref() != Some(sha) {
+                return Err("child source changed after plan freeze".into());
+            }
+        }
+        let mut durable_inputs: Option<Vec<TaskResult>> = None;
+        for input in &plan.inputs {
+            let slot = state.children.get(&input.task_id).ok_or("child missing")?;
+            if slot.consumed {
+                return Err("child result revision changed or consumed".into());
+            }
+            if slot
+                .state
+                .result
+                .as_ref()
+                .map(|result| result.result_revision)
+                == Some(input.result_revision)
+            {
+                continue;
+            }
+            if durable_inputs.is_none() {
+                let Some(store) = self.store.as_ref() else {
+                    return Err("child result revision changed or consumed".into());
+                };
+                durable_inputs = Some(
+                    self.durable_merge_inputs(store, turn)
+                        .map_err(|_| "child result revision changed or consumed".to_string())?,
+                );
+            }
+            let matched = durable_inputs.as_ref().is_some_and(|inputs| {
+                inputs.iter().any(|durable| {
+                    durable.task_id == input.task_id
+                        && durable.result_revision == input.result_revision
+                })
+            });
+            if !matched {
+                return Err("child result revision changed or consumed".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Pure read of the merge inputs `merge_readiness` considers: live slots first, then
+    /// complete durable settlements not held in memory. Never freezes or mutates state.
+    fn merge_gate_inputs(
+        &self,
+        state: &ParentState,
+        rows: &[TaskChildRow],
+        turn: &str,
+    ) -> Result<Vec<TaskResult>, String> {
+        let complete_in_durable = |task_id: &str| {
+            rows.iter()
+                .find(|row| row.task_id == task_id)
+                .is_some_and(|row| delivery::settlement_complete(&row.state))
         };
-        let proposal = merge_proposal_of(&frozen, &state.workspace_root);
-        state.merge = Some(frozen);
-        Ok(Some(proposal))
+        let needs_durable = state.children.iter().any(|(task_id, slot)| {
+            !slot.consumed && slot.merge_candidate().is_none() && complete_in_durable(task_id)
+        });
+        let durable_inputs = if needs_durable {
+            let store = self
+                .store
+                .as_ref()
+                .ok_or_else(|| "the child result rows could not be read".to_string())?;
+            self.durable_merge_inputs(store, turn)?
+        } else {
+            Vec::new()
+        };
+        let mut inputs = Vec::new();
+        for (task_id, slot) in &state.children {
+            if let Some(result) = slot.merge_candidate() {
+                inputs.push(result.clone());
+                continue;
+            }
+            if slot.consumed {
+                continue;
+            }
+            if let Some(input) = durable_inputs
+                .iter()
+                .find(|input| input.task_id == *task_id)
+            {
+                inputs.push(input.clone());
+            }
+        }
+        Ok(inputs)
+    }
+
+    /// Pure read of the `Changed` fact: a published model answer exists on this branch and a
+    /// settled input result has not been accepted by one. Shared by `merge_readiness` and
+    /// the explicit `merge_proposal` gate so both mean the exact same `Changed`. The gate is
+    /// the turn's own published `ModelMessage`: a service used directly with no model answer
+    /// has no adoption fact to enforce yet.
+    fn unadopted_merge_input(
+        &self,
+        identity: &pet_kernel::Identity,
+        turn: &str,
+        inputs: &[TaskResult],
+    ) -> Result<Option<(String, u64)>, String> {
+        if inputs.is_empty() {
+            return Ok(None);
+        }
+        let Some(store) = self.store.as_ref() else {
+            return Ok(None);
+        };
+        let answered = store
+            .read_published_turn_events(identity, turn, Category::ModelMessage)
+            .map_err(|error| format!("the turn's model events could not be read: {error}"))?;
+        if answered.is_empty() {
+            return Ok(None);
+        }
+        let unaccepted = store
+            .task_results_unaccepted(turn)
+            .map_err(|error| format!("the unaccepted result rows could not be read: {error}"))?;
+        Ok(unaccepted
+            .iter()
+            .find(|row| {
+                inputs.iter().any(|input| {
+                    input.task_id == row.task_id && input.result_revision == row.result_revision
+                })
+            })
+            .map(|row| (row.task_id.clone(), row.result_revision)))
+    }
+
+    /// Side-effect-free readiness gate for explicit `task.merge` preparation.
+    ///
+    /// Unlike `merge_readiness` this never forms a delivery seal (`state.delivery`), never
+    /// freezes or replaces `state.merge`, and never runs backup recovery or `freeze_merge`,
+    /// so calling it from `merge_proposal` (including during auto `before_delivery`'s draft
+    /// execution) cannot disturb the delivery state machine. It refuses `Pending` honestly,
+    /// and refuses `Changed` with the exact `adoption_refusal` text `before_delivery` uses.
+    fn ensure_explicit_merge_gate(&self, identity: &pet_kernel::Identity) -> Result<(), String> {
+        let turn = pet_tools::task_merge::parent_turn(identity)?;
+        let parents = self.parents.lock().map_err(|_| "task state unavailable")?;
+        let rows = match self.store.as_ref() {
+            Some(store) => store
+                .task_children(turn)
+                .map_err(|error| format!("the child rows could not be read: {error}"))?,
+            None => Vec::new(),
+        };
+        if let Some(state) = parents.get(turn) {
+            let running = merge_running_joins(state, &rows);
+            if !running.is_empty() {
+                return Err(format!(
+                    "child tasks have not settled ({}); no merge was prepared",
+                    running.join(", ")
+                ));
+            }
+            let inputs = self.merge_gate_inputs(state, &rows, turn)?;
+            if let Some((task_id, result_revision)) =
+                self.unadopted_merge_input(identity, turn, &inputs)?
+            {
+                return Err(pet_tools::tasks::adoption_refusal(
+                    &task_id,
+                    result_revision,
+                ));
+            }
+            return Ok(());
+        }
+        let durable_pending: Vec<String> = rows
+            .iter()
+            .filter(|row| delivery::must_join_before_delivery(row.detached, &row.state))
+            .map(|row| row.task_id.clone())
+            .collect();
+        if !durable_pending.is_empty() {
+            return Err(format!(
+                "child tasks have not settled ({}); no merge was prepared",
+                durable_pending.join(", ")
+            ));
+        }
+        if let Some(store) = self.store.as_ref() {
+            let inputs = self.durable_merge_inputs(store, turn)?;
+            if let Some((task_id, result_revision)) =
+                self.unadopted_merge_input(identity, turn, &inputs)?
+            {
+                return Err(pet_tools::tasks::adoption_refusal(
+                    &task_id,
+                    result_revision,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The delivery-time merge proposal, if one can be prepared **now**.
+    ///
+    /// Deliberately not a waiting API: the closing wait is the only owner of the idle/wall/
+    /// cancel budget, and a second window here is what made a cancelled or wall-expired turn
+    /// wait another twenty seconds and then merge a late result under the old answer. Callers
+    /// that can act on the three-way answer use [`TaskService::merge_readiness`]; this wrapper
+    /// keeps the older `Option` contract for callers that only need "is there a plan".
+    pub async fn prepare_merge(
+        &self,
+        identity: &pet_kernel::Identity,
+    ) -> Result<Option<pet_tools::task_merge::MergeProposal>, String> {
+        match self.merge_readiness(identity)? {
+            MergeReadiness::Ready(plan) => Ok(plan),
+            MergeReadiness::Pending { .. } => {
+                Err("child tasks have not settled; no merge was prepared".into())
+            }
+            MergeReadiness::Changed {
+                task_id,
+                result_revision,
+            } => Err(format!(
+                "child result {task_id}@{result_revision} has not been adopted by a request yet; \
+                 it must be folded into the answer before it can be merged, so no merge was prepared"
+            )),
+            }
     }
 
     /// The workspace children work in: the runner knows it, so a rebuilt proposal can find the
@@ -3650,119 +5779,11 @@ impl TaskService {
             return Ok(None);
         };
         let turn = pet_tools::task_merge::parent_turn(identity)?;
-        let rows = store
-            .task_children(turn)
-            .map_err(|error| format!("the child rows could not be read: {error}"))?;
-        let results = store
-            .task_results(turn)
-            .map_err(|error| format!("the result rows could not be read: {error}"))?;
-        let mut inputs: Vec<TaskResult> = Vec::new();
-        for row in &rows {
-            // Only a child that could write has anything to merge, and only its current result
-            // counts: a consumed one is already in the parent's tree.
-            if !WorkspaceMode::parse(&row.workspace_mode).is_some_and(|mode| mode.may_write()) {
-                continue;
-            }
-            // A result is still mergeable when nobody has claimed it **or** when it was
-            // claimed but no merge was ever recorded — the residue of a commit that rolled back
-            // and could not give the claim back. The old rule (`consumed_at IS NULL`) would have
-            // treated that residue as "already merged", which is the other half of the same lie.
-            let Some(result) = results.iter().find(|result| {
-                result.task_id == row.task_id
-                        && result.merge_committed_at.is_none()
-                        // A claim this build did **not** make (`consumed_at` set, no
-                        // `merge_claim_at`) is a row from an older build: it may already be
-                        // in the parent's tree, and rebuilding it would merge the same work
-                        // twice. Left out of the rebuild, not guessed at.
-                        && (result.consumed_at.is_none() || result.merge_claim_at.is_some())
-            }) else {
-                continue;
-            };
-            let kind = match result.kind.as_str() {
-                "committed" => ResultKind::Committed,
-                "conflict" => ResultKind::Conflict,
-                // The other terminal kinds contribute no claims (same rule as `plan_merge`).
-                _ => continue,
-            };
-            inputs.push(TaskResult {
-                task_id: row.task_id.clone(),
-                parent_turn_id: row.parent_turn_id.clone(),
-                child_session_id: row.child_session_id.clone(),
-                result_revision: result.result_revision,
-                kind,
-                summary: result.summary.clone(),
-                result_ref: result.result_ref.clone(),
-                artifact_refs: serde_json::from_str(&result.artifact_refs).unwrap_or_default(),
-                verification_state: VerificationState::parse(&result.verification_state)
-                    .unwrap_or(VerificationState::Unverified),
-                base_digest: result.base_digest.clone(),
-                changed_paths: serde_json::from_str(&result.changed_paths).unwrap_or_default(),
-                requests_used: result.requests_used,
-            });
-        }
+        let inputs = self.durable_merge_inputs(store, turn)?;
         if inputs.is_empty() {
             return Ok(None);
         }
-        inputs.sort_by(|left, right| left.task_id.cmp(&right.task_id));
-        let mut before = BTreeMap::new();
-        let mut parent_changes = BTreeMap::new();
-        let mut bytes = BTreeMap::new();
-        let mut sources = BTreeMap::new();
-        for input in &inputs {
-            for change in &input.changed_paths {
-                let live = merge_path(workspace_root, &change.path)?;
-                let current = merge_sha(&live)?;
-                before.insert(change.path.clone(), current.clone());
-                if current != change.before_sha {
-                    parent_changes.insert(
-                        change.path.clone(),
-                        ChangedPath {
-                            path: change.path.clone(),
-                            before_sha: change.before_sha.clone(),
-                            after_sha: current,
-                            kind: crate::tasks::model::ChangeKind::Modified,
-                        },
-                    );
-                }
-                if let Some(expected) = &change.after_sha {
-                    let source =
-                        merge_path(&child_workspace(&self.root, &input.task_id), &change.path)?;
-                    let content = std::fs::read(&source).map_err(|error| {
-                        format!("child source {} unreadable: {error}", change.path)
-                    })?;
-                    if pet_kernel::canonical::sha256_digest(&content) != *expected {
-                        return Err(format!(
-                            "child source {} no longer matches result revision {}",
-                            change.path, input.result_revision
-                        ));
-                    }
-                    sources.insert(
-                        format!("{}:{}", input.task_id, change.path),
-                        (source, expected.clone()),
-                    );
-                    bytes.entry(change.path.clone()).or_insert(content);
-                }
-            }
-        }
-        let children = merge_children(&inputs);
-        let parent_changes: Vec<_> = parent_changes.into_values().collect();
-        let plan = crate::tasks::merge::plan_merge(
-            &children,
-            &crate::tasks::merge::ParentChanges {
-                base_digest: inputs[0].base_digest.clone(),
-                changed: parent_changes.clone(),
-            },
-        );
-        let digest = crate::tasks::merge::plan_digest(identity, &inputs, &parent_changes)?;
-        Ok(Some(FrozenMerge {
-            owner: identity.clone(),
-            digest,
-            plan,
-            inputs,
-            before,
-            bytes,
-            sources,
-        }))
+        Ok(Some(self.freeze_merge(identity, workspace_root, inputs)?))
     }
 
     pub fn merge_proposal(
@@ -3770,10 +5791,11 @@ impl TaskService {
         identity: &pet_kernel::Identity,
         digest: &str,
     ) -> Result<pet_tools::task_merge::MergeProposal, String> {
+        self.ensure_explicit_merge_gate(identity)?;
         let (plan, root, rebuilt) = self
             .frozen_or_rebuilt(identity)?
             .ok_or("no frozen merge plan")?;
-        check_owner_any(&plan, identity, digest, rebuilt)?;
+        check_owner_any(&plan, identity, digest, rebuilt, true)?;
         Ok(merge_proposal_of(&plan, &root))
     }
 
@@ -3785,16 +5807,266 @@ impl TaskService {
         let (plan, _root, rebuilt) = self
             .frozen_or_rebuilt(identity)?
             .ok_or("no frozen merge plan")?;
-        check_owner_any(&plan, identity, digest, rebuilt)?;
+        check_owner_any(&plan, identity, digest, rebuilt, false)?;
+        let turn = pet_tools::task_merge::parent_turn(identity)?;
         let parents = self.parents.lock().map_err(|_| "task state unavailable")?;
-        match parents.get(pet_tools::task_merge::parent_turn(identity)?) {
+        match parents.get(turn) {
             // The frozen plan is judged against the tree it was prepared on, exactly as before.
-            Some(state) if state.merge.is_some() => recheck_frozen(state, &plan),
-            // A rebuilt plan is judged by its **inputs**: the child's own base has to still be
-            // what the parent's tree says, and no result may have been consumed. Anything else
-            // means the parent moved after the child started — re-review, do not merge.
+            Some(state) if state.merge.is_some() => self.recheck_frozen_merge(state, turn, &plan),
+            // A rebuilt plan is judged by its **inputs**: the parent's tree has to still hold the
+            // child's base preimage or already hold the change's target bytes, and no result may
+            // have been consumed. Anything else means the parent moved — re-review, do not merge.
             _ => recheck_rebuilt(&plan),
         }
+    }
+
+    /// Publishes one applied merge outcome through the conditional publish primitive, records
+    /// its rollback record and rewind credential. Both commit paths call this once per outcome.
+    fn publish_merge_file(
+        &self,
+        context: &MergePublishContext<'_>,
+        path: &str,
+        change: crate::tasks::model::ChangeKind,
+        batch: &mut MergeBatch,
+    ) -> Result<(), String> {
+        let MergePublishContext {
+            root,
+            plan,
+            identity,
+            turn,
+        } = context;
+        let destination = merge_path(root, path)?;
+        recover_merge_backups_for(&destination)
+            .map_err(|error| format!("{path}: merge backup recovery failed: {error}"))?;
+        // Resolve the physical identity while the target may still exist: for a delete the file
+        // is gone after publish, and a lexical fallback (junction/relative/8.3 root) would not
+        // match the prepare target's normalized path. Computing it before the publish keeps both
+        // sides on the same physical path.
+        let credential_path = physical_display_path(&destination);
+        // One read does both jobs: it proves the parent has not moved since the plan was
+        // frozen, and it is the pre-image a later failure has to put back.
+        let before_bytes = match std::fs::read(&destination) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("{path}: merge pre-image unreadable: {error}")),
+        };
+        let before_digest = before_bytes
+            .as_deref()
+            .map(pet_kernel::canonical::sha256_digest);
+        if before_digest != plan.before[path] {
+            batch.failure = MergeFailureKind::Conflict;
+            return Err(format!(
+                "{path}: parent changed at commit; the newer version was preserved"
+            ));
+        }
+        let expected_before = plan.before[path].clone();
+        let byte_change = match change {
+            crate::tasks::model::ChangeKind::Deleted => None,
+            _ => Some(plan.bytes[path].as_slice()),
+        };
+        let cleanup_error =
+            match publish_merge_change(root, path, expected_before.as_deref(), byte_change) {
+                Ok(()) => None,
+                Err(PublishError::Conflict(message)) => {
+                    batch.failure = MergeFailureKind::Conflict;
+                    return Err(message);
+                }
+                Err(PublishError::Io(message)) => return Err(message),
+                Err(PublishError::Cleanup(message)) => Some(message),
+            };
+        let after_digest = match change {
+            crate::tasks::model::ChangeKind::Deleted => None,
+            _ => Some(pet_kernel::canonical::sha256_digest(&plan.bytes[path])),
+        };
+        batch.rewind_commits.push(pet_kernel::ports::RewindCommit {
+            path: credential_path.clone(),
+            digest: after_digest.clone(),
+        });
+        // The publish happened, so the rollback record exists before the credential attempt: a
+        // refused credential must take this file back through the same unified rollback path.
+        batch.applied.push(MergeWrite {
+            path: path.to_string(),
+            destination,
+            before_bytes,
+            before_digest,
+            after_digest: after_digest.clone(),
+        });
+        match change {
+            crate::tasks::model::ChangeKind::Deleted => batch.deleted.push(path.to_string()),
+            _ => batch.written.push(path.to_string()),
+        }
+        // §2 L2: this file's settlement is durable **now**, not when the tool returns. A batch
+        // that dies on its next file still has to be undoable for this one, and until `settle`
+        // runs the credential exists only in this process's memory. A refused write is a failed
+        // publication of this file, never something to ignore while the merge continues.
+        if let Some(store) = self.store.as_ref() {
+            if let Err(error) = crate::rewind_service::record_after_path(
+                store,
+                identity,
+                turn,
+                &credential_path,
+                after_digest,
+            ) {
+                batch.failure = MergeFailureKind::Credential;
+                let cleanup_note = cleanup_error
+                    .map(|cleanup| format!("; {cleanup}"))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "{path}: the rewind credential could not be recorded after publishing the file: {error}{cleanup_note}"
+                ));
+            }
+        }
+        if let Some(message) = cleanup_error {
+            batch.failure = MergeFailureKind::Cleanup;
+            return Err(message);
+        }
+        Ok(())
+    }
+
+    fn publish_merge_plan(
+        &self,
+        context: &MergePublishContext<'_>,
+        batch: &mut MergeBatch,
+    ) -> Result<(), String> {
+        for outcome in &context.plan.plan.outcomes {
+            if let crate::tasks::merge::MergeOutcome::Applied { path, change, .. } = outcome {
+                self.publish_merge_file(context, path, *change, batch)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn attach_rewind_commits(
+        mut execution: pet_kernel::ports::ToolExecution,
+        rewind_commits: Vec<pet_kernel::ports::RewindCommit>,
+    ) -> pet_kernel::ports::ToolExecution {
+        let details = execution
+            .details
+            .get_or_insert_with(|| serde_json::json!({}));
+        details[pet_kernel::ports::REWIND_COMMITS_KEY] =
+            serde_json::to_value(rewind_commits).expect("rewind commits");
+        execution
+    }
+
+    /// The shared failure answer for both commit paths: roll back what this batch applied, give
+    /// back the claims it took, classify the result from that evidence, and publish the same
+    /// rewind credentials rule (a verified rollback clears them; an incomplete one keeps them).
+    fn merge_failure_execution(
+        &self,
+        context: MergeFailureContext<'_>,
+        error: String,
+        batch: &mut MergeBatch,
+        claims: &[(TaskId, u64)],
+    ) -> pet_kernel::ports::ToolExecution {
+        let MergeFailureContext {
+            identity,
+            turn,
+            digest,
+            rebuilt,
+        } = context;
+        let rollback = roll_back_merge(&batch.applied, |item| {
+            let Some(store) = self.store.as_ref() else {
+                return Ok(());
+            };
+            let credential_path = physical_display_path(&item.destination);
+            crate::rewind_service::withdraw_after_path(store, identity, turn, &credential_path)
+        });
+        let (claims_released, claims_failed) = self.release_claims(claims);
+        let failure_kind = batch.failure;
+        let (outcome_kind, side_effect_started, error_class, word) = if !rollback.complete() {
+            (
+                pet_kernel::Outcome::OutcomeUnknown,
+                true,
+                pet_kernel::ErrorClass::InternalError,
+                if failure_kind == MergeFailureKind::Credential {
+                    "the merge failed, its rewind credential could NOT be recorded, and the files could NOT be fully rolled back"
+                } else if failure_kind == MergeFailureKind::Cleanup {
+                    "the merge failed because the previous-version backup could not be removed, and the files could NOT be fully rolled back"
+                } else {
+                    "the merge failed and could NOT be fully rolled back"
+                },
+            )
+        } else if !claims_failed.is_empty() {
+            (
+                pet_kernel::Outcome::OutcomeUnknown,
+                true,
+                pet_kernel::ErrorClass::InternalError,
+                "the merge failed, the files were rolled back, and a result claim could NOT be given back",
+            )
+        } else if failure_kind == MergeFailureKind::Credential {
+            (
+                pet_kernel::Outcome::OutcomeUnknown,
+                true,
+                pet_kernel::ErrorClass::InternalError,
+                "the merge failed and its files were rolled back, but the rewind credential could NOT be recorded",
+            )
+        } else if failure_kind == MergeFailureKind::Cleanup {
+            (
+                pet_kernel::Outcome::OutcomeUnknown,
+                true,
+                pet_kernel::ErrorClass::InternalError,
+                "the merge published new bytes but could not remove the previous-version backup; the files were rolled back and the recovery clue was kept",
+            )
+        } else if failure_kind == MergeFailureKind::Conflict {
+            (
+                pet_kernel::Outcome::OutcomeUnknown,
+                true,
+                pet_kernel::ErrorClass::InvalidInput,
+                "the merge hit a concurrent-write conflict; the newer version was preserved",
+            )
+        } else {
+            (
+                pet_kernel::Outcome::Failed,
+                false,
+                pet_kernel::ErrorClass::InvalidInput,
+                "the merge failed and was rolled back",
+            )
+        };
+        let mut execution = pet_kernel::ports::ToolExecution::not_started(
+            error_class,
+            format!(
+                "{word}: {error} ({} file(s) put back, {} could not be)",
+                rollback.restored.len(),
+                rollback.failed.len()
+            ),
+        );
+        execution.outcome = outcome_kind;
+        execution.side_effect_started = side_effect_started;
+        let mut details = serde_json::json!({
+            "planDigest": digest,
+            "rollback": rollback.to_json(),
+            "claims": {
+                "released": claims_released,
+                "failed": claims_failed,
+            },
+        });
+        if rebuilt {
+            details["rebuilt"] = serde_json::json!(true);
+        }
+        match failure_kind {
+            MergeFailureKind::Conflict => {
+                details["conflict"] = serde_json::json!(true);
+                details["publishConflict"] = serde_json::json!(error);
+            }
+            MergeFailureKind::Credential => {
+                details["rewindCredentialFailed"] = serde_json::json!(true);
+                details["rewindCredentialError"] = serde_json::json!(error);
+            }
+            MergeFailureKind::Cleanup => {
+                details["backupCleanupFailed"] = serde_json::json!(true);
+                details["backupRecoveryClue"] = serde_json::json!(error);
+            }
+            MergeFailureKind::None => {}
+        }
+        execution.details = Some(details);
+        // A verified rollback changed nothing, so there is nothing to undo: publishing the
+        // merge's own `after` credentials would let a later undo put merge bytes back into a
+        // tree that never got them. An incomplete rollback is the opposite — those credentials
+        // are part of the evidence.
+        if rollback.complete() {
+            batch.rewind_commits.clear();
+        }
+        Self::attach_rewind_commits(execution, std::mem::take(&mut batch.rewind_commits))
     }
 
     pub fn commit_merge(
@@ -3817,12 +6089,7 @@ impl TaskService {
             return self.commit_merge_rebuilt(identity, digest);
         }
         use pet_kernel::ports::ToolExecution;
-        let mut started = false;
-        let mut rewind_commits = Vec::<pet_kernel::ports::RewindCommit>::new();
-        // What this commit has changed so far. A merge writes file by file, so a failure on
-        // file two leaves file one rewritten in the user's tree unless somebody kept its
-        // pre-image — this is that somebody.
-        let mut applied: Vec<MergeWrite> = Vec::new();
+        let mut batch = MergeBatch::new();
         // The claims this commit has taken on the children's results. Consumption is
         // one-way in the store, so a claim taken and then abandoned strands the work: the
         // parent's next attempt is refused as "already consumed" while the tree is untouched.
@@ -3833,7 +6100,12 @@ impl TaskService {
             let state = parents.get_mut(turn).ok_or("parent has no merge")?;
             let plan = state.merge.as_ref().ok_or("no frozen merge plan")?.clone();
             check_merge_owner(&plan, identity, digest)?;
-            recheck_frozen(state, &plan)?;
+            for path in plan.before.keys() {
+                let destination = merge_path(&state.workspace_root, path)?;
+                recover_merge_backups_for(&destination)
+                    .map_err(|error| format!("{path}: merge backup recovery failed: {error}"))?;
+            }
+            self.recheck_frozen_merge(state, turn, &plan)?;
             if !plan.plan.conflicts().is_empty() {
                 return Ok(ToolExecution::not_started(
                     pet_kernel::ErrorClass::InvalidInput,
@@ -3843,98 +6115,15 @@ impl TaskService {
                     serde_json::json!({"planDigest":digest,"conflicts":plan.plan.conflicts()}),
                 ));
             }
-            let mut written = Vec::new();
-            let mut deleted = Vec::new();
-            for change in &plan.plan.outcomes {
-                if let crate::tasks::merge::MergeOutcome::Applied { path, change, .. } = change {
-                    let destination = merge_path(&state.workspace_root, path)?;
-                    // One read does both jobs: it proves the parent has not moved since the
-                    // plan was frozen, and it is the pre-image a later failure has to put back.
-                    let before_bytes = match std::fs::read(&destination) {
-                        Ok(bytes) => Some(bytes),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                        Err(error) => {
-                            return Err(format!("{path}: merge pre-image unreadable: {error}"));
-                        }
-                    };
-                    let before_digest = before_bytes
-                        .as_deref()
-                        .map(pet_kernel::canonical::sha256_digest);
-                    if before_digest != plan.before[path] {
-                        return Err(format!("{path}: parent changed at commit"));
-                    }
-                    started = true;
-                    match change {
-                        crate::tasks::model::ChangeKind::Deleted => {
-                            std::fs::remove_file(&destination)
-                                .map_err(|error| error.to_string())?;
-                            rewind_commits.push(pet_kernel::ports::RewindCommit {
-                                path: pet_kernel::paths::display_path(&destination),
-                                digest: None,
-                            });
-                            // §2 L2: this file's settlement is durable **now**, not when the
-                            // tool returns. A batch that dies on its next file still has to
-                            // be undoable for this one, and until `settle` runs the
-                            // credential exists only in this process's memory.
-                            if let Some(store) = self.store.as_ref() {
-                                let _ = crate::rewind_service::record_after_path(
-                                    store,
-                                    identity,
-                                    turn,
-                                    &pet_kernel::paths::display_path(&destination),
-                                    None,
-                                );
-                            }
-                            applied.push(MergeWrite {
-                                path: path.clone(),
-                                destination: destination.clone(),
-                                before_bytes,
-                                before_digest,
-                            });
-                            deleted.push(path.clone());
-                        }
-                        _ => {
-                            if let Some(parent) = destination.parent() {
-                                std::fs::create_dir_all(parent)
-                                    .map_err(|error| error.to_string())?;
-                            }
-                            // L2 §2: the merge writes through the same publish primitive as
-                            // every other write tool. `std::fs::write` here meant one file in
-                            // a multi-file merge could be left half-written, and the batch
-                            // promises per-file atomicity rather than a batch transaction —
-                            // so half of a file was never a legitimate outcome.
-                            pet_tools::write_atomically(&destination, &plan.bytes[path])
-                                .map_err(|error| error.to_string())?;
-                            let after =
-                                Some(pet_kernel::canonical::sha256_digest(&plan.bytes[path]));
-                            rewind_commits.push(pet_kernel::ports::RewindCommit {
-                                path: pet_kernel::paths::display_path(&destination),
-                                digest: after.clone(),
-                            });
-                            // §2 L2: same reason as the delete branch — the credential for
-                            // the file just published is on disk before the next one is
-                            // touched, so "the first two can still be undone" is a fact and
-                            // not an intention.
-                            if let Some(store) = self.store.as_ref() {
-                                let _ = crate::rewind_service::record_after_path(
-                                    store,
-                                    identity,
-                                    turn,
-                                    &pet_kernel::paths::display_path(&destination),
-                                    after,
-                                );
-                            }
-                            applied.push(MergeWrite {
-                                path: path.clone(),
-                                destination: destination.clone(),
-                                before_bytes,
-                                before_digest,
-                            });
-                            written.push(path.clone());
-                        }
-                    }
-                }
-            }
+            self.publish_merge_plan(
+                &MergePublishContext {
+                    root: &state.workspace_root,
+                    plan: &plan,
+                    identity,
+                    turn,
+                },
+                &mut batch,
+            )?;
             // The claims are taken **after** the files are in place (a claim on work that was
             // never written is the worse half of the two), and the in-memory half is only
             // mirrored once every claim is taken, so memory never says "consumed" about a
@@ -3985,15 +6174,11 @@ impl TaskService {
             // when the plan was prepared, because preparing writes nothing and a refusal
             // must leave the history untouched. The plan is cleared above, so a second commit
             // of the same plan cannot produce a second line.
-            let applied: Vec<String> = written
-                .iter()
-                .chain(deleted.iter())
-                .map(|path| path.to_string())
-                .collect();
+            let applied_paths = batch.applied_paths();
             let note = format!(
                 "merged into the parent tree: {} file(s) [{}]",
-                applied.len(),
-                applied.join(", ")
+                applied_paths.len(),
+                applied_paths.join(", ")
             );
             for input in &plan.inputs {
                 state.events.push(TaskEvent::new(
@@ -4010,89 +6195,34 @@ impl TaskService {
                 "frozen child artifacts merged; parent verification required",
                 Vec::new(),
             );
-            execution.side_effect_started = !written.is_empty() || !deleted.is_empty();
-            execution.details = Some(
-                serde_json::json!({"planDigest":digest,"written":written,"deleted":deleted,"conflicts":[]}),
-            );
+            execution.side_effect_started = !batch.written.is_empty() || !batch.deleted.is_empty();
+            execution.details = Some(serde_json::json!({
+                "planDigest": digest,
+                "written": batch.written,
+                "deleted": batch.deleted,
+                "conflicts": [],
+            }));
             Ok(execution)
         })();
-        let mut execution = match outcome {
-            Ok(execution) => execution,
-            Err(error) => {
-                // The commit died part way through. What it had already changed is put back
-                // before the caller is told anything, because the alternative is a tree that
-                // disagrees with a record that says "failed": half a merge in the user's
-                // files and no line anywhere saying so. The rollback is verified by digest,
-                // so its answer is evidence rather than an intention.
-                let rollback = roll_back_merge(&applied);
-                let (claims_released, claims_failed) = self.release_claims(&claims);
-                let (outcome_kind, side_effect_started, error_class, word) = if rollback.complete()
-                    && claims_failed.is_empty()
-                {
-                    // Every file is back at its pre-merge bytes and every claim is given back:
-                    // nothing of this commit is left anywhere, and the plan is still frozen, so
-                    // a retry is possible.
-                    (
-                        pet_kernel::Outcome::Failed,
-                        false,
-                        pet_kernel::ErrorClass::InvalidInput,
-                        "the merge failed and was rolled back",
-                    )
-                } else if rollback.complete() {
-                    // The files came back but a claim could not be given back. The tree is fine
-                    // and the results are not, which is neither a plain failure nor a success:
-                    // "failed" would promise a retry that the store refuses.
-                    (
-                        pet_kernel::Outcome::OutcomeUnknown,
-                        true,
-                        pet_kernel::ErrorClass::InternalError,
-                        "the merge failed, the files were rolled back, and a result claim could NOT be given back",
-                    )
-                } else {
-                    // Something could not be put back. Reporting a plain failure here would
-                    // claim a tree nobody proved, so this is an unknown state with the files
-                    // that disagree named in the details.
-                    (
-                        pet_kernel::Outcome::OutcomeUnknown,
-                        true,
-                        pet_kernel::ErrorClass::InternalError,
-                        "the merge failed and could NOT be fully rolled back",
-                    )
-                };
-                let mut execution = ToolExecution::not_started(
-                    error_class,
-                    format!(
-                        "{word}: {error} ({} file(s) put back, {} could not be)",
-                        rollback.restored.len(),
-                        rollback.failed.len()
-                    ),
-                );
-                execution.outcome = outcome_kind;
-                execution.side_effect_started = side_effect_started;
-                execution.details = Some(serde_json::json!({
-                    "planDigest": digest,
-                    "rollback": rollback.to_json(),
-                    "claims": {
-                        "released": claims_released,
-                        "failed": claims_failed,
-                    },
-                }));
-                // A verified rollback changed nothing, so there is nothing to undo: publishing
-                // the merge's own `after` credentials would let a later undo put merge bytes
-                // back into a tree that never got them. An incomplete rollback is the opposite
-                // — those credentials are part of the evidence.
-                if rollback.complete() {
-                    rewind_commits.clear();
-                }
-                execution
+        match outcome {
+            Ok(execution) => {
+                Self::attach_rewind_commits(execution, std::mem::take(&mut batch.rewind_commits))
             }
-        };
-        let details = execution
-            .details
-            .get_or_insert_with(|| serde_json::json!({}));
-        details[pet_kernel::ports::REWIND_COMMITS_KEY] =
-            serde_json::to_value(rewind_commits).expect("rewind commits");
-        execution
+            Err(error) => {
+                let turn = pet_tools::task_merge::parent_turn(identity).unwrap_or_default();
+                self.merge_failure_execution(
+                    MergeFailureContext {
+                        identity,
+                        turn,
+                        digest,
+                        rebuilt: false,
+                    },
+                    error,
+                    &mut batch,
+                    &claims,
+                )
+            }
+        }
     }
 
     /// Commits a proposal that had to be **rebuilt** (F3B C3): the parent's in-memory state is
@@ -4101,9 +6231,11 @@ impl TaskService {
     /// The rules are F0's, unchanged: conflicts refuse and keep the parent's bytes, every file
     /// is published atomically with its rewind credential written before the next one is
     /// touched, a failure puts back what was already written, and the claims are taken **after**
-    /// the files are in place and given back if anything fails. What it cannot do is push the
-    /// in-memory `merged` events — there is no parent state to push them to; the durable claim
-    /// (`consumed_at`) is what survives, and it is the same fact the in-memory line reported.
+    /// the files are in place and given back if anything fails. Publishing, credential recording
+    /// and failure handling are the same shared helpers the frozen path uses. What it cannot do
+    /// is push the in-memory `merged` events — there is no parent state to push them to; the
+    /// durable claim (`consumed_at`) is what survives, and it is the same fact the in-memory line
+    /// reported.
     fn commit_merge_rebuilt(
         &self,
         identity: &pet_kernel::Identity,
@@ -4111,9 +6243,7 @@ impl TaskService {
     ) -> pet_kernel::ports::ToolExecution {
         use pet_kernel::ports::ToolExecution;
         let turn = pet_tools::task_merge::parent_turn(identity).unwrap_or_default();
-        let mut written = Vec::new();
-        let mut deleted = Vec::new();
-        let mut applied: Vec<MergeWrite> = Vec::new();
+        let mut batch = MergeBatch::new();
         let mut claims: Vec<(TaskId, u64)> = Vec::new();
         let outcome = (|| -> Result<ToolExecution, String> {
             let root = self.workspace_root().ok_or(
@@ -4122,7 +6252,7 @@ impl TaskService {
             let plan = self
                 .rebuild_merge(identity, &root)?
                 .ok_or("no frozen merge plan")?;
-            check_owner_any(&plan, identity, digest, true)?;
+            check_owner_any(&plan, identity, digest, true, false)?;
             if !plan.plan.conflicts().is_empty() {
                 return Ok(ToolExecution::not_started(
                     pet_kernel::ErrorClass::InvalidInput,
@@ -4132,70 +6262,15 @@ impl TaskService {
                     serde_json::json!({"planDigest":digest,"conflicts":plan.plan.conflicts()}),
                 ));
             }
-            for change in &plan.plan.outcomes {
-                let crate::tasks::merge::MergeOutcome::Applied { path, change, .. } = change else {
-                    continue;
-                };
-                let destination = merge_path(&root, path)?;
-                let before_bytes = match std::fs::read(&destination) {
-                    Ok(bytes) => Some(bytes),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                    Err(error) => {
-                        return Err(format!("{path}: merge pre-image unreadable: {error}"));
-                    }
-                };
-                let before_digest = before_bytes
-                    .as_deref()
-                    .map(pet_kernel::canonical::sha256_digest);
-                if before_digest != plan.before[path] {
-                    return Err(format!("{path}: parent changed at commit"));
-                }
-                match change {
-                    crate::tasks::model::ChangeKind::Deleted => {
-                        std::fs::remove_file(&destination).map_err(|error| error.to_string())?;
-                        if let Some(store) = self.store.as_ref() {
-                            let _ = crate::rewind_service::record_after_path(
-                                store,
-                                identity,
-                                turn,
-                                &pet_kernel::paths::display_path(&destination),
-                                None,
-                            );
-                        }
-                        applied.push(MergeWrite {
-                            path: path.clone(),
-                            destination: destination.clone(),
-                            before_bytes,
-                            before_digest,
-                        });
-                        deleted.push(path.clone());
-                    }
-                    _ => {
-                        if let Some(parent) = destination.parent() {
-                            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-                        }
-                        pet_tools::write_atomically(&destination, &plan.bytes[path])
-                            .map_err(|error| error.to_string())?;
-                        let after = Some(pet_kernel::canonical::sha256_digest(&plan.bytes[path]));
-                        if let Some(store) = self.store.as_ref() {
-                            let _ = crate::rewind_service::record_after_path(
-                                store,
-                                identity,
-                                turn,
-                                &pet_kernel::paths::display_path(&destination),
-                                after,
-                            );
-                        }
-                        applied.push(MergeWrite {
-                            path: path.clone(),
-                            destination: destination.clone(),
-                            before_bytes,
-                            before_digest,
-                        });
-                        written.push(path.clone());
-                    }
-                }
-            }
+            self.publish_merge_plan(
+                &MergePublishContext {
+                    root: &root,
+                    plan: &plan,
+                    identity,
+                    turn,
+                },
+                &mut batch,
+            )?;
             // Claims and the success credential, both as **group** transactions — the same two
             // primitives the in-memory path uses, so the two commits cannot drift apart.
             let claimed_at = pet_kernel::time::now_rfc3339_millis();
@@ -4213,11 +6288,7 @@ impl TaskService {
             store
                 .commit_merge_results(&merge_entries(&plan.inputs), &claimed_at)
                 .map_err(|error| format!("the merge could not be recorded: {error}"))?;
-            let applied_paths: Vec<String> = written
-                .iter()
-                .chain(deleted.iter())
-                .map(|path| path.to_string())
-                .collect();
+            let applied_paths = batch.applied_paths();
             let mut execution = ToolExecution::succeeded(
                 format!(
                     "rebuilt proposal committed: {} file(s) merged; parent verification required",
@@ -4225,68 +6296,32 @@ impl TaskService {
                 ),
                 Vec::new(),
             );
-            execution.side_effect_started = !written.is_empty() || !deleted.is_empty();
+            execution.side_effect_started = !batch.written.is_empty() || !batch.deleted.is_empty();
             execution.details = Some(serde_json::json!({
                 "planDigest": digest,
                 "rebuilt": true,
-                "written": written,
-                "deleted": deleted,
+                "written": batch.written,
+                "deleted": batch.deleted,
                 "conflicts": [],
             }));
             Ok(execution)
         })();
-        let execution = match outcome {
-            Ok(execution) => execution,
-            Err(error) => {
-                let rollback = roll_back_merge(&applied);
-                let (claims_released, claims_failed) = self.release_claims(&claims);
-                let (outcome_kind, side_effect_started, error_class, word) = if rollback.complete()
-                    && claims_failed.is_empty()
-                {
-                    (
-                        pet_kernel::Outcome::Failed,
-                        false,
-                        pet_kernel::ErrorClass::InvalidInput,
-                        "the merge failed and was rolled back",
-                    )
-                } else if rollback.complete() {
-                    (
-                        pet_kernel::Outcome::OutcomeUnknown,
-                        true,
-                        pet_kernel::ErrorClass::InternalError,
-                        "the merge failed, the files were rolled back, and a result claim could NOT be given back",
-                    )
-                } else {
-                    (
-                        pet_kernel::Outcome::OutcomeUnknown,
-                        true,
-                        pet_kernel::ErrorClass::InternalError,
-                        "the merge failed and could NOT be fully rolled back",
-                    )
-                };
-                let mut execution = ToolExecution::not_started(
-                    error_class,
-                    format!(
-                        "{word}: {error} ({} file(s) put back, {} could not be)",
-                        rollback.restored.len(),
-                        rollback.failed.len()
-                    ),
-                );
-                execution.outcome = outcome_kind;
-                execution.side_effect_started = side_effect_started;
-                let details = serde_json::json!({
-                    "planDigest": digest,
-                    "rebuilt": true,
-                    "rollback": rollback.restored,
-                    "rollbackFailed": rollback.failed,
-                    "claimsReleased": claims_released,
-                    "claimsFailed": claims_failed,
-                });
-                execution.details = Some(details);
-                execution
+        match outcome {
+            Ok(execution) => {
+                Self::attach_rewind_commits(execution, std::mem::take(&mut batch.rewind_commits))
             }
-        };
-        execution
+            Err(error) => self.merge_failure_execution(
+                MergeFailureContext {
+                    identity,
+                    turn,
+                    digest,
+                    rebuilt: true,
+                },
+                error,
+                &mut batch,
+                &claims,
+            ),
+        }
     }
 
     /// Gives a **failed** merge batch back: its claims, and only those.
@@ -4372,6 +6407,299 @@ impl TaskService {
     /// The result of one child, as the parent (or the UI) sees it: summary plus references.
     pub fn read(&self, task_id: &str) -> Option<TaskResult> {
         self.child(task_id).and_then(|state| state.result)
+    }
+
+    /// Reads one task result within the caller's visible lineage.
+    ///
+    /// The durable `task_result` branch projection is the truth: a detached late result is
+    /// still readable after the parent ledger is reclaimed and after a real restart. The
+    /// in-memory slot is only supplemental — role/identity/origin and the "still running"
+    /// answer — and is itself scoped to the caller's session/branch so a fork cannot read a
+    /// sibling branch's child by id.
+    pub fn read_in_scope(
+        &self,
+        request: &TaskReadRequest,
+        identity: &pet_kernel::Identity,
+    ) -> Result<serde_json::Value, String> {
+        let session_id = identity.session_id.as_str();
+        let branch_id = identity.branch_id.as_str();
+        let task_id = request.task_id.trim();
+        if task_id.is_empty() {
+            return Err("`taskId` must not be empty".to_string());
+        }
+        if let Some(text) = request.result_ref.as_deref() {
+            let (ref_task, ref_revision) = pet_tools::tasks::parse_result_ref(text)?;
+            if ref_task != task_id {
+                return Err(format!(
+                    "`taskId` `{task_id}` does not match `resultRef` `{text}`"
+                ));
+            }
+            if let Some(revision) = request.revision {
+                if revision != ref_revision {
+                    return Err(format!(
+                        "`revision` {revision} does not match `resultRef` `{text}`"
+                    ));
+                }
+            }
+        }
+        let wanted_revision = request.revision.or_else(|| {
+            request
+                .result_ref
+                .as_deref()
+                .and_then(|text| pet_tools::tasks::parse_result_ref(text).ok())
+                .map(|(_, revision)| revision)
+        });
+
+        let durable: Vec<TaskResultRow> = match &self.store {
+            Some(store) => store
+                .task_results_in_scope(session_id, branch_id)
+                .map_err(|error| format!("the task results could not be read: {error}"))?
+                .into_iter()
+                .filter(|row| row.task_id == task_id)
+                .collect(),
+            None => Vec::new(),
+        };
+        let live = self.live_child_in_scope(task_id, identity);
+
+        if let Some(revision) = wanted_revision {
+            if let Some(row) = durable.iter().find(|row| row.result_revision == revision) {
+                return Ok(self.read_result_view(row, live.as_ref()));
+            }
+            let available: Vec<String> = {
+                let mut revisions: Vec<u64> =
+                    durable.iter().map(|row| row.result_revision).collect();
+                revisions.sort_unstable();
+                revisions.dedup();
+                revisions
+                    .into_iter()
+                    .map(|value| value.to_string())
+                    .collect()
+            };
+            let listed = if available.is_empty() {
+                "none".to_string()
+            } else {
+                available.join(", ")
+            };
+            return Err(format!(
+                "there is no result revision {revision} for task `{task_id}` visible on this \
+                 branch (visible revisions: {listed})"
+            ));
+        }
+
+        if let Some(live) = &live {
+            if !live.state.phase.is_terminal() {
+                return Ok(self.read_running_view(live));
+            }
+        }
+        if let Some(row) = durable.iter().max_by_key(|row| row.result_revision) {
+            return Ok(self.read_result_view(row, live.as_ref()));
+        }
+        if let Some(live) = &live {
+            if self.store.is_none() {
+                if let Some(result) = &live.state.result {
+                    let mut view = result.to_view();
+                    view["role"] = live.identity.role_view();
+                    view["identity"] = live.identity.identity_view();
+                    view["origin"] = serde_json::json!(live.origin.as_str());
+                    super::usage::attach_usage(self.store.as_ref(), true, &mut view);
+                    return Ok(view);
+                }
+                return Ok(self.read_running_view(live));
+            }
+            return Err(format!(
+                "task `{task_id}` has no durable result visible on this branch yet"
+            ));
+        }
+        Err(format!(
+            "there is no task `{task_id}` visible on this branch; task.list shows the ids this \
+             branch created"
+        ))
+    }
+
+    fn live_child_in_scope(
+        &self,
+        task_id: &str,
+        identity: &pet_kernel::Identity,
+    ) -> Option<LiveTaskSnapshot> {
+        let found = {
+            let parents = self.parents.lock().expect("task state");
+            parents.values().find_map(|state| {
+                state.children.get(task_id).map(|slot| LiveTaskSnapshot {
+                    state: slot.state.clone(),
+                    identity: slot.identity.clone(),
+                    origin: slot.origin,
+                    detached: slot.detached,
+                })
+            })
+        }?;
+        let child = &found.state;
+        if !child.parent_session_id.is_empty() && child.parent_session_id != identity.session_id {
+            return None;
+        }
+        match &self.store {
+            None => {
+                if identity.turn_id.is_none()
+                    || identity.turn_id.as_deref() == Some(child.parent_turn_id.as_str())
+                {
+                    Some(found)
+                } else {
+                    None
+                }
+            }
+            Some(store) => match store.turn(&child.parent_turn_id).ok().flatten() {
+                Some(turn) => {
+                    if turn.session_id != identity.session_id {
+                        return None;
+                    }
+                    if turn.branch_id == identity.branch_id {
+                        Some(found)
+                    } else {
+                        None
+                    }
+                }
+                // A turn row this store cannot answer: only the turn id the caller is
+                // actually running in is evidence enough to show the live slot.
+                None => {
+                    if identity.turn_id.as_deref() == Some(child.parent_turn_id.as_str()) {
+                        Some(found)
+                    } else {
+                        None
+                    }
+                }
+            },
+        }
+    }
+
+    fn read_result_view(
+        &self,
+        row: &TaskResultRow,
+        live: Option<&LiveTaskSnapshot>,
+    ) -> serde_json::Value {
+        let child_row: Option<TaskChildRow> = self
+            .store
+            .as_ref()
+            .and_then(|store| store.task_children(&row.parent_turn_id).ok())
+            .and_then(|rows| rows.into_iter().find(|child| child.task_id == row.task_id));
+        let child_session_id = live
+            .map(|live| live.state.child_session_id.clone())
+            .or_else(|| child_row.as_ref().map(|row| row.child_session_id.clone()))
+            .unwrap_or_default();
+        let identity = live
+            .map(|live| live.identity.clone())
+            .or_else(|| child_row.as_ref().map(identity_from_task_child))
+            .unwrap_or_default();
+        let origin = live
+            .map(|live| live.origin)
+            .or_else(|| {
+                child_row
+                    .as_ref()
+                    .map(|row| TaskOrigin::parse(row.origin.as_deref()))
+            })
+            .unwrap_or(TaskOrigin::Unknown);
+        let phase = live
+            .map(|live| live.state.phase.as_str().to_string())
+            .or_else(|| {
+                child_row.as_ref().map(|row| {
+                    let state = delivery::wire_phase(&row.state);
+                    ChildPhase::parse(state)
+                        .map(|phase| phase.as_str().to_string())
+                        .unwrap_or_else(|| state.to_string())
+                })
+            })
+            .unwrap_or_else(|| {
+                if row.kind == "unknown" {
+                    "unknown".to_string()
+                } else {
+                    "settled".to_string()
+                }
+            });
+        let detached = live
+            .map(|live| live.detached)
+            .or_else(|| child_row.as_ref().map(|row| row.detached))
+            .unwrap_or(false);
+        let workspace_mode = live
+            .map(|live| live.state.workspace_mode.as_str())
+            .or_else(|| child_row.as_ref().map(|row| row.workspace_mode.as_str()))
+            .unwrap_or("unknown");
+        let mut view = serde_json::json!({
+        "taskId": row.task_id,
+        "parentTurnId": row.parent_turn_id,
+        "childSessionId": child_session_id,
+        "childIdentity": {
+            "sessionId": child_session_id,
+            "branchId": namespaced_child_id("branch", &child_session_id, &row.task_id),
+        },
+        "resultRevision": row.result_revision,
+        "status": row.kind,
+        "summary": row.summary,
+        "resultRef": row.result_ref,
+        "artifactRefs": read_json_column(&row.artifact_refs),
+        "verificationState": row.verification_state,
+        "verificationIndependence": "child_self_report",
+        "baseDigest": row.base_digest,
+        "changedPaths": read_json_column(&row.changed_paths),
+        "requestsUsed": row.requests_used,
+        "recordedAt": row.recorded_at,
+        "consumedAt": row.consumed_at,
+        "mergeCommittedAt": row.merge_committed_at,
+        "merged": row.merge_committed_at.is_some(),
+        "phase": phase,
+        "detached": detached,
+        "workspaceMode": workspace_mode,
+        "role": identity.role_view(),
+        "identity": identity.identity_view(),
+        "origin": origin.as_str(),
+        });
+        super::usage::attach_usage(self.store.as_ref(), phase == "settled", &mut view);
+        view
+    }
+
+    fn read_running_view(&self, live: &LiveTaskSnapshot) -> serde_json::Value {
+        let child = &live.state;
+        let child_identity = serde_json::json!({
+        "sessionId": child.child_session_id,
+        "branchId": namespaced_child_id("branch", &child.child_session_id, &child.task_id),
+        });
+        let mut view = serde_json::json!({
+        "taskId": child.task_id,
+        "parentTurnId": child.parent_turn_id,
+        "childSessionId": child.child_session_id,
+        "childIdentity": child_identity,
+        "status": child.phase.as_str(),
+        "phase": child.phase.as_str(),
+        "summary": "this child has not settled yet; its result is folded in when it finishes",
+        "reservedRequests": child.reserved_requests,
+        "detached": live.detached,
+        "workspaceMode": child.workspace_mode.as_str(),
+        "role": live.identity.role_view(),
+        "identity": live.identity.identity_view(),
+        "origin": live.origin.as_str(),
+        });
+        super::usage::attach_usage(self.store.as_ref(), false, &mut view);
+        view
+    }
+
+    /// Waits for one evaluator child's **recorded** result.
+    ///
+    /// The completion notice is shared, so this never consumes the only copy: a cancel that
+    /// arrives afterwards still gets a handle to drain the same run (Astra P1-3). A notice that
+    /// already fired answers at once, which is what makes "wait after it finished" safe.
+    pub async fn wait_evaluator(&self, task_id: &str) -> Result<TaskResult, String> {
+        let receiver = {
+            let parents = self.parents.lock().expect("task state");
+            let slot = parents
+                .values()
+                .find_map(|state| state.children.get(task_id))
+                .ok_or_else(|| "evaluator child is no longer live".to_string())?;
+            slot.done.clone()
+        };
+        if let Some(mut receiver) = receiver {
+            if !await_child_done(&mut receiver).await {
+                return Err("evaluator child ended without settlement".to_string());
+            }
+        }
+        self.read(task_id)
+            .ok_or_else(|| "evaluator child has no durable result".to_string())
     }
 
     /// One parent turn's task history: what this process still holds, plus the merges its
@@ -4468,20 +6796,304 @@ impl TaskService {
         merged.into_iter().map(|(_, event)| event).collect()
     }
 
+    /// Parent -> running child work guidance (`task.send`).
+    ///
+    /// The guidance is a durable branch fact on the child's own branch, visible at the child's
+    /// next safe model boundary. Only the owning parent turn, on its recorded session/branch,
+    /// may address a child that is **currently running**; a queued/settled/unknown child or a
+    /// stale run generation is refused explicitly instead of pretending delivery.
+    pub fn send_guidance(&self, call: &TaskSendCall) -> Result<TaskSendReply, String> {
+        if call.message.trim().is_empty() {
+            return Err("guidance message cannot be empty".to_string());
+        }
+        let store = self.store.as_ref().ok_or_else(|| {
+            "this task service has no durable store; guidance cannot be persisted".to_string()
+        })?;
+        if call.identity.profile_id != store.profile_id() {
+            return Err(
+                "the caller profile does not own this task store; guidance was not sent"
+                    .to_string(),
+            );
+        }
+        let route = store
+            .turn(&call.parent_turn_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "the parent turn `{}` has no recorded session/branch route; guidance was not \
+                     sent",
+                    call.parent_turn_id
+                )
+            })?;
+        if route.session_id != call.identity.session_id {
+            return Err(format!(
+                "caller session `{}` is not your child's owning session `{}` (parent turn `{}` \
+                 belongs to another session); guidance was not sent",
+                call.identity.session_id, route.session_id, call.parent_turn_id
+            ));
+        }
+        if route.branch_id != call.identity.branch_id {
+            return Err(format!(
+                "caller branch `{}` is not the branch `{}` recorded for parent turn `{}`; \
+                 guidance was not sent",
+                call.identity.branch_id, route.branch_id, call.parent_turn_id
+            ));
+        }
+        let admission = self.admission_for(&call.task_id);
+        let _admission = admission.lock().expect("message admission");
+        let (generation, target) = {
+            let parents = self.parents.lock().expect("task state");
+            let Some(state) = parents.get(&call.parent_turn_id) else {
+                return Err(format!(
+                    "there is no active parent turn `{}`; guidance was not sent",
+                    call.parent_turn_id
+                ));
+            };
+            if state.parent_finished {
+                return Err(format!(
+                    "parent turn `{}` has ended; guidance was not sent",
+                    call.parent_turn_id
+                ));
+            }
+            let Some(slot) = state.children.get(&call.task_id) else {
+                return Err(format!(
+                    "there is no child task `{}` in this parent turn; task.list shows the ids this \
+                     turn created",
+                    call.task_id
+                ));
+            };
+            if slot.state.parent_turn_id != call.parent_turn_id
+                || slot.state.parent_session_id != call.identity.session_id
+            {
+                return Err(format!(
+                    "task `{}` is not your child in this session (not your child); guidance was not \
+                     sent",
+                    call.task_id
+                ));
+            }
+            if slot.state.phase != ChildPhase::Running
+                || !slot.accepting_messages
+                || slot.settle_in_flight
+            {
+                let state = if slot.state.phase == ChildPhase::Running {
+                    "ending"
+                } else {
+                    slot.state.phase.as_str()
+                };
+                return Err(format!(
+                    "task `{}` is {} (its run has already decided to settle and is not running for new messages); work guidance was not sent",
+                    call.task_id, state
+                ));
+            }
+            if slot.evaluator_materials.is_some() {
+                return Err(format!(
+                    "task `{}` is an internal evaluator; work guidance is only delivered to ordinary \
+                     child tasks",
+                    call.task_id
+                ));
+            }
+            let generation = slot.run_generation;
+            if let Some(expected) = call.run_generation {
+                if expected != generation {
+                    return Err(format!(
+                        "task `{}` is running generation {generation}, not {expected}; the guidance \
+                         was not delivered",
+                        call.task_id
+                    ));
+                }
+            }
+            let mut target = call.identity.clone();
+            target.session_id = slot.state.child_session_id.clone();
+            target.branch_id = slot.child_branch_id.clone();
+            target.turn_id = None;
+            target.request_id = None;
+            target.operation_id = call.operation_id.clone();
+            (generation, target)
+        };
+        pet_kernel::failpoint::hit("tasks.send.after_admission_check");
+        let messages = self.task_messages(store.clone());
+        // The caller is the sender; the fact belongs to the child's branch and to this
+        // instance. `write_*` reports whether readers see it now, so the wake below is bound to
+        // the publication that actually made it visible.
+        let write = messages.guidance_write(&GuidanceRecord {
+            identity: target,
+            sender: call.identity.clone(),
+            task_id: call.task_id.clone(),
+            run_generation: generation,
+            message: call.message.clone(),
+            parent_turn_id: call.parent_turn_id.clone(),
+            operation_id: call.operation_id.clone(),
+        })?;
+        let reply = TaskSendReply {
+            task_id: call.task_id.clone(),
+            message_id: write.fact.message_id,
+            run_generation: generation,
+            receipt: write.fact.receipt,
+            delivery: write.delivery,
+            detail: write.detail,
+        };
+        drop(_admission);
+        if write_delivered(reply.delivery) {
+            self.notify_changes();
+        }
+        Ok(reply)
+    }
+
+    /// Child -> parent structured message (`task.respond`).
+    ///
+    /// Only a currently running child of the bound task run generation can respond. The durable
+    /// response lands on the parent turn's recorded branch, so it survives the parent turn
+    /// ending and is offered to the parent's next request; `wait` is notified so a blocker or
+    /// finding can wake it.
+    pub fn respond_child(
+        &self,
+        binding: &ChildResponseBinding,
+        call: &TaskRespondCall,
+    ) -> Result<TaskRespondReply, String> {
+        if !matches!(call.kind.as_str(), "finding" | "blocker" | "progress") {
+            return Err(
+                "response kind must be one of `finding`, `blocker` or `progress`".to_string(),
+            );
+        }
+        if call.message.trim().is_empty() {
+            return Err("response message cannot be empty".to_string());
+        }
+        let store = self.store.as_ref().ok_or_else(|| {
+            "this task service has no durable store; the response cannot be persisted".to_string()
+        })?;
+        if call.identity.profile_id != store.profile_id() {
+            return Err(
+                "the caller profile does not own this task store; response was not written"
+                    .to_string(),
+            );
+        }
+        let admission = self.admission_for(&binding.task_id);
+        let _admission = admission.lock().expect("message admission");
+        let (generation, parent_turn_id, parent_session_id, mut target) = {
+            let parents = self.parents.lock().expect("task state");
+            let Some(slot) = parents
+                .values()
+                .find_map(|state| state.children.get(&binding.task_id))
+            else {
+                return Err(format!(
+                    "there is no live child task `{}` to respond for; response was not written",
+                    binding.task_id
+                ));
+            };
+            if slot.state.parent_turn_id != binding.parent_turn_id
+                || binding.task_id != slot.state.task_id
+            {
+                return Err(format!(
+                    "task `{}` does not belong to parent turn `{}` (not your child); response \
+                     was not written",
+                    binding.task_id, binding.parent_turn_id
+                ));
+            }
+            if call.identity.session_id != slot.state.child_session_id
+                || call.identity.branch_id != slot.child_branch_id
+            {
+                return Err(format!(
+                    "this caller identity is not the child session/branch for task `{}`; \
+                     response was not written",
+                    binding.task_id
+                ));
+            }
+            if slot.state.phase != ChildPhase::Running
+                || !slot.accepting_messages
+                || slot.settle_in_flight
+            {
+                let state = if slot.state.phase == ChildPhase::Running {
+                    "ending"
+                } else {
+                    slot.state.phase.as_str()
+                };
+                return Err(format!(
+                    "task `{}` is {} (its run has already decided to settle and is not running for responses); the response was not written",
+                    binding.task_id, state
+                ));
+            }
+            if slot.run_generation != binding.run_generation {
+                return Err(format!(
+                    "task `{}` is running generation {}, not {}; the stale response was refused",
+                    binding.task_id, slot.run_generation, binding.run_generation
+                ));
+            }
+            (
+                slot.run_generation,
+                slot.state.parent_turn_id.clone(),
+                slot.state.parent_session_id.clone(),
+                call.identity.clone(),
+            )
+        };
+        let route = store
+            .turn(&parent_turn_id)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| {
+                format!(
+                    "the parent turn `{parent_turn_id}` has no recorded session/branch route; \
+                     response was not written"
+                )
+            })?;
+        if route.session_id != parent_session_id {
+            return Err(format!(
+                "the parent turn `{parent_turn_id}` route does not match this child's parent \
+                 session; response was not written"
+            ));
+        }
+        target.session_id = route.session_id.clone();
+        target.branch_id = route.branch_id.clone();
+        target.turn_id = Some(parent_turn_id.clone());
+        target.request_id = None;
+        target.operation_id = call.operation_id.clone();
+        let messages = self.task_messages(store.clone());
+        let write = messages.response_write(&ResponseRecord {
+            identity: target,
+            sender: call.identity.clone(),
+            task_id: binding.task_id.clone(),
+            run_generation: generation,
+            response_kind: call.kind.clone(),
+            summary: call.summary.clone(),
+            message: call.message.clone(),
+            parent_turn_id: parent_turn_id.clone(),
+            operation_id: call.operation_id.clone(),
+        })?;
+        let reply = TaskRespondReply {
+            task_id: binding.task_id.clone(),
+            response_id: write.fact.response_id,
+            response_kind: call.kind.clone(),
+            run_generation: generation,
+            receipt: write.fact.receipt,
+            delivery: write.delivery,
+            detail: write.detail,
+        };
+        drop(_admission);
+        // The wake belongs to the publication: a row no reader can see yet must not wake a
+        // waiter that would re-read the same watermark and find nothing.
+        if write_delivered(reply.delivery) {
+            self.notify_changes();
+        }
+        Ok(reply)
+    }
+
     /// Cancels one child. The caller still has to wait for its result to be drained — "asked" is
     /// not "stopped", and that distinction is [`TaskService::cancel_parent`]'s.
-    pub fn cancel(&self, task_id: &str) -> bool {
+    pub fn cancel(self: &Arc<Self>, task_id: &str) -> bool {
         self.request_cancel(task_id, "task.cancel")
     }
 
     /// The one way a child's cancel token is tripped. Both the model's `task.cancel` tool and the
     /// product's `task.cancel` RPC go through here, so there is exactly one place that can start a
     /// stop and exactly one reason vocabulary for it.
-    fn request_cancel(&self, task_id: &str, reason: &str) -> bool {
+    fn request_cancel(self: &Arc<Self>, task_id: &str, reason: &str) -> bool {
         // A child that is still queued never ran: stopping it is a cancellation with a
-        // `not started` summary, and it must not free a slot it never held.
-        if self.cancel_queued(task_id, reason) {
-            return true;
+        // `not started` summary. An admitting child is invalidated and settled; a running one
+        // falls through to its own cancel token.
+        match self.cancel_queued(task_id, reason, None) {
+            QueuedCancelOutcome::Settled | QueuedCancelOutcome::Pending => return true,
+            QueuedCancelOutcome::Running
+            | QueuedCancelOutcome::AlreadySettled
+            | QueuedCancelOutcome::GenerationMoved
+            | QueuedCancelOutcome::Missing => {}
         }
         let parents = self.parents.lock().expect("task state");
         let Some(slot) = parents
@@ -4505,12 +7117,27 @@ impl TaskService {
         parent_session_id: &str,
         task_id: &str,
     ) -> Result<ChildState, TaskError> {
+        self.child_of_generation(parent_turn_id, parent_session_id, task_id)
+            .map(|(child, _)| child)
+    }
+
+    /// [`TaskService::child_of`] with the slot's run generation captured in the **same** critical
+    /// section as the state. A caller that acts on a run later (a stop) must hold onto this
+    /// number: the slot is reused by each resume, and a stop that only remembers the task id can
+    /// otherwise cancel the generation that replaced the one it read.
+    fn child_of_generation(
+        &self,
+        parent_turn_id: &str,
+        parent_session_id: &str,
+        task_id: &str,
+    ) -> Result<(ChildState, u64), TaskError> {
         let parents = self.parents.lock().expect("task state");
-        let Some(child) = parents
-            .values()
-            .find_map(|state| state.children.get(task_id))
-            .map(|slot| slot.state.clone())
-        else {
+        let Some((child, generation)) = parents.values().find_map(|state| {
+            state
+                .children
+                .get(task_id)
+                .map(|slot| (slot.state.clone(), slot.run_generation))
+        }) else {
             return Err(TaskError::UnknownTask(task_id.to_string()));
         };
         if child.parent_turn_id != parent_turn_id {
@@ -4528,7 +7155,134 @@ impl TaskService {
                 parent_turn_id: child.parent_turn_id.clone(),
             });
         }
-        Ok(child)
+        Ok((child, generation))
+    }
+
+    /// The current live state and generation of one child, read atomically.
+    fn child_generation_snapshot(&self, task_id: &str) -> Option<(ChildState, u64)> {
+        let parents = self.parents.lock().expect("task state");
+        parents.values().find_map(|state| {
+            state
+                .children
+                .get(task_id)
+                .map(|slot| (slot.state.clone(), slot.run_generation))
+        })
+    }
+
+    fn survivor_note(survivors: &[String]) -> String {
+        if survivors.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "; {} registered process(es) still cannot prove they stopped: {}",
+                survivors.len(),
+                survivors.join("; ")
+            )
+        }
+    }
+
+    /// The durable terminal phase a specific run generation left behind, if the store recorded
+    /// it. Used when a cancel's own generation is no longer the slot's current one (or the live
+    /// state was reclaimed): the answer must describe that run, not the one that replaced it.
+    fn durable_phase_for_generation(
+        &self,
+        parent_turn_id: &str,
+        task_id: &str,
+        generation: u64,
+    ) -> Option<ChildPhase> {
+        let store = self.store.as_ref()?;
+        let rows = store.task_results(parent_turn_id).ok()?;
+        rows.iter()
+            .find(|row| row.task_id == task_id && row.result_revision == generation)
+            .map(|row| {
+                if row.kind == "unknown" {
+                    ChildPhase::Unknown
+                } else {
+                    ChildPhase::Settled
+                }
+            })
+    }
+
+    /// The answer for a same-generation child that is already terminal.
+    fn terminal_cancel_outcome(
+        &self,
+        child: &ChildState,
+        generation: u64,
+        phase_before: &str,
+    ) -> ChildCancelOutcome {
+        let survivors = self
+            .processes
+            .still_running_for_generation(&child.task_id, generation);
+        let terminal = child.phase.is_terminal();
+        let base_note = match &child.result {
+            Some(result) => format!(
+                "this child had already settled as `{}` before the cancel arrived: {}",
+                result.kind.as_str(),
+                result.summary
+            ),
+            None => "this child had already settled before the cancel arrived".to_string(),
+        };
+        ChildCancelOutcome {
+            task_id: child.task_id.clone(),
+            parent_turn_id: child.parent_turn_id.clone(),
+            accepted: false,
+            reason: "already_settled".to_string(),
+            phase_before: phase_before.to_string(),
+            phase: child.phase.as_str().to_string(),
+            cancel_requested: false,
+            settled: terminal,
+            drained: terminal,
+            quiescent: terminal && survivors.is_empty(),
+            pending: false,
+            processes_still_running: survivors.clone(),
+            note: format!("{base_note}{}", Self::survivor_note(&survivors)),
+        }
+    }
+
+    /// The answer when the slot has moved past the generation this cancel observed. The run the
+    /// caller saw is already over; the replacement run is reported as it currently stands and is
+    /// left untouched (no token, queue entry or process of the new generation is acted on).
+    fn stale_generation_outcome(
+        &self,
+        frozen: &ChildState,
+        generation: u64,
+        phase_before: &str,
+    ) -> ChildCancelOutcome {
+        let (parent_turn_id, phase) = match self.child_generation_snapshot(&frozen.task_id) {
+            Some((current, _)) => (current.parent_turn_id, current.phase),
+            None => (
+                frozen.parent_turn_id.clone(),
+                self.durable_phase_for_generation(
+                    &frozen.parent_turn_id,
+                    &frozen.task_id,
+                    generation,
+                )
+                .unwrap_or(ChildPhase::Settled),
+            ),
+        };
+        let survivors = self
+            .processes
+            .still_running_for_generation(&frozen.task_id, generation);
+        let settled = phase.is_terminal();
+        ChildCancelOutcome {
+            task_id: frozen.task_id.clone(),
+            parent_turn_id,
+            accepted: false,
+            reason: "already_settled".to_string(),
+            phase_before: phase_before.to_string(),
+            phase: phase.as_str().to_string(),
+            cancel_requested: false,
+            settled,
+            drained: settled,
+            quiescent: settled && survivors.is_empty(),
+            pending: false,
+            processes_still_running: survivors.clone(),
+            note: format!(
+                "the run this cancel observed (generation {generation}) had already ended before the stop could act; the child is now `{}` and was not stopped{}",
+                phase.as_str(),
+                Self::survivor_note(&survivors)
+            ),
+        }
     }
 
     /// Stops **one** child of one parent turn, and answers what the service could prove.
@@ -4536,70 +7290,157 @@ impl TaskService {
     /// This is the product's per-child stop. It is the same sequence a parent stop runs, narrowed
     /// to one child and never touching the turn: request the cancel through the child's own token
     /// ([`TaskService::request_cancel`] — the model tool uses the same call), end the processes it
-    /// registered, wait a bounded time for the child to settle itself, and — if it did not —
-    /// record the truth rather than leave a row that keeps saying "running".
+    /// registered, and drain its completion while observable progress resets the idle bound. A
+    /// child that still has not settled when the drain ends is reported as `pending` with
+    /// `quiescence_pending`, keeps its non-terminal row and reservation, and is never written
+    /// down as a fabricated cancelled record.
+    ///
+    /// The generation is frozen with the first read. A slot that has moved to a newer generation
+    /// before any step below is treated as the old run having ended: the newer run's token,
+    /// queued entry and registered processes are never touched, and the drain watches only the
+    /// frozen generation.
     ///
     /// `accepted` is about the **request**; `settled`/`drained`/`quiescent` are about what
     /// happened afterwards. A child that already reached a terminal phase is refused with
     /// `already_settled` and its own phase, because "nothing to stop" and "stopped now" must not
     /// look alike in the UI.
     pub async fn cancel_child(
-        &self,
+        self: &Arc<Self>,
         parent_turn_id: &str,
         parent_session_id: &str,
         task_id: &str,
         reason: &str,
     ) -> Result<ChildCancelOutcome, TaskError> {
-        let child = self.child_of(parent_turn_id, parent_session_id, task_id)?;
+        let (child, generation) =
+            self.child_of_generation(parent_turn_id, parent_session_id, task_id)?;
         let phase_before = child.phase.as_str().to_string();
+        pet_kernel::failpoint::hit("tasks.cancel.after_child_read");
+        // The first read froze (state, generation) together. The slot is reused by every resume,
+        // so a newer generation here means the observed run is already over; never touch the run
+        // that replaced it.
+        if let Some((_, current_generation)) = self.child_generation_snapshot(task_id) {
+            if current_generation != generation {
+                return Ok(self.stale_generation_outcome(&child, generation, &phase_before));
+            }
+        }
         if child.phase == ChildPhase::Queued {
-            // Nothing ran and nothing was reserved, so there is nothing to drain: the row is
-            // closed as a cancellation and the queue moves on without it.
-            self.cancel_queued(task_id, reason);
-            let after = self
-                .child(task_id)
-                .ok_or_else(|| TaskError::UnknownTask(task_id.to_string()))?;
-            return Ok(ChildCancelOutcome {
-                task_id: task_id.to_string(),
-                parent_turn_id: after.parent_turn_id.clone(),
-                accepted: true,
-                reason: "cancel_requested".to_string(),
-                phase_before,
-                phase: after.phase.as_str().to_string(),
-                cancel_requested: true,
-                settled: true,
-                drained: true,
-                quiescent: true,
-                processes_still_running: Vec::new(),
-                note: "this child had not started yet (it was waiting for a slot): nothing ran \
-                       and no request was spent"
-                    .to_string(),
-            });
+            let queued = self.cancel_queued(task_id, reason, Some(generation));
+            let queued_settled_by_call = matches!(queued, QueuedCancelOutcome::Settled);
+            match queued {
+                QueuedCancelOutcome::Settled | QueuedCancelOutcome::Pending => {
+                    let snapshot = self.child_generation_snapshot(task_id);
+                    let moved = snapshot
+                        .as_ref()
+                        .is_some_and(|(_, current)| *current != generation);
+                    if moved {
+                        if queued_settled_by_call {
+                            // This call closed the observed generation; a resume may already
+                            // have started the next one. The receipt describes what was stopped.
+                            let survivors = self
+                                .processes
+                                .still_running_for_generation(task_id, generation);
+                            return Ok(ChildCancelOutcome {
+                                task_id: task_id.to_string(),
+                                parent_turn_id: child.parent_turn_id.clone(),
+                                accepted: true,
+                                reason: "cancel_requested".to_string(),
+                                phase_before,
+                                phase: ChildPhase::Settled.as_str().to_string(),
+                                cancel_requested: true,
+                                settled: true,
+                                drained: true,
+                                quiescent: survivors.is_empty(),
+                                pending: false,
+                                processes_still_running: survivors.clone(),
+                                note: format!(
+                                    "this child had not started yet (it was waiting for a slot): nothing ran and no request was spent{}",
+                                    Self::survivor_note(&survivors)
+                                ),
+                            });
+                        }
+                        return Ok(self.stale_generation_outcome(
+                            &child,
+                            generation,
+                            &phase_before,
+                        ));
+                    }
+                    let (after_turn, after_phase) = match snapshot.map(|(state, _)| state) {
+                        Some(after) => (after.parent_turn_id, after.phase),
+                        None => (child.parent_turn_id.clone(), ChildPhase::Settled),
+                    };
+                    let settled = after_phase.is_terminal();
+                    let pending = !settled;
+                    let drained = settled;
+                    // Even a child that never ran is answered from the registry's own reading:
+                    // "quiescent" is a statement about processes, and it is read rather than
+                    // implied by the phase.
+                    let survivors = self
+                        .processes
+                        .still_running_for_generation(task_id, generation);
+                    let note = if settled {
+                        format!(
+                            "this child had not started yet (it was waiting for a slot): nothing ran and no request was spent{}",
+                            Self::survivor_note(&survivors)
+                        )
+                    } else {
+                        format!(
+                            "quiescence_pending: the cancel was requested but the child's settlement could not be written/published yet ({}); it remains {} and its reservation stays on the turn's books until it really settles or is retried{}",
+                            if queued_settled_by_call {
+                                "the publish did not complete"
+                            } else {
+                                "the durable write or publish was refused"
+                            },
+                            after_phase.as_str(),
+                            Self::survivor_note(&survivors)
+                        )
+                    };
+                    return Ok(ChildCancelOutcome {
+                        task_id: task_id.to_string(),
+                        parent_turn_id: after_turn,
+                        accepted: true,
+                        reason: "cancel_requested".to_string(),
+                        phase_before,
+                        phase: after_phase.as_str().to_string(),
+                        cancel_requested: true,
+                        settled,
+                        drained,
+                        quiescent: settled && survivors.is_empty() && !pending,
+                        pending,
+                        processes_still_running: survivors,
+                        note,
+                    });
+                }
+                QueuedCancelOutcome::Running => {
+                    // The same generation won queued->running between our ownership read and
+                    // the cancel lock. It is a real running child now; take that path.
+                }
+                QueuedCancelOutcome::GenerationMoved => {
+                    return Ok(self.stale_generation_outcome(&child, generation, &phase_before));
+                }
+                QueuedCancelOutcome::AlreadySettled | QueuedCancelOutcome::Missing => {
+                    let Some((after, after_generation)) = self.child_generation_snapshot(task_id)
+                    else {
+                        return Err(TaskError::UnknownTask(task_id.to_string()));
+                    };
+                    if after_generation != generation {
+                        return Ok(self.stale_generation_outcome(
+                            &child,
+                            generation,
+                            &phase_before,
+                        ));
+                    }
+                    return Ok(self.terminal_cancel_outcome(&after, generation, &phase_before));
+                }
+            }
+        } else if child.phase.is_terminal() {
+            if let Some((_, current_generation)) = self.child_generation_snapshot(task_id) {
+                if current_generation != generation {
+                    return Ok(self.stale_generation_outcome(&child, generation, &phase_before));
+                }
+            }
+            return Ok(self.terminal_cancel_outcome(&child, generation, &phase_before));
         }
-        if child.phase.is_terminal() {
-            return Ok(ChildCancelOutcome {
-                task_id: task_id.to_string(),
-                parent_turn_id: child.parent_turn_id.clone(),
-                accepted: false,
-                reason: "already_settled".to_string(),
-                phase_before: phase_before.clone(),
-                phase: phase_before,
-                cancel_requested: false,
-                settled: true,
-                drained: true,
-                quiescent: true,
-                processes_still_running: Vec::new(),
-                note: match &child.result {
-                    Some(result) => format!(
-                        "this child had already settled as `{}` before the cancel arrived: {}",
-                        result.kind.as_str(),
-                        result.summary
-                    ),
-                    None => "this child had already settled before the cancel arrived".to_string(),
-                },
-            });
-        }
-        let (token, limits, done) = {
+        let (token, done) = {
             let mut parents = self.parents.lock().expect("task state");
             let Some(slot) = parents
                 .values_mut()
@@ -4607,111 +7448,299 @@ impl TaskService {
             else {
                 return Err(TaskError::UnknownTask(task_id.to_string()));
             };
-            (slot.cancel.clone(), slot.limits.clone(), slot.done.take())
+            if slot.run_generation != generation {
+                drop(parents);
+                return Ok(self.stale_generation_outcome(&child, generation, &phase_before));
+            }
+            if slot.state.phase.is_terminal() {
+                let after = slot.state.clone();
+                drop(parents);
+                return Ok(self.terminal_cancel_outcome(&after, generation, &phase_before));
+            }
+            (slot.cancel.clone(), slot.done.clone())
         };
         let requested = token.cancel(reason, &pet_kernel::time::now_rfc3339_millis());
-        let mut still_running = self.processes.terminate(Some(task_id));
+        // The first terminate is a **request**, not the answer: what it cannot prove stopped is
+        // diagnostics for the note below. A process that stops while the drain runs is stopped,
+        // and the survivor list this call returns is the closing observation, never the union
+        // with this one. Only processes registered by the frozen generation are touched.
+        let mut first_probe = self.processes.terminate_generation(task_id, generation);
+        first_probe.sort();
+        first_probe.dedup();
 
-        // A bounded drain of *this* child: the same bound a parent stop uses, because the runner
-        // that ignores its token is the same runner.
-        let drained = match done {
-            Some(done) => tokio::time::timeout(SUBTASK_CANCEL_DRAIN, done)
-                .await
-                .is_ok(),
-            // No handle means the child was already handed to somebody else's drain; waiting is
-            // not possible and not useful, and the phase check below still answers the truth.
-            None => self
-                .child(task_id)
-                .map(|child| child.phase.is_terminal())
-                .unwrap_or(false),
+        // A progress-aware drain of *this* child. The notice is shared, so a waiter that woke
+        // first (the evaluator's own) did not take this handle away. Every observable step
+        // (task progress, registered-process termination, stream high-watermark) resets the
+        // idle drain, while the parent's explicit wall clock (when stated) is the hard
+        // ceiling. A child that makes no progress past the idle bound is **not** written down
+        // as cancelled: it stays non-terminal with its reservation held, and the outcome says
+        // `quiescence_pending`.
+        let idle = self.config.cancel_drain_idle();
+        let pending_ids = self
+            .drain_children(
+                vec![DrainTarget {
+                    task_id: task_id.to_string(),
+                    generation,
+                    done,
+                }],
+                idle,
+                self.parent_wall_clock_deadline(parent_turn_id),
+            )
+            .await;
+        let still_running = self
+            .processes
+            .still_running_for_generation(task_id, generation);
+        // The parent turn's state may have been reclaimed the moment this child's settlement
+        // landed (a finished parent keeps state only while a child is live), or the slot may
+        // already have been resumed as a newer generation. Read this generation's own answer in
+        // both cases instead of turning a completed stop into `UnknownTask` or reporting the
+        // replacement run.
+        let (after_parent_turn_id, after_phase) = match self.child_generation_snapshot(task_id) {
+            Some((after, current_generation)) if current_generation == generation => {
+                (after.parent_turn_id, after.phase)
+            }
+            _ => {
+                let durable_phase =
+                    self.durable_phase_for_generation(&child.parent_turn_id, task_id, generation);
+                let fallback = if pending_ids.is_empty() {
+                    ChildPhase::Settled
+                } else {
+                    child.phase
+                };
+                (
+                    child.parent_turn_id.clone(),
+                    durable_phase.unwrap_or(fallback),
+                )
+            }
         };
-        if !drained {
-            self.settle_abandoned(
-                &task_id.to_string(),
-                &token,
-                &limits,
-                "the child was cancelled",
-            );
-        }
-        still_running.extend(self.processes.still_running_for(task_id));
-        still_running.sort();
-        still_running.dedup();
-        let after = self
-            .child(task_id)
-            .ok_or_else(|| TaskError::UnknownTask(task_id.to_string()))?;
-        let settled = after.phase.is_terminal();
-        Ok(ChildCancelOutcome {
-            task_id: task_id.to_string(),
-            parent_turn_id: after.parent_turn_id.clone(),
-            accepted: true,
-            reason: "cancel_requested".to_string(),
-            phase_before,
-            phase: after.phase.as_str().to_string(),
-            cancel_requested: requested,
-            settled,
-            drained,
-            quiescent: settled && still_running.is_empty(),
-            processes_still_running: still_running,
-            note: if drained {
+        let settled = after_phase.is_terminal();
+        let pending = !pending_ids.is_empty() || !settled;
+        let drained = settled && !pending;
+        let note = if drained {
+            if !still_running.is_empty() {
+                format!(
+                    "the cancel was requested and the child settled within the drain, but {} registered process(es) still cannot prove they stopped: {}",
+                    still_running.len(),
+                    still_running.join("; ")
+                )
+            } else if first_probe.is_empty() {
                 "the cancel was requested and the child settled within the drain".to_string()
             } else {
                 format!(
-                    "the cancel was requested but the child did not settle within {} ms; it is \
-                     recorded as {} and its side effects may still be running",
-                    SUBTASK_CANCEL_DRAIN.as_millis(),
-                    after.phase.as_str()
+                    "the cancel was requested and the child settled within the drain; the {} process(es) its first terminate could not prove stopped were gone when the run ended",
+                    first_probe.len()
                 )
-            },
+            }
+        } else if !pending_ids.is_empty() {
+            format!(
+                "quiescence_pending: the cancel was requested but the child did not settle \
+                 within the {} ms idle drain; it remains {} and its reservation is kept until \
+                 it really settles or is retried{}",
+                idle.as_millis(),
+                after_phase.as_str(),
+                Self::survivor_note(&still_running)
+            )
+        } else {
+            format!(
+                "quiescence_pending: the cancel was requested and the run ended, but the \
+                 child's settlement has not been published yet; it remains {} and its \
+                 reservation is kept until it really settles or is retried{}",
+                after_phase.as_str(),
+                Self::survivor_note(&still_running)
+            )
+        };
+        Ok(ChildCancelOutcome {
+            task_id: task_id.to_string(),
+            parent_turn_id: after_parent_turn_id,
+            accepted: true,
+            reason: "cancel_requested".to_string(),
+            phase_before,
+            phase: after_phase.as_str().to_string(),
+            cancel_requested: requested,
+            settled,
+            drained,
+            quiescent: settled && !pending && still_running.is_empty(),
+            pending,
+            processes_still_running: still_running,
+            note,
         })
     }
 
-    /// Records a child that outlived its own cancellation, so a stop never leaves a fake busy row.
-    ///
-    /// `cancelled` when nothing of it survives, `unknown` when a registered process cannot prove
-    /// it stopped — writing "cancelled" over a live process would be a claim the service cannot
-    /// back. Quiescence stays a question for the process registry, not for this record.
-    fn settle_abandoned(
+    /// Observable progress of one child while a cancel drain waits: its own task-progress
+    /// record, the processes it registered that still cannot prove they stopped, its durable
+    /// stream high-watermark and its phase. Any change resets that child's idle drain.
+    fn child_drain_fingerprint(
         &self,
-        task_id: &TaskId,
-        token: &CancelToken,
-        limits: &ChildLimits,
-        cause: &str,
-    ) {
-        let prefix = format!("{task_id}:");
-        let mine: Vec<String> = self
-            .processes
-            .still_running()
-            .into_iter()
-            .filter(|line| line.starts_with(&prefix))
-            .collect();
-        let (kind, summary) = if mine.is_empty() {
+        task_id: &str,
+        generation: Option<u64>,
+    ) -> Option<ChildDrainFingerprint> {
+        let (phase, progress_at_ms, progress_total, progress_note, high_watermark) = {
+            let parents = self.parents.lock().expect("task state");
+            let slot = parents
+                .values()
+                .find_map(|state| state.children.get(task_id))?;
+            if generation.is_some_and(|expected| slot.run_generation != expected) {
+                return None;
+            }
+            let branch =
+                namespaced_child_id("branch", &slot.state.child_session_id, &slot.state.task_id);
+            let high_watermark = self.store.as_ref().and_then(|store| {
+                store
+                    .high_watermark(&slot.state.child_session_id, &branch)
+                    .ok()
+            });
             (
-                ResultKind::Cancelled,
-                format!(
-                    "{cause} while this child was still running; the child has not settled but no \
-                     process of it is running any more, so it is recorded as cancelled rather than \
-                     left looking busy"
-                ),
-            )
-        } else {
-            (
-                ResultKind::Unknown,
-                format!(
-                    "{cause}, but this child did not stop: {} process(es) it registered could not \
-                     prove they stopped ({}). Its side effects are unknown and it is never re-run",
-                    mine.len(),
-                    mine.join("; ")
-                ),
+                slot.state.phase,
+                slot.progress_at_ms,
+                slot.progress_total,
+                slot.progress_note.clone(),
+                high_watermark,
             )
         };
-        self.settle(
-            task_id,
-            ChildRunOutcome::failed(""),
-            token,
-            limits,
-            Some((kind, summary)),
-            "",
-        );
+        let survivors = match generation {
+            Some(expected) => self
+                .processes
+                .still_running_for_generation(task_id, expected),
+            None => self.processes.still_running_for(task_id),
+        };
+        Some(ChildDrainFingerprint {
+            phase,
+            progress_at_ms,
+            progress_total,
+            progress_note,
+            survivors,
+            high_watermark,
+        })
+    }
+
+    /// Whether the run this drain is watching is over: a terminal phase of the same generation,
+    /// or a slot that has moved to a newer generation (the observed run ended before its slot was
+    /// reused) or is gone.
+    fn child_settled_for(&self, task_id: &str, generation: Option<u64>) -> bool {
+        let parents = self.parents.lock().expect("task state");
+        let Some(slot) = parents
+            .values()
+            .find_map(|state| state.children.get(task_id))
+        else {
+            return true;
+        };
+        if generation.is_some_and(|expected| slot.run_generation != expected) {
+            return true;
+        }
+        slot.state.phase.is_terminal()
+    }
+
+    fn parent_wall_clock_deadline(&self, parent_turn_id: &str) -> Option<Instant> {
+        self.parents
+            .lock()
+            .expect("task state")
+            .get(parent_turn_id)
+            .and_then(|state| state.wall_clock_deadline)
+    }
+
+    /// Waits for the given children to settle. Each child has its own idle timer, reset by
+    /// any change in its [`ChildDrainFingerprint`] or a fired completion notice; the parent's
+    /// explicit wall clock (when present) caps the whole wait. Without an explicit wall
+    /// clock, the wait also ends when no child has progressed for `idle`.
+    ///
+    /// Returns the children that were still non-terminal when the wait ended. Never settles
+    /// them from the outside: the caller reports them as pending and keeps their rows and
+    /// reservations.
+    async fn drain_children(
+        &self,
+        targets: Vec<DrainTarget>,
+        idle: Duration,
+        hard_deadline: Option<Instant>,
+    ) -> Vec<TaskId> {
+        struct Wait {
+            task_id: TaskId,
+            generation: u64,
+            done: Option<tokio::sync::watch::Receiver<bool>>,
+            fingerprint: Option<ChildDrainFingerprint>,
+            last_progress: Instant,
+        }
+        let all_ids: Vec<(TaskId, u64)> = targets
+            .iter()
+            .map(|target| (target.task_id.clone(), target.generation))
+            .collect();
+        let now = Instant::now();
+        let mut waits: Vec<Wait> = targets
+            .into_iter()
+            .filter(|target| {
+                let done_fired = target.done.as_ref().is_some_and(|done| *done.borrow());
+                !done_fired && !self.child_settled_for(&target.task_id, Some(target.generation))
+            })
+            .map(|target| {
+                let fingerprint =
+                    self.child_drain_fingerprint(&target.task_id, Some(target.generation));
+                Wait {
+                    task_id: target.task_id,
+                    generation: target.generation,
+                    done: target.done,
+                    fingerprint,
+                    last_progress: now,
+                }
+            })
+            .collect();
+        if waits.is_empty() {
+            return Vec::new();
+        }
+        let mut overall_last_progress = now;
+        let poll = (idle / 4)
+            .max(Duration::from_millis(2))
+            .min(SUBTASK_CANCEL_DRAIN_POLL);
+        loop {
+            let now = Instant::now();
+            let mut progressed_any = false;
+            let mut remaining = Vec::with_capacity(waits.len());
+            for mut wait in waits {
+                let done_fired = wait.done.as_ref().is_some_and(|done| *done.borrow());
+                if done_fired || self.child_settled_for(&wait.task_id, Some(wait.generation)) {
+                    progressed_any = true;
+                    continue;
+                }
+                let fingerprint =
+                    self.child_drain_fingerprint(&wait.task_id, Some(wait.generation));
+                if fingerprint != wait.fingerprint {
+                    wait.fingerprint = fingerprint;
+                    wait.last_progress = now;
+                    progressed_any = true;
+                }
+                if now.duration_since(wait.last_progress) >= idle {
+                    continue;
+                }
+                remaining.push(wait);
+            }
+            waits = remaining;
+            if waits.is_empty() {
+                break;
+            }
+            if progressed_any {
+                overall_last_progress = now;
+            }
+            if hard_deadline.is_some_and(|deadline| now >= deadline) {
+                break;
+            }
+            if hard_deadline.is_none() && now.duration_since(overall_last_progress) >= idle {
+                break;
+            }
+            let mut sleep_for = poll;
+            if let Some(deadline) = hard_deadline {
+                if deadline > now {
+                    sleep_for = sleep_for.min(deadline - now);
+                }
+            } else if let Some(remaining) =
+                idle.checked_sub(now.duration_since(overall_last_progress))
+            {
+                sleep_for = sleep_for.min(remaining.max(Duration::from_millis(1)));
+            }
+            tokio::time::sleep(sleep_for).await;
+        }
+        all_ids
+            .into_iter()
+            .filter(|(task_id, generation)| !self.child_settled_for(task_id, Some(*generation)))
+            .map(|(task_id, _)| task_id)
+            .collect()
     }
 
     /// One child as the product's subtask view reads it: phase, the two time bounds as resolved,
@@ -4730,55 +7759,59 @@ impl TaskService {
         // to the child's own event stream (an expanded row showing live progress) without the
         // server having to invent a second identity source.
         let child_identity = serde_json::json!({
-            "sessionId": child.child_session_id,
-            "branchId": crate::tasks::model::namespaced_child_id(
-                "branch",
-                &child.child_session_id,
-                &child.task_id,
-            ),
+        "sessionId": child.child_session_id,
+        "branchId": crate::tasks::model::namespaced_child_id(
+            "branch",
+            &child.child_session_id,
+            &child.task_id,
+        ),
         });
-        Some(serde_json::json!({
-            "taskId": child.task_id,
-            "parentTurnId": child.parent_turn_id,
-            "childSessionId": child.child_session_id,
-            "childIdentity": child_identity,
-            "workspaceMode": child.workspace_mode.as_str(),
-            "phase": child.phase.as_str(),
-            "detached": slot.detached,
-            "reservedRequests": child.reserved_requests,
-            // The execution-time snapshot, the same object `tree` carries: `taskReadResult`
-            // requires both, and the live and durable answers must not be two shapes.
-            "role": slot.identity.role_view(),
-            "identity": slot.identity.identity_view(),
-            // `0` is not an instant: these booleans say which zero it is. A live child always
-            // knows the bounds it was resolved under (`timeLimitsKnown`), unlike a durable row
-            // written before those columns existed.
-            "timeLimitsKnown": true,
-            "wallClockMs": child.wall_clock_ms,
-            "wallClockUnlimited": child.wall_clock_ms == 0,
-            "toolTimeMs": child.tool_time_ms,
-            "toolTimeUnlimited": child.tool_time_ms == 0,
-            "toolTimeSpentMs": slot.limits.tool.spent_ms(),
-            "toolTimeExhausted": slot.limits.tool.tripped(),
-            "toolCalls": slot
-                .limits
-                .tool
-                .calls()
-                .iter()
-                .map(|call| call.to_view())
-                .collect::<Vec<_>>(),
-            // A live child's calls are read from the running record, so "none" here really is
-            // "it has called nothing yet" — the opposite of the durable read, where an empty
-            // list means the log is gone (FEIYU §16.7: 空列表不许冒充"一次都没调").
-            "toolCallsKnown": true,
-            "toolCallsTruncated": slot.limits.tool.call_count()
-                >= crate::tasks::model::MAX_RECORDED_TOOL_CALLS,
-            "result": child.result.as_ref().map(|result| result.to_view()),
-        }))
+        let mut view = serde_json::json!({
+        "taskId": child.task_id,
+        "parentTurnId": child.parent_turn_id,
+        "childSessionId": child.child_session_id,
+        "childIdentity": child_identity,
+        "workspaceMode": child.workspace_mode.as_str(),
+        "phase": child.phase.as_str(),
+        "detached": slot.detached,
+        "origin": slot.origin.as_str(),
+        "reservedRequests": child.reserved_requests,
+        // The execution-time snapshot, the same object `tree` carries: `taskReadResult`
+        // requires both, and the live and durable answers must not be two shapes.
+        "role": slot.identity.role_view(),
+        "identity": slot.identity.identity_view(),
+        // `0` is not an instant: these booleans say which zero it is. A live child always
+        // knows the bounds it was resolved under (`timeLimitsKnown`), unlike a durable row
+        // written before those columns existed.
+        "timeLimitsKnown": true,
+        "wallClockMs": child.wall_clock_ms,
+        "wallClockUnlimited": child.wall_clock_ms == 0,
+        "toolTimeMs": child.tool_time_ms,
+        "toolTimeUnlimited": child.tool_time_ms == 0,
+        "toolTimeSpentMs": slot.limits.tool.spent_ms(),
+        "toolTimeExhausted": slot.limits.tool.tripped(),
+        "toolCalls": slot
+            .limits
+            .tool
+            .calls()
+            .iter()
+            .map(|call| call.to_view())
+            .collect::<Vec<_>>(),
+        // A live child's calls are read from the running record, so "none" here really is
+        // "it has called nothing yet" — the opposite of the durable read, where an empty
+        // list means the log is gone (FEIYU §16.7: 空列表不许冒充"一次都没调").
+        "toolCallsKnown": true,
+        "toolCallsTruncated": slot.limits.tool.call_count()
+            >= crate::tasks::model::MAX_RECORDED_TOOL_CALLS,
+        "result": child.result.as_ref().map(|result| result.to_view()),
+        });
+        drop(parents);
+        super::usage::attach(self.store_ref(), &mut view);
+        Some(view)
     }
 
     /// The parent's cancellation sequence, in order, with the drain awaited.
-    pub async fn cancel_parent(&self, parent_turn_id: &str) -> QuiescenceReport {
+    pub async fn cancel_parent(self: &Arc<Self>, parent_turn_id: &str) -> QuiescenceReport {
         self.cancel_children(parent_turn_id, &[]).await
     }
 
@@ -4788,7 +7821,11 @@ impl TaskService {
     /// `cancel_parent` is this with an empty `keep`. The split exists because the policy is a
     /// fact about **one child**, not about the turn: a detached sibling continuing must not
     /// turn its plain brother into background work nobody will collect.
-    async fn cancel_children(&self, parent_turn_id: &str, keep: &[TaskId]) -> QuiescenceReport {
+    async fn cancel_children(
+        self: &Arc<Self>,
+        parent_turn_id: &str,
+        keep: &[TaskId],
+    ) -> QuiescenceReport {
         // A stop closes the turn: nothing of it may start afterwards, queued children included.
         self.cancel_children_with_reason(parent_turn_id, keep, "parent cancelled", true)
             .await
@@ -4801,7 +7838,7 @@ impl TaskService {
     /// (`false`): the children kept here are already accepted, and the queued ones among them
     /// need the admission gate the closed flag would slam shut.
     async fn cancel_children_with_reason(
-        &self,
+        self: &Arc<Self>,
         parent_turn_id: &str,
         keep: &[TaskId],
         reason: &str,
@@ -4825,7 +7862,7 @@ impl TaskService {
             "the parent turn ended before this child got a slot"
         };
         self.drain_queue(parent_turn_id, queued_reason, keep);
-        let (tokens, mut handles, ids) = {
+        let (tokens, targets, ids) = {
             let mut parents = self.parents.lock().expect("task state");
             let Some(state) = parents.get_mut(parent_turn_id) else {
                 return report;
@@ -4835,79 +7872,56 @@ impl TaskService {
                 report.dispatch_closed = true;
             }
             let mut tokens = Vec::new();
-            let mut handles = Vec::new();
+            let mut targets = Vec::new();
             let mut ids = Vec::new();
             for (task_id, slot) in state.children.iter_mut() {
                 if kept(task_id) {
                     continue;
                 }
-                ids.push(task_id.clone());
+                ids.push((task_id.clone(), slot.run_generation));
                 if !slot.state.phase.is_terminal() {
                     tokens.push(slot.cancel.clone());
-                }
-                if let Some(done) = slot.done.take() {
-                    handles.push(done);
+                    targets.push(DrainTarget {
+                        task_id: task_id.clone(),
+                        generation: slot.run_generation,
+                        done: slot.done.clone(),
+                    });
                 }
             }
-            (tokens, handles, ids)
+            (tokens, targets, ids)
         };
         report.cancel_requested = tokens.len();
         for token in &tokens {
             token.cancel(reason, &pet_kernel::time::now_rfc3339_millis());
         }
-        for task_id in &ids {
-            let survivors = self.processes.terminate(Some(task_id));
+        for (task_id, generation) in &ids {
+            let survivors = self.processes.terminate_generation(task_id, *generation);
             report.processes_still_running.extend(survivors);
         }
         report.processes_registered = self.processes.len();
 
-        // A bounded drain: a runner that ignores its token has to turn into `quiescent: false`,
-        // not into a parent that never returns.
-        let drained = tokio::time::timeout(SUBTASK_CANCEL_DRAIN, async {
-            for done in handles.drain(..) {
-                let _ = done.await;
-            }
-        })
-        .await;
-        let drained_in_time = drained.is_ok();
-
-        // A child that outlived its own cancellation must not stay `running` forever: a row
-        // that keeps saying "still busy" after the user pressed stop is exactly the fake busy
-        // this lane exists to end. It is recorded now, with the truth in its own summary —
-        // `unknown` when a process of it cannot prove it stopped (its side effects may or may
-        // not have happened), `cancelled` when nothing of it survives. Quiescence is still
-        // decided by the processes, not by this record, so a stubborn process cannot be
-        // reported as quiet by being written down.
-        let abandoned: Vec<(TaskId, CancelToken, ChildLimits)> = {
-            let parents = self.parents.lock().expect("task state");
-            parents
-                .get(parent_turn_id)
-                .map(|state| {
-                    state
-                        .children
-                        .iter()
-                        .filter(|(task_id, slot)| !slot.state.phase.is_terminal() && !kept(task_id))
-                        .map(|(task_id, slot)| {
-                            (task_id.clone(), slot.cancel.clone(), slot.limits.clone())
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let abandoned_note = if reason == "parent cancelled" {
-            "the parent turn was cancelled"
-        } else {
-            "the parent turn ended while this child was still running"
-        };
-        for (task_id, token, limits) in abandoned {
-            self.settle_abandoned(&task_id, &token, &limits, abandoned_note);
-        }
+        // A progress-aware drain: each child keeps its own idle timer, reset by any observable
+        // progress or its completion notice, and the parent's explicit wall clock (when stated)
+        // caps the whole wait. Each handle is a clone of the child's shared notice, so this
+        // drain never robs the per-child cancel (or the evaluator's waiter) of the same signal.
+        // A child that is still non-terminal when the wait ends is reported as pending and is
+        // **not** written down as cancelled: its row and reservation stay until it really
+        // settles.
+        let idle = self.config.cancel_drain_idle();
+        let drain_pending = self
+            .drain_children(
+                targets,
+                idle,
+                self.parent_wall_clock_deadline(parent_turn_id),
+            )
+            .await;
         // A settlement the store refused is still owed, and a cancel is exactly where a turn's
         // last chance to write one arrives. The same record is retried — never a re-decision from
         // the cancel token — so a child that committed before the stop is not rewritten as
         // cancelled. It is also the retry a caller can drive afterwards, explicitly.
         let _ = self.retry_pending_settlements(parent_turn_id);
 
+        let mut reported_pending = Vec::new();
         {
             let mut parents = self.parents.lock().expect("task state");
             if let Some(state) = parents.get_mut(parent_turn_id) {
@@ -4942,12 +7956,29 @@ impl TaskService {
                     .values()
                     .filter(|slot| slot.state.result.is_some())
                     .count();
-                report.quiescent = drained_in_time
+                reported_pending = state
+                    .children
+                    .iter()
+                    .filter(|(task_id, slot)| !kept(task_id) && !slot.state.phase.is_terminal())
+                    .map(|(task_id, _)| task_id.clone())
+                    .collect();
+                report.quiescent = reported_pending.is_empty()
                     && state
                         .children
                         .values()
                         .all(|slot| slot.state.phase.is_terminal());
             }
+        }
+        report.pending = reported_pending;
+        for task_id in drain_pending {
+            if !report.pending.contains(&task_id) {
+                report.pending.push(task_id);
+            }
+        }
+        report.pending.sort();
+        report.pending.dedup();
+        if !report.pending.is_empty() {
+            report.quiescent = false;
         }
         report
             .processes_still_running
@@ -4962,7 +7993,7 @@ impl TaskService {
 
     /// What the parent must do with whatever is still running when it ends (§16.3).
     pub async fn finish_parent(
-        &self,
+        self: &Arc<Self>,
         parent_turn_id: &str,
         finish: ParentFinish,
     ) -> Result<ParentFinishReport, TaskError> {
@@ -4978,6 +8009,7 @@ impl TaskService {
                 Ok(ParentFinishReport {
                     cancelled: running,
                     continued: Vec::new(),
+                    pending: quiescence.pending.clone(),
                     released_requests: quiescence.released_requests,
                     quiescent: quiescence.quiescent,
                 })
@@ -5033,6 +8065,7 @@ impl TaskService {
                 Ok(ParentFinishReport {
                     cancelled,
                     continued,
+                    pending: quiescence.pending.clone(),
                     released_requests: quiescence.released_requests,
                     quiescent,
                 })
@@ -5101,6 +8134,7 @@ impl TaskService {
                 return ParentFinishReport {
                     cancelled: Vec::new(),
                     continued: detached_live,
+                    pending: Vec::new(),
                     released_requests: 0,
                     quiescent: false,
                 };
@@ -5149,6 +8183,9 @@ impl TaskService {
     /// [`TaskService::reconcile_after_restart`], with the store's refusal as an error.
     pub fn reconcile_after_restart_checked(&self) -> Result<RestartReport, pet_store::StoreError> {
         let mut report = RestartReport::default();
+        if let Some(root) = self.workspace_root() {
+            recover_merge_backups_in(&root).map_err(StoreError::IllegalState)?;
+        }
         let Some(store) = &self.store else {
             return Ok(report);
         };
@@ -5165,6 +8202,7 @@ impl TaskService {
                     .map(|(task_id, _)| task_id.clone()),
             );
         }
+        self.publish_committed_result_lanes(store, &live)?;
         for (row, generation) in store.task_unsettled_runs()? {
             if live.contains(&row.task_id) {
                 report.kept_live.push(row.task_id);
@@ -5213,8 +8251,9 @@ impl TaskService {
             let recorded = store
                 .task_results(&row.parent_turn_id)?
                 .into_iter()
-                .filter(|result| result.task_id == row.task_id)
-                .max_by_key(|result| result.result_revision);
+                .find(|result| {
+                    result.task_id == row.task_id && result.result_revision == generation
+                });
             if let Some(result) = recorded {
                 let state = ResultKind::parse(&result.kind)
                     .map(|kind| kind.as_str().to_string())
@@ -5258,6 +8297,66 @@ impl TaskService {
         }
         // `report.rerun` stays empty on purpose: nothing in this method resumes a child.
         Ok(report)
+    }
+
+    /// Publishes result lanes whose settlement transaction committed before the previous owner
+    /// could publish them.
+    ///
+    /// A committed terminal row with an unpublished lane leaves a result every reader treats as
+    /// pending-publication; on startup no live writer owns it, so the new owner finishes that
+    /// publish step. Branches with a live child are left to their owner.
+    fn publish_committed_result_lanes(
+        &self,
+        store: &Store,
+        live: &BTreeSet<TaskId>,
+    ) -> Result<(), pet_store::StoreError> {
+        let mut tails: BTreeMap<(String, String), u64> = BTreeMap::new();
+        let mut live_branches: BTreeSet<(String, String)> = BTreeSet::new();
+        for event in store.read_events_of_category(Category::Branch)? {
+            let Some(kind) = event
+                .payload
+                .get("kind")
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
+            };
+            if kind != pet_store::tasks::TASK_RESULT_EVENT_KIND
+                || event.watermark.published_at.is_some()
+            {
+                continue;
+            }
+            let branch = (
+                event.identity.session_id.clone(),
+                event.identity.branch_id.clone(),
+            );
+            let task_live = event
+                .payload
+                .get("taskId")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|task_id| live.contains(task_id));
+            if task_live {
+                live_branches.insert(branch);
+                continue;
+            }
+            let tail = tails.entry(branch).or_insert(0);
+            *tail = (*tail).max(event.sequence);
+        }
+        let notifier = self.published_notifier();
+        for ((session_id, branch_id), through) in tails {
+            if live_branches.contains(&(session_id.clone(), branch_id.clone())) {
+                continue;
+            }
+            store.with_branch_publish_lock(&session_id, &branch_id, |gate| {
+                let published = gate.publish_through(&session_id, &branch_id, through)?;
+                if let Some(notifier) = &notifier {
+                    for event in &published {
+                        notifier(event);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
     }
 
     /// Folds one parent's task history. The parent phase is the loop's fact, passed in.
@@ -5324,9 +8423,19 @@ impl TaskService {
         // (never spawned here, or reclaimed after its terminal) is answered from the durable
         // record instead of as an empty row set — see `children_source` below. Returning a
         // reply from inside the guard deadlocked the connection that asked.
-        let in_process = {
+        // The duty counts are `None` when this process does not hold the turn (the durable
+        // answer): the live queue is not a recorded fact, so it is reported as unknown rather
+        // than as zero. A live turn reports the same counts the pool refusal facts use.
+        let (in_process, duty) = {
             let parents = self.parents.lock().expect("task state");
-            parents.contains_key(parent_turn_id)
+            match parents.get(parent_turn_id) {
+                Some(state) => (true, Some(state.child_duty_counts())),
+                None => (false, None),
+            }
+        };
+        let (pending_children, queued_children) = match duty {
+            Some((pending, queued)) => (Some(pending), Some(queued)),
+            None => (None, None),
         };
         let children: Vec<serde_json::Value> = {
             let parents = self.parents.lock().expect("task state");
@@ -5348,6 +8457,7 @@ impl TaskService {
                                 // sees a live child under a finished turn needs this bit to
                                 // tell background work from an orphan nobody will collect.
                                 "detached": slot.detached,
+                                "origin": slot.origin.as_str(),
                                 "reservedRequests": child.reserved_requests,
                                 // F2 §13.1: the execution-time snapshot, from the row written
                                 // at spawn. Every field is present; `null` means nobody
@@ -5393,6 +8503,10 @@ impl TaskService {
         // uses (`stored::durable_children`), and ownership is the RPC port's check (it compares
         // the caller's session/branch with the turn's own record before asking here).
         let (children, source, read_failure) = if in_process {
+            let mut children = children;
+            for child in &mut children {
+                super::usage::attach(self.store_ref(), child);
+            }
             (children, "live", None)
         } else {
             match crate::tasks::stored::durable_children_for(self, parent_turn_id) {
@@ -5407,24 +8521,33 @@ impl TaskService {
         let work_limit = ledger.as_ref().and_then(|ledger| ledger.work_request_limit);
         let available = ledger.as_ref().and_then(SpendLedger::available);
         let mode = ledger.as_ref().map_or("unknown", SpendLedger::mode);
+        let reserved_total = ledger.as_ref().map(SpendLedger::reserved_total);
         serde_json::json!({
-            "parentTurnId": parent_turn_id,
-            "maxChildren": self.child_cap(),
-            "workRequestLimit": work_limit,
-            "poolRequestLimit": limit,
-            "poolRequests": limit,
-            "available": available,
-            "budgetMode": mode,
-            "ledger": ledger,
-            // `live` = this process holds the turn; `durable` = the answer came from the
-            // recorded rows (a restart). Stated so a reader never has to guess why the live
-            // step fields are absent.
-            "childrenSource": source,
-            // The durable record could not be read. The list is empty rather than fabricating a
-            // child, and the reason travels beside it.
-            "readFailed": read_failure.is_some(),
-            "readFailureReason": read_failure,
-            "children": children,
+        "parentTurnId": parent_turn_id,
+        "maxChildren": self.child_cap(),
+        "workRequestLimit": work_limit,
+        "poolRequestLimit": limit,
+        "poolRequests": limit,
+        "available": available,
+        "budgetMode": mode,
+        // One derived number for the whole tree: the sum of the ledger's per-child
+        // reservations. Readers take this value instead of re-summing the map.
+        "reservedRequestsTotal": reserved_total,
+        // Same definition as the refusal facts (`child_duty_counts`); `null` for a
+        // durable answer where the live child state is not held here.
+        "pendingChildren": pending_children,
+        "queuedChildren": queued_children,
+        "ledger": ledger,
+        // `live` = this process holds the turn; `durable` = the answer came from the
+        // recorded rows (a restart). Stated so a reader never has to guess why the live
+        // step fields are absent.
+        "childrenSource": source,
+        // The durable record could not be read. The list is empty rather than fabricating a
+        // child, and the reason travels beside it.
+        "readFailed": read_failure.is_some(),
+        "readFailureReason": read_failure,
+        "childrenUsage": if read_failure.is_none() { super::usage::children_total(&children) } else { None },
+        "children": children,
         })
     }
 }
@@ -5501,11 +8624,11 @@ fn tool_time_note(limits: &ChildLimits) -> String {
 /// nothing it wrote was merged.
 fn deadline_report(wall_clock_ms: u64, survivors: &[String]) -> String {
     let mut report = format!(
-        "the child's wall-clock deadline of {wall_clock_ms} ms ran out: it was stopped and its \
-         result is a failure, not a success. Nothing it wrote was merged (a child's changes only \
-         reach the workspace when its result is committed), and the request(s) it did spend stay \
-         spent — the pool is shared with the parent."
-    );
+            "the child's wall-clock deadline of {wall_clock_ms} ms ran out: it was stopped and its \
+            result is a failure, not a success. Nothing it wrote was merged (a child's changes only \
+            reach the workspace when its result is committed), and the request(s) it did spend stay \
+            spent — the pool is shared with the parent."
+            );
     if survivors.is_empty() {
         report
             .push_str(" Every process it registered was terminated before this line was written.");

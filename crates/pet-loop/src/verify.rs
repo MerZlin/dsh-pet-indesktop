@@ -11,7 +11,9 @@
 //! verification open with no deadline of its own, which made "the verifier is
 //! still running" indistinguishable from "the turn is stuck". A run past its
 //! deadline is terminated (the whole process tree where the platform allows it)
-//! and reported as `failed`, never as `verified`.
+//! and reported as `failed`, never as `verified`. A run cancelled through
+//! [`VerifyContext::cancel`] is terminated and reaped the same way and returns
+//! `Err` with no verdict, so cancellation never writes pass/fail evidence.
 //!
 //! What the command *said* is part of the record. A finding that reads `exit 1,
 //! 3950 byte(s) of stdout` tells the one actor who can fix the work nothing, so the
@@ -31,18 +33,25 @@
 //!   away, and the run is reported as *not a pass* even when it exited 0: a check whose
 //!   output could not be inspected is not evidence of anything.
 //! * **Chosen by content.** The kept text is not the head of the stream but the lines
-//!   that say something did not pass, plus the lines around them (the same chooser the
+//!   that say something did not pass, plus the lines around them, plus the ending — where
+//!   a traceback, a compiler and a test runner state the cause last (the same chooser the
 //!   loop's quote uses, [`crate::failure_focused_window`]), because a check that prints
-//!   one block per artifact puts its failures behind a long block of passes. A stream
-//!   with no failure marker in it keeps its head, exactly as before.
-//! * **No credentials in the child's environment.** Every variable spelled like a
-//!   credential is removed from the verification child — the harness's own key, the
-//!   providers' keys ([`VERIFICATION_ENV_DENYLIST`]), and every name the shared rule calls
-//!   credential-shaped, `…_SECRET`, `…_TOKEN`, `…_APIKEY` and a bare `KUBECONFIG` among them
-//!   (see [`is_denied_env`], which asks [`pet_kernel::exec_env::is_credential_shaped`]
-//!   rather than restating the tables) — so a check that prints its environment cannot put a
-//!   key into the record, the follow-up or the next prompt. Everything else, `PATH`
-//!   included, is inherited unchanged.
+//!   one block per artifact puts its failures behind a long block of passes, and a Python
+//!   traceback puts its exception behind a screen of start-up frames. A stream with no
+//!   failure marker in it keeps its head, exactly as before.
+//! * **One environment contract with `exec.run`.** The verification child is built from
+//!   the same explicit allow-list as `exec.run`
+//!   ([`pet_kernel::exec_env::exec_environment`]) instead of inheriting this process's
+//!   environment; the verifier adds its own credential-shaped refusal
+//!   ([`VERIFICATION_ENV_DENYLIST`] and [`is_denied_env`]) as a second gate, never as a
+//!   second allow-list. Injected interpreter identity such as `PYTHONUSERBASE`, `PYTHONPATH`
+//!   and `PYTHONHOME` therefore reaches neither child, so a check and the model's own tool
+//!   run see the same Python user-site. Every name spelled like a credential — the harness's
+//!   own key, the providers' keys and whatever the shared predicate calls credential-shaped,
+//!   `…_SECRET`, `…_TOKEN`, `…_APIKEY` and a bare `KUBECONFIG` among them — is refused by
+//!   the shared rule and again here, so a check that prints its environment cannot put a key
+//!   into the record, the follow-up or the next prompt. The record carries a non-sensitive
+//!   fingerprint and key diff of the child environment against that contract.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -54,6 +63,7 @@ use std::time::{Duration, Instant};
 use pet_kernel::artifacts::{
     ArtifactManifest, ArtifactReport, ArtifactStatus, ARTIFACT_SCOPE_NOTE, ARTIFACT_WIRE_VERSION,
 };
+use pet_kernel::cancel::CancelToken;
 use pet_kernel::canonical::{canonicalize, is_digest, sha256_digest};
 use pet_kernel::event::{Verdict, VerifierIndependence};
 use pet_kernel::ports::{BoxFut, VerificationOutcome, Verifier, VerifyContext, VerifySpec};
@@ -71,7 +81,11 @@ pub const VERIFIER_ID: &str = "pet-harness/process-verifier";
 ///   [`pet_kernel::exec_env::is_credential_shaped`] (`is_denied_env`), so a name an `exec.run`
 ///   child is refused for its shape is refused here too. Same record shape, different meaning
 ///   for a check that reads its environment.
-pub const VERIFIER_VERSION: &str = "5";
+/// * 6 — the child gets the same explicit allow-list as `exec.run`
+///   ([`pet_kernel::exec_env::exec_environment`]) instead of inheriting this process's
+///   environment, and the result records a non-sensitive environment fingerprint and key diff
+///   against that contract.
+pub const VERIFIER_VERSION: &str = "6";
 
 /// Environment override for the verifier's own deadline.
 pub const VERIFIER_TIMEOUT_ENV: &str = "PET_VERIFIER_TIMEOUT_MS";
@@ -89,12 +103,13 @@ const OUTPUT_DRAIN_MS: u64 = 1_000;
 /// How much of one stream is written into the verification result, in characters.
 ///
 /// A check's diagnostic is rarely at the very front (a toolchain prints what it is doing
-/// before it says what it found), so the text kept is chosen by what the lines say: the
-/// lines carrying a failure marker first, with their context, then the head filling
-/// whatever the failing lines leave. A stream with no marker at all keeps its head, which
-/// is what this used to be. The whole record is also capped at 4096 characters by
-/// `verification.schema.json`, and two streams at this size plus the header stay well
-/// inside it.
+/// before it says what it found) and just as rarely spread evenly: a Python traceback
+/// keeps its exception on the last line. So the text kept is chosen by what the lines
+/// say: the lines carrying a failure marker first, with their context, then the ending of
+/// the stream, then the head filling whatever those leave. A stream with no marker at all
+/// keeps its head, which is what this used to be. The whole record is also capped at 4096
+/// characters by `verification.schema.json`, and two streams at this size plus the header
+/// stay well inside it.
 pub const CAPTURE_CHARS: usize = 1_200;
 /// How many bytes of one stream are read and kept, before the rest is drained and
 /// discarded.
@@ -128,9 +143,9 @@ const READER_STOP_MS: u64 = 250;
 /// tooling and has no business with it. The providers' keys are the same argument one
 /// step out — a check that dumps its environment would otherwise put a key into the
 /// record, the follow-up and the next prompt. Removing them costs the check nothing it
-/// needs (its PATH, its workspace, its own variables are all still inherited), and
-/// [`pet_kernel::exec_env::is_credential_shaped`] catches the names nobody listed here,
-/// including whatever an operator picked with `--api-key-env`.
+/// needs (its PATH and the OS basics come from the shared [`pet_kernel::exec_env`]
+/// allow-list), and [`pet_kernel::exec_env::is_credential_shaped`] catches the names
+/// nobody listed here, including whatever an operator picked with `--api-key-env`.
 pub const VERIFICATION_ENV_DENYLIST: &[&str] = &[
     "DSH_PET_HARNESS_API_KEY",
     "OPENAI_API_KEY",
@@ -147,13 +162,61 @@ pub const VERIFICATION_ENV_DENYLIST: &[&str] = &[
 /// a second copy is how a check came to be handed `MYTOOL_APIKEY` and `KUBECONFIG` while a
 /// tool child was refused them.
 ///
-/// The asymmetry that remains is one-directional and deliberate: this function may refuse
-/// more than that predicate (it adds the names this product and its providers use), never
-/// less.
+/// The verification child first takes [`pet_kernel::exec_env::exec_environment`], the same
+/// explicit allow-list `exec.run` uses, and this predicate is the verifier's own second gate
+/// on top of it. The asymmetry that remains is one-directional and deliberate: this function
+/// may refuse more than that predicate (it adds the names this product and its providers
+/// use), never less, so a stricter refusal can never widen what a check sees.
 fn is_denied_env(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     VERIFICATION_ENV_DENYLIST.contains(&upper.as_str())
         || pet_kernel::exec_env::is_credential_shaped(name)
+}
+
+/// The exact environment a verification child is spawned with: the shared `exec.run`
+/// contract, then the verifier's credential refusal as a second gate.
+fn verification_environment() -> Vec<(String, String)> {
+    pet_kernel::exec_env::exec_environment()
+        .into_iter()
+        .filter(|(name, _)| !is_denied_env(name))
+        .collect()
+}
+
+/// A non-sensitive description of the child environment used for diagnostics: a one-way
+/// fingerprint over the names and values, plus the key names by which it differs from the
+/// `exec.run` contract. Values are hashed or omitted, never copied into the record.
+fn describe_environment_against_contract(
+    actual: &[(String, String)],
+    contract: &[(String, String)],
+) -> String {
+    let fingerprint = pet_kernel::exec_env::environment_fingerprint(actual);
+    let (added, withheld) = pet_kernel::exec_env::environment_key_diff(actual, contract);
+    let value_changed = pet_kernel::exec_env::environment_value_changed(actual, contract);
+    if added.is_empty() && withheld.is_empty() && value_changed.is_empty() {
+        format!(
+            "environment contract=pet-kernel/exec_env fingerprint={fingerprint}; \
+             keyDiff vs exec.run contract: none; valueChanged=false"
+        )
+    } else {
+        let contract_fingerprint = pet_kernel::exec_env::environment_fingerprint(contract);
+        let mut text = format!(
+            "environment contract=pet-kernel/exec_env fingerprint={fingerprint} \
+             contractFingerprint={contract_fingerprint}; keyDiff vs exec.run contract: \
+             added=[{}] withheld=[{}]; valueChanged={}",
+            added.join(","),
+            withheld.join(","),
+            !value_changed.is_empty()
+        );
+        if !value_changed.is_empty() {
+            text.push_str(&format!("; valueChangedKeys=[{}]", value_changed.join(",")));
+        }
+        text
+    }
+}
+
+fn environment_diagnostics(environment: &[(String, String)]) -> String {
+    let contract = pet_kernel::exec_env::exec_environment();
+    describe_environment_against_contract(environment, &contract)
 }
 
 fn configured_timeout_ms() -> u64 {
@@ -207,7 +270,11 @@ impl Verifier for ProcessVerifier {
     fn verify<'a>(&'a self, ctx: VerifyContext) -> BoxFut<'a, Result<VerificationOutcome, String>> {
         let timeout_ms = self.timeout_ms;
         let max_output_bytes = self.max_output_bytes;
-        Box::pin(async move { run_verification(ctx, timeout_ms, max_output_bytes) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || run_verification(ctx, timeout_ms, max_output_bytes))
+                .await
+                .map_err(|error| format!("verification task failed: {error}"))?
+        })
     }
 }
 
@@ -248,11 +315,15 @@ struct BoundedRun {
     stdout_dropped: usize,
     stderr_dropped: usize,
     timed_out: bool,
+    cancelled: bool,
     tree_termination: TreeTermination,
     output_complete: bool,
     /// 本次运行结束时仍活着的读者线程数。0 表示两条流都已被关停并 join（管道随之关闭，
     /// 这次运行没有在进程里留下任何东西）；非 0 是"还在跑"的实话，会被写进记录。
     readers_alive: u32,
+    /// The exact environment this child was spawned with, kept for the non-sensitive
+    /// fingerprint/key-diff diagnostics the verification record carries.
+    environment: Vec<(String, String)>,
 }
 
 /// The command's two streams, as the result records them: bounded to the head,
@@ -714,15 +785,22 @@ fn reserve(budget: &AtomicUsize, want: usize) -> usize {
     }
 }
 
-/// The command a check runs as: the same working directory, the same pipes, and an
-/// environment with the credential-shaped variables removed.
+/// The command a check runs as: the same working directory, the same pipes, and the
+/// same environment contract as `exec.run` ([`pet_kernel::exec_env::exec_environment`]),
+/// with the verifier's credential refusal applied as a second gate.
 ///
 /// The environment is built explicitly instead of inherited-with-removals because
 /// Windows compares variable names case-insensitively, and a removal is only
-/// trustworthy when this code did the comparison itself. Everything not denied — `PATH`,
-/// the workspace's own variables, the system's — is passed through unchanged, so the
-/// check runs exactly as it did before.
-fn verification_command(program: &Path, args: &[String], cwd: &Path) -> Command {
+/// trustworthy when this code did the comparison itself. Building it from the shared
+/// allow-list rather than from this process's environment is what keeps the verification
+/// child and the model's own `exec.run` child on the same Python user-site, PATH and
+/// interpreter identity.
+fn verification_command(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    environment: &[(String, String)],
+) -> Command {
     let mut command = Command::new(program);
     command
         .args(args)
@@ -731,11 +809,7 @@ fn verification_command(program: &Path, args: &[String], cwd: &Path) -> Command 
         .stderr(Stdio::piped())
         .stdin(Stdio::null());
     command.env_clear();
-    for (name, value) in std::env::vars_os() {
-        let name_text = name.to_string_lossy();
-        if name_text.is_empty() || name_text.contains('=') || is_denied_env(&name_text) {
-            continue;
-        }
+    for (name, value) in environment {
         command.env(name, value);
     }
     command
@@ -746,8 +820,10 @@ fn run_bounded(
     args: &[String],
     cwd: &Path,
     timeout_ms: u64,
+    cancel: &CancelToken,
 ) -> Result<BoundedRun, String> {
-    let mut child = verification_command(program, args, cwd)
+    let environment = verification_environment();
+    let mut child = verification_command(program, args, cwd, &environment)
         .spawn()
         .map_err(|error| error.to_string())?;
     let budget = Arc::new(AtomicUsize::new(CAPTURE_BYTES_TOTAL));
@@ -766,7 +842,12 @@ fn run_bounded(
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut timed_out = false;
+    let mut cancelled = false;
     let status = loop {
+        if cancel.is_cancelled() {
+            cancelled = true;
+            break None;
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
             Ok(None) => {}
@@ -783,7 +864,7 @@ fn run_bounded(
         std::thread::sleep(Duration::from_millis(10));
     };
     let mut tree_termination = TreeTermination::NotNeeded;
-    if timed_out {
+    if timed_out || cancelled {
         tree_termination = terminate_tree(&mut child);
         // Reap, so a killed child does not linger as a zombie on platforms that
         // care about that.
@@ -818,9 +899,11 @@ fn run_bounded(
         stdout_dropped,
         stderr_dropped,
         timed_out,
+        cancelled,
         tree_termination,
         output_complete: stdout_finished && stderr_finished,
         readers_alive,
+        environment,
     })
 }
 
@@ -864,7 +947,13 @@ pub(crate) fn run_text(
     timeout_ms: u64,
 ) -> Result<BoundedText, String> {
     let argv: Vec<String> = args.iter().map(|arg| (*arg).to_string()).collect();
-    let run = run_bounded(Path::new(program), &argv, cwd, timeout_ms.max(1))?;
+    let run = run_bounded(
+        Path::new(program),
+        &argv,
+        cwd,
+        timeout_ms.max(1),
+        &CancelToken::default(),
+    )?;
     Ok(BoundedText {
         exit_code: run.exit_code,
         stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
@@ -909,11 +998,77 @@ fn terminate_tree(child: &mut std::process::Child) -> TreeTermination {
     }
 }
 
+/// Lower-cased file stem of an executable (`sh.exe` → `sh`, `/bin/bash` → `bash`).
+pub(crate) fn program_stem(program: &str) -> String {
+    Path::new(program)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+fn posix_c_flag_index(command: &[String]) -> Option<usize> {
+    command
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find(|(index, arg)| {
+            *index + 1 < command.len()
+                && (arg.as_str() == "-c"
+                    || (arg.starts_with('-')
+                        && !arg.starts_with("--")
+                        && arg.len() > 1
+                        && arg[1..].bytes().all(|b| b.is_ascii_alphabetic())
+                        && arg[1..].contains('c')))
+        })
+        .map(|(index, _)| index)
+}
+
+/// A pipeline's exit status is its last stage's unless `pipefail` is set, which is how
+/// `check | tail` used to report `tail`'s `0` as a pass. POSIX shells get `set -o pipefail`
+/// prepended (`|| exit $?` makes a shell that lacks `pipefail` fail closed instead of
+/// running the pipeline unprotected). `cmd.exe` has no `pipefail` at all, so a `cmd` pipe
+/// is refused as a check rather than allowed to judge on the tail's exit code.
+fn pipefail_argv(command: &[String]) -> Result<Vec<String>, &'static str> {
+    let stem = program_stem(&command[0]);
+    if matches!(
+        stem.as_str(),
+        "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh"
+    ) {
+        if let Some(flag) = posix_c_flag_index(command) {
+            let script = &command[flag + 1];
+            if script.contains('|') {
+                let mut argv = command.to_vec();
+                argv[flag + 1] = format!("set -o pipefail || exit $?\n{script}");
+                return Ok(argv);
+            }
+        }
+        return Ok(command.to_vec());
+    }
+    if stem == "cmd"
+        && command.iter().enumerate().skip(1).any(|(index, arg)| {
+            (arg.eq_ignore_ascii_case("/c") || arg.eq_ignore_ascii_case("/k"))
+                && command
+                    .get(index + 1)
+                    .is_some_and(|script| script.contains('|'))
+        })
+    {
+        return Err(
+            "a cmd.exe pipeline reports only its last stage's exit status and cmd has no pipefail; \
+             run the verification command without piping it through more/tail, or run it through \
+             a POSIX shell with pipefail",
+        );
+    }
+    Ok(command.to_vec())
+}
+
 fn run_verification(
     ctx: VerifyContext,
     timeout_ms: u64,
     max_output_bytes: u64,
 ) -> Result<VerificationOutcome, String> {
+    if ctx.cancel.is_cancelled() {
+        return Err("verification cancelled".to_string());
+    }
     let spec: VerifySpec = ctx.spec.clone();
     if spec.command.is_empty() {
         return Ok(inconclusive(
@@ -922,13 +1077,19 @@ fn run_verification(
             "the verification spec has an empty command",
         ));
     }
-    let program = pet_kernel::paths::native_path(&spec.command[0]);
+    let executed_argv = match pipefail_argv(&spec.command) {
+        Ok(argv) => argv,
+        Err(detail) => return Ok(inconclusive(&ctx, "no_machine_check_available", detail)),
+    };
+    let program = pet_kernel::paths::native_path(&executed_argv[0]);
     let started_at = now_rfc3339_millis();
+    let started = Instant::now();
     let run = match run_bounded(
         Path::new(&program),
-        &spec.command[1..],
+        &executed_argv[1..],
         &spec.cwd,
         timeout_ms,
+        &ctx.cancel,
     ) {
         Ok(run) => run,
         Err(error) => {
@@ -939,6 +1100,10 @@ fn run_verification(
             ))
         }
     };
+    if run.cancelled || ctx.cancel.is_cancelled() {
+        return Err("verification cancelled".to_string());
+    }
+    let duration_ms = started.elapsed().as_millis();
     let captured_at = now_rfc3339_millis();
     let BoundedRun {
         exit_code,
@@ -949,9 +1114,11 @@ fn run_verification(
         stdout_dropped,
         stderr_dropped,
         timed_out,
+        cancelled: _,
         tree_termination,
         output_complete,
         readers_alive,
+        environment,
     } = run;
     let mut evidence = Vec::new();
     // Output past the capture ceiling is not a pass, whatever the exit status says: the
@@ -1001,6 +1168,7 @@ fn run_verification(
     } else {
         execution_note
     };
+    let execution_note = format!("{execution_note}; durationMs={duration_ms}");
     // What the command said, bounded and redacted, is part of the record. Without it
     // the finding read "exit 1, 3950 byte(s) of stdout" and the one actor that could
     // fix the work — the model — was told a size instead of a message.
@@ -1023,7 +1191,7 @@ fn run_verification(
         "capturedAt": captured_at,
         "reference": {
             "refType": "command",
-            "command": {"argv": spec.command, "cwd": spec.cwd.display().to_string(), "shell": "argv"}
+            "command": {"argv": executed_argv, "cwd": spec.cwd.display().to_string(), "shell": "argv"}
         },
         "digest": sha256_digest(&stdout),
         "exitCode": exit_code,
@@ -1037,7 +1205,7 @@ fn run_verification(
         "capturedAt": captured_at,
         "reference": {
             "refType": "command",
-            "command": {"argv": spec.command, "cwd": spec.cwd.display().to_string(), "shell": "argv"}
+            "command": {"argv": executed_argv, "cwd": spec.cwd.display().to_string(), "shell": "argv"}
         },
         "digest": sha256_digest(format!("{exit_code:?}").as_bytes()),
         "exitCode": exit_code,
@@ -1075,7 +1243,7 @@ fn run_verification(
                     "reference": {"refType": "path", "path": path.display().to_string()},
                     "digest": sha256_digest(artifact_note.as_bytes()),
                     "confirms": "absent",
-                    "summary": artifact_note,
+                    "summary": bounded_middle(&artifact_note, 4_096),
                 }));
             }
         }
@@ -1130,11 +1298,14 @@ fn run_verification(
         }));
     }
     let reason_codes = json!(reason_codes);
-    let notes = if artifact_note.is_empty() {
-        execution_note.clone()
-    } else {
-        format!("{artifact_note}; {execution_note}")
-    };
+    let environment_note = environment_diagnostics(&environment);
+    let mut notes_body = String::new();
+    if !artifact_note.is_empty() {
+        notes_body.push_str(&artifact_note);
+        notes_body.push_str("; ");
+    }
+    notes_body.push_str(&execution_note);
+    let notes = compose_verification_notes(&notes_body, &environment_note);
     let result = json!({
         "verificationId": ctx.verification_id,
         "schemaVersion": "g1-verification-v1",
@@ -1191,6 +1362,35 @@ fn run_verification(
 }
 
 fn inconclusive(ctx: &VerifyContext, code: &str, detail: &str) -> VerificationOutcome {
+    inconclusive_for(
+        ctx,
+        VERIFIER_ID,
+        VERIFIER_VERSION,
+        "task_completion",
+        code,
+        detail,
+    )
+}
+
+fn artifact_inconclusive(ctx: &VerifyContext, code: &str, detail: &str) -> VerificationOutcome {
+    inconclusive_for(
+        ctx,
+        ARTIFACT_VERIFIER_ID,
+        ARTIFACT_VERIFIER_VERSION,
+        "artifact_built",
+        code,
+        detail,
+    )
+}
+
+fn inconclusive_for(
+    ctx: &VerifyContext,
+    verifier_id: &str,
+    implementation_version: &str,
+    claim_kind: &str,
+    code: &str,
+    detail: &str,
+) -> VerificationOutcome {
     let result = json!({
         "verificationId": ctx.verification_id,
         "schemaVersion": "g1-verification-v1",
@@ -1203,15 +1403,15 @@ fn inconclusive(ctx: &VerifyContext, code: &str, detail: &str) -> VerificationOu
         },
         "claim": {
             "claimId": format!("claim:{}", ctx.verification_id_suffix()),
-            "claimKind": "task_completion",
+            "claimKind": claim_kind,
             "claimedBy": "model",
             "claimedAt": now_rfc3339_millis(),
         },
         "verifier": {
             "kind": "process_probe",
-            "verifierId": VERIFIER_ID,
+            "verifierId": verifier_id,
             "independence": "separate_process",
-            "implementationVersion": VERIFIER_VERSION,
+            "implementationVersion": implementation_version,
             "ranAt": now_rfc3339_millis(),
             "actorRef": ctx.target_turn_id(),
         },
@@ -1278,7 +1478,10 @@ pub struct ArtifactVerifier {
 
 pub const ARTIFACT_VERIFIER_ID: &str = "pet-harness/artifact-verifier";
 /// Bumped whenever what an artifacts pass means changes.
-pub const ARTIFACT_VERIFIER_VERSION: &str = "1";
+///
+/// * 2 — the checker gets the same explicit environment contract as `exec.run` and the
+///   verification command child, and the result carries its non-sensitive fingerprint.
+pub const ARTIFACT_VERIFIER_VERSION: &str = "2";
 /// The subcommand of this same binary the verifier spawns.
 pub const ARTIFACT_SUBCOMMAND: &str = "verify-artifacts";
 
@@ -1328,7 +1531,11 @@ impl Verifier for ArtifactVerifier {
     fn verify<'a>(&'a self, ctx: VerifyContext) -> BoxFut<'a, Result<VerificationOutcome, String>> {
         let timeout_ms = self.timeout_ms;
         let exe = self.exe.clone();
-        Box::pin(async move { run_artifact_verification(ctx, exe, timeout_ms) })
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || run_artifact_verification(ctx, exe, timeout_ms))
+                .await
+                .map_err(|error| format!("verification task failed: {error}"))?
+        })
     }
 }
 
@@ -1337,9 +1544,21 @@ fn run_artifact_verification(
     exe: PathBuf,
     timeout_ms: u64,
 ) -> Result<VerificationOutcome, String> {
+    run_artifact_verification_with_manifest_dir(ctx, exe, timeout_ms, &std::env::temp_dir())
+}
+
+fn run_artifact_verification_with_manifest_dir(
+    ctx: VerifyContext,
+    exe: PathBuf,
+    timeout_ms: u64,
+    manifest_dir: &Path,
+) -> Result<VerificationOutcome, String> {
+    if ctx.cancel.is_cancelled() {
+        return Err("verification cancelled".to_string());
+    }
     let started_at = now_rfc3339_millis();
     if exe.as_os_str().is_empty() {
-        return Ok(inconclusive(
+        return Ok(artifact_inconclusive(
             &ctx,
             "environment_not_reproducible",
             "this build cannot locate its own executable, so `verify-artifacts` cannot be \
@@ -1347,10 +1566,10 @@ fn run_artifact_verification(
         ));
     }
     let manifest = ArtifactManifest::new(ctx.target_turn_id(), ctx.spec.artifacts.clone());
-    let manifest_path = match write_manifest(&ctx, &manifest) {
+    let manifest_path = match write_manifest(manifest_dir, &ctx, &manifest) {
         Ok(path) => path,
         Err(error) => {
-            return Ok(inconclusive(
+            return Ok(artifact_inconclusive(
                 &ctx,
                 "environment_not_reproducible",
                 &format!("the artifact manifest could not be written: {error}"),
@@ -1377,7 +1596,11 @@ fn run_artifact_verification(
     let argv: Vec<String> = std::iter::once(exe.display().to_string())
         .chain(args.iter().cloned())
         .collect();
-    let run = run_bounded(&exe, &args, &cwd, timeout_ms);
+    if ctx.cancel.is_cancelled() {
+        let _ = std::fs::remove_file(&manifest_path);
+        return Err("verification cancelled".to_string());
+    }
+    let run = run_bounded(&exe, &args, &cwd, timeout_ms, &ctx.cancel);
     // The manifest exists only for the length of the child's life. Everything it said is
     // in the record below (each evidence item carries the expected and observed digest),
     // so nothing is lost by removing it.
@@ -1385,13 +1608,16 @@ fn run_artifact_verification(
     let run = match run {
         Ok(run) => run,
         Err(error) => {
-            return Ok(inconclusive(
+            return Ok(artifact_inconclusive(
                 &ctx,
                 "environment_not_reproducible",
                 &format!("the artifact checker could not run: {error}"),
             ))
         }
     };
+    if run.cancelled || ctx.cancel.is_cancelled() {
+        return Err("verification cancelled".to_string());
+    }
     let captured_at = now_rfc3339_millis();
     let BoundedRun {
         exit_code,
@@ -1402,9 +1628,11 @@ fn run_artifact_verification(
         stdout_dropped,
         stderr_dropped,
         timed_out,
+        cancelled: _,
         tree_termination,
         output_complete,
         readers_alive,
+        environment,
     } = run;
     let output_over_limit = stdout_dropped > 0 || stderr_dropped > 0;
     let report: Option<ArtifactReport> = serde_json::from_slice::<ArtifactReport>(&stdout)
@@ -1579,22 +1807,23 @@ fn run_artifact_verification(
         }));
     }
 
-    let mut notes = scope.clone();
+    let mut notes_body = scope.clone();
     if let Some(report) = &report {
-        notes.push_str(&format!(
+        notes_body.push_str(&format!(
             "; {} artifact(s) checked by {} {}",
             report.checked, ARTIFACT_VERIFIER_ID, report.checker_version
         ));
         for check in &report.checks {
             if !check.status.is_pass() {
-                notes.push_str("; ");
-                notes.push_str(&check.detail);
+                notes_body.push_str("; ");
+                notes_body.push_str(&check.detail);
             }
         }
     } else {
-        notes.push_str("; ");
-        notes.push_str(&checker_note);
+        notes_body.push_str("; ");
+        notes_body.push_str(&checker_note);
     }
+    let notes = compose_verification_notes(&notes_body, &environment_diagnostics(&environment));
     let result = json!({
         "verificationId": ctx.verification_id,
         "schemaVersion": "g1-verification-v1",
@@ -1644,7 +1873,7 @@ fn run_artifact_verification(
         "reasonCodes": json!(reason_codes),
         "selfReportUsedAsEvidence": false,
         "verifiedAt": captured_at,
-        "notes": bounded_text(&notes, 4_096),
+        "notes": notes,
     });
     let canonical = canonicalize(&result).map_err(|error| error.to_string())?;
     let digest = sha256_digest(canonical.as_bytes());
@@ -1667,7 +1896,11 @@ fn run_artifact_verification(
 /// millisecond, and an attempt id alone (`verification:t1`) is not unique across them: a
 /// shared manifest path meant one turn's checker read another turn's expectations, which
 /// is a wrong verdict, not a test problem.
-fn write_manifest(ctx: &VerifyContext, manifest: &ArtifactManifest) -> Result<PathBuf, String> {
+fn write_manifest(
+    manifest_dir: &Path,
+    ctx: &VerifyContext,
+    manifest: &ArtifactManifest,
+) -> Result<PathBuf, String> {
     static MANIFEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let ordinal = MANIFEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let name = format!(
@@ -1677,7 +1910,7 @@ fn write_manifest(ctx: &VerifyContext, manifest: &ArtifactManifest) -> Result<Pa
         pet_kernel::time::now_epoch_millis(),
         ordinal
     );
-    let path = std::env::temp_dir().join(name);
+    let path = manifest_dir.join(name);
     let bytes = serde_json::to_vec_pretty(manifest).map_err(|error| error.to_string())?;
     std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
     Ok(path)
@@ -1709,12 +1942,84 @@ fn bounded_text(text: &str, limit: usize) -> String {
     cut
 }
 
+/// Cuts `text` to `limit` characters while keeping both its head and tail, with a marker
+/// where the middle was removed. Used for failure notes: the root cause may sit at the
+/// start (what was run) or at the end (the finding), so a head-only cut loses half of it.
+fn bounded_middle(text: &str, limit: usize) -> String {
+    let total = text.chars().count();
+    if total <= limit {
+        return text.to_string();
+    }
+    if limit == 0 {
+        return String::new();
+    }
+    let marker = " …[cut]… ";
+    let marker_chars = marker.chars().count();
+    if limit <= marker_chars {
+        let head = limit / 2;
+        let tail = limit - head;
+        let head_text: String = text.chars().take(head).collect();
+        let tail_text: String = text.chars().skip(total - tail).collect();
+        return format!("{head_text}{tail_text}");
+    }
+    let keep = limit - marker_chars;
+    let head = keep / 2;
+    let tail = keep - head;
+    let head_text: String = text.chars().take(head).collect();
+    let tail_text: String = text.chars().skip(total - tail).collect();
+    format!("{head_text}{marker}{tail_text}")
+}
+
+/// Joins a failure body and the environment diagnostics under the 4096-character
+/// verification-notes limit without letting a long body push the diagnostics out: the
+/// environment block is kept whole (or bounded with both ends if it is itself huge) and
+/// the body gets the remaining budget with its head and tail preserved.
+fn compose_verification_notes(body: &str, environment: &str) -> String {
+    let limit = 4_096;
+    let environment = bounded_middle(environment, limit);
+    if body.is_empty() {
+        return environment;
+    }
+    let separator = if environment.is_empty() { "" } else { "; " };
+    let budget = limit.saturating_sub(environment.chars().count() + separator.chars().count());
+    let body = bounded_middle(body, budget);
+    if body.is_empty() {
+        environment
+    } else if environment.is_empty() {
+        body
+    } else {
+        format!("{body}{separator}{environment}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use pet_kernel::artifacts::ArtifactEntry;
     use pet_kernel::Identity;
     use std::path::PathBuf;
+
+    /// Process environment is global to this test binary. Every test that mutates it takes
+    /// this lock so two tests cannot restore each other's saved values and leave a fake
+    /// key behind.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Whitespace-separated tokens of an evidence summary, so presence checks match a
+    /// whole `UNSEEN:NAME` / `SEEN:NAME` token instead of a substring of its opposite.
+    fn summary_tokens(result: &serde_json::Value, index: usize) -> Vec<String> {
+        result["evidence"][index]["summary"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(|token| token.trim_end_matches([';', ',']).to_string())
+            .collect()
+    }
 
     fn context(dir: &Path, command: Vec<String>, expect_exit_code: i32) -> VerifyContext {
         VerifyContext {
@@ -1739,6 +2044,7 @@ mod tests {
                 "branch:br",
             )
             .with_turn("turn:t1"),
+            cancel: CancelToken::default(),
         }
     }
 
@@ -1826,6 +2132,102 @@ mod tests {
         assert_eq!(ProcessVerifier::with_timeout_ms(2_000).timeout_ms(), 2_000);
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_running_verification_does_not_block_the_tokio_worker() {
+        let dir = temp_dir("worker-ticks");
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let ticker_ticks = Arc::clone(&ticks);
+        let ticker_finished = Arc::clone(&finished);
+        let ticker_barrier = Arc::clone(&barrier);
+        let ticker = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(25));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker_barrier.wait().await;
+            while !ticker_finished.load(Ordering::Acquire) {
+                interval.tick().await;
+                if !ticker_finished.load(Ordering::Acquire) {
+                    ticker_ticks.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+
+        barrier.wait().await;
+        let outcome = ProcessVerifier::with_timeout_ms(10_000)
+            .verify(context(&dir, sleeper(1), 0))
+            .await
+            .expect("verification runs");
+        finished.store(true, Ordering::Release);
+        ticker.await.expect("ticker joins");
+
+        assert_eq!(outcome.verdict, Verdict::Verified, "{}", outcome.result);
+        let observed = ticks.load(Ordering::Relaxed);
+        assert!(
+            observed >= 5,
+            "the single tokio worker ticked only {observed} times while the child ran; \
+             verification must yield the worker instead of blocking it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_cancelled_verification_returns_no_verdict_and_stops_the_child() {
+        let dir = temp_dir("cancel-run");
+        let ctx = context(&dir, sleeper(30), 0);
+        let token = ctx.cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            token.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+        });
+        let started = Instant::now();
+        let result = ProcessVerifier::with_timeout_ms(30_000).verify(ctx).await;
+        let error = result.expect_err("a cancelled run produces no verification outcome");
+        assert!(
+            error.contains("verification cancelled"),
+            "got unexpected error: {error:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "cancellation must not wait for the 30s verifier deadline"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_already_cancelled_context_spawns_no_command() {
+        let dir = temp_dir("pre-cancelled");
+        let marker = dir.join("spawned-marker.txt");
+        let argv = if cfg!(windows) {
+            vec![
+                "cmd".to_string(),
+                "/c".to_string(),
+                format!("echo ran> {}", marker.display()),
+            ]
+        } else {
+            vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                format!("echo ran > '{}'", marker.display()),
+            ]
+        };
+        let ctx = context(&dir, argv, 0);
+        ctx.cancel
+            .cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+
+        let result = ProcessVerifier::with_timeout_ms(10_000).verify(ctx).await;
+        assert!(
+            result.is_err(),
+            "an already-cancelled context is not a verdict"
+        );
+        assert!(
+            !marker.exists(),
+            "no process may be spawned once cancellation is already set"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     #[test]
     fn a_timed_out_command_takes_its_children_with_it() {
@@ -1896,7 +2298,14 @@ mod tests {
     fn a_run_closes_its_readers_before_it_returns() {
         let dir = temp_dir("readers");
         let argv = pipe_holder(&dir);
-        let run = run_bounded(Path::new(&argv[0]), &argv[1..], &dir, 30_000).expect("a run");
+        let run = run_bounded(
+            Path::new(&argv[0]),
+            &argv[1..],
+            &dir,
+            30_000,
+            &CancelToken::default(),
+        )
+        .expect("a run");
         assert_eq!(run.exit_code, Some(0), "the command itself finished");
         assert_eq!(
             run.readers_alive, 0,
@@ -1910,8 +2319,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The verifier is async but synchronous inside; this keeps the tests free of
-    /// a runtime while still exercising the same code path.
+    /// The verifier runs its child on a `spawn_blocking` worker; a short
+    /// current-thread runtime lets synchronous unit tests exercise the same path.
     trait NowOrNever {
         fn now_or_never_for_test(self) -> VerificationOutcome;
     }
@@ -2112,6 +2521,52 @@ mod tests {
         let captured = Captured::of(b"", b"");
         assert!(selected_stream(&captured.block()).is_none());
         assert_eq!(captured.redactions, 0);
+    }
+
+    /// The capture site the field reported: a Python traceback longer than the capture,
+    /// whose frames fill the head and whose exception is the last line. The head alone is
+    /// frames; the exception is what the check has to be able to act on.
+    #[test]
+    fn a_python_traceback_keeps_the_exception_a_plain_head_lost() {
+        let mut stderr = String::from("Traceback (most recent call last):\n");
+        for index in 0..40 {
+            stderr.push_str(&format!(
+                "  File \"{}\\importlib\\_bootstrap.py\", line {}, in _call_with_frames_removed\n",
+                r"C:\Users\me\AppData\Roaming\Python\Python313\site-packages",
+                1000 + index
+            ));
+            stderr.push_str("    module = import_module(name)\n");
+        }
+        stderr.push_str("OPENAI_API_KEY=sk-live-abcdef0123456789\n");
+        stderr.push_str("ModuleNotFoundError: No module named 'pytest_asyncio.fixtures'\n");
+
+        let captured = Captured::of(b"", stderr.as_bytes());
+        let quoted = selected_stream(&captured.block()).expect("stderr to quote");
+        assert!(
+            quoted.total_chars > CAPTURE_CHARS * 2,
+            "the run really was longer than the capture: {}",
+            quoted.describe()
+        );
+        assert!(
+            quoted
+                .body
+                .contains("ModuleNotFoundError: No module named 'pytest_asyncio.fixtures'"),
+            "the exception is the finding: {quoted:?}"
+        );
+        assert!(
+            quoted.body.contains("Traceback (most recent call last):"),
+            "the traceback the failure starts at is kept too: {quoted:?}"
+        );
+        assert!(
+            quoted.captured_chars <= CAPTURE_CHARS,
+            "{}",
+            quoted.describe()
+        );
+        let block = captured.block();
+        assert!(
+            !block.contains("sk-live-abcdef0123456789"),
+            "a credential beside the exception is still redacted"
+        );
     }
 
     #[test]
@@ -2324,7 +2779,14 @@ mod tests {
         let dir = temp_dir("flood");
         let argv = flood_script(&dir, "flood", CAPTURE_BYTES_PER_STREAM * 3, &["stdout"]);
         let started = Instant::now();
-        let run = run_bounded(Path::new(&argv[0]), &argv[1..], &dir, 30_000).expect("a run");
+        let run = run_bounded(
+            Path::new(&argv[0]),
+            &argv[1..],
+            &dir,
+            30_000,
+            &CancelToken::default(),
+        )
+        .expect("a run");
         assert!(
             !run.timed_out,
             "a reader that stops reading would block the child and time it out"
@@ -2360,7 +2822,14 @@ mod tests {
             CAPTURE_BYTES_PER_STREAM * 2,
             &["stdout", "stderr"],
         );
-        let run = run_bounded(Path::new(&argv[0]), &argv[1..], &dir, 30_000).expect("a run");
+        let run = run_bounded(
+            Path::new(&argv[0]),
+            &argv[1..],
+            &dir,
+            30_000,
+            &CancelToken::default(),
+        )
+        .expect("a run");
         assert!(!run.timed_out);
         assert!(run.stdout_total_bytes >= CAPTURE_BYTES_PER_STREAM);
         assert!(run.stderr_total_bytes >= CAPTURE_BYTES_PER_STREAM);
@@ -2485,6 +2954,7 @@ mod tests {
     /// non-secret name that merely contains a word like `APIKEY` are still inherited.
     #[test]
     fn a_verification_child_cannot_read_a_product_or_provider_key() {
+        let _env = env_lock();
         // No credential prefix anywhere: this is about a value the harness must not
         // hand over, not about what the redactor would have caught. One value per
         // variable, so a leak names the variable it came from.
@@ -2505,13 +2975,14 @@ mod tests {
             ("MYTOOL_APIKEY", "not-a-key-just-a-test-value-09"),
             ("KUBECONFIG", "not-a-key-just-a-test-value-10"),
         ];
-        // Not a credential by shape: a check that legitimately uses a variable named
-        // like this keeps it.
-        let allowed = ("APIKEY", "public-and-harmless");
+        // Not a credential by shape, but not on the shared `exec.run` allow-list either:
+        // a check now sees exactly the environment `exec.run` hands over, so this name is
+        // dropped just as the tool child drops it.
+        let unlisted = ("APIKEY", "public-and-harmless");
         let guard = EnvGuard::set(&denied);
-        let allowed_guard = EnvGuard::set(&[allowed]);
+        let allowed_guard = EnvGuard::set(&[unlisted]);
         let mut variables: Vec<&str> = denied.iter().map(|(name, _)| *name).collect();
-        variables.push(allowed.0);
+        variables.push(unlisted.0);
         variables.push("PATH");
         let dir = temp_dir("env");
         let argv = presence_script(&dir, "env-check", &variables);
@@ -2525,19 +2996,26 @@ mod tests {
             outcome.result
         );
         let record = serde_json::to_string(&outcome.result).expect("record");
+        let tokens = summary_tokens(&outcome.result, 0);
         for (variable, _) in denied {
             assert!(
-                record.contains(&format!("UNSEEN:{variable}")),
-                "the child still saw {variable}: {record}"
+                tokens
+                    .iter()
+                    .any(|token| token == &format!("UNSEEN:{variable}")),
+                "the child still saw {variable}: {tokens:?}"
             );
         }
         assert!(
-            record.contains("SEEN:PATH"),
-            "the check still inherits what it needs to run: {record}"
+            tokens.iter().any(|token| token == "SEEN:PATH"),
+            "the check still inherits what it needs to run: {tokens:?}"
         );
         assert!(
-            record.contains("SEEN:APIKEY"),
-            "a non-secret name is not dropped for containing a word: {record}"
+            tokens.iter().any(|token| token == "UNSEEN:APIKEY"),
+            "a name outside the shared allow-list is not handed to a check: {tokens:?}"
+        );
+        assert!(
+            !tokens.iter().any(|token| token == "SEEN:APIKEY"),
+            "APIKEY was not allow-listed but was seen: {tokens:?}"
         );
         for (variable, value) in denied {
             assert!(
@@ -2545,10 +3023,15 @@ mod tests {
                 "{variable} reached the record: {record}"
             );
         }
-        assert!(!record.contains(allowed.1), "{record}");
+        assert!(!record.contains(unlisted.1), "{record}");
         assert!(
             record.contains("check ran"),
             "the command's own output is still captured: {record}"
+        );
+        assert!(
+            record.contains("environment contract=pet-kernel/exec_env")
+                && record.contains("keyDiff vs exec.run contract: none"),
+            "the record carries non-sensitive environment diagnostics: {record}"
         );
         drop(allowed_guard);
         drop(guard);
@@ -2606,12 +3089,12 @@ mod tests {
         }
     }
 
-    /// One rule, two children. `exec.run`'s child is refused a name by an allow-list **and**
-    /// the shape predicate; a verification child inherits everything the shape predicate and
-    /// the verifier's own denylist do not refuse. The polarities differ on purpose, so what
-    /// this pins is the direction that has to hold: a name the shape rule calls a credential
-    /// is refused by the verification child too, and a name this child refuses without a
-    /// shape must be one of the names it lists.
+    /// One rule, two children. Both take the shared allow-list
+    /// [`pet_kernel::exec_env::exec_environment`], and the verification child additionally
+    /// applies its own credential refusal on top. What this pins is that the two cannot
+    /// disagree about a credential shape: a name the shape rule calls a credential is
+    /// refused by the verification child too, and a name this child refuses without a shape
+    /// must be one of the names it lists.
     ///
     /// `…_APIKEY` and `KUBECONFIG` are in the table because the two children used to answer
     /// differently about them: the tool child stripped them, the check inherited them.
@@ -2678,6 +3161,164 @@ mod tests {
                 "{name} is part of a working child's environment, so a check keeps it too"
             );
         }
+    }
+
+    /// The verification child takes the exact same allow-list `exec.run` uses: injected
+    /// interpreter identity is dropped instead of inherited, and the diagnostic matches the
+    /// contract without carrying any value.
+    #[test]
+    fn the_verification_environment_is_the_exec_run_allow_list() {
+        let _env = env_lock();
+        let injected = [
+            ("PYTHONUSERBASE", "injected-userbase-value"),
+            ("PYTHONPATH", "injected-pythonpath-value"),
+            ("PYTHONHOME", "injected-pythonhome-value"),
+            ("DSH_PET_HARNESS_API_KEY", "not-a-key-just-a-test-value-11"),
+            ("UNLISTED_VERIFY_ENV", "unlisted-value"),
+        ];
+        let guard = EnvGuard::set(&injected);
+        let environment = verification_environment();
+        let contract = pet_kernel::exec_env::exec_environment();
+        let normalized = |pairs: &[(String, String)]| {
+            let mut sorted: Vec<(String, String)> = pairs
+                .iter()
+                .map(|(name, value)| (name.to_ascii_uppercase(), value.clone()))
+                .collect();
+            sorted.sort();
+            sorted
+        };
+        assert_eq!(
+            normalized(&environment),
+            normalized(&contract),
+            "the verification child and exec.run must receive one environment"
+        );
+        for (name, value) in injected {
+            assert!(
+                !environment
+                    .iter()
+                    .any(|(present, _)| present.eq_ignore_ascii_case(name)),
+                "{name} reached the verification child"
+            );
+            assert!(!environment.iter().any(|(_, present)| present == value));
+        }
+        let diagnostic = describe_environment_against_contract(&environment, &contract);
+        assert!(
+            diagnostic.contains("environment contract=pet-kernel/exec_env"),
+            "{diagnostic}"
+        );
+        assert!(diagnostic.contains("fingerprint=sha256:"), "{diagnostic}");
+        assert!(
+            diagnostic.contains("keyDiff vs exec.run contract: none"),
+            "{diagnostic}"
+        );
+        for (_, value) in injected {
+            assert!(
+                !diagnostic.contains(value),
+                "diagnostic carried a value: {diagnostic}"
+            );
+        }
+        drop(guard);
+    }
+
+    /// The diagnostic names an added or withheld key without copying either value, so a
+    /// future divergence between the verifier child and `exec.run` is explainable from the
+    /// record without leaking a credential.
+    #[test]
+    fn environment_diagnostics_report_key_differences_without_values() {
+        let contract = vec![
+            ("PATH".to_string(), "C:/bin".to_string()),
+            ("TEMP".to_string(), "t".to_string()),
+        ];
+        let actual = vec![
+            ("PATH".to_string(), "C:/bin".to_string()),
+            (
+                "PYTHONPATH".to_string(),
+                "do-not-copy-this-path".to_string(),
+            ),
+        ];
+        let text = describe_environment_against_contract(&actual, &contract);
+        assert!(text.contains("keyDiff vs exec.run contract"), "{text}");
+        assert!(text.contains("added=[PYTHONPATH]"), "{text}");
+        assert!(text.contains("withheld=[TEMP]"), "{text}");
+        assert!(text.contains("contractFingerprint=sha256:"), "{text}");
+        assert!(!text.contains("do-not-copy-this-path"), "{text}");
+        let same = describe_environment_against_contract(&contract, &contract);
+        assert!(
+            same.contains("keyDiff vs exec.run contract: none"),
+            "{same}"
+        );
+        assert!(!same.contains("contractFingerprint"), "{same}");
+    }
+
+    /// Same key set, different value: this is still a divergence from the `exec.run`
+    /// contract. The record must name the value-level change, carry the contract
+    /// fingerprint, and never copy either value.
+    #[test]
+    fn environment_value_differences_are_not_reported_as_no_diff() {
+        let actual = vec![("PATH".to_string(), "C:/actual-bin".to_string())];
+        let contract = vec![("PATH".to_string(), "C:/contract-bin".to_string())];
+        let text = describe_environment_against_contract(&actual, &contract);
+        assert!(
+            !text.contains("keyDiff vs exec.run contract: none"),
+            "a value-only difference was reported as no difference: {text}"
+        );
+        assert!(text.contains("contractFingerprint=sha256:"), "{text}");
+        assert!(text.contains("valueChanged=true"), "{text}");
+        assert!(text.contains("valueChangedKeys=[PATH]"), "{text}");
+        assert!(!text.contains("C:/actual-bin"), "{text}");
+        assert!(!text.contains("C:/contract-bin"), "{text}");
+    }
+
+    /// A long failure note cannot push the environment diagnostics out of the record: the
+    /// 4096-character bound is kept while both ends of the failure text survive.
+    #[test]
+    fn a_long_failure_note_keeps_environment_diagnostics_and_both_ends() {
+        let dir = temp_dir("long-command-notes");
+        let mut long_path = dir.join(format!("head-marker-{}", "a".repeat(180)));
+        for _ in 0..21 {
+            long_path.push("b".repeat(180));
+        }
+        long_path.push("tail-marker.txt");
+        let argv = if cfg!(windows) {
+            vec!["cmd".to_string(), "/c".to_string(), "exit 0".to_string()]
+        } else {
+            vec!["true".to_string()]
+        };
+        let mut ctx = context(&dir, argv, 0);
+        ctx.spec.expect_file = Some(long_path);
+        ctx.spec.expect_digest = Some(sha256_digest(b"expected"));
+        let outcome = ProcessVerifier::with_timeout_ms(20_000)
+            .verify(ctx)
+            .now_or_never_for_test();
+        assert_eq!(outcome.verdict, Verdict::Failed, "{}", outcome.result);
+        let notes = outcome.result["notes"].as_str().expect("notes");
+        assert!(
+            notes.chars().count() <= 4_096,
+            "{} characters: {notes}",
+            notes.chars().count()
+        );
+        assert!(
+            notes.contains("environment contract=pet-kernel/exec_env"),
+            "{notes}"
+        );
+        assert!(notes.contains("fingerprint=sha256:"), "{notes}");
+        assert!(
+            notes.contains("keyDiff vs exec.run contract: none"),
+            "{notes}"
+        );
+        assert!(
+            notes.contains(" …[cut]… "),
+            "the test did not exercise the middle cut: {notes}"
+        );
+        assert!(
+            notes.contains("head-marker"),
+            "the head of the failure was lost: {notes}"
+        );
+        assert!(
+            notes.contains("tail-marker.txt"),
+            "the tail of the failure was lost: {notes}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The ceilings count exactly: a stream at its limit is kept whole and is not an
@@ -2753,6 +3394,260 @@ mod tests {
             "checks": checks,
         })
         .to_string()
+    }
+
+    /// A stand-in checker that spawns a child holding its pipes, writes
+    /// `<parent_pid>,<child_pid>` to `marker` and then sleeps 60s. Returns the
+    /// executable the verifier can be pointed at.
+    fn hanging_checker(dir: &Path, name: &str, marker: &Path) -> PathBuf {
+        let script = dir.join(format!("{name}.py"));
+        std::fs::write(
+            &script,
+            "import os, subprocess, sys, time\n\
+             child = subprocess.Popen([sys.executable, '-B', '-c', 'import time; time.sleep(60)'])\n\
+             with open(sys.argv[1], 'w', encoding='utf-8') as f:\n\
+             \x20   f.write(f'{os.getpid()},{child.pid}\\n')\n\
+             time.sleep(60)\n",
+        )
+        .expect("hanging script");
+        if cfg!(windows) {
+            let exe = dir.join(format!("{name}.bat"));
+            std::fs::write(
+                &exe,
+                format!(
+                    "@echo off\r\npython -B \"{}\" \"{}\"\r\n",
+                    script.display(),
+                    marker.display()
+                ),
+            )
+            .expect("checker bat");
+            exe
+        } else {
+            let exe = dir.join(format!("{name}.sh"));
+            std::fs::write(
+                &exe,
+                format!(
+                    "#!/bin/sh\npython3 -B '{}' '{}'\n",
+                    script.display(),
+                    marker.display()
+                ),
+            )
+            .expect("checker sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod checker");
+            }
+            exe
+        }
+    }
+
+    fn checker_pid_running(pid: u32) -> bool {
+        #[cfg(windows)]
+        {
+            let filter = format!("PID eq {pid}");
+            let out = Command::new("tasklist")
+                .args(["/FI", filter.as_str(), "/FO", "CSV", "/NH"])
+                .output()
+                .expect("tasklist runs");
+            String::from_utf8_lossy(&out.stdout).contains(&format!("\"{pid}\","))
+        }
+        #[cfg(unix)]
+        {
+            Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false)
+        }
+    }
+
+    async fn wait_for_checker_marker(marker: &Path) -> (u32, u32) {
+        for _ in 0..500 {
+            if let Ok(text) = std::fs::read_to_string(marker) {
+                let parts: Vec<&str> = text.trim().split(',').collect();
+                if parts.len() == 2 {
+                    if let (Ok(parent), Ok(child)) =
+                        (parts[0].parse::<u32>(), parts[1].parse::<u32>())
+                    {
+                        return (parent, child);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "checker did not write its pid marker at {}",
+            marker.display()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_running_artifact_checker_can_be_cancelled_without_a_verdict() {
+        let dir = temp_dir("artifact-cancel-run");
+        let file = dir.join("report.txt");
+        std::fs::write(&file, "content\n").expect("write");
+        let marker = dir.join("checker-pids.txt");
+        let exe = hanging_checker(&dir, "hang", &marker);
+        let ctx = artifacts_context(
+            &dir,
+            vec![ArtifactEntry::new(
+                file.display().to_string(),
+                Some(sha256_digest(b"content\n")),
+            )],
+        );
+        let token = ctx.cancel.clone();
+        let stopper_marker = marker.clone();
+        let stopper = tokio::spawn(async move {
+            let _ = wait_for_checker_marker(&stopper_marker).await;
+            token.cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+            Instant::now()
+        });
+
+        let result = ArtifactVerifier::with_exe(&exe)
+            .with_timeout_ms(8_000)
+            .verify(ctx)
+            .await;
+        let stop_at = stopper.await.expect("stopper joins");
+        let elapsed = stop_at.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(3) && result.is_err(),
+            "cancelled artifact verification took {}ms and returned {result:?}",
+            elapsed.as_millis()
+        );
+        assert!(
+            result
+                .as_ref()
+                .err()
+                .is_some_and(|error| error.contains("verification cancelled")),
+            "got {result:?}"
+        );
+        let text = std::fs::read_to_string(&marker).expect("marker still readable");
+        let parts: Vec<u32> = text
+            .trim()
+            .split(',')
+            .map(|part| part.parse::<u32>().expect("pid"))
+            .collect();
+        assert!(
+            !checker_pid_running(parts[0]),
+            "checker parent still running"
+        );
+        assert!(
+            !checker_pid_running(parts[1]),
+            "checker child still running"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_already_cancelled_artifact_context_spawns_no_checker() {
+        let dir = temp_dir("artifact-pre-cancelled");
+        let marker_file = dir.join("checker-ran.txt");
+        let exe = if cfg!(windows) {
+            let bat = dir.join("pre-cancelled.bat");
+            std::fs::write(
+                &bat,
+                format!("@echo off\r\necho ran> \"{}\"\r\n", marker_file.display()),
+            )
+            .expect("bat");
+            bat
+        } else {
+            let sh = dir.join("pre-cancelled.sh");
+            std::fs::write(
+                &sh,
+                format!("#!/bin/sh\necho ran > '{}'\n", marker_file.display()),
+            )
+            .expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            sh
+        };
+        let ctx = artifacts_context(&dir, Vec::new());
+        ctx.cancel
+            .cancel("user_stop", &pet_kernel::time::now_rfc3339_millis());
+
+        let result = ArtifactVerifier::with_exe(&exe)
+            .with_timeout_ms(10_000)
+            .verify(ctx)
+            .await;
+        assert!(
+            result.is_err(),
+            "an already-cancelled context is not a verdict"
+        );
+        assert!(
+            !marker_file.exists(),
+            "no checker process may be spawned once cancellation is already set"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn artifact_verification_does_not_block_the_current_thread_worker() {
+        let dir = temp_dir("artifact-worker-ticks");
+        let exe = if cfg!(windows) {
+            let bat = dir.join("slow-checker.bat");
+            std::fs::write(
+                &bat,
+                "@echo off\r\nping -n 2 127.0.0.1 >nul\r\nexit /b 1\r\n",
+            )
+            .expect("bat");
+            bat
+        } else {
+            let sh = dir.join("slow-checker.sh");
+            std::fs::write(&sh, "#!/bin/sh\nsleep 1\nexit 1\n").expect("sh");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755))
+                    .expect("chmod");
+            }
+            sh
+        };
+        let ticks = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let ticker_ticks = Arc::clone(&ticks);
+        let ticker_finished = Arc::clone(&finished);
+        let ticker_barrier = Arc::clone(&barrier);
+        let ticker = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(25));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker_barrier.wait().await;
+            while !ticker_finished.load(Ordering::Acquire) {
+                interval.tick().await;
+                if !ticker_finished.load(Ordering::Acquire) {
+                    ticker_ticks.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        });
+
+        barrier.wait().await;
+        let result = ArtifactVerifier::with_exe(&exe)
+            .with_timeout_ms(10_000)
+            .verify(artifacts_context(&dir, Vec::new()))
+            .await;
+        finished.store(true, Ordering::Release);
+        ticker.await.expect("ticker joins");
+
+        assert!(
+            result.is_ok(),
+            "slow checker still produces a normal verdict"
+        );
+        let observed = ticks.load(Ordering::Relaxed);
+        assert!(
+            observed >= 5,
+            "the single tokio worker ticked only {observed} times while the artifact checker ran"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The record an artifacts pass produces: a narrower claim than task completion, the
@@ -2942,18 +3837,156 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Early artifact-verifier failures (empty executable, unwritable manifest, checker that
+    /// cannot start) are still artifacts-verifier records: they keep its id, version and
+    /// claim kind instead of borrowing the command verifier's identity.
+    #[test]
+    fn artifact_early_failures_keep_the_artifact_verifier_identity() {
+        let dir = temp_dir("artifacts-early-id");
+        let ctx = || {
+            let file = dir.join("report.txt");
+            artifacts_context(
+                &dir,
+                vec![ArtifactEntry::new(file.display().to_string(), None)],
+            )
+        };
+        let empty = ArtifactVerifier::with_exe(PathBuf::new())
+            .with_timeout_ms(20_000)
+            .verify(ctx())
+            .now_or_never_for_test();
+        let (label, outcome) = ("empty executable", &empty);
+        assert_eq!(
+            outcome.result["verifier"]["verifierId"], ARTIFACT_VERIFIER_ID,
+            "{label}: {}",
+            outcome.result
+        );
+        assert_eq!(
+            outcome.result["verifier"]["implementationVersion"], ARTIFACT_VERIFIER_VERSION,
+            "{label}: {}",
+            outcome.result
+        );
+        assert_eq!(
+            outcome.result["claim"]["claimKind"], "artifact_built",
+            "{label}: {}",
+            outcome.result
+        );
+        let missing = dir.join(if cfg!(windows) {
+            "missing-artifact-checker.exe"
+        } else {
+            "missing-artifact-checker"
+        });
+        let launch = ArtifactVerifier::with_exe(&missing)
+            .with_timeout_ms(20_000)
+            .verify(ctx())
+            .now_or_never_for_test();
+        assert_eq!(
+            launch.result["verifier"]["verifierId"], ARTIFACT_VERIFIER_ID,
+            "{}",
+            launch.result
+        );
+        assert_eq!(
+            launch.result["verifier"]["implementationVersion"], ARTIFACT_VERIFIER_VERSION,
+            "{}",
+            launch.result
+        );
+        assert_eq!(
+            launch.result["claim"]["claimKind"], "artifact_built",
+            "{}",
+            launch.result
+        );
+        let blocker = dir.join("manifest-parent-that-is-a-file");
+        std::fs::write(&blocker, b"not a directory\n").expect("blocker");
+        let manifest_failure =
+            run_artifact_verification_with_manifest_dir(ctx(), missing, 20_000, &blocker)
+                .expect("manifest failure is a result, not an Err");
+        assert_eq!(
+            manifest_failure.result["verifier"]["verifierId"], ARTIFACT_VERIFIER_ID,
+            "{}",
+            manifest_failure.result
+        );
+        assert_eq!(
+            manifest_failure.result["verifier"]["implementationVersion"], ARTIFACT_VERIFIER_VERSION,
+            "{}",
+            manifest_failure.result
+        );
+        assert_eq!(
+            manifest_failure.result["claim"]["claimKind"], "artifact_built",
+            "{}",
+            manifest_failure.result
+        );
+        assert!(
+            manifest_failure.result["reasonCodes"][0]["detail"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("manifest could not be written"),
+            "{}",
+            manifest_failure.result
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A long list of failing artifact details must not cut the environment diagnostics
+    /// off the end of `notes`, and the first and last findings must both survive inside
+    /// the 4096-character ceiling.
+    #[test]
+    fn a_long_artifact_failure_note_keeps_environment_diagnostics_and_both_ends() {
+        let dir = temp_dir("artifacts-long-notes");
+        let count = 24;
+        let mut checks = Vec::new();
+        let mut entries = Vec::new();
+        for index in 0..count {
+            let name = format!("missing-artifact-{index:02}.txt");
+            checks.push(json!({
+                "path": name,
+                "kind": "text",
+                "status": "missing",
+                "detail": format!("{name}: nothing is there now; {}", "x".repeat(140)),
+            }));
+            entries.push(ArtifactEntry::new(name, None));
+        }
+        let report = report_json(count, false, checks);
+        let exe = fake_checker(&dir, "long-failure", &[report], 1);
+        let outcome = ArtifactVerifier::with_exe(&exe)
+            .with_timeout_ms(20_000)
+            .verify(artifacts_context(&dir, entries))
+            .now_or_never_for_test();
+        assert_eq!(outcome.verdict, Verdict::Failed, "{}", outcome.result);
+        let notes = outcome.result["notes"].as_str().expect("notes");
+        assert!(
+            notes.chars().count() <= 4_096,
+            "{} characters: {notes}",
+            notes.chars().count()
+        );
+        for expected in [
+            "environment contract=pet-kernel/exec_env",
+            "fingerprint=sha256:",
+            "keyDiff vs exec.run contract: none",
+            " …[cut]… ",
+            "missing-artifact-00.txt",
+            "missing-artifact-23.txt",
+        ] {
+            assert!(
+                notes.contains(expected),
+                "the long failure note lost {expected}: {notes}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The artifacts checker inherits the same scrubbed environment as every other
     /// verification child: a credential-shaped name never reaches it, and everything it
     /// needs to run does.
     #[test]
     fn the_artifacts_checker_cannot_read_a_product_or_provider_key() {
+        let _env = env_lock();
         let denied = [
             ("OPENAI_API_KEY", "not-a-key-just-a-test-value-21"),
             ("MY_OWN_SECRET", "not-a-key-just-a-test-value-22"),
             ("Prod_DB_Password", "not-a-key-just-a-test-value-23"),
         ];
         let guard = EnvGuard::set(&denied);
-        let allowed_guard = EnvGuard::set(&[("APIKEY", "public-and-harmless")]);
+        let unlisted = ("APIKEY", "public-and-harmless");
+        let allowed_guard = EnvGuard::set(&[unlisted]);
         let dir = temp_dir("artifacts-env");
         let mut lines: Vec<String> = Vec::new();
         if cfg!(windows) {
@@ -2961,7 +3994,7 @@ mod tests {
         }
         let mut names: Vec<&str> = denied.iter().map(|(name, _)| *name).collect();
         names.push("PATH");
-        names.push("APIKEY");
+        names.push(unlisted.0);
         let mut script = Vec::new();
         for name in &names {
             if cfg!(windows) {
@@ -3011,20 +4044,31 @@ mod tests {
         // that apart from a judgement); what this test asserts is the environment.
         assert_eq!(outcome.verdict, Verdict::Inconclusive, "{}", outcome.result);
         let record = serde_json::to_string(&outcome.result).expect("record");
+        let tokens = summary_tokens(&outcome.result, 0);
         for (name, value) in denied {
             assert!(
-                record.contains(&format!("UNSEEN:{name}")),
-                "the artifacts checker still saw {name}: {record}"
+                tokens
+                    .iter()
+                    .any(|token| token == &format!("UNSEEN:{name}")),
+                "the artifacts checker still saw {name}: {tokens:?}"
             );
             assert!(!record.contains(value), "{name} reached the record");
         }
         assert!(
-            record.contains("SEEN:PATH"),
-            "the checker still inherits what it needs to run: {record}"
+            tokens.iter().any(|token| token == "SEEN:PATH"),
+            "the checker still inherits what it needs to run: {tokens:?}"
         );
         assert!(
-            record.contains("SEEN:APIKEY"),
-            "a name that merely looks unusual is not dropped: {record}"
+            tokens.iter().any(|token| token == "UNSEEN:APIKEY"),
+            "a name that merely looks unusual is not on the shared allow-list: {tokens:?}"
+        );
+        assert!(
+            !tokens.iter().any(|token| token == "SEEN:APIKEY"),
+            "APIKEY was not allow-listed but the checker saw it: {tokens:?}"
+        );
+        assert!(
+            !record.contains(unlisted.1),
+            "the unlisted non-secret value reached the record: {record}"
         );
         drop(guard);
         drop(allowed_guard);

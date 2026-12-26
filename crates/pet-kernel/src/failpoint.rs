@@ -249,6 +249,16 @@ pub const EXECUTE_AFTER_STARTED: &str = "loop.execute.after_started";
 /// machine cannot tell, so it must not decide.
 pub const EXECUTE_AFTER_EFFECT: &str = "loop.execute.after_effect";
 
+/// The window between the loop's `append_events` committing and its `publish_through`
+/// running, while the loop holds the branch publication gate. Another writer may arrive here;
+/// the gate keeps it out of the append/publish pair, and the written-id return path answers for
+/// the loop's own rows even when a retry finds them already published.
+pub const EMIT_AFTER_APPEND: &str = "loop.emit.after_append";
+
+/// The window before the turn confirms that its steering queue was drained. A real user offer
+/// can arrive beside this check; queue membership and the async-input epoch must agree atomically.
+pub const STEERING_BEFORE_DRAIN_CONFIRMATION: &str = "loop.steering.before_drain_confirmation";
+
 #[cfg(test)]
 mod tests {
     use super::*;

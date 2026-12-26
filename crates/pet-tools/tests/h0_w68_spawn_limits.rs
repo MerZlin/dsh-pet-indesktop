@@ -190,6 +190,7 @@ async fn the_answer_lines_are_the_shape_the_product_folds() {
                     granted_requests: 3,
                     wall_clock_ms: 600_000,
                     tool_time_ms: 300_000,
+                    role_id: None,
                 })
             })
         }

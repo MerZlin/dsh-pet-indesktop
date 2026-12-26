@@ -236,6 +236,22 @@ fn pending_items(payload: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn assert_valid_record(name: &str, record: &Value) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .join("contracts")
+        .join(name);
+    let schema: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let validator = jsonschema::validator_for(&schema).expect("schema compiles");
+    let errors: Vec<_> = validator
+        .iter_errors(record)
+        .map(|error| format!("{} at {}", error, error.instance_path))
+        .collect();
+    assert!(errors.is_empty(), "{name}: {errors:?}");
+}
+
 /// The snapshot is a `turn-lifecycle` **record**, not just a blob of numbers: it has to
 /// validate against the record branch the contract keys on `recordKind`.
 ///
@@ -243,25 +259,7 @@ fn pending_items(payload: &Value) -> Vec<String> {
 /// own schema, and it is worth pinning: D4.5-A7 found the previous snapshot claiming
 /// `recordKind: budget_snapshot` while carrying none of the payload that kind requires.
 fn validate_budget_record(snapshot: &Value, store: &Store) {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|path| path.parent())
-        .expect("workspace root")
-        .join("contracts")
-        .join("turn-lifecycle.schema.json");
-    let text = std::fs::read_to_string(&path).expect("turn-lifecycle schema");
-    let schema: Value = serde_json::from_str(&text).expect("schema parses");
-    let validator = jsonschema::validator_for(&schema).expect("schema compiles");
-    let errors: Vec<String> = validator
-        .iter_errors(snapshot)
-        .map(|error| format!("{} at {}", error, error.instance_path))
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "the budget snapshot must be a valid turn-lifecycle record:\n{}\nsnapshot: {}",
-        errors.join("\n"),
-        serde_json::to_string_pretty(snapshot).unwrap_or_default()
-    );
+    assert_valid_record("turn-lifecycle.schema.json", snapshot);
     // The store really holds those bytes under the digest the terminal names.
     let digest = store
         .put_blob(b"{}")
@@ -299,7 +297,7 @@ async fn a_wall_clock_budget_with_no_answer_says_what_is_missing() {
             // far over it, so the trigger fires after the file is on disk.
             config.budget.max_wall_clock_ms = WALL_CLOCK_MS;
             config.wall_clock_explicit = true;
-            config.budget.max_model_requests = 8;
+            config.budget.max_model_requests = Some(8);
         })
         .await;
 
@@ -413,7 +411,7 @@ async fn a_request_ceiling_with_no_answer_says_what_is_missing() {
     });
     let report = fixture
         .run("write note.txt", |config| {
-            config.budget.max_model_requests = 1;
+            config.budget.max_model_requests = Some(1);
         })
         .await;
 
@@ -481,7 +479,7 @@ async fn a_wrap_up_answer_after_a_budget_is_delivered_as_a_draft() {
         .run("write note.txt", |config| {
             config.budget.max_wall_clock_ms = WALL_CLOCK_MS;
             config.wall_clock_explicit = true;
-            config.budget.max_model_requests = 8;
+            config.budget.max_model_requests = Some(8);
         })
         .await;
 
@@ -514,6 +512,98 @@ async fn a_wrap_up_answer_after_a_budget_is_delivered_as_a_draft() {
     fixture.cleanup();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn budget_terminal_counts_the_wrap_up_and_preserves_its_index() {
+    let fixture = Fixture::new("wrap-up-count", |workspace| {
+        vec![work(workspace), ScriptedTurn::text("budget draft")]
+    });
+    let report = fixture
+        .run("write note.txt", |config| {
+            config.budget.max_model_requests = Some(1);
+        })
+        .await;
+    assert_eq!(report.terminal_state, TerminalState::BudgetExhausted);
+    assert_eq!(report.finalization_records.len(), 1);
+    assert_eq!(report.finalization_attempts, 1);
+    assert_eq!(fixture.terminal()["finalizationAttempts"], 1);
+    let record = fixture.blob(&json!(report.finalization_records[0]));
+    assert_eq!(record["finalization"]["trigger"], "budget_wrapup");
+    assert_eq!(record["finalization"]["attemptIndex"], 0);
+    assert_valid_record("events.schema.json", &json!(report.terminal_event));
+    assert_valid_record("turn-lifecycle.schema.json", &record);
+    fixture.cleanup();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn all_three_length_continuations_are_schema_valid() {
+    let fixture = Fixture::new("continuation-records", |_| {
+        vec![
+            ScriptedTurn::length_with_text("a"),
+            ScriptedTurn::length_with_text("b"),
+            ScriptedTurn::length_with_text("c"),
+            ScriptedTurn::text("d"),
+        ]
+    });
+    let report = fixture.run("answer", |_| {}).await;
+    assert_eq!(report.answer, "abcd");
+    assert_eq!(report.finalization_attempts, 3);
+    assert_eq!(report.finalization_records.len(), 3);
+    assert_valid_record("events.schema.json", &json!(report.terminal_event));
+    for (i, reference) in report.finalization_records.iter().enumerate() {
+        let record = fixture.blob(&json!(reference));
+        assert_eq!(record["finalization"]["attemptIndex"], i + 1);
+        assert_valid_record("turn-lifecycle.schema.json", &record);
+    }
+    fixture.cleanup();
+}
+
+/// The wrap-up is bounded by the request/idle policy, not by a hidden 120 s cap: a
+/// slow finalizing answer that took 150 s is delivered, and the record states the
+/// policy's actual deadline (0 = no fixed absolute deadline) rather than a made-up one.
+#[tokio::test(start_paused = true)]
+async fn a_slow_wrap_up_past_120_seconds_is_not_cut_by_a_hidden_cap() {
+    let fixture = Fixture::new("wrap-up-slow", |workspace| {
+        vec![
+            work(workspace),
+            ScriptedTurn {
+                delay_ms: Some(150_000),
+                text: "the answer after a long wait".to_string(),
+                chunk_chars: Some(8),
+                ..ScriptedTurn::text("")
+            },
+        ]
+    });
+    let report = fixture
+        .run("write note.txt", |config| {
+            config.budget.max_model_requests = Some(1);
+        })
+        .await;
+
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::BudgetExhausted,
+        "{:?}",
+        report.reason_codes
+    );
+    assert_eq!(report.answer, "the answer after a long wait");
+    assert_eq!(fixture.provider.call_count(), 2);
+    let record = report
+        .finalization_records
+        .first()
+        .expect("the wrap-up attempt is recorded");
+    let bytes = fixture
+        .store
+        .get_blob(&record.digest)
+        .expect("finalization record blob");
+    let record: Value = serde_json::from_slice(&bytes).expect("record JSON");
+    assert_eq!(
+        record["finalization"]["bounded"]["deadlineMs"],
+        json!(0),
+        "no fixed absolute deadline was in force: {record}"
+    );
+    fixture.cleanup();
+}
+
 // ---------------------------------------------------------------------------
 // 4. The delivery request is bounded by the caller's own request cap
 // ---------------------------------------------------------------------------
@@ -530,10 +620,10 @@ async fn an_explicit_request_timeout_still_bounds_the_wrap_up() {
         vec![
             work(workspace),
             work(workspace),
-            // The wrap-up is served by this round: it holds the request for five seconds.
+            // The wrap-up is served by this round: it holds the request for ten seconds.
             {
                 let mut late = ScriptedTurn::text("too late");
-                late.delay_ms = Some(5_000);
+                late.delay_ms = Some(10_000);
                 late
             },
         ]
@@ -543,7 +633,7 @@ async fn an_explicit_request_timeout_still_bounds_the_wrap_up() {
         .run("write note.txt", |config| {
             // Two rounds: the first commits the work, the second reaches the ceiling, so
             // the trigger is the request budget rather than a clock the work could race.
-            config.budget.max_model_requests = 2;
+            config.budget.max_model_requests = Some(2);
             // The caller's own bound on any single request, the wrap-up included.
             config.request_timeout_ms = 800;
         })

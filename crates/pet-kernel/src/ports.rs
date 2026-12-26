@@ -10,6 +10,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -125,10 +126,13 @@ impl AttemptLedger {
         let delta = std::mem::take(&mut self.state.lock().unwrap().delta);
         let prompt_tokens = self.base_prompt.saturating_add_signed(delta);
         if prompt_tokens > self.prompt_limit {
-            return Err(ProviderError::new(ProviderErrorClass::RequestRejected, format!(
-                "the refreshed prompt is about {prompt_tokens} tokens, above the recovery limit of {}; nothing was sent",
-                self.prompt_limit,
-            )));
+            return Err(ProviderError::new(
+                ProviderErrorClass::RequestRejected,
+                format!(
+                    "the refreshed prompt is about {prompt_tokens} tokens, above the recovery limit of {}; nothing was sent",
+                    self.prompt_limit,
+                ),
+            ));
         }
         Ok(SentAttempt {
             prompt_tokens,
@@ -190,6 +194,10 @@ pub struct AcceptanceReceipt {
     /// started).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub turn_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub delivery_status: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub plan_revision: Option<serde_json::Value>,
 }
 
 pub const RECEIPT_STATUS_ACCEPTED: &str = "accepted";
@@ -903,6 +911,12 @@ pub trait ProviderSink: Send {
     /// that never calls this degrades the watchdog to delta-level observation
     /// rather than breaking anything.
     fn on_wire_event(&mut self) {}
+
+    /// Incomplete tool calls the adapter discarded under an output-limit finish
+    /// before any `on_tool_call` fired. Only a count of discarded work, never the
+    /// partial calls themselves — the loop must neither execute them nor treat a
+    /// length reply with discarded work as pure prose. Default no-op.
+    fn on_pruned_tool_calls(&mut self, _count: usize) {}
 }
 
 /// A sink that records everything; providers in tests use it directly.
@@ -955,6 +969,55 @@ pub struct ProviderOutcome {
     pub attempts: u32,
 }
 
+/// What the shared parent request pool looked like when it refused dispatch.
+///
+/// Carried on [`ProviderError::parent_budget`] across the harness→loop boundary so the
+/// loop can write a real `budget_snapshot` for an explicit-budget exhaustion instead of
+/// treating every pool refusal as a `failed` turn with no budget reading. A default turn
+/// has an unbounded pool and never fills this in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParentBudgetFacts {
+    pub owner: String,
+    /// The explicit work-request ceiling the caller stated, when the pool is finite.
+    pub work_request_limit: Option<u64>,
+    /// The pool's total ceiling, including the parent's one wrap-up slot.
+    pub pool_request_limit: Option<u64>,
+    pub parent_spent: u64,
+    pub child_spent: u64,
+    pub child_reserved: u64,
+    pub spent_by_child: BTreeMap<String, u64>,
+    pub reserved_by_child: BTreeMap<String, u64>,
+    pub parent_wrap_up: bool,
+    pub pending_children: u64,
+    pub queued_children: u64,
+    pub requested: u64,
+    pub available: u64,
+    pub accounting_overflow: bool,
+}
+
+impl ParentBudgetFacts {
+    /// Whether a finite request ceiling was stated (the only pool bound this build creates).
+    pub fn explicit_request_budget(&self) -> bool {
+        self.work_request_limit.is_some()
+    }
+
+    /// True only when a real request ceiling was exhausted; accounting overflow is a
+    /// representational failure, not budget exhaustion.
+    pub fn exhausted(&self) -> bool {
+        !self.accounting_overflow && self.available == 0
+    }
+
+    /// Work requests committed against the explicit limit: parent + children spent and
+    /// reserved, excluding the one wrap-up slot.
+    pub fn work_used(&self) -> u64 {
+        self.parent_spent
+            .saturating_add(self.child_spent)
+            .saturating_add(self.child_reserved)
+            .saturating_sub(u64::from(self.parent_wrap_up))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProviderError {
     pub class: ProviderErrorClass,
@@ -982,6 +1045,9 @@ pub struct ProviderError {
     /// second to its timed-out path so the reason code stays `budget_wall_clock`
     /// instead of turning into `provider_error`.
     pub deadline_exceeded: bool,
+    /// The shared parent request pool's numbers at a refusal ([`ParentBudgetFacts`]).
+    /// `None` for every provider error that did not come from a budget-pool refusal.
+    pub parent_budget: Option<Box<ParentBudgetFacts>>,
 }
 
 /// The step of one HTTP attempt a failure came from (H0-A20).
@@ -1049,9 +1115,10 @@ pub enum ProviderErrorClass {
     /// `MALFORMED_RESPONSE`, `dim` `invalid_response_data`).
     ///
     /// It is **not** retryable here: a byte-identical re-send is the provider layer's
-    /// transient policy, and this failure is not transient. The one retry it may get is
-    /// decided one layer up, where the turn's own state (was anything dispatched, is the
-    /// turn cancelled, does the budget still have room) is visible.
+    /// transient policy, and this failure is not transient. The bounded retries it may
+    /// get (up to two per class) are decided one layer up, where the turn's own state
+    /// (was anything dispatched, is the turn cancelled, does the budget still have room)
+    /// is visible.
     ///
     /// [`Protocol`]: ProviderErrorClass::Protocol
     MalformedToolCall,
@@ -1113,7 +1180,7 @@ impl ProviderErrorClass {
     /// ([`ServerError`]), or nothing arrived at all ([`Transport`]). Every other
     /// class is not this layer's to repeat — a rejected request, a bad credential, a
     /// protocol violation, a cancellation, our own bug, an unreadable tool call
-    /// ([`MalformedToolCall`], whose one retry belongs to the turn, not to the wire),
+    /// ([`MalformedToolCall`], whose bounded retries belong to the turn, not to the wire),
     /// and the two conditions that arrive on a retryable *status* without being
     /// retryable *conditions*: a spent quota ([`QuotaExhausted`]) and a content
     /// refusal ([`ContentFiltered`]). Those two are the reason this is a predicate on
@@ -1171,6 +1238,7 @@ impl ProviderError {
             observed_usage: None,
             attempts: 0,
             deadline_exceeded: false,
+            parent_budget: None,
         }
     }
 
@@ -1202,6 +1270,12 @@ impl ProviderError {
     /// The caller's own deadline, not the endpoint, ended this request (H0-A11).
     pub fn with_deadline_exceeded(mut self) -> ProviderError {
         self.deadline_exceeded = true;
+        self
+    }
+
+    /// The shared parent request pool's facts at a refusal.
+    pub fn with_parent_budget(mut self, facts: ParentBudgetFacts) -> ProviderError {
+        self.parent_budget = Some(Box::new(facts));
         self
     }
 
@@ -1597,6 +1671,20 @@ pub struct ChildAdoption {
     pub refs: Vec<String>,
 }
 
+/// One non-detached child of a parent turn that has not settled yet, with the
+/// observable coordinates the durable log can name for it.
+///
+/// The closing wait reports these when it ends while the child is still running, so the
+/// parent's terminal record can say *what* is not quiescent instead of claiming everything
+/// stopped. Coordinates only: task id, phase, event high-watermark and result revision.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChildPending {
+    pub task_id: String,
+    pub phase: String,
+    pub last_event_seq: u64,
+    pub result_revision: u64,
+}
+
 /// Where a parent turn's finished child results come from.
 ///
 /// `None` means this deployment runs no subtasks, which is a different fact from "the
@@ -1639,6 +1727,109 @@ pub trait ChildResultSource: Send + Sync {
     fn still_running(&self, _scope: &ChildTurnScope) -> u64 {
         0
     }
+
+    /// The same non-detached running children as [`Self::still_running`], named with their
+    /// coordinates. Default empty keeps simple sources honest: a source that cannot name them
+    /// still reports the count in its closing-wait outcome.
+    fn pending_children(&self, _scope: &ChildTurnScope) -> Vec<ChildPending> {
+        Vec::new()
+    }
+}
+
+/// Which running item a unified `wait` call observes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AsyncWaitSelector {
+    Any,
+    Id(String),
+    /// Internal closing drain: wake for any newly published child/exec/message activity. The
+    /// caller still compares the projected coordinates before deciding that progress occurred.
+    Progress,
+}
+
+/// The fact sources that share the wait entry and the next-request projection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AsyncInputKind {
+    Task,
+    Exec,
+    /// A structured child -> parent message (`finding` / `blocker` / `progress`).
+    Message,
+    /// The projection could not be read, so the wake reports that instead of a fact.
+    ///
+    /// It is not a completion: `wait` answers with an explicit failure and nothing is
+    /// consumed, which is what keeps an unreadable store from being reported as `Idle`
+    /// ("nothing is running") or `Unknown` ("no such task"), and from being reported as a
+    /// finished item that never arrives.
+    Unavailable,
+}
+
+/// One completed item reported by `wait`. The receipt is the same one the next request's
+/// adoption block carries; it is not consumed by the wait itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AsyncWaitItem {
+    pub kind: AsyncInputKind,
+    pub task_id: String,
+    pub status: String,
+    /// `taskId@resultRevision` for a task, `exec:<taskId>@<revision>` for a background process.
+    /// `None` when the item was already accepted by an earlier request.
+    pub receipt: Option<String>,
+    pub summary: String,
+    pub references: Vec<String>,
+}
+
+/// Why `wait` returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AsyncWaitReadiness {
+    Item(AsyncWaitItem),
+    Progress,
+    UserSteer,
+    Timeout,
+    Interrupted,
+    Idle,
+    Unknown,
+    AlreadyWaiting,
+}
+
+/// Unified async input source: one projection for the next model request, one receipt
+/// acknowledgement path, and one blocking wait driven by notifications instead of polling.
+///
+/// Task results keep their durable store receipts; other fact sources (background process
+/// terminals) join the same projection through the same `accepted` call.
+pub trait AsyncInputSource: Send + Sync {
+    fn pending(&self, _scope: &ChildTurnScope) -> Option<ChildAdoption> {
+        None
+    }
+
+    fn accepted(&self, _scope: &ChildTurnScope, _refs: &[String]) {}
+
+    /// Real user steering arrived for this turn.
+    fn steering_arrived(&self, _identity: &Identity) {}
+
+    /// Real user steering arrived for this turn at the broker-assigned generation.
+    ///
+    /// Sources that track generations override this; the default keeps the older behavior for
+    /// other sources.
+    fn steering_arrived_at(&self, identity: &Identity, _generation: u64) {
+        self.steering_arrived(identity);
+    }
+
+    /// The turn loop drained steering into the next request.
+    fn steering_drained(&self, _identity: &Identity) {}
+
+    /// The turn loop adopted steering through this generation.
+    ///
+    /// Sources that track generations override this; the default keeps the older behavior for
+    /// other sources.
+    fn steering_drained_at(&self, identity: &Identity, _generation: u64) {
+        self.steering_drained(identity);
+    }
+
+    fn wait(
+        &self,
+        identity: &Identity,
+        selector: AsyncWaitSelector,
+        timeout: Duration,
+        cancel: CancelToken,
+    ) -> BoxFut<'_, AsyncWaitReadiness>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1834,6 +2025,62 @@ pub trait Tool: Send + Sync {
         _ctx: &ToolContext,
     ) -> Result<Vec<TargetObservation>, ToolError> {
         Ok(Vec::new())
+    }
+
+    /// Other filesystem inputs this prepared call reads or derives from besides
+    /// `prepared.observation`, resolved by the tool's own `prepare` rules.
+    ///
+    /// The scope/permission checks apply to every entry as well as the primary target, so an
+    /// input such as `doc.replace`'s `imagePath` cannot widen what the call may reach.
+    fn auxiliary_targets(
+        &self,
+        _prepared: &PreparedCall,
+        _ctx: &ToolContext,
+    ) -> Result<Vec<TargetObservation>, ToolError> {
+        Ok(Vec::new())
+    }
+
+    /// Observes the version and identity of every auxiliary target that
+    /// [`Tool::auxiliary_targets`] names.
+    ///
+    /// The loop calls this only after the permission decision admitted the call, so a tool that
+    /// reads bytes to compute a version does not consume an unauthorized input. `expected` is
+    /// the resolved path set the decision authorized: a tool must compare its freshly resolved
+    /// physical paths against it **before** reading any content. Tools without auxiliary
+    /// inputs, or whose auxiliary inputs carry no version, inherit the path-only answer.
+    fn observe_auxiliary_targets(
+        &self,
+        prepared: &PreparedCall,
+        ctx: &ToolContext,
+        expected: &[TargetObservation],
+    ) -> Result<Vec<TargetObservation>, ToolError> {
+        let current = self.auxiliary_targets(prepared, ctx)?;
+        let moved = current.len() != expected.len()
+            || current.iter().zip(expected).any(|(current, expected)| {
+                current.normalized != expected.normalized
+                    || current.target_kind != expected.target_kind
+            });
+        if moved {
+            return Err(ToolError::invalid_input(
+                "an auxiliary target moved from its authorized path; refusing before reading it",
+            ));
+        }
+        Ok(current)
+    }
+
+    /// Executes the call carrying the auxiliary target observations the decision anchored.
+    ///
+    /// A tool that reads an auxiliary input inside its side effect must compare the bytes it
+    /// finally reads against these observations and refuse before writing anything if they
+    /// differ. The default forwards to [`Tool::execute`] and ignores the anchors.
+    fn execute_auxiliary_anchored<'a>(
+        &'a self,
+        prepared: &'a PreparedCall,
+        ctx: ToolContext,
+        cancel: CancelToken,
+        _authorized_auxiliary: &'a [TargetObservation],
+    ) -> BoxFut<'a, ToolExecution> {
+        self.execute(prepared, ctx, cancel)
     }
 
     fn before_delivery<'a>(
@@ -2065,7 +2312,7 @@ impl VerifySpec {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifyContext {
     pub turn_id: String,
@@ -2074,6 +2321,20 @@ pub struct VerifyContext {
     pub spec: VerifySpec,
     /// The scope the verification result is filed under.
     pub target: Identity,
+    /// The caller's cancellation signal, read while the check runs. Runtime state,
+    /// never part of the serialized verification identity.
+    #[serde(skip)]
+    pub cancel: CancelToken,
+}
+
+impl PartialEq for VerifyContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.turn_id == other.turn_id
+            && self.verification_id == other.verification_id
+            && self.workspace_root == other.workspace_root
+            && self.spec == other.spec
+            && self.target == other.target
+    }
 }
 
 impl VerifyContext {

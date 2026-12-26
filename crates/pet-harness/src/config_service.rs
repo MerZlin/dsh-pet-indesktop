@@ -107,14 +107,16 @@ const APPROVAL_MODES: &[&str] = &["ask", "allow", "deny"];
 const SEARCH_ENGINES: &[&str] = &["none", "host"];
 
 // ---------------------------------------------------------------------------
-// Fish school (F1): the role directory, model prices and measurement records
+// Fish school (F1, Batch C): the switch, the legacy role directory, model prices and records
 // ---------------------------------------------------------------------------
 //
-// The design is `docs/design/FISH-SCHOOL-MULTI-MODEL-DESIGN-2026-11-22.md` §4.1–§4.2. Three
-// rules shape everything below:
+// The active contract is the switch alone: `{"fishSchool": {"enabled": bool}}`. The Rust
+// harness generates its own built-in role templates and picks each child's role and model from
+// the committed connections directory, so `roles[]` is kept only as a readable legacy shape
+// (unknown fields are still refused by the closed schema). Three rules shape everything below:
 //
-// * **One main model.** `assistantModelRef` stays the only truth. A `coordinator` role may
-//   restate it (the panel writes both together so the directory reads as one list) but a
+// * **One main model.** `assistantModelRef` stays the only truth. A legacy `coordinator` role
+//   may restate it (the panel writes both together so an old directory reads as one list) but a
 //   coordinator that disagrees with it is refused: two answers to "which model is the main
 //   brain" is exactly the second source of truth this design forbids.
 // * **Unknown is unknown.** A price field that was never stated stays absent — nothing here
@@ -123,9 +125,9 @@ const SEARCH_ENGINES: &[&str] = &["none", "host"];
 //   at least one evidence reference is a sentence nobody can check, so it is refused rather
 //   than stored.
 //
-// Every key set is closed: an unknown key inside `fishSchool`, a role, `pricing` or an
-// `evaluation` record is refused, so a typo cannot silently become a field the runtime
-// ignores while the panel shows it as saved.
+// Every key set is closed: an unknown key inside `fishSchool`, a legacy role, `pricing` or an
+// `evaluation` record is refused, so a typo cannot silently become a field the runtime ignores
+// while the panel shows it as saved.
 
 /// Duty templates a role may choose from (`kind`). `custom` roles pick a template **and** a
 /// unique id; the four built-ins are the ones the directory ships with.
@@ -1588,6 +1590,79 @@ pub fn configured_task_children(store: &Store, launch_default: usize) -> usize {
         .unwrap_or(launch_default.min(MAX_PARALLEL_CHILDREN))
 }
 
+// ---------------------------------------------------------------------------
+// The turn wall clock the settings document states
+// ---------------------------------------------------------------------------
+
+/// Seconds of wall clock turned into milliseconds, checked.
+///
+/// The one conversion for this setting: `budgets.maxWallClockSeconds` is the panel's spelling
+/// (seconds, because a settings file is read by people) and every turn deadline counts
+/// milliseconds. The write entry asks the same question this reader asks, so a document can
+/// never pass validation and then fail to convert at the turn.
+fn wall_clock_ms(seconds: i64) -> Option<u64> {
+    u64::try_from(seconds).ok()?.checked_mul(1_000)
+}
+
+/// The wall clock a stored execution document states, in **milliseconds**.
+///
+/// `None` means the document states no ceiling: the key is absent, `0`, negative, not a
+/// whole number, or too large to convert. None of those is a number this build may turn into
+/// a deadline, and this function never substitutes one for them. The build default an
+/// unstated turn carries is [`pet_loop::DEFAULT_MAX_WALL_CLOCK_MS`], defined once in
+/// `pet-loop` and deliberately **not** copied here — and it is a default, not a ceiling:
+/// [`pet_loop::LoopConfig::wall_clock_limit_ms`] answers `None` until something states one.
+pub fn stated_wall_clock_ms(document: &Value) -> Option<u64> {
+    let seconds = document
+        .get("budgets")
+        .and_then(|budgets| budgets.get("maxWallClockSeconds"))
+        .and_then(Value::as_i64)
+        .filter(|seconds| *seconds > 0)?;
+    wall_clock_ms(seconds)
+}
+
+/// The ceiling in force for a turn started **now**, when the document states one.
+///
+/// Read per turn rather than once at launch, for the same reason
+/// [`configured_task_children`] is read per spawn: a save has to be able to bound the next
+/// turn of a process that is already running. A store read that fails states nothing and the
+/// launch value stands — a configuration we cannot read must not silently become "no
+/// ceiling", and must not become a ceiling either.
+pub fn configured_wall_clock_ms(store: &Store) -> Option<u64> {
+    store
+        .config_get(EXECUTION_NAMESPACE)
+        .ok()
+        .flatten()
+        .and_then(|row| stated_wall_clock_ms(&row.document))
+}
+
+/// Folds a stated ceiling onto one turn's configuration, and reports whether it became that
+/// turn's limit.
+///
+/// **An explicit statement wins.** `--max-wall-clock-ms` sets
+/// [`pet_loop::LoopConfig::wall_clock_explicit`] at launch and a goal continuation states its
+/// own remaining bound; both are statements about *this* turn, and a settings document may
+/// not overrule either. Only a turn nobody stated a ceiling for takes the stored value — and
+/// it takes it **as a statement** (`wall_clock_explicit = true`), because the loop reads a
+/// bare number in `budget.max_wall_clock_ms` as the build's own default and never enforces it
+/// ([`pet_loop::LoopConfig::wall_clock_limit_ms`]). Without that flag the document's number
+/// would be a ceiling on paper only.
+///
+/// The turn already has its own copy of the configuration, so a save that lands while it runs
+/// is read by the next turn (through [`configured_wall_clock_ms`]) and never rewrites a
+/// deadline already in force.
+pub fn apply_stated_wall_clock(config: &mut pet_loop::LoopConfig, stated_ms: Option<u64>) -> bool {
+    if config.wall_clock_explicit {
+        return false;
+    }
+    let Some(stated_ms) = stated_ms.filter(|milliseconds| *milliseconds > 0) else {
+        return false;
+    };
+    config.budget.max_wall_clock_ms = stated_ms;
+    config.wall_clock_explicit = true;
+    true
+}
+
 /// The policy generation in force **now**, read from the stored execution document.
 ///
 /// Plan D1 asks for two reads per tool call — one before dispatching, one before the side
@@ -2055,11 +2130,13 @@ fn validate_model_evaluation(model: &Value, path: &str, errors: &mut Vec<Validat
     }
 }
 
-/// `fishSchool` on the connections document: the role directory.
+/// `fishSchool` on the connections document: the switch and any legacy role directory.
 ///
+/// The switch alone (`{"enabled": bool}`) is the active contract; `roles[]` stays readable for
+/// old documents and is validated with the same closed shape, but it no longer drives dispatch.
 /// `check_ref` is the same closure the rest of the document uses for model references, so a
-/// role can only name a connection/model pair that already exists in the directory this save
-/// writes — no role invents a model, and no file name alone selects one.
+/// legacy role can only name a connection/model pair that already exists in the directory this
+/// save writes — no role invents a model, and no file name alone selects one.
 fn validate_fish_school(
     value: &Value,
     assistant: Option<&Value>,
@@ -2488,7 +2565,43 @@ fn validate_connections(document: &Value) -> Vec<ValidationError> {
                                     }
                                 }
                                 if let Some(value) = fact.get("value") {
-                                    if !(value.is_null() || value.as_i64().unwrap_or(0) > 0) {
+                                    // `reasoningEfforts` is the one facts entry whose value is a
+                                    // level list rather than a number: the product writes the
+                                    // provider's declared levels as `{"value": ["low","high"]}`
+                                    // and the launch reads them straight out of this document
+                                    // (`provider_factory::efforts_from_fact`). Refusing a list
+                                    // here made the only shape the product could write
+                                    // unsaveable, so the levels never reached the CLI at all.
+                                    if matches!(
+                                        name.as_str(),
+                                        "reasoningEfforts" | "reasoning_efforts"
+                                    ) {
+                                        let names: Option<Vec<&str>> = match value {
+                                            Value::Array(items) => items
+                                                .iter()
+                                                .map(Value::as_str)
+                                                .collect::<Option<Vec<&str>>>(),
+                                            Value::String(text) => Some(text.split(',').collect()),
+                                            _ => None,
+                                        };
+                                        match names {
+                                            Some(names) => {
+                                                if let Err(reason) =
+                                                    pet_providers::ReasoningEfforts::parse_names(
+                                                        names,
+                                                    )
+                                                {
+                                                    errors.push(error(&fact_path, "value", reason));
+                                                }
+                                            }
+                                            None => errors.push(error(
+                                                &fact_path,
+                                                "type",
+                                                "reasoningEfforts must be a list of level names",
+                                            )),
+                                        }
+                                    } else if !(value.is_null() || value.as_i64().unwrap_or(0) > 0)
+                                    {
                                         errors.push(error(
                                             &fact_path,
                                             "range",
@@ -2952,6 +3065,26 @@ fn validate_execution(document: &Value, tool_names: &[String]) -> Vec<Validation
                     None => {}
                 }
             }
+            // Seconds become milliseconds at the consumer, so the write entry is where a
+            // number that cannot survive that conversion is refused. Saving it would be a
+            // ceiling that reads back as "nothing stated" and leaves the turn on the launch
+            // default — a save the panel would report as applied while it bounded nothing.
+            if let Some(seconds) = budgets
+                .get("maxWallClockSeconds")
+                .and_then(Value::as_i64)
+                .filter(|seconds| *seconds > 0)
+            {
+                if wall_clock_ms(seconds).is_none() {
+                    errors.push(error(
+                        "budgets.maxWallClockSeconds",
+                        "range",
+                        format!(
+                            "{seconds} seconds is more wall clock than this build can state \
+                             in milliseconds"
+                        ),
+                    ));
+                }
+            }
         }
         Some(_) => errors.push(error("budgets", "type", "budgets must be an object")),
         None => {}
@@ -3389,6 +3522,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_connections_document_can_declare_reasoning_effort_levels() {
+        // 产品把目录/供应商声明的档位写进 models[i].facts.reasoningEfforts 的
+        // {"value": [...]} —— 之前这份文档连保存都过不了（value 只认正整数）。
+        let mut document = json!({
+            "connections": [{
+                "connectionId": "conn:ds",
+                "protocol": "openai_chat",
+                "baseUrl": "https://api.deepseek.com/v1",
+                "credentialRef": "provider/ds",
+                "models": [{
+                    "id": "deepseek-flash",
+                    "facts": {
+                        "reasoningEfforts": {
+                            "value": ["low", "high", "max"],
+                            "source": "provider"
+                        }
+                    }
+                }]
+            }]
+        });
+        let errors = validate_connections(&document);
+        assert!(errors.is_empty(), "levels must be saveable: {errors:?}");
+
+        // 字符串写法也认（逗号分隔）。
+        document["connections"][0]["models"][0]["facts"]["reasoningEfforts"] =
+            json!({"value": "low,high"});
+        assert!(validate_connections(&document).is_empty());
+
+        // 不认识的档位名要拒：一份被默默半读懂的声明不是声明。
+        document["connections"][0]["models"][0]["facts"]["reasoningEfforts"] =
+            json!({"value": ["low", "ultra"], "source": "user"});
+        let errors = validate_connections(&document);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("reasoning level")),
+            "{errors:?}"
+        );
+
+        // 其它事实仍然只收正整数。
+        document["connections"][0]["models"][0]["facts"]["reasoningEfforts"] =
+            json!({"value": ["low"]});
+        document["connections"][0]["models"][0]["facts"]["contextWindow"] =
+            json!({"value": ["nope"], "source": "user"});
+        let errors = validate_connections(&document);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.path.ends_with("contextWindow")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
     fn the_workspace_id_is_the_path_and_not_the_json_payload_of_it() {
         // The pinned value is the product's own output for this path
         // (`pet.assistant.harness_config._derived_workspace_id`), asserted there with the
@@ -3446,6 +3633,98 @@ mod tests {
         let after = json!({"budgets": {"maxRequests": 10}, "execTier": "workspace"});
         assert!(is_narrowing(EXECUTION_NAMESPACE, &before, &after));
         assert!(!is_narrowing(EXECUTION_NAMESPACE, &after, &before));
+    }
+
+    /// The panel's spelling is seconds; the loop counts milliseconds. Both ends are pinned
+    /// here, including the spellings that state **nothing**, because a number this build
+    /// cannot honour must not become a deadline of some other length.
+    #[test]
+    fn a_stored_wall_clock_is_read_as_milliseconds_and_nothing_else_invents_one() {
+        assert_eq!(
+            stated_wall_clock_ms(&json!({"budgets": {"maxWallClockSeconds": 2}})),
+            Some(2_000)
+        );
+        assert_eq!(
+            stated_wall_clock_ms(&json!({"budgets": {"maxWallClockSeconds": 1800}})),
+            Some(1_800_000)
+        );
+        for silent in [
+            json!({}),
+            json!({"budgets": {}}),
+            json!({"budgets": {"maxRequests": 40}}),
+            json!({"budgets": {"maxWallClockSeconds": 0}}),
+            json!({"budgets": {"maxWallClockSeconds": -5}}),
+            json!({"budgets": {"maxWallClockSeconds": 1.5}}),
+            json!({"budgets": {"maxWallClockSeconds": "1800"}}),
+            json!({"budgets": {"maxWallClockSeconds": i64::MAX}}),
+        ] {
+            assert_eq!(
+                stated_wall_clock_ms(&silent),
+                None,
+                "{silent} states no ceiling this build can honour"
+            );
+        }
+    }
+
+    /// The number has to arrive as a **statement**. A bare `budget.max_wall_clock_ms` is the
+    /// build default and is never enforced, so a document value that did not set the flag
+    /// would bound nothing — the defect this wiring exists to end.
+    #[test]
+    fn a_stored_ceiling_becomes_a_stated_limit_and_an_explicit_one_stands() {
+        let mut unstated = pet_loop::LoopConfig::default();
+        assert_eq!(
+            unstated.wall_clock_limit_ms(),
+            None,
+            "a turn nobody stated a ceiling for has none"
+        );
+        assert!(apply_stated_wall_clock(&mut unstated, Some(600_000)));
+        assert_eq!(unstated.budget.max_wall_clock_ms, 600_000);
+        assert_eq!(unstated.wall_clock_limit_ms(), Some(600_000));
+
+        // `--max-wall-clock-ms` (and a goal's remaining bound) set the flag; the document
+        // may not overrule either.
+        let mut stated = pet_loop::LoopConfig::default();
+        stated.budget.max_wall_clock_ms = 1_500;
+        stated.wall_clock_explicit = true;
+        assert!(!apply_stated_wall_clock(&mut stated, Some(600_000)));
+        assert_eq!(stated.wall_clock_limit_ms(), Some(1_500));
+
+        // Nothing stored: the launch configuration is left exactly as it was, default and
+        // all. The one default lives in `pet-loop` and is not restated here.
+        let mut untouched = pet_loop::LoopConfig::default();
+        for nothing in [None, Some(0)] {
+            assert!(!apply_stated_wall_clock(&mut untouched, nothing));
+            assert_eq!(
+                untouched.budget.max_wall_clock_ms,
+                pet_loop::DEFAULT_MAX_WALL_CLOCK_MS
+            );
+            assert_eq!(untouched.wall_clock_limit_ms(), None);
+        }
+    }
+
+    /// A save lands between two turns, so the two turns may differ. A deadline already in
+    /// force is the turn's own copy and is never rewritten by the save.
+    #[test]
+    fn a_later_revision_is_read_fresh_and_never_rewrites_a_running_turns_deadline() {
+        let first = json!({"budgets": {"maxWallClockSeconds": 60}});
+        let mut in_flight = pet_loop::LoopConfig::default();
+        assert!(apply_stated_wall_clock(
+            &mut in_flight,
+            stated_wall_clock_ms(&first)
+        ));
+        assert_eq!(in_flight.wall_clock_limit_ms(), Some(60_000));
+
+        let saved = json!({"budgets": {"maxWallClockSeconds": 5}});
+        assert_eq!(
+            stated_wall_clock_ms(&saved),
+            Some(5_000),
+            "the next turn reads the newest document"
+        );
+        assert_eq!(
+            in_flight.wall_clock_limit_ms(),
+            Some(60_000),
+            "the turn already running keeps the ceiling it started with"
+        );
     }
 
     #[test]

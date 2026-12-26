@@ -266,7 +266,7 @@ fn three_clients_attach_submit_cancel_and_one_disconnect_does_not_disturb_the_re
     std::fs::write(&script_path, slow_script().to_string()).expect("script");
     let profile = profile_for("three");
     let mut server = spawn_server(&root, &script_path, &profile);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
 
     let sessions = ["session:multi-a", "session:multi-b", "session:multi-c"];
     let mut opened: Vec<Session> = sessions
@@ -371,13 +371,13 @@ fn three_clients_attach_submit_cancel_and_one_disconnect_does_not_disturb_the_re
 }
 
 #[test]
-fn a_second_server_for_the_same_profile_is_refused_while_the_first_serves() {
+fn a_second_server_on_the_same_store_is_refused_but_another_store_root_isolates_the_endpoint() {
     let root = temp_root("second-server");
     let script_path = root.join("script.json");
     std::fs::write(&script_path, slow_script().to_string()).expect("script");
     let profile = profile_for("second");
     let mut server = spawn_server(&root, &script_path, &profile);
-    let pipe_name = pet_rpc::pipe_name_for(&profile);
+    let pipe_name = pet_rpc::pipe_name_for(&profile, &root.join("store"));
 
     // The first server is up: a client can handshake.
     let mut client = PipeClient::connect(&pipe_name);
@@ -386,7 +386,7 @@ fn a_second_server_for_the_same_profile_is_refused_while_the_first_serves() {
         "hello"
     );
 
-    // A second server on the same profile must fail, and say why.
+    // A second server on the same store root must fail, and say why.
     let second = Command::new(binary())
         .arg("serve")
         .arg("--root")
@@ -416,46 +416,36 @@ fn a_second_server_for_the_same_profile_is_refused_while_the_first_serves() {
         "the same data root must be refused by the writer lease: {text}"
     );
 
-    // The lease protects the *store*; the pipe name protects the *endpoint*. A
+    // The lease protects the *store*; the pipe name includes the store root. A
     // second server pointed at a different store root but the same profile has no
-    // lease conflict and must still lose the name: unique creation is what makes
-    // "one endpoint per profile" true.
-    let other_root = root.join("other-store");
-    std::fs::create_dir_all(&other_root).expect("other root");
-    let second = Command::new(binary())
-        .arg("serve")
-        .arg("--root")
-        .arg(&other_root)
-        .arg("--workspace")
-        .arg(root.join("workspace"))
-        .arg("--profile")
-        .arg(&profile)
-        .arg("--script")
-        .arg(&script_path)
-        .arg("--approval")
-        .arg("allow")
-        .output()
-        .expect("run second server on another root");
-    assert!(
-        !second.status.success(),
-        "the endpoint name must not be taken over: {:?}",
-        second.status
+    // lease conflict and gets its own endpoint instead of colliding with the first.
+    let other_root = temp_root("second-server-other");
+    let other_pipe = pet_rpc::pipe_name_for(&profile, &other_root.join("store"));
+    assert_ne!(
+        pipe_name, other_pipe,
+        "the same profile under another store root must hash to another pipe"
     );
-    let text = format!(
-        "{}{}",
-        String::from_utf8_lossy(&second.stdout),
-        String::from_utf8_lossy(&second.stderr)
-    );
-    assert!(
-        text.contains("already owned by another process"),
-        "the pipe refusal must name the reason: {text}"
+    let mut other = spawn_server(&other_root, &script_path, &profile);
+    let mut other_client = PipeClient::connect(&other_pipe);
+    let other_hello = other_client.call("hello", hello_params());
+    assert_eq!(
+        other_hello["result"]["kind"], "hello",
+        "the isolated endpoint answers its own hello: {other_hello}"
     );
 
-    // The first server still answers, and its endpoint is unchanged.
+    // Both servers still answer, and each endpoint stays alive.
     assert_eq!(
         client.call("ping", json!({"nonce": "still-alive"}))["result"]["kind"],
         "ping"
     );
+    assert_eq!(
+        other_client.call("ping", json!({"nonce": "also-alive"}))["result"]["kind"],
+        "ping"
+    );
     assert!(server.child.try_wait().expect("poll").is_none());
+    assert!(other.child.try_wait().expect("poll").is_none());
+    drop(other);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&other_root);
     let _ = std::fs::remove_dir_all(&root);
 }

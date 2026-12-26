@@ -388,6 +388,83 @@ fn a_manual_reconcile_releases_the_claim_the_cancel_kept() {
 }
 
 #[test]
+fn a_retry_repairs_the_projection_before_it_can_release_the_claim() {
+    let (root, harness) = harness_for("retry-claim");
+    seed_unknown_turn(harness.store(), "turn:t1", &["operation:a"]);
+    let turn = identity().with_turn("turn:t1");
+    harness.begin_claim_for_tests(&turn);
+    harness.settle_for_tests(&turn, Some(false), Some(true));
+    assert!(harness.quiescence_pending_for_tests("session:s1", "branch:b1"));
+    assert!(
+        !harness.note_execution_quiescent(&identity()),
+        "owner stopped, the operation is still unknown"
+    );
+
+    // A crash after the durable reconcile event but before its projection: the event is
+    // durable and unpublished, the operation row is still unknown.
+    let operation = turn.with_operation("operation:a");
+    let existing = NewEvent::new(
+        "event:reconcile-crash",
+        Category::OperationTransition,
+        &operation,
+        json!({
+            "operationId": "operation:a",
+            "fromState": "unknown",
+            "toState": "reconciled",
+            "reconcile": {
+                "method": "manual_required",
+                "resolvedState": "committed",
+                "reconcileOwner": "user",
+                "attestation": "user_attested",
+                "note": "I checked the outside world myself",
+            },
+        }),
+    );
+    let written = harness
+        .store()
+        .append_events(vec![existing])
+        .expect("the durable reconcile event");
+    assert!(written[0].watermark.published_at.is_none());
+
+    let report = harness
+        .reconcile_operation(&request_for(
+            "turn:t1",
+            "operation:a",
+            ResolvedState::Committed,
+        ))
+        .expect("the retry closes the crashed attempt");
+    assert!(report.outcome.already_recorded, "one operation, one record");
+    assert_eq!(report.outcome.event_id, "event:reconcile-crash");
+    assert!(report.outcome.remaining_unknown.is_empty());
+    assert!(
+        report.claim_released,
+        "repairing the projection lets the retry release the claim: {report:?}"
+    );
+    assert_eq!(
+        harness
+            .store()
+            .operation("operation:a")
+            .expect("row")
+            .expect("exists")
+            .state,
+        OperationState::Reconciled
+    );
+    assert!(
+        harness
+            .store()
+            .read_all_events("session:s1", "branch:b1")
+            .expect("events")
+            .iter()
+            .find(|event| event.event_id == "event:reconcile-crash")
+            .is_some_and(|event| event.watermark.published_at.is_some()),
+        "the retry publishes the durable record"
+    );
+    assert!(!harness.quiescence_pending_for_tests("session:s1", "branch:b1"));
+    assert!(harness.branch_takeable_for_tests("session:s1", "branch:b1"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn an_old_card_cannot_release_a_newer_turns_claim() {
     let (root, harness) = harness_for("old-card");
     seed_unknown_turn(harness.store(), "turn:t1", &["operation:a"]);

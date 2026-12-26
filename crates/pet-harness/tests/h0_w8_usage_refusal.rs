@@ -350,7 +350,7 @@ async fn a_request_answered_with_no_body_produces_no_estimate() {
     }));
     let report = fixture
         .run("spend the ceiling, then wrap up", |config| {
-            config.budget.max_model_requests = 2;
+            config.budget.max_model_requests = Some(2);
         })
         .await;
 

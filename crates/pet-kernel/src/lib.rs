@@ -26,6 +26,7 @@ pub mod question;
 pub mod redact;
 pub mod scan;
 pub mod time;
+pub mod token_estimate;
 pub mod tool_delivery;
 
 pub use redact::{redact_secrets, redaction_count};

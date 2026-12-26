@@ -69,8 +69,8 @@ pub const RUNNING_BUDGET_DIAGNOSTIC: &str = "budget";
 ///
 /// The six metered dimensions of `contracts/budget.md`, in the shape the closing snapshot
 /// states them: a reading beside its ceiling, so a reader recomputes the verdict instead of
-/// trusting a percentage. `None` ceilings are not modelled because the loop has none — a
-/// token gate is either the caller's number or the one the request ceiling implies.
+/// trusting a percentage. `None` ceilings serialize as `null`: a turn without an explicit
+/// request ceiling or token gate says so rather than reporting zero.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TurnBudgetReading {
@@ -79,11 +79,12 @@ pub struct TurnBudgetReading {
     pub rounds: u64,
     /// Requests issued, counted the way the request ceiling counts them.
     pub model_calls: u64,
-    /// The request ceiling in force, including a top-up that arrived mid-turn.
-    pub max_model_requests: u64,
-    /// The token gate in force for this turn, in tokens. `0` means no whole-turn token
-    /// ceiling is being enforced, which is a fact the reading states rather than hides.
-    pub max_tokens: u64,
+    /// The explicit request ceiling in force, including a top-up that arrived mid-turn, or
+    /// `None` when the turn has no request-count ceiling.
+    pub max_model_requests: Option<u64>,
+    /// The explicit whole-turn token gate in force, or `None` when the turn has no
+    /// cumulative token ceiling.
+    pub max_tokens: Option<u64>,
     /// Measured + estimated + reserved: what the token gate is compared against.
     pub tokens_spent: u64,
     /// The provider's own reports, so a reader can tell a measurement from a charge.
@@ -231,13 +232,15 @@ fn deduplicated(codes: Vec<ReasonCode>) -> Vec<ReasonCode> {
 /// Half is deliberately not a tunable: it is the point where "how much is left" changes from
 /// trivia to a decision, and a declared knob for it would be a number nobody asked to set.
 pub fn worth_reporting(reading: &TurnBudgetReading) -> bool {
-    let requests_half = reading.max_model_requests > 0
-        && reading.model_calls.saturating_mul(2) >= reading.max_model_requests;
+    let requests_half = reading
+        .max_model_requests
+        .is_some_and(|limit| limit > 0 && reading.model_calls.saturating_mul(2) >= limit);
     let wall_half = reading
         .max_wall_clock_ms
         .is_some_and(|wall| wall > 0 && reading.wall_clock_used_ms.saturating_mul(2) >= wall);
-    let tokens_half =
-        reading.max_tokens > 0 && reading.tokens_spent.saturating_mul(2) >= reading.max_tokens;
+    let tokens_half = reading
+        .max_tokens
+        .is_some_and(|limit| limit > 0 && reading.tokens_spent.saturating_mul(2) >= limit);
     let shape_warning = reading.progress.triggered.is_some()
         || reading.progress.max_repeats > 1
         || reading.progress.stall_steps > 0
@@ -389,8 +392,8 @@ mod tests {
         let reading = TurnBudgetReading {
             rounds: 3,
             model_calls: 2,
-            max_model_requests: 32,
-            max_tokens: 100_000,
+            max_model_requests: Some(32),
+            max_tokens: Some(100_000),
             tokens_spent: 1_000,
             tokens_measured: 900,
             tokens_estimated: 60,
@@ -404,6 +407,7 @@ mod tests {
                 max_consecutive_failures: 0,
                 failures_by_class: Vec::new(),
                 triggered: None,
+                warnings: Vec::new(),
             },
         };
         let value = serde_json::to_value(&reading).expect("the reading serializes");
@@ -426,5 +430,27 @@ mod tests {
         );
         assert_eq!(value["progress"]["stallSteps"], 2);
         assert_eq!(value["progress"]["triggered"], serde_json::Value::Null);
+
+        // A turn with no request ceiling and no token gate says `null`, never `0`.
+        let unlimited = TurnBudgetReading {
+            max_model_requests: None,
+            max_tokens: None,
+            progress: ProgressReading {
+                stall_steps: 0,
+                max_repeats: 0,
+                max_consecutive_failures: 0,
+                failures_by_class: Vec::new(),
+                triggered: None,
+                warnings: Vec::new(),
+            },
+            ..reading
+        };
+        let value = serde_json::to_value(&unlimited).expect("the reading serializes");
+        assert_eq!(value["maxModelRequests"], serde_json::Value::Null);
+        assert_eq!(value["maxTokens"], serde_json::Value::Null);
+        assert!(
+            !worth_reporting(&unlimited),
+            "no ceiling plus no shape warning stays silent"
+        );
     }
 }

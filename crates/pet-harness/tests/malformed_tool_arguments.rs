@@ -25,11 +25,11 @@
 //! difference between the provider layer's transient-class retry (which it already owns)
 //! and this one is the turn state, and only the loop has it.
 //!
-//! So the shape here is the one `empty_response` established (D4.5-A5): **one** bounded
-//! retry, only when nothing was dispatched, nothing irreversible happened, the turn was
-//! not cancelled and the budget still has room; the retry is a real request in the usage
-//! ledger; and a second failure is still `provider_error` with the parser's own words on
-//! the record.
+//! So the shape here is the one `empty_response` established (D4.5-A5): bounded model
+//! format recovery — at most **two** retries per class, only when nothing was dispatched,
+//! nothing irreversible happened, the turn was not cancelled and the budget still has
+//! room; each retry is a real request in the usage ledger; and a failure after the
+//! allowance is still `provider_error` with the parser's own words on the record.
 //!
 //! What the retry carries is the second design decision: not the identical prompt (the
 //! same bytes produce the same strategy, and the strategy is what failed) but the same
@@ -512,7 +512,7 @@ async fn a_malformed_call_gets_one_bounded_retry_and_the_turn_survives() {
     )
     .await;
     let report = fixture
-        .run(|config| config.budget.max_model_requests = 8)
+        .run(|config| config.budget.max_model_requests = Some(8))
         .await;
 
     assert_eq!(
@@ -568,7 +568,7 @@ async fn the_unparsable_call_is_never_dispatched() {
     )
     .await;
     let report = fixture
-        .run(|config| config.budget.max_model_requests = 8)
+        .run(|config| config.budget.max_model_requests = Some(8))
         .await;
 
     assert_eq!(
@@ -593,7 +593,7 @@ async fn the_retry_appends_one_bounded_note_and_keeps_the_prefix_intact() {
     )
     .await;
     let report = fixture
-        .run(|config| config.budget.max_model_requests = 8)
+        .run(|config| config.budget.max_model_requests = Some(8))
         .await;
 
     let notes = fixture.notes();
@@ -605,8 +605,13 @@ async fn the_retry_appends_one_bounded_note_and_keeps_the_prefix_intact() {
     );
     assert_eq!(
         notes[0]["intentKind"].as_str(),
-        Some("user_message"),
-        "the closed enum is not widened for a machine-written note"
+        Some("steering"),
+        "machine-written note uses existing closed-enum steering kind without widening it"
+    );
+    assert_eq!(notes[0]["sourceKind"].as_str(), Some("integration"));
+    assert_eq!(
+        notes[0]["applicationSource"]["machine"]["subtype"].as_str(),
+        Some("malformed-tool-call")
     );
 
     // The note text is the contract the model reads: it names the problem and one
@@ -639,25 +644,64 @@ async fn the_retry_appends_one_bounded_note_and_keeps_the_prefix_intact() {
         .cloned()
         .unwrap_or_default();
     assert!(first.len() < second.len(), "the retry adds a message");
-    // **The ephemeral tail is not part of the conversation.** The environment line (P2-3) is
-    // appended to whichever request carries it, so a retry that adds a note puts that note
-    // where the previous request had the line: comparing whole lists would be comparing a
-    // sentence about the workspace with an instruction about the previous attempt. What the
-    // cache actually rests on is the assembled conversation, and that is what this asserts:
-    // every message the first request carried is re-sent unchanged, and exactly one message
-    // (the note) is added.
+    // **The ephemeral tail is not part of the conversation.** The environment line (P2-3)
+    // and the live context background message are anchored at the position where they first
+    // appeared, and a later change appends another background entry there or at the tail;
+    // the note is an ordinary conversation message. What the cache actually rests on is the
+    // assembled conversation, and that is what this asserts: every message the first request
+    // carried is re-sent unchanged, exactly one message (the note) is added, and both
+    // requests still carry the same live background message at the same anchored position.
     let body = |messages: &[serde_json::Value]| -> Vec<serde_json::Value> {
         messages
             .iter()
             .filter(|message| {
-                !message["content"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .starts_with("[environment]")
+                let text = message["content"].as_str().unwrap_or_default();
+                !text.starts_with("[environment]")
+                    && !text.starts_with(pet_context::LIVE_BACKGROUND_NOTE)
             })
             .cloned()
             .collect()
     };
+    let live_content = |messages: &[serde_json::Value]| -> Vec<String> {
+        messages
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .filter(|text| text.starts_with(pet_context::LIVE_BACKGROUND_NOTE))
+            .map(str::to_string)
+            .collect()
+    };
+    let first_live = live_content(&first);
+    let second_live = live_content(&second);
+    assert_eq!(
+        first_live.len(),
+        1,
+        "the first request carries exactly one live background message: {first:?}"
+    );
+    assert_eq!(
+        second_live.len(),
+        1,
+        "the retry carries exactly one live background message: {second:?}"
+    );
+    assert_eq!(
+        first_live[0], second_live[0],
+        "the live background message is re-sent verbatim on the retry"
+    );
+    let live_at = |messages: &[serde_json::Value]| -> usize {
+        messages
+            .iter()
+            .position(|message| {
+                message["content"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with(pet_context::LIVE_BACKGROUND_NOTE))
+            })
+            .expect("exactly one live background message was found")
+    };
+    assert_eq!(
+        live_at(&first),
+        live_at(&second),
+        "the live background message keeps its anchored position on the retry: \
+         first={first:?} retry={second:?}"
+    );
     let first_body = body(&first);
     let second_body = body(&second);
     assert!(
@@ -703,40 +747,51 @@ fn report_note_text(fixture: &Fixture) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Counterexample ①: something already ran.
+// A tool already ran: the malformed answer is still asked again once.
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_malformed_call_after_a_tool_ran_is_not_retried() {
+async fn a_malformed_call_after_a_tool_ran_is_still_retried_with_a_note() {
     let fixture = Fixture::new(
         "after-tool",
         vec![
             list_call_body(),
             malformed_call_body("exec_run", MALFORMED_ARGUMENTS),
-            text_body("this reply must never be asked for"),
+            text_body("the report now names its own inputs"),
         ],
     )
     .await;
     let report = fixture
-        .run(|config| config.budget.max_model_requests = 8)
+        .run(|config| config.budget.max_model_requests = Some(8))
         .await;
 
     assert_eq!(
         fixture.endpoint.requests(),
-        2,
-        "the read ran; re-sending would replay a turn that already has a fact"
+        3,
+        "the read ran, the unreadable answer was asked again once, the third reply answered: {}",
+        reason_text(&report)
     );
     assert_eq!(report.tool_executions, 1);
-    assert_eq!(report.terminal_state, TerminalState::Failed);
-    assert_eq!(report.reason_codes[0].code, "provider_error");
-    assert!(
-        fixture.notes().is_empty(),
-        "no note was written, because no retry was issued"
-    );
-    assert!(
-        reason_text(&report).contains("tool call"),
-        "the refusal says why: {}",
+    assert_eq!(
+        report.terminal_state,
+        TerminalState::Completed,
+        "one unreadable argument string is not the end of a long turn: {}",
         reason_text(&report)
+    );
+    assert_eq!(report.answer, "the report now names its own inputs");
+    assert!(
+        report
+            .reason_codes
+            .iter()
+            .all(|code| code.code != "provider_error"),
+        "the recovered turn carries no provider_error: {:?}",
+        reason_text(&report)
+    );
+    assert_eq!(
+        fixture.notes().len(),
+        1,
+        "one bounded note accompanies the re-ask: {:?}",
+        fixture.notes()
     );
     fixture.cleanup();
 }
@@ -756,7 +811,7 @@ async fn a_malformed_call_at_the_request_ceiling_is_not_retried() {
     )
     .await;
     let report = fixture
-        .run(|config| config.budget.max_model_requests = 1)
+        .run(|config| config.budget.max_model_requests = Some(1))
         .await;
 
     assert_eq!(
@@ -787,7 +842,7 @@ async fn a_malformed_call_with_the_token_budget_spent_is_not_retried() {
     .await;
     let report = fixture
         .run(|config| {
-            config.budget.max_model_requests = 8;
+            config.budget.max_model_requests = Some(8);
             config.budget.max_tokens = Some(1);
         })
         .await;
@@ -829,7 +884,9 @@ async fn a_cancelled_turn_is_not_retried() {
         cancel: fixture.cancel.clone(),
     });
     let report = fixture
-        .run_with(provider, |config| config.budget.max_model_requests = 8)
+        .run_with(provider, |config| {
+            config.budget.max_model_requests = Some(8)
+        })
         .await;
 
     assert_eq!(
@@ -855,30 +912,31 @@ async fn a_cancelled_turn_is_not_retried() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_second_malformed_call_still_ends_the_turn_as_provider_error() {
+async fn a_third_malformed_call_still_ends_the_turn_as_provider_error() {
     let fixture = Fixture::new(
         "still-fails",
         vec![
             malformed_call_body("exec_run", MALFORMED_ARGUMENTS),
+            malformed_call_body("exec_run", MALFORMED_TRAILING),
             malformed_call_body("exec_run", MALFORMED_TRAILING),
             text_body("this reply must never be asked for"),
         ],
     )
     .await;
     let report = fixture
-        .run(|config| config.budget.max_model_requests = 8)
+        .run(|config| config.budget.max_model_requests = Some(8))
         .await;
 
     assert_eq!(
         fixture.endpoint.requests(),
-        2,
-        "one retry, never a policy: {:?}",
+        3,
+        "the original request plus two bounded retries: {:?}",
         reason_text(&report)
     );
     assert_eq!(
         report.terminal_state,
         TerminalState::Failed,
-        "a second unreadable answer is still a failure"
+        "a third unreadable answer is still a failure"
     );
     assert_eq!(report.reason_codes[0].code, "provider_error");
     let detail = reason_text(&report);
@@ -888,21 +946,17 @@ async fn a_second_malformed_call_still_ends_the_turn_as_provider_error() {
     );
     assert!(
         detail.contains("trailing characters"),
-        "the *second* failure's own reason is the one reported: {detail}"
+        "the latest failure's own reason is the one reported: {detail}"
     );
     assert!(
         detail.contains("print(1)"),
         "the received text survives to the record, bounded: {detail}"
     );
     assert!(
-        detail.contains("retry was already issued") || detail.contains("one retry"),
-        "the record says the one retry was spent: {detail}"
+        detail.contains("2 retries were already issued"),
+        "the record says the retry allowance was spent: {detail}"
     );
-    assert_eq!(
-        fixture.tool_calls(),
-        0,
-        "neither unreadable call was dispatched"
-    );
+    assert_eq!(fixture.tool_calls(), 0, "no unreadable call was dispatched");
     fixture.cleanup();
 }
 
@@ -918,7 +972,7 @@ async fn a_well_formed_round_sequence_makes_exactly_the_requests_it_needs() {
     )
     .await;
     let report = fixture
-        .run(|config| config.budget.max_model_requests = 8)
+        .run(|config| config.budget.max_model_requests = Some(8))
         .await;
 
     assert_eq!(

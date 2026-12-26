@@ -204,6 +204,91 @@ fn an_ordinary_pdf_still_reads() {
     assert_eq!(document.pages.len(), 1);
 }
 
+/// A page whose `/Parent` is the page object itself, carrying neither `/Resources` nor
+/// `/MediaBox`.
+///
+/// `pdf_extract::get_inherited` follows `/Parent` recursively with no visited set and no depth
+/// limit. This 390-byte document used to kill `pet-harness.exe document-worker` with
+/// `STATUS_STACK_OVERFLOW` (0xC00000FD) — a process death `catch_unwind` cannot intercept.
+fn cyclic_parent_pdf() -> Vec<u8> {
+    assemble(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 3 0 R /Contents 4 0 R >>".to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ])
+}
+
+/// A page whose `/Parent` chain has `links` edges up to the `/Pages` root.
+///
+/// `links == 1` is the ordinary one-page document. The root carries the `/MediaBox` and
+/// `/Resources` the extractor looks for, so a deep chain fails only on its depth.
+fn parent_chain_pdf(links: usize) -> Vec<u8> {
+    let page_parent = if links == 1 { 2 } else { 5 };
+    let mut objects = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 595 842] /Resources << >> >>"
+            .to_string(),
+        format!("<< /Type /Page /Parent {page_parent} 0 R /Contents 4 0 R >>"),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+    ];
+    let intermediates = links.saturating_sub(1);
+    for index in 0..intermediates {
+        let id = 5 + index;
+        let parent = if index + 1 == intermediates {
+            2
+        } else {
+            id + 1
+        };
+        objects.push(format!("<< /Type /Pages /Parent {parent} 0 R >>"));
+    }
+    assemble(objects)
+}
+
+/// The defect: a `/Parent` cycle must come back as a structured refusal, not as a stack
+/// overflow that takes the whole process with it.
+#[test]
+fn a_cyclic_page_parent_is_refused_instead_of_overflowing_the_stack() {
+    let error = read(&cyclic_parent_pdf())
+        .err()
+        .expect("a page tree that points at itself is not a readable document");
+    assert!(
+        error.contains("cause: unreadable"),
+        "the refusal names its kind: {error}"
+    );
+    assert!(
+        error.contains("/Parent") && error.contains("loops back"),
+        "the refusal says what is wrong with the page tree: {error}"
+    );
+}
+
+/// The same defect in its finite form: a chain longer than any page tree is refused before the
+/// recursive climb, even though the chain does carry the inherited attributes.
+#[test]
+fn a_page_parent_chain_deeper_than_the_page_tree_limit_is_refused() {
+    let error = read(&parent_chain_pdf(257))
+        .err()
+        .expect("a 257-deep /Parent chain is refused");
+    assert!(
+        error.contains("cause: unreadable"),
+        "the refusal names its kind: {error}"
+    );
+    assert!(
+        error.contains("deeper than 256"),
+        "the refusal names the bound: {error}"
+    );
+}
+
+/// A chain at the limit is still a document, so the guard refuses loops and runaway depth
+/// without refusing the deepest tree `lopdf` itself allows.
+#[test]
+fn a_page_parent_chain_within_the_limit_still_reads() {
+    let document =
+        read(&parent_chain_pdf(256)).expect("a 256-link /Parent chain is still readable");
+    assert_eq!(document.format, "pdf");
+    assert_eq!(document.pages.len(), 1);
+}
+
 /// Truncated bytes: the parser reports an error, and the answer says which kind.
 #[test]
 fn a_truncated_pdf_returns_a_reason() {

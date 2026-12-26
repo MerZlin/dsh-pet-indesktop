@@ -440,7 +440,7 @@ fn facts_from_durable(events: &[Value], turn: &str) -> Vec<String> {
                 return None;
             }
             let digest = payload_digest(&event["payload"]).expect("payload digest");
-            Some(format!("operation:{operation}:succeeded:{digest}"))
+            Some(format!("{operation}:succeeded:{digest}"))
         })
         .collect();
     facts.sort_by(|left, right| left.as_bytes().cmp(right.as_bytes()));

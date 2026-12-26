@@ -48,14 +48,15 @@ pub struct AttemptFailure {
 
 /// The class an HTTP status maps to.
 ///
-/// 401/403 are the credential, 429 is a rate limit, 5xx is the endpoint failing on
-/// its own side, and any other 4xx is a verdict on this request. Anything else
+/// 401/403 are the credential, 408 a request timeout, 429 a rate limit and 5xx
+/// an endpoint failure. Any other 4xx is a verdict on this request. Anything else
 /// (a 1xx/3xx that reached us instead of being resolved, a code outside the
 /// defined range) is not an answer to our request at all and is treated as a
 /// protocol problem — which, like the other verdicts, is never retried.
 pub fn status_class(status: u16) -> ProviderErrorClass {
     match status {
         401 | 403 => ProviderErrorClass::Auth,
+        408 => ProviderErrorClass::Transport,
         429 => ProviderErrorClass::RateLimited,
         400..=499 => ProviderErrorClass::RequestRejected,
         500..=599 => ProviderErrorClass::ServerError,
@@ -129,7 +130,10 @@ const CONTENT_POLICY_CONDITIONS: &[&str] = &[
 /// condition" and "the status let us believe it" the same statement.
 pub fn class_from_error_body(body: &str) -> Option<ProviderErrorClass> {
     let parsed: serde_json::Value = serde_json::from_str(body).ok()?;
-    let error = parsed.get("error")?;
+    class_from_error_object(parsed.get("error")?)
+}
+
+pub(crate) fn class_from_error_object(error: &serde_json::Value) -> Option<ProviderErrorClass> {
     for field in ["code", "type", "status"] {
         let Some(code) = error.get(field).and_then(|value| value.as_str()) else {
             continue;
@@ -165,18 +169,20 @@ pub fn classify_failure(status: u16, retry_after: Option<&str>, body: &str) -> S
     }
 }
 
-/// Whether a failed `send` produced anything the endpoint could have answered.
+/// Whether a failed `execute` can be retried.
 ///
-/// A connect failure, a timeout and a request body that died in flight are all
-/// "the request never reached a verdict" and stay [`ProviderErrorClass::Transport`],
-/// which is retryable. Anything else a `send` can fail with (an unusable base URL,
-/// a malformed header) is our own fault: repeating it asks the same broken
-/// question again, so it is `Internal` and given up immediately.
-pub fn send_failure_class(connect: bool, timeout: bool, body: bool) -> ProviderErrorClass {
-    if connect || timeout || body {
-        ProviderErrorClass::Transport
-    } else {
+/// The request was already built; every error `reqwest::Client::execute` can
+/// return on the wire is a transport condition (connect failure, timeout, body
+/// write failure, connection reset/proxy drop, HTTP2 stream failure). reqwest's
+/// own `is_connect`/`is_body` flags miss some of those (notably "error sending
+/// request" after a reset), which used to classify a transient network drop as
+/// `Internal` and abandon a long turn without retrying. Only a redirect-policy
+/// failure is our own non-retryable condition.
+pub fn send_failure_class(redirect: bool) -> ProviderErrorClass {
+    if redirect {
         ProviderErrorClass::Internal
+    } else {
+        ProviderErrorClass::Transport
     }
 }
 
@@ -296,12 +302,11 @@ pub enum RetryDecision {
 /// How many times to ask again, and how long to wait between asks.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetryPolicy {
-    /// Retries *after* the first request: three means at most four requests.
+    /// Retries *after* the first request: five means at most six requests.
     pub max_retries: u32,
     /// The wait before the first retry; it doubles per retry.
     pub initial_delay: Duration,
-    /// The longest wait this policy will sit through, and the largest
-    /// `Retry-After` it is willing to honour.
+    /// Upper bound on local exponential backoff only.
     pub max_delay: Duration,
     /// Symmetric fraction of the local delay that is randomized. `0.1` spreads
     /// each wait over ±10 % so clients that failed together do not come back
@@ -312,7 +317,7 @@ pub struct RetryPolicy {
 impl Default for RetryPolicy {
     fn default() -> RetryPolicy {
         RetryPolicy {
-            max_retries: 3,
+            max_retries: 5,
             initial_delay: Duration::from_millis(500),
             max_delay: Duration::from_secs(10),
             jitter_ratio: 0.1,
@@ -338,12 +343,10 @@ impl RetryPolicy {
             return RetryDecision::GiveUp;
         }
         if let Some(asked) = retry_after {
-            // The endpoint knows its own backlog better than we do, so a header
-            // wins over our backoff — provided it fits inside the cap. A server
-            // asking for longer than we are willing to wait is telling us the
-            // request will not work soon; retrying early would be exactly the
-            // load it is trying to shed, so we stop instead.
-            return if asked > self.max_delay {
+            // Allow two minutes per explicit server wait, subject to the caller's
+            // deadline. Beyond that, stop rather than retry before the server allows.
+            const MAX_RETRY_AFTER: Duration = Duration::from_secs(120);
+            return if asked > MAX_RETRY_AFTER {
                 RetryDecision::GiveUp
             } else {
                 RetryDecision::RetryAfter(asked)
@@ -388,8 +391,7 @@ mod tests {
 
     #[test]
     fn statuses_split_into_the_classes_that_decide_retries() {
-        // 429 / 5xx / nothing-arrived are the transient three; everything else is
-        // a verdict on this request.
+        assert_eq!(status_class(408), ProviderErrorClass::Transport);
         assert_eq!(status_class(429), ProviderErrorClass::RateLimited);
         for status in [500, 502, 503, 504, 599] {
             assert_eq!(
@@ -502,30 +504,18 @@ mod tests {
     }
 
     #[test]
-    fn a_send_failure_is_retryable_only_when_nothing_was_answered() {
-        for (connect, timeout, body) in [
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
-        ] {
-            assert_eq!(
-                send_failure_class(connect, timeout, body),
-                ProviderErrorClass::Transport
-            );
-        }
-        // Our own bug: nothing about repeating it is different.
-        assert_eq!(
-            send_failure_class(false, false, false),
-            ProviderErrorClass::Internal
-        );
+    fn a_send_failure_is_a_retryable_transport_condition_except_a_redirect_loop() {
+        assert_eq!(send_failure_class(false), ProviderErrorClass::Transport);
+        assert_eq!(send_failure_class(true), ProviderErrorClass::Internal);
     }
 
     #[test]
     fn the_default_policy_is_the_documented_one() {
         let policy = RetryPolicy::default();
-        assert_eq!(policy.max_retries, 3);
+        assert_eq!(policy.max_retries, 5);
         assert_eq!(policy.initial_delay, Duration::from_millis(500));
         assert_eq!(policy.max_delay, Duration::from_secs(10));
+        assert_eq!(policy.jitter_ratio, 0.1);
     }
 
     #[test]
@@ -564,7 +554,7 @@ mod tests {
         assert_eq!(
             policy.decide(ProviderErrorClass::Transport, policy.max_retries, None, 0.5),
             RetryDecision::GiveUp,
-            "the fourth retry does not exist"
+            "the sixth retry does not exist"
         );
     }
 
@@ -611,28 +601,25 @@ mod tests {
             RetryDecision::RetryAfter(Duration::from_secs(1)),
             "the header wins over the 500ms local delay"
         );
-        // Exactly at the cap is still inside it.
-        assert_eq!(
-            policy.decide(
-                ProviderErrorClass::RateLimited,
-                0,
-                Some(policy.max_delay),
-                0.5
-            ),
-            RetryDecision::RetryAfter(policy.max_delay)
-        );
+        for status in [429, 503] {
+            for seconds in [11, 30, 120] {
+                let wait = Duration::from_secs(seconds);
+                assert_eq!(
+                    policy.decide(status_class(status), 0, Some(wait), 0.9),
+                    RetryDecision::RetryAfter(wait)
+                );
+            }
+        }
     }
 
     #[test]
     fn a_retry_after_beyond_the_cap_stops_the_retries() {
-        // Asking us to wait an hour is a "not soon" answer; retrying at our own
-        // 500ms would be the load the header is trying to shed.
         let policy = RetryPolicy::default();
         assert_eq!(
             policy.decide(
                 ProviderErrorClass::RateLimited,
                 0,
-                Some(policy.max_delay + Duration::from_secs(1)),
+                Some(Duration::from_secs(121)),
                 0.5
             ),
             RetryDecision::GiveUp

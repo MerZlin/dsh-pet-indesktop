@@ -16,13 +16,14 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use pet_kernel::ports::{
     ModelLimits, Provider, ProviderError, ProviderErrorClass, ProviderOutcome, RecordingSink,
 };
 use pet_kernel::CancelToken;
 use pet_providers::openai::{sample_request, OpenAiCompatConfig, OpenAiCompatProvider};
+use pet_providers::transport::{with_retry_waiter, RetryWaiter};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -38,11 +39,16 @@ data: [DONE]\n\n";
 enum Reply {
     /// A complete, usable stream.
     Stream,
+    Body(&'static str),
+    TruncatedBody,
     /// An error status, with an optional `Retry-After` header value.
     Status {
         code: u16,
         retry_after: Option<&'static str>,
     },
+    /// The request is read to its end and the connection is closed without a
+    /// single response byte (FIN): the client fails at the header stage.
+    CloseBeforeHeaders,
 }
 
 /// A loopback HTTP server that counts requests and answers from a script.
@@ -96,10 +102,15 @@ impl Fixture {
 
 fn response_bytes(reply: Reply) -> Vec<u8> {
     match reply {
-        Reply::Stream => format!(
+        Reply::CloseBeforeHeaders => unreachable!("closed before a response was written"),
+        Reply::Stream => response_bytes(Reply::Body(OK_STREAM)),
+        Reply::TruncatedBody => {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\nConnection: close\r\n\r\n".to_vec()
+        }
+        Reply::Body(body) => format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
-Content-Length: {}\r\nConnection: close\r\n\r\n{OK_STREAM}",
-            OK_STREAM.len()
+Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
         )
         .into_bytes(),
         Reply::Status { code, retry_after } => {
@@ -151,6 +162,9 @@ async fn serve(mut stream: TcpStream, reply: Reply) {
             Ok(read) => buffer.extend_from_slice(&chunk[..read]),
         }
     }
+    if matches!(reply, Reply::CloseBeforeHeaders) {
+        return;
+    }
     let _ = stream.write_all(&response_bytes(reply)).await;
     let _ = stream.flush().await;
     let _ = stream.shutdown().await;
@@ -165,7 +179,11 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 async fn run(fixture: &Fixture, cancel: CancelToken) -> Result<ProviderOutcome, ProviderError> {
     let provider = fixture.provider();
     let mut sink = RecordingSink::default();
-    provider.stream(sample_request(), &mut sink, cancel).await
+    with_retry_waiter(
+        RetryWaiter::new(|_| Box::pin(std::future::ready(()))),
+        provider.stream(sample_request(), &mut sink, cancel),
+    )
+    .await
 }
 
 /// A control reply pair: one retryable failure, then a real answer.
@@ -193,6 +211,118 @@ async fn a_two_hundred_stream_completes_in_one_request() {
         .expect("a 200 completes");
     assert_eq!(outcome.text, "ok");
     assert_eq!(fixture.requests(), 1);
+}
+
+const SERVER_ERROR: &str = "data: {\"error\":{\"type\":\"server_error\",\"message\":\"busy\"}}\n\n";
+
+async fn assert_stream_retry(reply: Reply) {
+    use pet_kernel::ports::{AttemptLedger, ProviderErrorStage, ATTEMPT_LEDGER};
+
+    let fixture = Fixture::start(vec![reply, Reply::Stream]).await;
+    let ledger = AttemptLedger::new(10, 100);
+    let outcome = ATTEMPT_LEDGER
+        .scope(ledger.clone(), run(&fixture, CancelToken::new()))
+        .await
+        .expect("second stream recovers");
+    assert_eq!(outcome.text, "ok");
+    assert_eq!(outcome.attempts, 2);
+    assert_eq!(fixture.requests(), 2);
+    let sent = ledger.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].failure_stage, Some(ProviderErrorStage::Stream));
+    assert_eq!(sent[1].failure_stage, None);
+}
+
+#[tokio::test]
+async fn first_frame_server_error_retries() {
+    assert_stream_retry(Reply::Body(SERVER_ERROR)).await;
+    assert_stream_retry(Reply::Body(
+        "data: {\"error\":{\"code\":\"server_error\"}}\n\ndata: [DONE]\n\n",
+    ))
+    .await;
+    assert_stream_retry(Reply::Body(
+        "data: {\"error\":{\"type\":\"upstream_error\",\"message\":\"Response ended before completion\"}}\n\n",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn empty_stream_retries_on_eof_and_short_read() {
+    assert_stream_retry(Reply::Body("")).await;
+    assert_stream_retry(Reply::TruncatedBody).await;
+}
+
+#[tokio::test]
+async fn a_finish_marker_without_content_or_tool_fragments_retries_a_broken_stream() {
+    assert_stream_retry(Reply::Body(
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn an_empty_usage_object_does_not_block_a_retry_without_content() {
+    assert_stream_retry(Reply::Body(
+        "data: {\"usage\":{}}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn stream_retry_shares_the_header_attempt_limit() {
+    let fixture = Fixture::start(vec![
+        Reply::Status {
+            code: 503,
+            retry_after: Some("0"),
+        },
+        Reply::Body(SERVER_ERROR),
+        Reply::Stream,
+    ])
+    .await;
+    let mut request = sample_request();
+    request.attempts_remaining = 2;
+    let error = fixture
+        .provider()
+        .stream(request, &mut RecordingSink::default(), CancelToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(error.class, ProviderErrorClass::ServerError);
+    assert_eq!(error.attempts, 2);
+    assert_eq!(fixture.requests(), 2);
+}
+
+#[tokio::test]
+async fn stream_retry_stops_at_output_usage_tool_fragments_or_permanent_errors() {
+    for body in [
+        "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"thinking\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":null,\"reasoning\":\"plan\"}}]}\n\ndata: {\"error\":{\"type\":\"upstream_error\"}}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"\",\"reasoning\":\"plan\"}}]}\n\ndata: {\"error\":{\"type\":\"upstream_error\"}}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]}}]}\n\n",
+        "data: {\"usage\":{\"prompt_tokens\":9}}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"reasoning\":\"plan\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"usage\":{\"prompt_tokens\":9}}\n\n",
+        "data: {\"error\":{\"message\":\"server_error\",\"type\":\"invalid_request_error\"}}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"error\":{\"type\":\"upstream_error\"}}\n\n",
+        "data: {\"error\":{\"code\":\"insufficient_quota\",\"type\":\"server_error\"}}\n\n",
+    ] {
+        let fixture = Fixture::start(vec![Reply::Body(body), Reply::Stream]).await;
+        let error = run(&fixture, CancelToken::new()).await.unwrap_err();
+        assert_eq!(error.attempts, 1, "{body}");
+        assert_eq!(fixture.requests(), 1, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn http_408_retries_within_the_same_attempt_budget() {
+    let fixture = Fixture::start(one_retry_then_success(408)).await;
+    let outcome = run(&fixture, CancelToken::new())
+        .await
+        .expect("408 then 200");
+    assert_eq!(outcome.attempts, 2);
+    assert_eq!(fixture.requests(), 2);
 }
 
 #[tokio::test]
@@ -253,35 +383,18 @@ async fn a_not_found_is_reported_after_exactly_one_request() {
 
 #[tokio::test]
 async fn a_rate_limit_is_retried_after_the_interval_the_endpoint_asked_for() {
-    let fixture = Fixture::start(vec![
+    let (outcome, waits) = run_recording_waits(vec![
         Reply::Status {
             code: 429,
-            retry_after: Some("1"),
+            retry_after: Some("30"),
         },
         Reply::Stream,
     ])
     .await;
-    let started = Instant::now();
-    let outcome = run(&fixture, CancelToken::new())
-        .await
-        .expect("the second attempt succeeds");
-    let elapsed = started.elapsed();
-    assert_eq!(outcome.text, "ok");
-    assert_eq!(fixture.requests(), 2, "one rate-limited request, one retry");
-    assert!(
-        elapsed >= Duration::from_secs(1),
-        "the second the header asked for was waited: {elapsed:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(2),
-        "and no longer than that: {elapsed:?}"
-    );
+    assert_eq!(outcome.unwrap().attempts, 2);
+    assert_eq!(waits, [Duration::from_secs(30)]);
 
-    // Positive control for the same measurement: without the header the wait is
-    // our own backoff (500 ms ± 10 % for the first retry), which is strictly
-    // less than the second the header bought above. Same code, same fixture,
-    // different header.
-    let unheaded = Fixture::start(vec![
+    let (outcome, waits) = run_recording_waits(vec![
         Reply::Status {
             code: 429,
             retry_after: None,
@@ -289,49 +402,71 @@ async fn a_rate_limit_is_retried_after_the_interval_the_endpoint_asked_for() {
         Reply::Stream,
     ])
     .await;
-    let started = Instant::now();
-    run(&unheaded, CancelToken::new())
-        .await
-        .expect("the retry succeeds");
-    let unheaded_elapsed = started.elapsed();
-    assert_eq!(unheaded.requests(), 2);
-    assert!(
-        unheaded_elapsed >= Duration::from_millis(400),
-        "the local backoff is not zero either: {unheaded_elapsed:?}"
-    );
-    assert!(
-        unheaded_elapsed < Duration::from_secs(1),
-        "without a header the wait is our 500 ms, not the endpoint's second: \
-         {unheaded_elapsed:?}"
-    );
+    assert_eq!(outcome.unwrap().attempts, 2);
+    assert_eq!(waits.len(), 1);
+    assert!((Duration::from_millis(450)..=Duration::from_millis(550)).contains(&waits[0]));
+}
+
+async fn run_recording_waits(
+    replies: Vec<Reply>,
+) -> (Result<ProviderOutcome, ProviderError>, Vec<Duration>) {
+    let fixture = Fixture::start(replies).await;
+    let waited = Arc::new(Mutex::new(Vec::new()));
+    let recorder = Arc::clone(&waited);
+    let waiter = RetryWaiter::new(move |duration| {
+        recorder.lock().unwrap().push(duration);
+        Box::pin(std::future::ready(()))
+    });
+    let provider = fixture.provider();
+    let mut sink = RecordingSink::default();
+    let result = with_retry_waiter(
+        waiter,
+        provider.stream(sample_request(), &mut sink, CancelToken::new()),
+    )
+    .await;
+    let waits = waited.lock().unwrap().clone();
+    assert_eq!(fixture.requests(), waits.len() + 1);
+    (result, waits)
+}
+
+#[tokio::test]
+async fn the_retry_backoff_is_waited_on_the_injected_waiter() {
+    let (outcome, waits) = tokio::time::timeout(
+        Duration::from_secs(3),
+        run_recording_waits(vec![
+            Reply::Status {
+                code: 503,
+                retry_after: Some("120"),
+            },
+            Reply::Body(SERVER_ERROR),
+            Reply::Stream,
+        ]),
+    )
+    .await
+    .expect("virtual backoff must not wait 120 real seconds");
+    let outcome = outcome.unwrap();
+    assert_eq!(outcome.text, "ok");
+    assert_eq!(outcome.attempts, 3);
+    assert_eq!(waits.len(), 2);
+    assert_eq!(waits[0], Duration::from_secs(120));
+    assert!((Duration::from_millis(900)..=Duration::from_millis(1100)).contains(&waits[1]));
 }
 
 #[tokio::test]
 async fn persistent_server_failures_stop_after_the_retry_bound() {
-    let fixture = Fixture::start(vec![Reply::Status {
+    let (outcome, waits) = run_recording_waits(vec![Reply::Status {
         code: 503,
         retry_after: None,
     }])
     .await;
-    let started = Instant::now();
-    let error = run(&fixture, CancelToken::new())
-        .await
-        .expect_err("503 never succeeds");
-    let elapsed = started.elapsed();
+    let error = outcome.expect_err("503 never succeeds");
     assert_eq!(error.class, ProviderErrorClass::ServerError);
-    assert_eq!(
-        fixture.requests(),
-        4,
-        "the first request plus three retries, and then it stops"
-    );
-    assert!(
-        elapsed >= Duration::from_secs(3),
-        "the three backoffs were actually waited: {elapsed:?}"
-    );
-    assert!(
-        elapsed < Duration::from_secs(8),
-        "and the fourth request never came: {elapsed:?}"
-    );
+    assert_eq!(error.attempts, 6);
+    assert_eq!(waits.len(), 5);
+    for (index, wait) in waits.iter().enumerate() {
+        let base = Duration::from_millis(500 << index);
+        assert!((base.mul_f64(0.9)..=base.mul_f64(1.1)).contains(wait));
+    }
 
     // Positive control: the same endpoint failing once and then answering does
     // complete, so the failure above is "it never recovered", not "5xx is fatal".
@@ -360,46 +495,19 @@ async fn a_refused_connection_is_retryable_and_bounded() {
             .expect("bind loopback");
         listener.local_addr().expect("local address")
     };
-    // What one refused connect costs on this host. Windows spends ~2 s on a
-    // refused loopback connect, so the attempt bound cannot be read off the clock
-    // without knowing that — measuring it here keeps the assertion meaningful on
-    // any platform instead of hard-coding one platform's latency.
-    let single = Instant::now();
-    assert!(
-        TcpStream::connect(address).await.is_err(),
-        "the port must have no listener"
-    );
-    let single = single.elapsed();
     let limits = ModelLimits::declared(131_072, 8_192).expect("declared limits");
     let config = OpenAiCompatConfig::new(&format!("http://{address}"), "test-model", limits);
     let provider =
         OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
-    let started = Instant::now();
     let mut sink = RecordingSink::default();
-    let error = provider
-        .stream(sample_request(), &mut sink, CancelToken::new())
-        .await
-        .expect_err("nothing is listening");
-    let elapsed = started.elapsed();
-    let class = error.class;
-    assert_eq!(
-        class,
-        ProviderErrorClass::Transport,
-        "a refused connection is a transport fault, not a verdict on the request"
-    );
-    assert!(
-        elapsed >= Duration::from_secs(3),
-        "the three backoffs were waited, so it really was retried: {elapsed:?}"
-    );
-    // Four attempts pay four refused connects plus 500 ms + 1 s + 2 s of backoff;
-    // a fifth attempt would need another connect and another 4 s and so land
-    // outside this ceiling. That is the bound: the loop stops, it does not spiral.
-    let ceiling = single * 5 + Duration::from_secs(5);
-    assert!(
-        elapsed < ceiling,
-        "one refused connect costs {single:?} here, so four attempts fit in {ceiling:?}; \
-         {elapsed:?} means the retries were not bounded"
-    );
+    let error = with_retry_waiter(
+        RetryWaiter::new(|_| Box::pin(std::future::ready(()))),
+        provider.stream(sample_request(), &mut sink, CancelToken::new()),
+    )
+    .await
+    .expect_err("nothing is listening");
+    assert_eq!(error.class, ProviderErrorClass::Transport);
+    assert_eq!(error.attempts, 6);
 
     // Positive control: the identical call against a live endpoint completes, so
     // the Transport class above comes from the absence of a listener and not from
@@ -421,27 +529,18 @@ async fn cancelling_during_the_backoff_sends_nothing_further() {
     .await;
     let cancel = CancelToken::new();
     let token = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+    let waiter = RetryWaiter::new(move |delay| {
+        assert_eq!(delay, Duration::from_secs(1));
         token.cancel("user_stop", "2026-01-01T00:00:00.000Z");
+        Box::pin(std::future::pending())
     });
-    let error = run(&fixture, cancel)
+    let provider = fixture.provider();
+    let mut sink = RecordingSink::default();
+    let error = with_retry_waiter(waiter, provider.stream(sample_request(), &mut sink, cancel))
         .await
         .expect_err("the turn was cancelled");
     assert_eq!(error.class, ProviderErrorClass::Cancelled);
-    assert_eq!(
-        fixture.requests(),
-        1,
-        "the retry that was waiting was never sent"
-    );
-    // Wait past the instant the retry would have landed, so "nothing was sent" is
-    // observed rather than assumed.
-    tokio::time::sleep(Duration::from_millis(1_200)).await;
-    assert_eq!(
-        fixture.requests(),
-        1,
-        "no request reached the endpoint after the cancellation"
-    );
+    assert_eq!(fixture.requests(), 1);
 
     // Positive control: the same fixture, not cancelled, does produce the second
     // request — so the count above is the cancellation's doing.
@@ -481,4 +580,25 @@ async fn an_already_cancelled_turn_sends_nothing_at_all() {
         .await
         .expect("a live token completes");
     assert_eq!(control.requests(), 1);
+}
+
+// -- A send failure after the request was read is retried as transport ------------
+
+#[tokio::test]
+async fn a_header_stage_close_after_the_request_was_read_is_retried_as_transport() {
+    // The endpoint accepted the connection and read the whole request before closing
+    // without a status line. `reqwest::Client::execute` reports that as a transport
+    // error, so the adapter retries it under the retry policy just like every other
+    // send failure; a transient proxy reset must not abandon a long turn.
+    let fixture = Fixture::start(vec![Reply::CloseBeforeHeaders, Reply::Stream]).await;
+    let outcome = run(&fixture, CancelToken::new())
+        .await
+        .expect("a closed connection before headers is retried and the second reply succeeds");
+    assert_eq!(outcome.finish_reason, pet_kernel::event::FinishReason::Stop);
+    assert_eq!(outcome.attempts, 2, "the second attempt is counted");
+    assert_eq!(
+        fixture.requests(),
+        2,
+        "the transport failure is retried once here"
+    );
 }

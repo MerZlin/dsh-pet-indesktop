@@ -13,6 +13,7 @@ use pet_harness::{run_one_shot, ApprovalPolicy, Harness, HarnessConfig};
 use pet_kernel::CancelToken;
 
 mod clap_lite;
+mod replay_entry;
 #[path = "harness/tool_registry.rs"]
 mod tool_registry;
 
@@ -25,6 +26,17 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+const TOKIO_WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+
+fn async_runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        // Nested parent/child turn polling exceeds Tokio's 2 MiB default on Windows.
+        .thread_stack_size(TOKIO_WORKER_STACK_BYTES)
+        .build()
+        .map_err(|error| format!("cannot start the runtime: {error}"))
 }
 
 fn real_main() -> Result<i32, String> {
@@ -42,6 +54,7 @@ fn real_main() -> Result<i32, String> {
         "acp" => acp(args),
         "run" => run(args),
         "verify-artifacts" => verify_artifacts(args),
+        "verify-delivery" => verify_delivery(args),
         "doctor" => doctor(args),
         // W15-D4: the two surfaces a page or a script asks about *without* opening a store —
         // the skill catalogue the model sees, and what talking to each declared MCP server
@@ -79,12 +92,13 @@ fn help_text() -> String {
         "pet-harness — the Rust harness\n\n\
          USAGE:\n  \
          pet-harness serve --root <dir> [--profile <id>] [--workspace <dir>] [--workspace-id <id>] [--assistant-id <id>] [--connection-id <id>] [--memory on|off] [--stdio] \
-         [--script <file> | --provider openai --model <id> [--base-url <url>] \
-         [--api-key-env <name>] [--auth-mode bearer|none]] [--context-window <tokens>] [--max-output-tokens <tokens>] \
-         [--model-config <file>] [--capabilities <json|@file>] [--max-tokens <n>] [--budget-tokens <n>] [--approval ask|allow|deny] [--exec-tier read-only|workspace|host-auto] [--allow-interpreters] [--process-memory-mib <n>] [--process-cpu-seconds <n>] [--test-tools] [--reasoning-effort none|low|medium|high]\n  \
-         pet-harness run --root <dir> --task <file.json> [same provider flags] [--budget-tokens <n>] [--verification <spec.json>] [--verify-timeout-ms <n>] [--approval ask|allow|deny] [--max-requests <n>] [--max-wall-clock-ms <n>] [--retention-events <n>] [--task-children 0..4] [--process-memory-mib <n>] [--process-cpu-seconds <n>] [--test-tools]\n  \
+         [--script <file> | --provider openai|anthropic|gemini|responses|replay --model <id> [--base-url <url>] \
+         [--api-key-env <name>] [--auth-mode bearer|none] [--fixture <path>]] [--context-window <tokens>] [--max-output-tokens <tokens>] \
+         [--model-config <file>] [--capabilities <json|@file>] [--max-tokens <n>] [--budget-tokens <n>] [--progress-repeat-warn <n,n,...>] [--progress-repeat-stop <n>] [--progress-stall-warn <n,n,...>] [--progress-stall-stop <n>] [--progress-failure-warn <n,n,...>] [--progress-failure-stop <n>] [--approval ask|allow|deny] [--exec-tier read-only|workspace|host-auto] [--allow-interpreters] [--process-memory-mib <n>] [--process-cpu-seconds <n>] [--test-tools] [--step-ceiling-hook] [--reasoning-effort none|minimal|low|medium|high|xhigh|max]\n  \
+         pet-harness run --root <dir> --task <file.json> [same provider flags] [--fixture <path>] [--record <path>] [--budget-tokens <n>] [--progress-repeat-warn <n,n,...>] [--progress-repeat-stop <n>] [--progress-stall-warn <n,n,...>] [--progress-stall-stop <n>] [--progress-failure-warn <n,n,...>] [--progress-failure-stop <n>] [--verification <spec.json>] [--verify-timeout-ms <n>] [--approval ask|allow|deny] [--max-requests <n>] [--max-wall-clock-ms <n>] [--retention-events <n>] [--task-children 0..4] [--process-memory-mib <n>] [--process-cpu-seconds <n>] [--test-tools] [--step-ceiling-hook]\n  \
          pet-harness import --root <store> --bundle <dir> [--profile <id>] [--dry-run]\n  \
          pet-harness verify-artifacts --manifest <file.json>\n  \
+         pet-harness verify-delivery --deliverable <dir> [--out <dir>] [--entry <file>] [--evidence-query <query>] [--browser-executable <path>] [--python <path>] [--timeout-ms <ms>] [--block-external]\n  \
          pet-harness doctor --root <dir>\n  \
          pet-harness reason-codes\n  \
          pet-harness version\n\n\
@@ -95,6 +109,20 @@ fn help_text() -> String {
          report. It never opens the store, so it can run while the harness\n\
          that started it holds the single-writer lease. A pass covers landing and structure\n\
          only — no functional or content check is performed.\n\n\
+         `verify-delivery` runs the bundled isolated-delivery probe: it copies the deliverable\n\
+         (skipping node_modules, VCS and .dsh-delivery-evidence) to a clean root, serves that\n\
+         copy over local HTTP and checks default-page state, image naturalWidth, failed\n\
+         requests, interactions, multi-phase screenshots and subpath deployment in headless\n\
+         Chromium via Python Playwright and Pillow (PET_PYTHON or --python selects the\n\
+         interpreter; DELIVERY_PROBE_CHROMIUM or --browser-executable overrides Chromium).\n\
+         It prints one JSON object and opens no store. It NEVER exits 0: exit 1 means probe\n\
+         fail (fresh browser run with failed checks; blocker/major failures can support\n\
+         substantive findings), exit 4 means probe ran with no blocker/major fail but\n\
+         quality and unverified checks remain unverified, exit 3 means browser evidence\n\
+         is unavailable or untrusted (missing browser/Playwright/Pillow, timeout, probe\n\
+         error, unreadable/stale result or tree fingerprint mismatch) and exit 2 means\n\
+         unusable arguments. qualityVerdict is always \"unverified\" — aesthetics, motion\n\
+         direction and semantic fidelity stay with the reviewer.\n\n\
          A model's contextWindow is a fact: it is declared, never defaulted. The first source \
          that states it wins: --context-window, then the product model config (--model-config), \
          then the provider's own GET /models listing. A model none of them gives a window for is \
@@ -142,44 +170,76 @@ fn help_text() -> String {
          file's path), tools are still offered, and reasoning is still requested, because \
          withholding those would break every deployment that never declared anything. Declared \
          absent, they are withheld.\n\n\
-         --reasoning-effort states how deep this run wants the model to think: none, low, medium \
-         or high. It is an *intent*, and the level only reaches the wire when two more things hold: \
-         the connection speaks `reasoning_effort` (openai_chat) or `reasoning.effort` \
-         (openai_responses), and the model declares that level in `reasoningEfforts`. A model that \
-         declared nothing is sent no such field at all - an undeclared level is an upstream 4xx, \
-         not a deeper thought. Unstated, every request is byte-for-byte what it was before this \
-         flag existed, and the endpoint keeps its own default. `--reasoning-effort none` is the \
-         same wire value the per-request downgrade writes (`reasoning_effort: \"none\"`), and it \
-         never needs a declaration. The Messages and GenerateContent adapters have no such field: \
-         they say so on stderr and the run continues.\n\n\
-         --budget-tokens is the whole turn's token gate, not a second answer ceiling: it bounds \
-         what every request in the turn spends together, so it is a spend limit across requests \
-         rather than the size of any one context. Unstated, the gate is what the turn can spend \
-         at most given the gates it already has — --max-requests requests, each of which must fit \
-         the model's declared contextWindow — so it is derived from the turn and never from the \
-         window alone: a gate equal to one window is spent after a request or two and stops the \
-         turn before compaction or an answer can happen. Stated, it replaces that gate and is not \
-         clamped to the window. --max-requests and the wall-clock ceiling are \
-         separate budgets and stay in force either way; --max-wall-clock-ms states that \
-         ceiling, and unstated it is 30 minutes.\n\n\
+         --reasoning-effort states how deep this run wants the model to think: none, minimal, \
+         low, medium, high, xhigh or max (the vocabulary providers declare). It is an *intent*, \
+         and the level only reaches the wire when two more things hold: the connection speaks \
+         `reasoning_effort` (openai_chat) or `reasoning.effort` (openai_responses), and the model \
+         declares that level in `reasoningEfforts` (from the provider's own `/models` declaration, \
+         the catalog or the product's model config). A model that declared nothing is sent no such \
+         field at all - an undeclared level is an upstream 4xx, not a deeper thought. Unstated, \
+         every request is byte-for-byte what it was before this flag existed, and the endpoint \
+         keeps its own default. `--reasoning-effort none` is the same wire value the per-request \
+         downgrade writes (`reasoning_effort: \"none\"`), and it never needs a declaration. The \
+         Messages and GenerateContent adapters have no such field: they say so on stderr and the \
+         run continues.\n\n\
+         --budget-tokens states an explicit whole-turn cumulative token ceiling, not a second \
+         answer ceiling: it bounds what every request in the turn spends together rather than \
+         the size of any one context. Unstated, there is no whole-turn token ceiling and none \
+         is derived from --max-requests or the model's contextWindow; each single request is \
+         still bounded by the model's declared contextWindow and output ceiling, and the turn \
+         is bounded by the wall clock when stated and, when explicitly configured, the loop's \
+         progress, repeat and failure shape ceilings. Stated, the ceiling is not clamped to the \
+         window. --max-wall-clock-ms states the wall-clock ceiling; unstated, no wall-clock \
+         ceiling is imposed.\n\n\
+         --progress-repeat-warn / --progress-repeat-stop, --progress-stall-warn / \
+         --progress-stall-stop and --progress-failure-warn / --progress-failure-stop configure \
+         the warning-first shape ceilings. Warning flags take comma-separated strictly \
+         increasing positive integers; stop flags take one positive integer strictly greater \
+         than the last warning step. Unstated, the stop flags are disabled: the shape guard \
+         warns only and never stops the turn on a fixed count. Warning defaults are repeat \
+         3,5,8, stall 12,24 and failure 3,6,9. Invalid values are refused before the store is \
+         opened.\n\n\
          --verify-timeout-ms sets the independent verification command deadline in milliseconds. \
          It must be between pet-loop's minimum and maximum; unstated, pet-loop's existing default applies.\n\n\
-         --max-requests counts **work** requests. A turn that reaches the ceiling stops \
-         working, and is then allowed exactly one further request with no tools attached, so \
-         the answer it already earned can reach the user: a ceiling of N can therefore cost \
-         N+1 requests, and the turn's own record says both numbers (`modelCalls` is the total, \
-         the budget code names the ceiling and the one wrap-up). A model that ignores the \
-         ceiling does not get a third. The token gate above is not widened by that request.\n\n\
+         --max-requests states an explicit hard ceiling on **work** requests. Unstated, there is \
+         no request-count ceiling and a normal long turn may make hundreds of requests. When \
+         stated, a turn that reaches the ceiling stops working, and is then allowed exactly one \
+         further request with no tools attached, so the answer it already earned can reach the \
+         user: a ceiling of N can therefore cost N+1 requests, and the turn's own record says \
+         both numbers (`modelCalls` is the total, the budget code names the ceiling and the one \
+         wrap-up). A model that ignores the ceiling does not get a third. An explicit token \
+         ceiling above is not widened by that request.\n\n\
          The `serve` endpoint is one named pipe per profile (Unix: one socket). `--stdio` serves\n\
          the same protocol over this process's stdin/stdout.\n\n\
          A launch names its model backend: `--script <file>` for a recorded turn, or `--provider` \
          with `--model <id>` for a real endpoint. Naming neither is a refusal with a non-zero \
          exit - not a placeholder turn - because a process that accepts work and can never answer \
          anything looks alive and is not.\n\n\
-         --test-tools offers the test surface (`test.sleep`) beside the production tools. It \n\
-         exists so a test can hold a turn open and then cancel or kill it; a production turn \n\
-         never has it, and no environment variable turns it on — the flag on this command line \n\
-         is the only switch.\n\n\
+         --provider replay turns a recorded fixture into a model backend with no socket: the \
+         fixture answers the turn, and a request the fixture did not record is refused with the \
+         typed `fixture_miss` and a non-zero exit instead of falling back to the network. \
+         --fixture <path> names that recording and is required by `--provider replay`; a fixture \
+         that records wire exchanges is decoded by the adapter's own codec, so the bytes are \
+         read the same way a socket would read them. `run --record <path>` is the other half: it \
+         wraps the live provider in the existing recorder for one turn and writes the fixture. \
+         A recording covers every request the turn made, in order: a turn that dispatches a \
+         tool and asks again is recorded as two requests, and the replay answers request n \
+         with request n's recorded answer - never with a later one served early, and never by \
+         falling back to the network. Recording and replaying turn off the per-request \
+         `[environment]` tail, because its git state is a fact about this checkout and the \
+         fixture has to name the turn, not the machine. Neither flag changes the redaction \
+         rule: the recorder's own sanitizer writes the file.\n\n\
+         --test-tools offers the test surface (`test.sleep`, `test.gate`) beside the production \n\
+         tools. It exists so a test can hold a turn open and then cancel or kill it, or — for \n\
+         `test.gate` — hold it until the test's own loopback endpoint says go; a production \n\
+         turn never has either, and no environment variable turns them on — the flag on this \n\
+         command line is the only switch.\n\n\
+         --step-ceiling-hook registers the builtin step-ceiling guard on the loop's runtime \n\
+         hook surface. The loop enforces that ceiling inline either way, so the turn's terminal \n\
+         and events are the same with the flag on or off; it is the statement that decides \n\
+         whether the guard reaches a turn through the hook point instead of only through the \n\
+         inline check. Unstated, nothing is registered and the turn is byte-for-byte the one \n\
+         before this surface existed.\n\n\
          `reason-codes` prints one JSON object: the terminal reason-code registry this build \n\
          writes, one array per terminal state. It opens no store and starts no model, so a \n\
          script can ask what this build accepts without running anything."
@@ -243,7 +303,7 @@ fn reason_codes() -> Result<i32, String> {
 /// Strict on purpose: `--context-window abc`, `--context-window 0` and a negative
 /// number used to be swallowed by `parse().ok().unwrap_or(512)`, which silently ran
 /// the turn against a ceiling nobody chose.
-fn command_line_limit(args: &Args, name: &str) -> Result<Option<u64>, String> {
+pub(crate) fn command_line_limit(args: &Args, name: &str) -> Result<Option<u64>, String> {
     // The parser stores keys without the `--` prefix it strips; the message keeps the
     // spelling the operator typed.
     let flag = format!("--{name}");
@@ -258,6 +318,117 @@ fn command_line_limit(args: &Args, name: &str) -> Result<Option<u64>, String> {
         return Err(format!("{flag} must be at least 1, got {raw:?}"));
     }
     Ok(Some(parsed))
+}
+
+/// One comma-separated, strictly ascending list of positive threshold steps.
+///
+/// An empty list is refused by the flag parser only when the value is present-but-blank;
+/// callers that want no warning step use the programmatic `ProgressLimits` value directly.
+fn parse_progress_thresholds(raw: &str, flag: &str) -> Result<Vec<u64>, String> {
+    if raw.trim().is_empty() {
+        return Err(format!(
+            "{flag} must be a comma-separated list of positive integers, got {raw:?}"
+        ));
+    }
+    let mut values = Vec::new();
+    for item in raw.split(',') {
+        let item = item.trim();
+        let value: u64 = item.parse().map_err(|_| {
+            format!("{flag} must be a comma-separated list of positive integers, got {raw:?}")
+        })?;
+        if value == 0 {
+            return Err(format!(
+                "{flag} thresholds must be at least 1, got {value:?}"
+            ));
+        }
+        if let Some(previous) = values.last().copied() {
+            if value <= previous {
+                return Err(format!(
+                    "{flag} thresholds must be strictly increasing, got {previous} then {value} \
+                     in {raw:?}"
+                ));
+            }
+        }
+        values.push(value);
+    }
+    Ok(values)
+}
+
+/// `0` is the disabled default, not an explicit flag value (the flag parser refuses an
+/// explicit `0`), so only an enabled stop needs to sit above the warning steps.
+fn validate_progress_stop(
+    stop_flag: &str,
+    stop: u64,
+    warnings: &[u64],
+    warn_flag: &str,
+) -> Result<(), String> {
+    if stop == 0 {
+        return Ok(());
+    }
+    if let Some(last) = warnings.last().copied() {
+        if stop <= last {
+            return Err(format!(
+                "{stop_flag} ({stop}) must be greater than the last warning threshold ({last}) \
+                 from {warn_flag}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Applies the optional shape-ceiling flags onto the loop's defaults.
+///
+/// The product exposes no UI for these thresholds by default; a deployment can override them
+/// through the launch arguments (`assistant_harness_args` in the product / deployment
+/// configuration), which reach this CLI. Unstated flags leave [`pet_loop::progress::ProgressLimits::default`]
+/// byte-for-byte in place.
+fn apply_progress_thresholds(
+    args: &Args,
+    limits: &mut pet_loop::progress::ProgressLimits,
+) -> Result<(), String> {
+    let repeat_warn = match args.value("progress-repeat-warn") {
+        Some(raw) => parse_progress_thresholds(&raw, "--progress-repeat-warn")?,
+        None => limits.repeat_warning_thresholds.clone(),
+    };
+    let stall_warn = match args.value("progress-stall-warn") {
+        Some(raw) => parse_progress_thresholds(&raw, "--progress-stall-warn")?,
+        None => limits.stall_warning_thresholds.clone(),
+    };
+    let failure_warn = match args.value("progress-failure-warn") {
+        Some(raw) => parse_progress_thresholds(&raw, "--progress-failure-warn")?,
+        None => limits.failure_warning_thresholds.clone(),
+    };
+    let repeat_stop =
+        command_line_limit(args, "progress-repeat-stop")?.unwrap_or(limits.max_repeats);
+    let stall_stop =
+        command_line_limit(args, "progress-stall-stop")?.unwrap_or(limits.max_stall_steps);
+    let failure_stop = command_line_limit(args, "progress-failure-stop")?
+        .unwrap_or(limits.max_consecutive_failures);
+    validate_progress_stop(
+        "--progress-repeat-stop",
+        repeat_stop,
+        &repeat_warn,
+        "--progress-repeat-warn",
+    )?;
+    validate_progress_stop(
+        "--progress-stall-stop",
+        stall_stop,
+        &stall_warn,
+        "--progress-stall-warn",
+    )?;
+    validate_progress_stop(
+        "--progress-failure-stop",
+        failure_stop,
+        &failure_warn,
+        "--progress-failure-warn",
+    )?;
+    limits.repeat_warning_thresholds = repeat_warn;
+    limits.max_repeats = repeat_stop;
+    limits.stall_warning_thresholds = stall_warn;
+    limits.max_stall_steps = stall_stop;
+    limits.failure_warning_thresholds = failure_warn;
+    limits.max_consecutive_failures = failure_stop;
+    Ok(())
 }
 
 /// The ceilings a started process runs under, from the flags that declare them.
@@ -367,8 +538,9 @@ fn reasoning_effort(args: &Args) -> Result<pet_providers::ReasoningEffort, Strin
     };
     pet_providers::ReasoningEffort::parse(&raw).ok_or_else(|| {
         format!(
-            "--reasoning-effort {raw:?} is not a level; use none, low, medium or high \
-             (leave the flag out to say nothing and let the endpoint keep its own default)"
+            "--reasoning-effort {raw:?} is not a level; use none, minimal, low, medium, high, \
+             xhigh or max (leave the flag out to say nothing and let the endpoint keep its own \
+             default)"
         )
     })
 }
@@ -658,11 +830,16 @@ fn build_config(args: &Args) -> Result<HarnessConfig, String> {
     config
         .policy
         .declare_exec_tier(exec_tier, args.flag("allow-interpreters"))?;
-    // The operator's explicit ask for the test surface (`test.sleep`). `pet-tools` keeps
-    // that probe out of the production registry (H0-B14/F15), so a test that spawns this
-    // binary has to name it on the command line; an environment variable would let it
-    // appear in a production process with nothing to show for it.
+    // The operator's explicit ask for the test surface (`test.sleep`, `test.gate`).
+    // `pet-tools` keeps those probes out of the production registry (H0-B14/F15), so a test
+    // that spawns this binary has to name it on the command line; an environment variable
+    // would let it appear in a production process with nothing to show for it.
     config.test_tools = args.flag("test-tools");
+    // The loop-side extension surface, made reachable from a launch: the builtin
+    // `StepCeilingGuard` is registered as a runtime hook when this flag is stated. It is a
+    // launch statement for the same reason `--test-tools` is, and unstated it installs
+    // nothing, so a process that does not name it behaves exactly as before.
+    config.step_ceiling_hook = args.flag("step-ceiling-hook");
     // The host product's capability declaration (B10/B11) is one environment variable read
     // once, in `host_declaration`, so every later construction of the tool table — and the
     // sibling `skills` and `mcp` commands — see the same text. Absent = nothing declared = the
@@ -680,22 +857,51 @@ fn build_config(args: &Args) -> Result<HarnessConfig, String> {
         config.loop_config.model_id = model;
     }
     if let Some(provider_id) = args.value("provider") {
-        // One flag, one protocol: `--provider` is *which wire this process speaks*, so the
-        // snapshot `runtime.describe` reports is the same fact the adapter encodes. A
-        // deployment that passes nothing keeps the first protocol, byte for byte. The value
-        // may be the short spelling or the protocol id the panel stores (`provider_protocol`).
-        match provider_protocol(&provider_id) {
-            Some(protocol) => config.protocol = protocol.to_string(),
-            None => {
+        // `replay` is a backend, not a wire: the fixture is the provider. It is not in
+        // `SUPPORTED_PROTOCOLS` (that list is what a real connection may save), so it is
+        // stated here before the protocol lookup can refuse it as an unknown provider.
+        if provider_id == "replay" {
+            config.protocol = "replay".to_string();
+            if args.value("fixture").is_none() {
+                return Err(
+                    "--provider replay needs --fixture <path>: there is no live endpoint behind \
+                     it to ask"
+                        .to_string(),
+                );
+            }
+            if args.value("record").is_some() {
+                return Err(
+                    "--record writes a live turn and --provider replay answers from a fixture; \
+                     one launch cannot be both"
+                        .to_string(),
+                );
+            }
+        } else {
+            // One flag, one protocol: `--provider` is *which wire this process speaks*, so the
+            // snapshot `runtime.describe` reports is the same fact the adapter encodes. A
+            // deployment that passes nothing keeps the first protocol, byte for byte. The value
+            // may be the short spelling or the protocol id the panel stores (`provider_protocol`).
+            match provider_protocol(&provider_id) {
+                Some(protocol) => config.protocol = protocol.to_string(),
+                None => {
+                    return Err(format!(
+                        "--provider {provider_id} is not a provider this build knows; use \
+                         `openai` for any OpenAI-compatible endpoint, `anthropic` for the \
+                         Messages protocol, `gemini` for GenerateContent, `responses` for the \
+                         Responses protocol, `replay` for a recorded fixture (with `--fixture`), \
+                         or `--script <file>` for the scripted one"
+                    ))
+                }
+            }
+            if args.value("fixture").is_some() {
+                let spelling = launch_spelling(provider_protocol(&provider_id).unwrap_or_default());
                 return Err(format!(
-                    "--provider {provider_id} is not a provider this build knows; use \
-                     `openai` for any OpenAI-compatible endpoint, `anthropic` for the \
-                     Messages protocol, `gemini` for GenerateContent, `responses` for the \
-                     Responses protocol (or the protocol id itself), or `--script <file>` \
-                     for the scripted one"
-                ))
+                    "--fixture belongs to `--provider replay`; {spelling} does not read a fixture"
+                ));
             }
         }
+    } else if args.value("fixture").is_some() {
+        return Err("--fixture needs --provider replay".to_string());
     }
     // The caller's own ceiling for one answer. It narrows the model's declaration
     // instead of standing in for it; the declaration itself comes from
@@ -722,15 +928,16 @@ fn build_config(args: &Args) -> Result<HarnessConfig, String> {
             ));
         }
     }
-    // The whole-turn token gate. Unstated, it is derived from the turn's own request
-    // ceiling and the model's declared window — resolved per turn, because only the
-    // provider knows which model this is, and never from the window alone (that made the
-    // spend gate a second window and pre-empted both compaction and the answer);
-    // stated, the caller's number replaces it and is not clamped to the window.
+    // The whole-turn token gate exists only when the caller states one. Unstated means no
+    // cumulative token ceiling: it is not derived from the request count or the model's
+    // window. Stated, the number is not clamped to the window.
     config.loop_config.budget.max_tokens = command_line_limit(args, "budget-tokens")?;
-    // The request ceiling is a separate budget on purpose: the token ceiling cannot
-    // bound a turn that keeps re-sending a small context, and the output ceiling only
-    // decides whether one answer is big enough to hold a tool call.
+    // Warning-first shape ceilings are configurable per launch (positive integers, strictly
+    // increasing warning steps, stop strictly above the last warning). Unstated keeps the
+    // defaults.
+    apply_progress_thresholds(args, &mut config.loop_config.progress)?;
+    // Optional explicit request ceiling. Default is none: a normal long turn is not
+    // bounded by a fixed request count.
     // Subtasks (D6): how many children one turn may run at once. `0` is the honest off switch —
     // task tools leave model requests; the runtime snapshot explains why with HG-U-TASKS.
     if let Some(children) = args.value("task-children") {
@@ -747,6 +954,14 @@ fn build_config(args: &Args) -> Result<HarnessConfig, String> {
     }
     config.loop_config.turn_checkpoints = args.flag("turn-checkpoints");
     config.loop_config.resource_budget = args.flag("resource-budget");
+    // A fixture is a statement about the turn, not about this checkout. The environment
+    // tail names the branch, the last commit and the dirty counts — facts that change the
+    // request digest on every commit — so a launch that records or replays leaves it out.
+    // The workspace path itself is normalized by the digest (see
+    // `ReplayFixture::request_digest_with_workspace`), so the remaining request is portable.
+    if args.value("record").is_some() || args.value("provider").as_deref() == Some("replay") {
+        config.loop_config.environment_tail = false;
+    }
     if let Some(requests) = args.value("max-requests") {
         let parsed: u64 = requests
             .parse()
@@ -754,7 +969,7 @@ fn build_config(args: &Args) -> Result<HarnessConfig, String> {
         if parsed == 0 {
             return Err("--max-requests must be at least 1".to_string());
         }
-        config.loop_config.budget.max_model_requests = parsed;
+        config.loop_config.budget.max_model_requests = Some(parsed);
         config.loop_config.request_limit_explicit = true;
     }
     // The wall clock is the third budget dimension, and it had no way to be stated: a run
@@ -905,6 +1120,21 @@ async fn provider_from_args(
 /// One resolution, two readers: the adapter needs the URL and the key, and the loop's cache
 /// identity needs the connection and the **normalized** endpoint of the very same target. A
 /// caller that resolved twice could book an identity for an endpoint it is not dialling.
+/// The workspace root this launch will state, spelled the way the harness prompt spells it.
+///
+/// `build_config` has already created the directory by the time a provider is built, so
+/// `display_path` resolves it to the same canonical text the system prompt carries. Record
+/// and replay both digest requests with this text normalized, so the fixture does not name
+/// the checkout it was taken in.
+fn workspace_root_for(args: &Args) -> String {
+    let root = args.value("root").map(PathBuf::from).unwrap_or_default();
+    let workspace = args
+        .value("workspace")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("workspace"));
+    pet_kernel::paths::display_path(&workspace)
+}
+
 async fn provider_and_target(
     args: &Args,
     product_config: Option<pet_providers::ProductModelConfig>,
@@ -915,6 +1145,17 @@ async fn provider_and_target(
     ),
     String,
 > {
+    // A fixture is its own backend: it has no URL, no key and no discovery step, so it is
+    // resolved before anything below can ask a wire for facts. The `--base-url` this launch
+    // may carry is deliberately not read — that is what makes "replay with the endpoint
+    // unreachable" a proof rather than a claim.
+    if args.value("provider").as_deref() == Some("replay") {
+        return replay_entry::replay_provider_and_target(
+            args,
+            product_config,
+            &workspace_root_for(args),
+        );
+    }
     let command_line = command_line_declaration(args)?;
     // 档位是这一次运行的意图，只有讲 `reasoning_effort`/`reasoning.effort` 的两种协议接它；
     // 其余协议拿到的是一句 stderr 实话，而不是一个凭空多出来的请求字段。
@@ -1391,6 +1632,13 @@ fn book_endpoint_identity(
 }
 
 fn serve(args: Args) -> Result<i32, String> {
+    if args.value("record").is_some() {
+        return Err(
+            "--record records one turn, and a served process may run any number of them; use \
+             `pet-harness run --record <path>` to record a turn"
+                .to_string(),
+        );
+    }
     let control_only = args.flag("schedule-control-only");
     if control_only
         && (!args.flag("stdio")
@@ -1410,10 +1658,7 @@ fn serve(args: Args) -> Result<i32, String> {
         product_model_config(&args)?
     };
     let policy = approval_policy(&args);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("cannot start the runtime: {error}"))?;
+    let runtime = async_runtime()?;
     let outcome: Result<(i32, Option<Arc<Harness>>), String> = runtime.block_on(async move {
         // Built inside the runtime: resolving an undeclared model may ask the
         // endpoint (GET /models), and a refusal here happens before the store is
@@ -1456,7 +1701,7 @@ fn serve(args: Args) -> Result<i32, String> {
         }
         #[cfg(windows)]
         {
-            let name = pet_rpc::pipe_name_for(&harness.config().profile_id);
+            let name = pet_rpc::pipe_name_for(&harness.config().profile_id, &harness.config().root);
             eprintln!("pet-harness: listening on {name}");
             pet_rpc::run_named_pipe(Arc::clone(&server), name)
                 .await
@@ -1505,16 +1750,20 @@ fn serve(args: Args) -> Result<i32, String> {
 /// Built exactly like `serve` — same config, same provider, same policy, same store — because
 /// "the same task truth" is the whole point of a thin gateway. Only the wire in front differs.
 fn acp(args: Args) -> Result<i32, String> {
+    if args.value("record").is_some() {
+        return Err(
+            "--record records one turn, and an ACP session may run any number of them; use \
+             `pet-harness run --record <path>` to record a turn"
+                .to_string(),
+        );
+    }
     if !args.flag("stdio") {
         return Err("`acp` speaks ACP over this process's stdin/stdout: pass --stdio".to_string());
     }
     let mut config = build_config(&args)?;
     let product = product_model_config(&args)?;
     let policy = approval_policy(&args);
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("cannot start the runtime: {error}"))?;
+    let runtime = async_runtime()?;
     let outcome = runtime.block_on(async move {
         let (provider, target) = provider_and_target(&args, product).await?;
         book_endpoint_identity(&mut config, &target);
@@ -1549,15 +1798,23 @@ fn run(args: Args) -> Result<i32, String> {
     let submission: serde_json::Value =
         serde_json::from_str(&text).map_err(|error| format!("task {task_path}: {error}"))?;
     let submission = with_verification(submission, args.value("verification").as_deref())?;
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| format!("cannot start the runtime: {error}"))?;
+    let record_path = args.value("record").map(PathBuf::from);
+    let workspace_root = workspace_root_for(&args);
+    let runtime = async_runtime()?;
     let approval = one_shot_approval(&args);
-    let report = runtime.block_on(async move {
+    let (report, recorder) = runtime.block_on(async move {
         let (provider, target) = provider_and_target(&args, product).await?;
         book_endpoint_identity(&mut config, &target);
-        run_one_shot(config, submission, provider, approval).await
+        let (provider, recorder) = match record_path {
+            Some(path) => {
+                let handle =
+                    replay_entry::wrap_recording(provider, &target, &path, &workspace_root);
+                (handle.provider(), Some(handle))
+            }
+            None => (provider, None),
+        };
+        let report = run_one_shot(config, submission, provider, approval).await?;
+        Ok::<_, String>((report, recorder))
     })?;
     let summary = json!({
         "turnId": report.turn_id,
@@ -1611,6 +1868,19 @@ fn run(args: Args) -> Result<i32, String> {
         "{}",
         serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".to_string())
     );
+    if let Some(handle) = recorder {
+        let fixture = handle
+            .finish()
+            .map_err(|error| format!("--record {}: {error}", handle.path().display()))?;
+        let attempts = fixture.attempt_count();
+        let requests = fixture.request_count();
+        eprintln!(
+            "pet-harness: recorded {attempts} attempt(s) over {requests} request(s) to {} \
+             (fixture {:?})",
+            handle.path().display(),
+            fixture.fixture_id
+        );
+    }
     Ok(report.exit_code)
 }
 
@@ -1734,6 +2004,61 @@ fn verify_artifacts(args: Args) -> Result<i32, String> {
     } else {
         pet_harness::artifacts::EXIT_FAILED
     })
+}
+
+/// `pet-harness verify-delivery`: store-free isolated-delivery mechanical probe.
+fn verify_delivery(args: Args) -> Result<i32, String> {
+    use pet_harness::delivery_probe::{
+        cli_exit_code, run_delivery_probe, DeliveryProbeOptions, EVIDENCE_DIR_NAME,
+    };
+    let deliverable = args
+        .value("deliverable")
+        .map(PathBuf::from)
+        .ok_or_else(|| "verify-delivery needs --deliverable <dir>".to_string())?;
+    let out = args
+        .value("out")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| deliverable.join(EVIDENCE_DIR_NAME));
+    let mut options = DeliveryProbeOptions::new(&deliverable, &out);
+    if let Some(slug) = args.value("slug") {
+        options.slug = slug;
+    }
+    options.entry = args.value("entry");
+    options.evidence_query = args.value("evidence-query");
+    options.python = args.value("python").map(PathBuf::from);
+    options.browser_executable = args.value("browser-executable").map(PathBuf::from);
+    options.block_external = args.flag("block-external");
+    for (flag, target) in [
+        ("timeout-ms", &mut options.timeout_ms),
+        (
+            "first-frame-timeout-ms",
+            &mut options.first_frame_timeout_ms,
+        ),
+        ("phase-gap-ms", &mut options.phase_gap_ms),
+        ("frame-window-ms", &mut options.frame_window_ms),
+    ] {
+        if let Some(raw) = args.value(flag) {
+            *target = raw
+                .parse::<u64>()
+                .map_err(|_| format!("verify-delivery --{flag} must be an integer, got {raw:?}"))?;
+        }
+    }
+    if let Some(raw) = args.value("phase-frames") {
+        options.phase_frames = raw.parse::<u32>().map_err(|_| {
+            format!("verify-delivery --phase-frames must be an integer, got {raw:?}")
+        })?;
+    }
+    if let Some(raw) = args.value("interaction-limit") {
+        options.interaction_limit = raw.parse::<u32>().map_err(|_| {
+            format!("verify-delivery --interaction-limit must be an integer, got {raw:?}")
+        })?;
+    }
+    let evidence = run_delivery_probe(&options);
+    let code = cli_exit_code(&evidence);
+    let text = serde_json::to_string_pretty(&evidence)
+        .map_err(|error| format!("cannot serialize delivery probe evidence: {error}"))?;
+    println!("{text}");
+    Ok(code)
 }
 
 /// `pet-harness skills [--workspace <dir>] [--json]`
@@ -2246,9 +2571,12 @@ mod tests {
         assert_eq!(absent, pet_providers::ReasoningEffort::Unspecified);
         for (spelling, expected) in [
             ("none", pet_providers::ReasoningEffort::None),
+            ("minimal", pet_providers::ReasoningEffort::Minimal),
             ("low", pet_providers::ReasoningEffort::Low),
             ("medium", pet_providers::ReasoningEffort::Medium),
             ("high", pet_providers::ReasoningEffort::High),
+            ("xhigh", pet_providers::ReasoningEffort::XHigh),
+            ("max", pet_providers::ReasoningEffort::Max),
         ] {
             assert_eq!(
                 reasoning_effort(&args(&["--reasoning-effort", spelling])).expect("level"),
@@ -2263,16 +2591,19 @@ mod tests {
                 "{spelling}"
             );
         }
-        for bad in ["hgih", "", "minimal", "HIGHEST"] {
+        for bad in ["hgih", "", "HIGHEST"] {
             let error =
                 reasoning_effort(&args(&["--reasoning-effort", bad])).expect_err("must be refused");
             assert!(error.contains("--reasoning-effort"), "{error}");
-            assert!(error.contains("none, low, medium or high"), "{error}");
+            assert!(
+                error.contains("none, minimal, low, medium, high"),
+                "{error}"
+            );
         }
         // 帮助里必须能搜到它 —— 验收时就是搜 `--help` 找这个参数。
         let help = help_text();
         assert!(
-            help.contains("[--reasoning-effort none|low|medium|high]"),
+            help.contains("[--reasoning-effort none|minimal|low|medium|high|xhigh|max]"),
             "the synopsis has to name the flag: {help}"
         );
         assert!(
@@ -2442,6 +2773,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// The hook switch is a launch statement: unstated, the process installs no builtin and
+    /// every turn is the one it sent before the switch existed; `--step-ceiling-hook` states
+    /// it, and `hooks_wiring` installs the builtin for each session.
+    #[test]
+    fn the_step_ceiling_hook_is_stated_on_the_launch() {
+        let root = scratch("step-ceiling-hook");
+        let plain =
+            build_config(&args(&["run", "--root", &root.display().to_string()])).expect("config");
+        assert!(
+            !plain.step_ceiling_hook,
+            "a launch that states nothing registers no hook"
+        );
+        let stated = build_config(&args(&[
+            "run",
+            "--root",
+            &root.display().to_string(),
+            "--step-ceiling-hook",
+        ]))
+        .expect("config");
+        assert!(
+            stated.step_ceiling_hook,
+            "the flag is how an operator asks for the builtin"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// The wall clock is a budget dimension like the other two, so it has to be statable.
     ///
     /// Before this, a run could only ever use the 30-minute default, which made the
@@ -2480,15 +2837,68 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A ceiling saved in the settings document is the third statement a turn has to rank.
+    ///
+    /// `--max-wall-clock-ms` (and a goal's own remaining bound) are statements about *this*
+    /// turn and win; only a turn nobody stated a ceiling for adopts the stored number. The
+    /// turn construction that calls [`pet_harness::config_service::apply_stated_wall_clock`]
+    /// lives beside the runner; what is pinned here is the launch half it reads — the flag
+    /// this helper refuses to overrule.
+    #[test]
+    fn a_launch_wall_clock_statement_outranks_a_stored_one() {
+        let root = scratch("wall-clock-precedence");
+        let root_text = root.display().to_string();
+        let stored = Some(600_000);
+
+        let unstated = build_config(&args(&["run", "--root", &root_text])).expect("config");
+        let mut adopted = unstated.loop_config.clone();
+        assert!(
+            pet_harness::config_service::apply_stated_wall_clock(&mut adopted, stored),
+            "nobody stated a ceiling, so the document's becomes this turn's"
+        );
+        assert_eq!(adopted.wall_clock_limit_ms(), Some(600_000));
+
+        let stated = build_config(&args(&[
+            "run",
+            "--root",
+            &root_text,
+            "--max-wall-clock-ms",
+            "1500",
+        ]))
+        .expect("config");
+        let mut kept = stated.loop_config.clone();
+        assert!(
+            !pet_harness::config_service::apply_stated_wall_clock(&mut kept, stored),
+            "an explicit launch statement wins over the document"
+        );
+        assert_eq!(kept.wall_clock_limit_ms(), Some(1_500));
+
+        // Nothing stored and nothing stated: the launch default stays, and it stays a
+        // default — not a ceiling the turn is silently given.
+        let mut silent = unstated.loop_config.clone();
+        assert!(!pet_harness::config_service::apply_stated_wall_clock(
+            &mut silent,
+            None
+        ));
+        assert_eq!(
+            silent.budget.max_wall_clock_ms,
+            pet_loop::DEFAULT_MAX_WALL_CLOCK_MS
+        );
+        assert_eq!(silent.wall_clock_limit_ms(), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn the_request_ceiling_is_configurable() {
         let root = scratch("max-requests");
         let plain =
             build_config(&args(&["run", "--root", &root.display().to_string()])).expect("config");
         assert_eq!(
-            plain.loop_config.budget.max_model_requests, 32,
-            "the default is the documented one"
+            plain.loop_config.budget.max_model_requests, None,
+            "the default is no explicit request ceiling"
         );
+        assert_eq!(plain.loop_config.request_limit(), None);
+        assert!(!plain.loop_config.request_limit_explicit);
         let tight = build_config(&args(&[
             "run",
             "--root",
@@ -2497,7 +2907,9 @@ mod tests {
             "4",
         ]))
         .expect("config");
-        assert_eq!(tight.loop_config.budget.max_model_requests, 4);
+        assert_eq!(tight.loop_config.budget.max_model_requests, Some(4));
+        assert_eq!(tight.loop_config.request_limit(), Some(4));
+        assert!(tight.loop_config.request_limit_explicit);
         let refused = build_config(&args(&[
             "run",
             "--root",
@@ -2507,6 +2919,17 @@ mod tests {
         ]))
         .expect_err("a zero request ceiling can never make progress");
         assert!(refused.contains("at least 1"), "{refused}");
+        for bad in ["-3", "many", "4.5"] {
+            let refused = build_config(&args(&[
+                "run",
+                "--root",
+                &root.display().to_string(),
+                "--max-requests",
+                bad,
+            ]))
+            .expect_err("an unusable request ceiling must be refused");
+            assert!(refused.contains("--max-requests"), "{bad}: {refused}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2592,8 +3015,13 @@ mod tests {
     fn the_help_text_says_that_the_ceiling_counts_work_requests() {
         let help = help_text();
         assert!(
-            help.contains("--max-requests counts **work** requests"),
+            help.contains("--max-requests states an explicit hard ceiling on **work** requests"),
             "the ceiling's unit has to be stated: {help}"
+        );
+        assert!(
+            help.contains("no request-count ceiling")
+                && help.contains("there is no whole-turn token ceiling"),
+            "the help has to state that neither ceiling is imposed by default: {help}"
         );
         assert!(
             help.contains("N+1"),
@@ -2733,12 +3161,12 @@ mod tests {
 
     #[test]
     fn the_turn_token_budget_is_optional_and_strict_when_stated() {
-        // Unstated: the turn's gate is the model's declared window, so the config keeps
-        // `None` instead of pinning a number the model has nothing to do with.
+        // Unstated: there is no whole-turn token ceiling, so the config keeps `None`.
         let root = scratch("budget-tokens");
         let root_text = root.display().to_string();
         let absent = build_config(&args(&["run", "--root", &root_text])).expect("config");
         assert_eq!(absent.loop_config.budget.max_tokens, None);
+        assert_eq!(absent.loop_config.budget.token_ceiling(), None);
         // Stated: the number is the caller's, and the other two budgets are untouched.
         let explicit = build_config(&args(&[
             "run",
@@ -2749,7 +3177,8 @@ mod tests {
         ]))
         .expect("config");
         assert_eq!(explicit.loop_config.budget.max_tokens, Some(5_000));
-        assert_eq!(explicit.loop_config.budget.max_model_requests, 32);
+        assert_eq!(explicit.loop_config.budget.token_ceiling(), Some(5_000));
+        assert_eq!(explicit.loop_config.budget.max_model_requests, None);
         assert_eq!(
             explicit.loop_config.budget.max_wall_clock_ms,
             30 * 60 * 1000
@@ -2764,6 +3193,130 @@ mod tests {
             ]))
             .expect_err("an unusable budget must be refused, not defaulted");
             assert!(error.contains("--budget-tokens"), "{bad}: {error}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_progress_thresholds_are_configurable_and_validated() {
+        let root = scratch("progress-thresholds");
+        let root_text = root.display().to_string();
+        let plain = build_config(&args(&["run", "--root", &root_text])).expect("config");
+        assert_eq!(
+            plain.loop_config.progress,
+            pet_loop::progress::ProgressLimits::default(),
+            "unstated keeps the documented defaults"
+        );
+        assert_eq!(plain.loop_config.progress.max_repeats, 0);
+        assert_eq!(plain.loop_config.progress.max_stall_steps, 0);
+        assert_eq!(plain.loop_config.progress.max_consecutive_failures, 0);
+        assert_eq!(
+            plain.loop_config.progress.repeat_warning_thresholds,
+            vec![3, 5, 8]
+        );
+        assert_eq!(
+            plain.loop_config.progress.stall_warning_thresholds,
+            vec![12, 24]
+        );
+        assert_eq!(
+            plain.loop_config.progress.failure_warning_thresholds,
+            vec![3, 6, 9]
+        );
+
+        // Without a stop flag the defaults only warn: repeating far past the old 12
+        // ceiling leaves the ledger untriggered.
+        let mut ledger =
+            pet_loop::progress::ProgressLedger::new(plain.loop_config.progress.clone());
+        for count in 1..=15 {
+            let reading = ledger.record(&pet_loop::progress::StepOutcome {
+                tool_name: "fs.read",
+                arguments_digest: "same-args",
+                result_digest: "same-result",
+                read_only: true,
+                effective_progress: false,
+                failure: None,
+            });
+            assert_eq!(reading.triggered, None, "repeat {count} must not hard stop");
+        }
+
+        let stated = build_config(&args(&[
+            "run",
+            "--root",
+            &root_text,
+            "--progress-repeat-warn",
+            "2,4,6",
+            "--progress-repeat-stop",
+            "10",
+            "--progress-stall-warn",
+            "8,16",
+            "--progress-stall-stop",
+            "24",
+            "--progress-failure-warn",
+            "2,4",
+            "--progress-failure-stop",
+            "8",
+        ]))
+        .expect("config");
+        let progress = &stated.loop_config.progress;
+        assert_eq!(progress.repeat_warning_thresholds, vec![2, 4, 6]);
+        assert_eq!(progress.max_repeats, 10);
+        assert_eq!(progress.stall_warning_thresholds, vec![8, 16]);
+        assert_eq!(progress.max_stall_steps, 24);
+        assert_eq!(progress.failure_warning_thresholds, vec![2, 4]);
+        assert_eq!(progress.max_consecutive_failures, 8);
+
+        // A stated stop takes effect: the same read repeated 10 times triggers the
+        // configured repeat ceiling instead of only warning.
+        let mut ledger = pet_loop::progress::ProgressLedger::new(progress.clone());
+        let mut last = ledger.reading();
+        for _ in 0..10 {
+            last = ledger.record(&pet_loop::progress::StepOutcome {
+                tool_name: "fs.read",
+                arguments_digest: "same-args",
+                result_digest: "same-result",
+                read_only: true,
+                effective_progress: false,
+                failure: None,
+            });
+        }
+        assert_eq!(last.max_repeats, 10);
+        assert_eq!(
+            last.triggered,
+            Some(pet_loop::progress::REASON_REPEAT),
+            "an explicit stop hard-stops at its configured step"
+        );
+
+        let help = help_text();
+        assert!(help.contains("--progress-repeat-warn <n,n,...>"), "{help}");
+        assert!(help.contains("--progress-failure-stop <n>"), "{help}");
+        assert!(
+            help.contains("Unstated, the stop flags are disabled"),
+            "{help}"
+        );
+        assert!(help.contains("Warning defaults are repeat 3,5,8"), "{help}");
+
+        for (flag, bad) in [
+            ("--progress-repeat-warn", "0,3"),
+            ("--progress-repeat-warn", "3,3"),
+            ("--progress-repeat-warn", "5,3"),
+            ("--progress-repeat-warn", "three"),
+            ("--progress-repeat-warn", "3,,5"),
+            ("--progress-repeat-warn", ""),
+            ("--progress-repeat-stop", "0"),
+            ("--progress-repeat-stop", "many"),
+            // The default warning list ends at 8, so a stop of 8 is not above it.
+            ("--progress-repeat-stop", "8"),
+            ("--progress-stall-warn", "12,12"),
+            ("--progress-stall-stop", "24"),
+            ("--progress-failure-warn", "1,0"),
+            ("--progress-failure-stop", "9"),
+        ] {
+            let error = build_config(&args(&["run", "--root", &root_text, flag, bad]))
+                .expect_err("an invalid shape threshold must be refused");
+            assert!(
+                error.contains(flag) || (flag.contains("stop") && error.contains("last warning")),
+                "{flag} {bad:?}: {error}"
+            );
         }
         let _ = std::fs::remove_dir_all(&root);
     }

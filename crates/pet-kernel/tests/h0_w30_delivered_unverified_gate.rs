@@ -251,8 +251,8 @@ fn the_finalization_count_is_required_and_bounded() {
     assert!(error.contains("finalizationAttempts"), "{error}");
 
     let mut over = delivered_unverified();
-    over.finalization_attempts = Some(2);
-    let error = validate(&over).expect_err("at most one controlled attempt");
+    over.finalization_attempts = Some(4);
+    let error = validate(&over).expect_err("at most three controlled attempts");
     assert!(error.contains("finalizationAttempts"), "{error}");
 }
 

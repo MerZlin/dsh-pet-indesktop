@@ -1,9 +1,13 @@
-use pet_kernel::ports::{ToolContext, ToolError};
+use pet_kernel::ports::ToolContext;
 
-pub(crate) fn resolve(ctx: &ToolContext, path: &str) -> Result<String, ToolError> {
+#[cfg(test)]
+pub(crate) fn resolve(
+    ctx: &ToolContext,
+    path: &str,
+) -> Result<String, pet_kernel::ports::ToolError> {
     let root = pet_kernel::paths::display_path(&ctx.workspace_root);
     pet_kernel::paths::resolve_against_workspace(&root, path).map_err(|reason| {
-        ToolError::invalid_input(format!(
+        pet_kernel::ports::ToolError::invalid_input(format!(
             "path is not usable as a target: {reason} (got {path:?}); the workspace root is {root}"
         ))
     })
@@ -15,9 +19,19 @@ fn compare_windows_paths(left: &str, right: &str) -> bool {
 }
 
 pub(crate) fn key(ctx: &ToolContext, normalized: &str) -> String {
+    key_with_root(&ctx.workspace_root, normalized)
+}
+
+/// The same identity as [`key`], for a caller that has the workspace root and no live
+/// `ToolContext` (durable history recovery at turn start).
+pub(crate) fn key_with_root(workspace_root: &std::path::Path, normalized: &str) -> String {
     let canonical = std::fs::canonicalize(normalized)
         .map(|path| pet_kernel::paths::strip_verbatim(&path.display().to_string()))
-        .unwrap_or_else(|_| resolve(ctx, normalized).unwrap_or_else(|_| normalized.to_string()));
+        .unwrap_or_else(|_| {
+            let root = pet_kernel::paths::display_path(workspace_root);
+            pet_kernel::paths::resolve_against_workspace(&root, normalized)
+                .unwrap_or_else(|_| normalized.to_string())
+        });
     if cfg!(windows) {
         canonical_windows(&canonical)
     } else {

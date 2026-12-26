@@ -152,6 +152,9 @@ pub struct ResponsesConfig {
     /// key read from `api_key_env`; `none` reads nothing and writes no header, which is what
     /// a local engine on this machine needs.
     pub auth_mode: AuthMode,
+    /// Whole-request HTTP timeout in milliseconds. `0` (the default) means no
+    /// whole-request timeout: a live stream is bounded by the loop's stream-idle
+    /// watchdog and explicit turn wall clock, never by a hidden client total timeout.
     pub request_timeout_ms: u64,
     /// The model's declared window facts. There is no default: a request built from an
     /// invented window is the failure this type exists to prevent.
@@ -179,7 +182,7 @@ impl ResponsesConfig {
             model_id: model_id.to_string(),
             api_key_env: "OPENAI_API_KEY".to_string(),
             auth_mode: AuthMode::default(),
-            request_timeout_ms: 120_000,
+            request_timeout_ms: 0,
             limits,
             max_stream_line_bytes: crate::openai::DEFAULT_MAX_STREAM_LINE_BYTES,
             max_stream_bytes: crate::openai::DEFAULT_MAX_STREAM_BYTES,
@@ -450,7 +453,7 @@ impl ResponsesProvider {
             ReasoningEffort::None
         };
         match self.config.thinking {
-            // 声明了这个字段名的端点：`none` 与 `low/medium/high` 是同一处 `effort` 的不同取值。
+            // 声明了这个字段名的端点：`none` 与 low/minimal/medium/high/xhigh/max 是同一处 `effort` 的不同取值。
             ResponsesThinking::EffortNoneSpelled => {
                 if let Some(spelling) = self.config.wire_effort(effort) {
                     body["reasoning"] = json!({"effort": spelling});
@@ -2115,6 +2118,7 @@ impl ResponseState {
             }
             // A declared truncation is not a protocol failure, but a pruned call is still
             // something that happened: name it rather than dropping it silently.
+            sink.on_pruned_tool_calls(unreadable.len());
             for reason in &unreadable {
                 eprintln!("pet-providers: pruned under incomplete/max_output_tokens: {reason}");
             }

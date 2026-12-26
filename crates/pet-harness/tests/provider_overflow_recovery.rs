@@ -336,20 +336,21 @@ fn write_call_body(path: &str, content: &str) -> String {
 // Fixture: a real store, a real workspace, seeded history, and the loopback model.
 // ---------------------------------------------------------------------------
 
-/// A window a small model would declare: 16 384 tokens, a number **this fixture picks**.
+/// A window a small model would declare: 14 336 tokens, a number **this fixture picks**.
 ///
 /// N04 removed `MIN_SUPPORTED_CONTEXT_WINDOW` — a build-wide floor printed inside a refusal
 /// reads as an admission rule ("this build needs at least N"), when the actionable fact is
 /// the window the caller declared. So this is the fixture's own choice, not a claim about the
 /// build. It still has to be large enough that the baseline prompt — base prompt, capability
-/// snapshot and tool declarations, which grew with every capability this harness gained (CAP2
-/// added `web.fetch`, `skill.list`, `skill.read`) — fits with room for a default answer: a
-/// smaller fixture would measure the local refusal that happens *before* an endpoint is
-/// dialled instead of the provider's rejection this file is about. At 16 384,
-/// `NEXT_SHRINK_PERCENTS` (75%, then 50%) still leaves room for a prompt plus a default
-/// answer, so both shrink steps really produce a request.
+/// snapshot and tool declarations — fits with room for a default answer: a smaller fixture
+/// would measure the local refusal that happens *before* an endpoint is dialled instead of
+/// the provider's rejection this file is about. It also has to be small enough that the
+/// second step of `NEXT_SHRINK_PERCENTS` (50%, i.e. 7 168 tokens) leaves no room for the
+/// baseline prompt, so the unrecoverable-overflow tests reach their local refusal and never
+/// get a third conversation request served. At 75% (10 752) the folded prompt still fits and
+/// really produces the one bounded resend.
 const SMALL_WINDOW: ModelLimits = ModelLimits {
-    context_window: 16_384,
+    context_window: 14_336,
     max_output_tokens: 500,
 };
 
@@ -750,9 +751,9 @@ async fn an_unrecoverable_overflow_ends_with_its_own_code_and_nothing_more_sent(
     let detail = error.to_string();
     assert!(detail.contains("no answer fits"), "{detail}");
     // Both numbers the refusal measured against: the window the second bounded step
-    // narrowed to (50% of the fixture's 16 384-token declaration) and the reserve kept out
+    // narrowed to (50% of the fixture's 14 336-token declaration) and the reserve kept out
     // of it for the answer.
-    assert!(detail.contains("8192"), "{detail}");
+    assert!(detail.contains("7168"), "{detail}");
     assert!(detail.contains("500"), "{detail}");
 
     // Bounded and countable: the first request (the tool call), then the rejected one, then
@@ -771,14 +772,24 @@ async fn an_unrecoverable_overflow_ends_with_its_own_code_and_nothing_more_sent(
         requests > conversation,
         "the folds this turn had to make are requests too: {requests} in total"
     );
-    // Nothing was sent for the round that could not fit: the turn's last outbound request
-    // is the fold's summary, and a resend would appear after it.
+    // Nothing was sent for the round that could not fit. A proportional fold can issue its
+    // summary request before an ordinary round, so the proof is the count above (three
+    // conversation requests: the tool round, the rejected request and one bounded resend)
+    // plus at least one fold request, not "the last body happens to be the summary".
     let bodies = fixture.endpoint.bodies();
+    let summaries = bodies
+        .iter()
+        .filter(|body| is_summary_request(body))
+        .count();
     assert!(
-        is_summary_request(bodies.last().expect("the endpoint served requests")),
-        "the last request this turn dialled is the fold's summary, not a prompt that \
-         cannot fit: {} request(s) served",
+        summaries >= 1,
+        "the folds this turn made issued summary requests: {} request(s) served",
         bodies.len()
+    );
+    assert_eq!(
+        bodies.len(),
+        conversation + summaries,
+        "every served request is either a scripted conversation request or a fold summary"
     );
 
     let events = fixture.events();
@@ -857,7 +868,7 @@ async fn a_plain_rejection_is_not_treated_as_an_overflow() {
         reason_codes(&report)
     );
     // One request, one verdict — counted over the conversation's own requests. The seeded
-    // history no longer fits the fixture's 16 384-token window, so this turn folds once
+    // history no longer fits the fixture's 14 336-token window, so this turn folds once
     // before it asks anything, and that compaction summary request is a request (and a
     // ledger row) without being one of the conversation's: counting all requests here would
     // read the fold as the resend this test exists to forbid.
@@ -1007,7 +1018,7 @@ async fn a_prompt_that_no_longer_fits_delivers_the_work_this_turn_already_commit
         facts.as_array().is_some_and(|facts| {
             facts
                 .iter()
-                .any(|fact| fact.as_str().is_some_and(|fact| fact.contains(&expected)))
+                .any(|fact| fact.as_str() == Some(expected.as_str()))
         }),
         "the partial result names this turn's own operation and its result digest \
          ({expected}): {facts}"

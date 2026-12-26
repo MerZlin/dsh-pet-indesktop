@@ -1,32 +1,43 @@
+use super::plan_history::{plan_live_block_for, plan_revision_from_history};
+use super::workspace_evidence::{
+    adoptable_path, apply_workspace_evidence, exec_host_observation, execution_baseline_bindings,
+    execution_committed_paths, execution_scan_coverage, push_identity_path,
+    review_workspace_baseline, tracked_baseline_bindings, workspace_change, workspace_path_inside,
+    PathFingerprint, WorkspaceChange, WorkspaceRoot,
+};
 use super::{TurnRunner, TurnSession};
 use crate::brokers::{
     in_millis, ApprovalDecision, ApprovalReply, ApprovalRequest, QuestionReply, QuestionRequest,
 };
-use crate::{canonical_facts, succeeded_fact, suffix, LoopConfig, LoopError};
+use crate::hooks::{HookPayload, HookPoint, HookStop, HookSubscriptionSnapshot};
+use crate::{canonical_facts, succeeded_fact, LoopConfig, LoopError};
 use crate::{parallel, progress};
 use pet_kernel::artifacts::{ArtifactEntry, WorkspaceChanges};
 use pet_kernel::canonical::{payload_digest, sha256_digest};
 use pet_kernel::event::{
-    ApprovalResponseKind, Category, Decision, EffectClass, ErrorClass, EventEnvelope,
-    OperationState, OperationTransitionPayload, Outcome, PairState, PermissionDecisionPayload,
-    ReconcileBlock, ReconcileMethod, ReconcileOwner, ResolvedState, RespondedBy, TargetKind,
-    ToolArtifactDropped, ToolArtifactEntry, ToolArtifactRefusal, ToolArtifactSummary,
-    ToolCallPayload, ToolResultPayload, VersionState, TOOL_ARTIFACTS_ENTRY_COST,
-    TOOL_ARTIFACTS_MAX_BYTES, TOOL_ARTIFACTS_MAX_ENTRIES, TOOL_ARTIFACTS_MAX_PATH_CHARS,
-    TOOL_ARTIFACTS_VERSION,
+    ApprovalResponseKind, Category, Decision, DecisionReason, EffectClass, ErrorClass,
+    EventEnvelope, OperationState, OperationTransitionPayload, Outcome, PairState,
+    PermissionDecisionPayload, ReconcileBlock, ReconcileMethod, ReconcileOwner, ResolvedState,
+    RespondedBy, TargetKind, ToolArtifactDropped, ToolArtifactEntry, ToolArtifactRefusal,
+    ToolArtifactSummary, ToolCallPayload, ToolResultPayload, ToolTarget, VersionState,
+    TOOL_ARTIFACTS_ENTRY_COST, TOOL_ARTIFACTS_MAX_BYTES, TOOL_ARTIFACTS_MAX_ENTRIES,
+    TOOL_ARTIFACTS_MAX_PATH_CHARS, TOOL_ARTIFACTS_VERSION,
 };
 use pet_kernel::ports::{
     ApprovalRequirement, MismatchClass, PermissionMode, PermissionRequest, PreparedCall,
-    ToolCallDraft, ToolContext, ToolDescriptor, ToolExecution, ToolMediaFact, VerifySpec,
+    TargetObservation, ToolCallDraft, ToolContext, ToolDescriptor, ToolExecution, ToolMediaFact,
+    VerifySpec,
 };
 use pet_kernel::question::{QuestionAnswer, QuestionAsk, QuestionStatus};
-use pet_kernel::time::{now_epoch_millis, now_rfc3339_millis};
+use pet_kernel::time::now_rfc3339_millis;
 use pet_kernel::Identity;
 use pet_permission::{
-    ApprovalRecord, EvaluationInputs, PolicyConfig, RecheckContext, RecheckVerdict,
+    ApprovalRecord, EvaluationInputs, ExecTier, PolicyConfig, RecheckContext, RecheckVerdict,
 };
 use pet_store::NewEvent;
+use pet_tools::{Plan, PlanRevision, PLAN_TOOL};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -42,7 +53,7 @@ const TOOL_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 /// [`TOOL_PROGRESS_INTERVAL`].
 ///
 /// Why this exists: two steps are allowed to be silent far longer than a model stream is —
-/// a tool (`exec.run` accepts a ten-minute deadline, `EXEC_TIMEOUT_MAX_MS`) and the
+/// a tool (`exec.run` can run an active long command indefinitely) and the
 /// independent verifier (`PET_VERIFIER_TIMEOUT_MS`: 120 s by default, one hour at its
 /// ceiling) — and the product ends a turn after 300 s without an event. So a legitimate long
 /// command or verification was indistinguishable from a hung turn and was killed as one
@@ -75,40 +86,6 @@ pub(super) async fn with_progress<T>(
                 ),
             ),
         }
-    }
-}
-
-/// The resolved path of `path` when it lands inside `root`, and `None` when it does not.
-///
-/// The tool that produced the path already resolved it, but this is the decision about
-/// what a verification may stand on, so it is made here too: a lexical comparison would
-/// accept a junction that points elsewhere, and the candidate is therefore resolved
-/// (which follows links and junctions) before the two are compared. Windows paths are
-/// compared case-insensitively because the file system is.
-fn adoptable_path(root: &str, path: &str) -> Option<String> {
-    let candidate = std::path::Path::new(path);
-    if !candidate.is_absolute() {
-        return None;
-    }
-    let resolved = pet_kernel::paths::display_path(candidate);
-    let root_key = containment_key(root);
-    let candidate_key = containment_key(&resolved);
-    let inside = candidate_key == root_key
-        || candidate_key
-            .strip_prefix(root_key.trim_end_matches('/'))
-            .map(|rest| rest.starts_with('/'))
-            .unwrap_or(false);
-    inside.then_some(resolved)
-}
-
-fn containment_key(path: &str) -> String {
-    let text = pet_kernel::paths::display_path(std::path::Path::new(path))
-        .trim_end_matches('/')
-        .to_string();
-    if cfg!(windows) {
-        text.to_lowercase()
-    } else {
-        text
     }
 }
 
@@ -257,6 +234,9 @@ pub(crate) struct OperationLedgerEntry {
     operation_id: String,
     tool_name: String,
     effect_class: EffectClass,
+    /// An exec command's identity without its deadline. A later successful run of this
+    /// command supplies the observation an earlier timed-out run failed to return.
+    retry_key: Option<String>,
     /// A `started` transition is durable, so the side effect may have begun.
     started: bool,
     pub(super) outcome: Option<Outcome>,
@@ -274,6 +254,11 @@ pub(crate) struct OperationLedgerEntry {
     /// does a program that crashed). [`OperationLedger::settled_for_delivery`] reads it
     /// together with the class to tell "the process ran" from "the harness could not run it".
     pub(super) exit_code: Option<i64>,
+    /// This operation was refused because its approval expired unanswered (or expired
+    /// before the side effect could start). Expiry is not a policy denial: the model may
+    /// rework the step, and the earlier expired attempt must not keep the turn out of a
+    /// delivered answer; any retry still goes through a fresh approval.
+    approval_expired: bool,
     /// The tool's own declaration of whether its side effect had begun.
     ///
     /// The execute barrier is crossed *before* `Tool::execute` runs, so the barrier state
@@ -306,6 +291,23 @@ pub(crate) struct OperationLedger {
     dispatched: u64,
 }
 
+fn exec_retry_key(
+    tool_name: &str,
+    arguments: &Value,
+    effective_cwd: Option<&str>,
+) -> Option<String> {
+    if tool_name != "exec.run" {
+        return None;
+    }
+    let program = arguments.get("program")?.as_str()?;
+    payload_digest(&json!({
+        "program": program,
+        "args": arguments.get("args").cloned().unwrap_or(Value::Null),
+        "cwd": effective_cwd,
+    }))
+    .ok()
+}
+
 impl OperationLedger {
     fn entry_mut(&mut self, operation_id: &str) -> Option<&mut OperationLedgerEntry> {
         self.entries
@@ -318,17 +320,20 @@ impl OperationLedger {
         operation_id: &str,
         tool_name: &str,
         effect_class: EffectClass,
+        retry_key: Option<String>,
     ) {
         self.dispatched += 1;
         self.entries.push(OperationLedgerEntry {
             operation_id: operation_id.to_string(),
             tool_name: tool_name.to_string(),
             effect_class,
+            retry_key,
             started: false,
             outcome: None,
             pair_state: None,
             error_class: None,
             exit_code: None,
+            approval_expired: false,
             side_effect_started: None,
             result_digest: None,
             execution_quiescent: None,
@@ -339,6 +344,14 @@ impl OperationLedger {
     pub(crate) fn crossed_execute_barrier(&mut self, operation_id: &str) {
         if let Some(entry) = self.entry_mut(operation_id) {
             entry.started = true;
+        }
+    }
+
+    /// Marks an operation whose approval expired: not a policy denial, so it does not
+    /// block delivery after the model reworks the step, but it never authorizes a retry.
+    pub(crate) fn mark_approval_expired(&mut self, operation_id: &str) {
+        if let Some(entry) = self.entry_mut(operation_id) {
+            entry.approval_expired = true;
         }
     }
 
@@ -372,11 +385,12 @@ impl OperationLedger {
     ///
     /// Distinct from [`OperationLedger::execution_quiescent`] on purpose: quiescence asks
     /// whether the operations are *over*, this asks whether any of them was an execution
-    /// error the answer would have to report. [`super::refusals`] owns the distinction.
+    /// error the answer would have to report. [`super::refusals`] owns the distinction; an
+    /// approval that expired is not a policy denial there, because the model may rework the
+    /// step and a retry still has to ask for a fresh approval. An exec timeout is reconciled
+    /// only by a later paired, quiescent success of the same command.
     pub(crate) fn settled_for_delivery(&self) -> bool {
-        self.entries
-            .iter()
-            .all(|entry| super::refusals::operation_settled(&entry.delivery_facts()))
+        (0..self.entries.len()).all(|index| self.delivery_refusal(index).is_none())
     }
 
     /// The first operation that keeps the turn out of the neutral state, and why.
@@ -385,9 +399,36 @@ impl OperationLedger {
     /// that refuses the fifth state has to name the fact that refused it, and computing that
     /// fact twice is how a record ends up naming a reason its own gate never looked at.
     pub(crate) fn unsettled_for_delivery(&self) -> Option<String> {
-        self.entries
-            .iter()
-            .find_map(|entry| super::refusals::operation_refusal(&entry.delivery_facts()))
+        (0..self.entries.len()).find_map(|index| self.delivery_refusal(index))
+    }
+
+    fn delivery_refusal(&self, index: usize) -> Option<String> {
+        let entry = &self.entries[index];
+        if entry.approval_expired || self.timeout_reconciled_by_retry(index) {
+            return None;
+        }
+        super::refusals::operation_refusal(&entry.delivery_facts())
+    }
+
+    fn timeout_reconciled_by_retry(&self, index: usize) -> bool {
+        let entry = &self.entries[index];
+        if entry.tool_name != "exec.run"
+            || entry.outcome != Some(Outcome::CancelledQuiescent)
+            || entry.pair_state != Some(PairState::Paired)
+            || entry.error_class != Some(ErrorClass::Timeout)
+            || entry.execution_quiescent != Some(true)
+        {
+            return false;
+        }
+        let Some(retry_key) = entry.retry_key.as_deref() else {
+            return false;
+        };
+        self.entries[index + 1..].iter().any(|later| {
+            later.retry_key.as_deref() == Some(retry_key)
+                && later.outcome == Some(Outcome::Succeeded)
+                && later.pair_state == Some(PairState::Paired)
+                && later.execution_quiescent == Some(true)
+        })
     }
 
     /// The tools whose own timeout is the only reason their result is missing.
@@ -646,16 +687,11 @@ impl OperationLedgerEntry {
 
 /// One call the model asked for that was refused before any operation existed (H0-A07/B03).
 ///
-/// Holds the identity the model itself proposed — its name and the exact argument bytes —
-/// so the refusal can be replayed as a conversation turn instead of a dangling record.
+/// Only what this turn's terminal classification reads; the model-facing pair itself
+/// is projected from the durable `unpaired_synthetic` `tool_result` by `pet-context`.
 #[derive(Clone, Debug)]
 pub(super) struct RejectedCall {
-    pub(super) operation_id: String,
     pub(super) tool_name: String,
-    /// The arguments as JSON text, exactly what the model sent.
-    pub(super) arguments: String,
-    /// What the model is told came back: the refusal, in its own words.
-    pub(super) answer: String,
     /// Why the call was refused. Only `InvalidInput` refusals may stand beside a delivered
     /// answer ([`super::refusals::call_refused`]); a permission or cancel refusal may not.
     pub(super) error_class: ErrorClass,
@@ -675,12 +711,218 @@ pub(super) struct RejectedCall {
 struct StartedCall {
     tool: Arc<dyn pet_kernel::ports::Tool>,
     descriptor: ToolDescriptor,
+    /// The call as it will run: the arguments validation passed, after any tool-side
+    /// rewrite. Kept because `Starting` runs here, after the barrier, and a hook that speaks
+    /// at that point is talking about this call — its `prepared` call no longer carries the
+    /// `call_index` the model used.
+    draft: ToolCallDraft,
     prepared: PreparedCall,
     tool_context: ToolContext,
     operation_id: String,
+    /// The permission request id this call was decided under.
+    ///
+    /// Kept so the question can be asked after the `Starting` gate —
+    /// `ask_person_for_started` writes `question_pending` against it, and that write has to
+    /// land after the gate let the call through.
+    request_id: String,
     operation_identity: Identity,
     rewind: Option<Arc<dyn pet_kernel::ports::RewindPort>>,
     rewind_prepared: Option<Value>,
+    /// Fingerprints of the review-tracked workspace paths, taken after every gate and
+    /// immediately before this call's side effect, so a skipped scan directory cannot hide
+    /// a changed deliverable.
+    review_workspace_before: Vec<(String, PathFingerprint)>,
+    /// Whether a relevant deliverable path could not be kept in the point-fingerprint set
+    /// before this call ran; a complete-looking scan is not proof of no change then.
+    review_tracking_overflow: bool,
+    /// What the exec-point questions were answered on, so they can be asked again after a
+    /// gate that waited without re-deriving the decision.
+    facts: ExecPointFacts,
+}
+
+/// The facts the last questions before a side effect are asked on.
+///
+/// Carried on [`StartedCall`] because `Starting` and `BeforeExecute` are host extension points
+/// that may wait: the policy, the approval and the target can all move while one of them does,
+/// so the same questions are asked again after each that answered. Everything here is what the
+/// decision was taken on — not a second read of it.
+struct ExecPointFacts {
+    /// The ask list the call was decided under, so a rule that *newly* requires approval is
+    /// visible as a change rather than as a policy that always said so.
+    ask_tools_at_decision: Vec<String>,
+    /// Whether the allow that authorized this call was the policy's own tool allow, so a
+    /// later narrowing of that list is visible.
+    relies_on_tool_allow: bool,
+    /// The approval a person gave for these bytes, when they gave one.
+    approval: Option<ApprovalRecord>,
+    /// The effective execution tier the decision was taken under, after the snapshot ceiling
+    /// was applied. A later narrowing of this tier voids an implicit tier-granted answer even
+    /// when no approval record exists.
+    exec_tier_at_decision: Option<ExecTier>,
+    /// The auxiliary inputs as resolved when the decision was taken (paths only, no reads).
+    auxiliary_decision: Vec<TargetObservation>,
+    /// The auxiliary inputs observed after the decision admitted the call, with the versions
+    /// and identities the execution point must still match.
+    auxiliary_observed: Vec<TargetObservation>,
+}
+
+fn auxiliary_paths_changed(admitted: &[TargetObservation], current: &[TargetObservation]) -> bool {
+    admitted.len() != current.len()
+        || admitted.iter().zip(current).any(|(left, right)| {
+            left.normalized != right.normalized || left.target_kind != right.target_kind
+        })
+}
+
+fn auxiliary_observation_refusal(
+    paths: &[TargetObservation],
+    observed: &[TargetObservation],
+) -> Option<String> {
+    if paths.len() != observed.len() {
+        return Some(
+            "the call's auxiliary inputs changed while they were being observed; refusing \
+             before execution"
+                .to_string(),
+        );
+    }
+    for (expected, actual) in paths.iter().zip(observed) {
+        if expected.normalized != actual.normalized || expected.target_kind != actual.target_kind {
+            return Some(format!(
+                "auxiliary input {} moved while it was being observed; refusing before execution",
+                actual.normalized
+            ));
+        }
+    }
+    None
+}
+
+fn auxiliary_version_drift(
+    anchored: &[TargetObservation],
+    observed: &[TargetObservation],
+) -> Option<String> {
+    if anchored.len() != observed.len() {
+        return Some(
+            "the call's auxiliary inputs changed after they were observed; a fresh decision is \
+             required"
+                .to_string(),
+        );
+    }
+    for (expected, actual) in anchored.iter().zip(observed) {
+        if expected != actual {
+            return Some(format!(
+                "auxiliary input {} changed after it was authorized (version {} -> {}); a fresh \
+                 decision is required",
+                actual.normalized,
+                expected.version.as_deref().unwrap_or("unstated"),
+                actual.version.as_deref().unwrap_or("unstated")
+            ));
+        }
+    }
+    None
+}
+
+/// Why the exec-point questions refused a call, and what the record has to say about it.
+struct ExecPointRefusal {
+    summary: String,
+    /// Set when the refusal came from a policy generation other than the one the turn started
+    /// under; written to the audit trail after the result, the order the pre-barrier read has
+    /// always used.
+    audit_policy_revision: Option<u64>,
+    /// Set when this refusal spends the human's answer, so no verification follow-up may ride
+    /// it.
+    follow_up_blocked: Option<String>,
+}
+
+/// What a tool-side hook point decided about the call the loop was dispatching.
+///
+/// `Continue` is the ordinary answer, so a turn with nothing registered keeps the shape it
+/// had: the two stopping variants are only reachable through a registered hook.
+pub(super) enum ToolStop {
+    Continue,
+    /// The turn was cancelled while a hook ran. The call is settled as cancelled and the
+    /// turn settles as cancelled, which outranks the hook's own timeout or decision.
+    Cancelled,
+    /// The turn's wall clock ran out while a hook ran. The call is settled as never started
+    /// (class `Timeout`) and the turn ends with the budget terminal — this is the budget's
+    /// fact, not a hook fault, so no `hook.failed` row and no policy apply.
+    OutOfTime,
+    /// A hook refused the point. The call is settled as never started, and the turn ends
+    /// the way a policy denial does (`tool_policy_denied`).
+    Blocked {
+        point: HookPoint,
+        hook_id: String,
+        reason: String,
+    },
+}
+
+/// One execution a session subscribed to [`HookPoint::AfterExecute`] for.
+///
+/// `finish_tool_call` answers `Some` only when the point had someone to run for this group.
+/// The execution itself travels, not a copy: the hook's read-only view borrows the tool's
+/// return, so this value is the same allocation the tool produced, kept alive until the whole
+/// group is written down. A session with nothing registered never builds one.
+pub(super) struct ExecutedCall {
+    pub(super) operation_id: String,
+    pub(super) tool_name: String,
+    pub(super) execution: ToolExecution,
+}
+
+/// What one `close_operation` committed, as [`HookPoint::Observe`] has to read it.
+///
+/// Built from the same typed payload the durable record carries (the event is serialized from
+/// it, not decoded back into it) and the state the same commit set on the operation row. A
+/// caller that did not execute a tool drops it; nothing here is a second projection.
+pub(super) struct CommittedResult {
+    pub(super) payload: ToolResultPayload,
+    /// The row's state after everything this close wrote: `Committed`, `Unknown`, or `Intent`
+    /// for a `not_started` result (the execute barrier decides which of the two `not_started`
+    /// shapes a call gets, and both leave the row at `intent`).
+    pub(super) state: OperationState,
+}
+
+/// What one finished execution hands back to the dispatch group.
+///
+/// The receipt is taken whether or not anyone subscribed — both halves are values the finish
+/// already built — but each half is kept only for a point the group actually had a subscriber
+/// for. A session with neither subscription gets two `None`s and no view is ever built.
+///
+/// The two subscriptions travel with the receipt because delivery needs the same answer the
+/// retention decision used: a handler that registered while the group ran is outside it, so
+/// delivery may not ask the registry again who is there now.
+pub(super) struct FinishReceipt {
+    pub(super) after_execute: Option<ExecutedCall>,
+    pub(super) observe: Option<CommittedResult>,
+    pub(super) subscriptions: ResultSubscriptions,
+}
+
+/// Which registrations a dispatch group's two result points may reach, frozen once per group.
+///
+/// Each half is the group's answer from before its first result was written: the same value
+/// decides whether the receipt keeps an execution or a committed payload
+/// ([`HookSubscriptionSnapshot::wants_result`]) and which registrations delivery may enter.
+/// Cloned per call of a batch, because one group's answer serves every call it dispatches.
+#[derive(Clone, Debug)]
+pub(super) struct ResultSubscriptions {
+    pub(super) after_execute: HookSubscriptionSnapshot,
+    pub(super) observe: HookSubscriptionSnapshot,
+}
+
+/// One tool-side point's answer for one call.
+enum ToolPointOutcome {
+    /// The chain let the call through; the draft is the call as the chain left it.
+    Continue(ToolCallDraft),
+    /// The point stopped the turn.
+    Stop(ToolStop),
+}
+
+/// What one of the two gates behind the execute barrier did for one call.
+struct GateOutcome {
+    /// Whether a chain was registered **when the gate was entered**. A hook can pause itself,
+    /// unregister itself or time out while it runs, and the registry read afterwards would then
+    /// answer "nothing was ever registered here" — which is the one answer that must not skip
+    /// the recheck the wait it just served made necessary.
+    entered_chain: bool,
+    /// The stop that closed this call, if the point stopped it.
+    stop: Option<ToolStop>,
 }
 
 /// What one step of a call came to, as far as dispatching it is concerned.
@@ -688,6 +930,9 @@ enum CallDispatch {
     /// Finished above the barrier: refused, unknown, unparsable, not offered, revoked or
     /// cancelled. The model's answer and the durable record are already written.
     Settled,
+    /// A tool-side hook stopped the turn at this call; the call itself is already settled
+    /// and the caller must end the turn.
+    Refused(ToolStop),
     /// Authorized and started: the side effect is the only thing left.
     Started(Box<StartedCall>),
 }
@@ -714,9 +959,124 @@ pub fn effect_needs_approval(requirement: ApprovalRequirement, effect: EffectCla
     }
 }
 
+/// The error class a call carries when a tool-side hook stopped it before its side effect.
+fn unstarted_class(stop: &ToolStop) -> ErrorClass {
+    match stop {
+        ToolStop::Cancelled => ErrorClass::Cancelled,
+        // The call was never executed, but the reason is the turn's clock rather than a
+        // person, a policy or a stop request.
+        ToolStop::OutOfTime => ErrorClass::Timeout,
+        ToolStop::Blocked { .. } | ToolStop::Continue => ErrorClass::PermissionDenied,
+    }
+}
+
+/// What the record says about the call the hook itself stopped at `Starting`.
+fn unstarted_by_hook(tool: &str, stop: &ToolStop) -> String {
+    match stop {
+        ToolStop::Blocked {
+            point,
+            hook_id,
+            reason,
+        } => format!(
+            "{tool} was not started: a policy hook refused it at {} ({hook_id}): {}",
+            point.as_str(),
+            crate::bounded(reason, crate::REASON_DETAIL_LIMIT)
+        ),
+        ToolStop::Cancelled => {
+            format!("{tool} was not started: the turn was cancelled before its side effect began")
+        }
+        ToolStop::OutOfTime => format!(
+            "{tool} was not started: the turn's wall clock ran out while a hook was running"
+        ),
+        ToolStop::Continue => format!("{tool} was not started"),
+    }
+}
+
+/// What the record says when an approval expired instead of being denied: the call did not
+/// run, and the model may rework it only by asking for a fresh approval.
+fn approval_expired_summary(tool: &str, detail: Option<&str>) -> String {
+    match detail {
+        Some(detail) => format!(
+            "approval for {tool} expired before its side effect started: {detail}; no side \
+             effect was started. Call it again to request a fresh approval."
+        ),
+        None => format!(
+            "approval for {tool} expired before an answer; no side effect was started. Call it \
+             again to request a fresh approval."
+        ),
+    }
+}
+
+/// What the record says about a sibling the same stop caught before its side effect.
+fn unstarted_sibling(tool: &str, stop: &ToolStop) -> String {
+    match stop {
+        ToolStop::Blocked { point, .. } => format!(
+            "{tool} was not started: the turn stopped at {} before this call's side effect began",
+            point.as_str()
+        ),
+        ToolStop::Cancelled => format!(
+            "{tool} was not started: the turn was cancelled before its side effect began"
+        ),
+        ToolStop::OutOfTime => format!(
+            "{tool} was not started: the turn's wall clock ran out before this call's side effect began"
+        ),
+        ToolStop::Continue => format!("{tool} was not started"),
+    }
+}
+
+/// Hands one call's rewind document to the service, when it prepared one.
+///
+/// One implementation for both halves of a call: a call whose side effect ran settles with
+/// its execution, and a call closed before its side effect settles with
+/// `ToolExecution::not_started` (see [`settle_unstarted_rewind`]). A settlement
+/// that cannot be written stops the caller rather than leaving the row to the fold.
+fn settle_rewind(
+    service: &Arc<dyn pet_kernel::ports::RewindPort>,
+    identity: &Identity,
+    document: Value,
+    execution: &ToolExecution,
+) -> Result<(), LoopError> {
+    service
+        .settle(identity, document, execution)
+        .map_err(|error| LoopError::Internal(format!("rewind settlement failed: {error}")))
+}
+
+/// Settles a `prepared` rewind document for a call that never ran.
+///
+/// Both halves of a call own such a document: one closed behind its execute barrier (a
+/// `Starting`/`BeforeExecute` stop, or the recheck that follows those gates) and one closed on
+/// its way to the barrier — cancelled, or refused by the first exec-point read. The row
+/// `rewind.prepare` wrote says a write may have happened, which the fold reads as "this path
+/// may have changed": settling it with `ToolExecution::not_started` is what makes the fold
+/// skip it and keep the credential of an earlier write to the same path.
+///
+/// One implementation for both, because the obligation is one fact about the record and two
+/// answers to "is this row settled" is how one of them ends up missing.
+fn settle_unstarted_rewind(
+    rewind: &Option<Arc<dyn pet_kernel::ports::RewindPort>>,
+    document: Option<&Value>,
+    identity: &Identity,
+    summary: &str,
+    class: ErrorClass,
+) -> Result<(), LoopError> {
+    match (rewind, document) {
+        (Some(service), Some(document)) => settle_rewind(
+            service,
+            identity,
+            document.clone(),
+            &ToolExecution::not_started(class, summary),
+        ),
+        _ => Ok(()),
+    }
+}
+
 impl TurnRunner {
     /// Records a result that arrived after its turn was sealed. It can only enter
     /// the audit trail: no turn advance, no second paired result.
+    ///
+    /// The row is identified by the operation it reports on, not by the clock: a retry of the
+    /// same delivery answers with the row the first attempt wrote, and a second delivery that
+    /// says something different about that operation is a conflict rather than a second fact.
     pub fn record_late_result(
         &self,
         identity: &Identity,
@@ -724,16 +1084,73 @@ impl TurnRunner {
         outcome: Outcome,
         summary: &str,
     ) -> Result<EventEnvelope, LoopError> {
+        let (event, _published) =
+            self.record_late_result_published(identity, operation_id, outcome, summary, &|_| {})?;
+        Ok(event)
+    }
+
+    /// The same record, handing every envelope its publish step made visible to `published`.
+    ///
+    /// Publication runs as a watermark, so publishing this row also publishes whatever other
+    /// producers left durable and unpublished before it. Those rows are theirs, and dropping
+    /// them here would make them visible in replay and missing from the live stream.
+    ///
+    /// Returns this call's own row and the batch, both in log order.
+    pub fn record_late_result_published(
+        &self,
+        identity: &Identity,
+        operation_id: &str,
+        outcome: Outcome,
+        summary: &str,
+        published: &dyn Fn(&EventEnvelope),
+    ) -> Result<(EventEnvelope, Vec<EventEnvelope>), LoopError> {
         let turn_id = identity
             .turn_id
             .clone()
             .ok_or_else(|| LoopError::Internal("late results need a turnId".to_string()))?;
         let turn = self.store.turn(&turn_id)?;
-        match turn.and_then(|row| row.terminal_state) {
-            Some(_) => {}
-            None => {
+        // No row and no terminal are the same answer to this call: there is no sealed turn to
+        // audit the result against, so it has nowhere to go. The wording is the one the live
+        // path already uses for that state.
+        let Some(turn) = turn else {
+            return Err(LoopError::Internal(format!(
+                "turn {turn_id} is not terminal; a late result has nowhere to be audited"
+            )));
+        };
+        // The audit row is filed in the turn's own branch. An identity naming another branch
+        // would leave the fact in a log the turn does not own, where no reader of that turn
+        // would find it — and the write would look like an ordinary append.
+        if turn.session_id != identity.session_id || turn.branch_id != identity.branch_id {
+            return Err(LoopError::Internal(format!(
+                "late result for turn {turn_id} names {}/{} but the turn lives in {}/{}",
+                identity.session_id, identity.branch_id, turn.session_id, turn.branch_id
+            )));
+        }
+        if turn.terminal_state.is_none() {
+            return Err(LoopError::Internal(format!(
+                "turn {turn_id} is not terminal; a late result has nowhere to be audited"
+            )));
+        }
+        if let Some(named) = identity.operation_id.as_deref() {
+            if named != operation_id {
                 return Err(LoopError::Internal(format!(
-                    "turn {turn_id} is not terminal; a late result has nowhere to be audited"
+                    "late result identity names {named} but the result is for {operation_id}"
+                )));
+            }
+        }
+        if let Some(operation) = self.store.operation(operation_id)? {
+            if operation.turn_id != turn_id
+                || operation.session_id != identity.session_id
+                || operation.branch_id != identity.branch_id
+            {
+                return Err(LoopError::Internal(format!(
+                    "operation {operation_id} belongs to {} in {}/{}, not to turn {turn_id} \
+                     in {}/{}",
+                    operation.turn_id,
+                    operation.session_id,
+                    operation.branch_id,
+                    identity.session_id,
+                    identity.branch_id
                 )));
             }
         }
@@ -741,6 +1158,8 @@ impl TurnRunner {
             operation_id: operation_id.to_string(),
             outcome,
             pair_state: PairState::AuditOnly,
+            tool_name: None,
+            target: None,
             output_ref: None,
             output_digest: None,
             summary: Some(summary.to_string()),
@@ -749,6 +1168,7 @@ impl TurnRunner {
             // absent is the honest state, and "nothing changed" would be a claim about a
             // tree nobody looked at.
             artifacts: None,
+            plan_revision: None,
             exit_code: None,
             error_class: None,
             truncated: None,
@@ -756,28 +1176,262 @@ impl TurnRunner {
             late_notice: Some(true),
         })
         .expect("payload serializes");
-        let event_id = format!("event:late-{}-{}", suffix(operation_id), now_epoch_millis());
-        let written = self.store.append_events(vec![NewEvent::new(
-            event_id,
-            Category::ToolResult,
-            identity,
-            payload,
-        )])?;
-        let sequence = written[0].sequence;
-        let published =
-            self.store
-                .publish_through(&identity.session_id, &identity.branch_id, sequence)?;
-        Ok(published
-            .into_iter()
-            .next()
-            .unwrap_or_else(|| written[0].clone()))
+        let event_id = late_result_event_id(identity, operation_id);
+        let session = identity.session_id.clone();
+        let branch = identity.branch_id.clone();
+        let identity = identity.clone();
+        self.store
+            .with_branch_publish_lock(&session, &branch, |gate| {
+                let existing = match gate.event_by_id(&event_id)? {
+                    Some(existing) => existing,
+                    None => gate
+                        .append_events(vec![NewEvent::new(
+                            event_id.clone(),
+                            Category::ToolResult,
+                            &identity,
+                            payload.clone(),
+                        )])?
+                        .first()
+                        .cloned()
+                        .ok_or_else(|| {
+                            pet_store::StoreError::IllegalState(
+                                "the late result produced no event".to_string(),
+                            )
+                        })?,
+                };
+                if existing.payload != payload {
+                    return Err(pet_store::StoreError::IllegalState(format!(
+                        "operation {operation_id} already has a late result with a different \
+                         outcome or summary; the record is append-only and a second claim about \
+                         one operation is a conflict, not an update"
+                    )));
+                }
+                let published_now = gate.publish_through(&session, &branch, existing.sequence)?;
+                for event in &published_now {
+                    published(event);
+                }
+                // The row was published by this step or by an earlier one; either way it is
+                // not read back here, because a read between publish and this answer is a
+                // step that can fail after the fact is durable.
+                let own = published_now
+                    .iter()
+                    .find(|event| event.event_id == existing.event_id)
+                    .cloned()
+                    .unwrap_or(existing);
+                Ok((own, published_now))
+            })
+            .map_err(LoopError::Store)
     }
+}
+
+/// The durable id of one late delivery: the operation it reports on, in its own turn and
+/// branch.
+///
+/// The clock cannot be part of this. A retry after a failed publish would mint a second id for
+/// one fact, and two deliveries in the same millisecond would collide under the id's unique
+/// constraint.
+fn late_result_event_id(identity: &Identity, operation_id: &str) -> String {
+    let turn_id = identity.turn_id.as_deref().unwrap_or_default();
+    format!(
+        "event:late-{}",
+        pet_kernel::canonical::sha256_digest(
+            format!(
+                "late|{}|{}|{}|{}|{}",
+                identity.profile_id, identity.session_id, identity.branch_id, turn_id, operation_id
+            )
+            .as_bytes()
+        )
+        .trim_start_matches("sha256:")
+    )
 }
 
 impl LoopConfig {
     fn approval_timeout_ms(&self) -> u64 {
         self.approval_timeout_ms
     }
+}
+
+/// The window between a batch's two cancel checks.
+///
+/// Read as: the call that was just prepared has crossed its execute barrier, and the next call
+/// of the group has not been prepared yet. A stop landing here is only reachable from another
+/// thread — the seam is how a test puts it exactly here instead of hoping for a timing — and it
+/// is inert unless armed (`pet_kernel::failpoint`).
+pub(super) const BATCH_BETWEEN_CANCEL_CHECKS: &str = "loop.batch.between_cancel_checks";
+
+/// Attaches the server's revision to a `plan.update` snapshot and returns the bytes a result
+/// must store, together with that revision as the records after it state it.
+///
+/// One serialization of the revision serves both the stored bytes and the later records, so a
+/// reader checking the blob and a reader following the revision see the same statement.
+pub(super) fn rewrite_plan_update_snapshot(
+    snapshot: &mut Value,
+    revision: &PlanRevision,
+) -> Result<(Vec<u8>, Value), LoopError> {
+    snapshot["revision"] = Value::from(revision.revision);
+    let revision_value =
+        serde_json::to_value(revision).map_err(|error| LoopError::Internal(error.to_string()))?;
+    snapshot["planRevision"] = revision_value.clone();
+    let bytes = serde_json::to_vec_pretty(snapshot)
+        .map_err(|error| LoopError::Internal(error.to_string()))?;
+    Ok((bytes, revision_value))
+}
+
+/// The digest a `tool_result` states for its output: the digest of the blob its `outputRef`
+/// names.
+///
+/// Derived from the reference and nothing else, and only after the last step that can replace
+/// it (a `plan.update` rewrite). The tool's own `output_digest` is a different fact — the bytes
+/// it handed over — and it stays with `progress_digest`, a stall heuristic rather than a
+/// statement about what is stored.
+fn output_digest_for(output_ref: Option<&pet_kernel::BlobRef>) -> Option<String> {
+    output_ref.map(|reference| reference.digest.clone())
+}
+
+/// Whether a tool result may be replayed into the model's history.
+///
+/// Mirrors the history reader's rule: an audit-only or unknown result is not a model
+/// answer, while a paired or synthetic-unpaired result is. Media collected from an
+/// execution follows the same rule, so the picture and its answer always travel together.
+fn result_is_model_visible(outcome: Outcome, pair_state: PairState) -> bool {
+    matches!(pair_state, PairState::Paired | PairState::UnpairedSynthetic)
+        && !matches!(outcome, Outcome::OutcomeUnknown)
+}
+
+/// Whether two media facts describe the same media from the same source.
+fn same_media_identity(left: &ToolMediaFact, right: &ToolMediaFact) -> bool {
+    left.kind == right.kind
+        && left.source == right.source
+        && left.sha256 == right.sha256
+        && left.wire_sha256 == right.wire_sha256
+}
+
+/// The most UTF-8 characters a refused call's `toolName` keeps in the result record.
+///
+/// The schema bounds `toolName` to 128 characters; an overlong name from a model must
+/// not make the durable record fail validation.
+const REJECTED_TOOL_NAME_MAX_CHARS: usize = 128;
+
+/// The most characters a safe rejected target label may carry.
+const REJECTED_TARGET_MAX_CHARS: usize = 256;
+
+/// The most characters a safe bare program name may carry.
+const REJECTED_PROGRAM_MAX_CHARS: usize = 64;
+
+/// Cleaned single-line text for a refused target, or `None` when empty.
+fn rejected_target_text(value: &str) -> Option<String> {
+    let cleaned: String = value
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// A safe relative path target, or `None` for absolute/drive/`..`/`~` paths.
+///
+/// The record only preserves a simple workspace-relative target: it must not start
+/// with a path separator, must not carry a drive prefix (`:`), must not contain a `..`
+/// segment or `~`, and after control-character cleaning must be at most 256 chars.
+/// Anything else is dropped rather than guessed at or partially redacted.
+fn safe_rejected_path(value: &str) -> Option<String> {
+    let cleaned = rejected_target_text(value)?;
+    if cleaned.chars().count() > REJECTED_TARGET_MAX_CHARS {
+        return None;
+    }
+    if cleaned.starts_with('/') || cleaned.starts_with('\\') {
+        return None;
+    }
+    if cleaned.contains(':') || cleaned.contains('~') {
+        return None;
+    }
+    if cleaned.split(['/', '\\']).any(|segment| segment == "..") {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// A safe bare program name for a refused `exec.*` call, or `None` for a path.
+///
+/// Only a program name such as `node`, `python` or `cmd` (no `/`, `\` or `:`, at most
+/// 64 chars) is recorded; an absolute or relative program path is dropped.
+fn safe_rejected_program(value: &str) -> Option<String> {
+    let cleaned = rejected_target_text(value)?;
+    if cleaned.chars().count() > REJECTED_PROGRAM_MAX_CHARS {
+        return None;
+    }
+    if cleaned.contains('/') || cleaned.contains('\\') || cleaned.contains(':') {
+        return None;
+    }
+    if cleaned == "." || cleaned == ".." {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// The `toolName` field a refused call records: char-safe truncated to the schema limit.
+fn rejected_tool_name(tool_name: &str) -> String {
+    tool_name
+        .chars()
+        .take(REJECTED_TOOL_NAME_MAX_CHARS)
+        .collect()
+}
+
+/// Extracts a safe target identity from a refused call's arguments.
+///
+/// Only known, non-sensitive argument fields are read (a simple relative path for
+/// file/directory tools, a bare program name for `exec.run`/`exec.start`). File
+/// contents, command arguments, memory text, absolute/home paths, schedule payloads
+/// and any `*save*` tool are never projected; `None` is returned when no safe target
+/// can be stated.
+fn rejected_call_target(tool_name: &str, arguments: &Value) -> Option<ToolTarget> {
+    let lowered = tool_name.to_ascii_lowercase();
+    if lowered.starts_with("schedule.")
+        || lowered.contains("save")
+        || lowered.contains("secret")
+        || lowered.starts_with("config.")
+    {
+        return None;
+    }
+    let path_kind = match tool_name {
+        "fs.read" | "fs.write" | "fs.edit" | "doc.read" | "doc.replace" => Some(TargetKind::File),
+        "fs.list" | "fs.search" | "fs.glob" => Some(TargetKind::Directory),
+        _ => None,
+    };
+    if let Some(kind) = path_kind {
+        let normalized = arguments
+            .get("path")
+            .and_then(Value::as_str)
+            .and_then(safe_rejected_path)?;
+        return Some(ToolTarget {
+            target_kind: kind,
+            normalized_target: Some(normalized),
+            version_state: None,
+            target_version: None,
+        });
+    }
+    if matches!(tool_name, "exec.run" | "exec.start") {
+        let normalized = arguments
+            .get("program")
+            .and_then(Value::as_str)
+            .and_then(safe_rejected_program)?;
+        return Some(ToolTarget {
+            target_kind: TargetKind::Process,
+            normalized_target: Some(normalized),
+            version_state: None,
+            target_version: None,
+        });
+    }
+    None
 }
 
 impl<'a> TurnSession<'a> {
@@ -804,11 +1458,13 @@ impl<'a> TurnSession<'a> {
         }
     }
 
-    /// Records a call refused before an operation exists: the durable fact and the wire fact.
+    /// Records a call refused before an operation exists: the durable fact and the terminal-ledger fact.
     ///
-    /// The durable half is unchanged from before H0-A07 (`unpaired_synthetic`, no
-    /// `tool_call`, no intent, no effect class). The new half is the model-facing answer
-    /// this turn keeps, so [`TurnSession::request_messages`] can put it on the next request.
+    /// The durable half is unchanged from H0-A07 (`unpaired_synthetic`, no `tool_call`,
+    /// no intent, no effect class). It carries the refused call's known identity
+    /// (`toolName`, and a safe `target` when one can be read from the arguments) and
+    /// the bounded refusal `summary`; `pet-context` pairs that row into model history
+    /// without raw arguments. In memory only name and class remain for terminal checks.
     async fn record_rejected_call(
         &mut self,
         operation_id: &str,
@@ -816,12 +1472,13 @@ impl<'a> TurnSession<'a> {
         arguments: &Value,
         error_class: ErrorClass,
         summary: String,
-        answer: String,
     ) -> Result<(), LoopError> {
         let payload = serde_json::to_value(ToolResultPayload {
             operation_id: operation_id.to_string(),
             outcome: Outcome::NotStarted,
             pair_state: PairState::UnpairedSynthetic,
+            tool_name: Some(rejected_tool_name(tool_name)),
+            target: rejected_call_target(tool_name, arguments),
             output_ref: None,
             output_digest: None,
             summary: Some(summary),
@@ -833,25 +1490,19 @@ impl<'a> TurnSession<'a> {
             media: None,
             // Refused before the execution point: there is no workspace to attribute.
             artifacts: None,
+            plan_revision: None,
         })
         .expect("payload serializes");
         let identity = self.identity.clone().with_operation(operation_id);
         self.emit(Category::ToolResult, &identity, payload).await?;
         self.rejected_calls.push(RejectedCall {
-            operation_id: operation_id.to_string(),
             tool_name: tool_name.to_string(),
-            arguments: if tool_name == "schedule.create" {
-                "{}".to_string()
-            } else {
-                serde_json::to_string(arguments).unwrap_or_else(|_| "{}".to_string())
-            },
-            answer,
             error_class,
         });
         Ok(())
     }
 
-    /// Records the calls of one round that the turn never reached because it was stopped.
+    /// Records the calls of one round that the turn stopped before reaching.
     ///
     /// A model reply may ask for several tools and the loop runs them one at a time, so a
     /// stop that lands while one of them is running leaves the rest with **no** record at
@@ -869,8 +1520,7 @@ impl<'a> TurnSession<'a> {
         drafts: &[ToolCallDraft],
     ) -> Result<(), LoopError> {
         for draft in drafts {
-            self.operation_seq += 1;
-            let operation_id = format!("operation:{}-{}", self.turn_suffix, self.operation_seq);
+            let operation_id = self.next_operation_id();
             self.record_rejected_call(
                 &operation_id,
                 &draft.tool_name,
@@ -881,17 +1531,701 @@ impl<'a> TurnSession<'a> {
                      same reply was still running",
                     draft.tool_name
                 ),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Records the calls of one round that a tool-side hook stopped the turn before reaching.
+    ///
+    /// The same shape as [`TurnSession::record_cancelled_calls`] and for the same reason, with
+    /// the class the model has to act on: a policy refused the reply, so these calls were not
+    /// malformed and not cancelled — they were never given a chance to run.
+    pub(super) async fn record_blocked_calls(
+        &mut self,
+        drafts: &[ToolCallDraft],
+        point: HookPoint,
+        hook_id: &str,
+        _reason: &str,
+    ) -> Result<(), LoopError> {
+        for draft in drafts {
+            let operation_id = self.next_operation_id();
+            let summary = format!(
+                "{} was not started: a policy hook refused the reply at {} ({hook_id})",
+                draft.tool_name,
+                point.as_str()
+            );
+            self.record_rejected_call(
+                &operation_id,
+                &draft.tool_name,
+                &draft.arguments,
+                ErrorClass::PermissionDenied,
+                summary,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Records the calls of one round that the turn's wall clock stopped before reaching.
+    ///
+    /// The same shape as [`TurnSession::record_cancelled_calls`], with the class that says why
+    /// nothing ran: the turn ran out of time, not a person and not a stop request. The turn
+    /// ends with the budget terminal, so these records exist so the reply is not reported as
+    /// asking for fewer calls than it did.
+    pub(super) async fn record_timed_out_calls(
+        &mut self,
+        drafts: &[ToolCallDraft],
+    ) -> Result<(), LoopError> {
+        for draft in drafts {
+            let operation_id = self.next_operation_id();
+            self.record_rejected_call(
+                &operation_id,
+                &draft.tool_name,
+                &draft.arguments,
+                ErrorClass::Timeout,
                 format!(
-                    "[the harness did not run this call] the turn was cancelled before this \
-                     call started, so nothing ran and no side effect happened. {} was asked for \
-                     in the same reply as a call that was already running, and the stop arrived \
-                     between the two.",
+                    "{} was not started: the turn's wall clock ran out while a hook was running",
                     draft.tool_name
                 ),
             )
             .await?;
         }
         Ok(())
+    }
+
+    /// The next operation id of this turn, in dispatch order.
+    fn next_operation_id(&mut self) -> String {
+        self.operation_seq += 1;
+        format!("operation:{}-{}", self.turn_suffix, self.operation_seq)
+    }
+
+    // -- tool-side hook points -------------------------------------------
+
+    /// Runs one tool-side point for one call.
+    ///
+    /// The call travels in [`HookPayload::calls`] — the same field, and therefore the same
+    /// legality rule, the batch point already uses — so a hook sees what it is deciding about
+    /// and states what it changes. A directive stated here rides the next request, the way a
+    /// loop-side point's already does.
+    async fn tool_point(
+        &mut self,
+        point: HookPoint,
+        draft: &ToolCallDraft,
+    ) -> Result<ToolPointOutcome, LoopError> {
+        let payload = HookPayload {
+            calls: Some(vec![draft.clone()]),
+            ..HookPayload::default()
+        };
+        match self.hook_point(point, payload).await? {
+            HookStop::Continue(payload) => {
+                if payload.directive.is_some() {
+                    self.hook_directive = payload.directive;
+                }
+                // The registry holds a rewrite to one call of one identity, so the chain can
+                // only hand back the call it was given, possibly with other arguments.
+                let effective = match payload.calls {
+                    Some(mut calls) if calls.len() == 1 => calls.remove(0),
+                    _ => draft.clone(),
+                };
+                Ok(ToolPointOutcome::Continue(effective))
+            }
+            HookStop::Cancelled => Ok(ToolPointOutcome::Stop(ToolStop::Cancelled)),
+            HookStop::OutOfTime => Ok(ToolPointOutcome::Stop(ToolStop::OutOfTime)),
+            HookStop::Blocked { hook_id, reason } => {
+                Ok(ToolPointOutcome::Stop(ToolStop::Blocked {
+                    point,
+                    hook_id,
+                    reason,
+                }))
+            }
+        }
+    }
+
+    /// Validates one call's arguments, recording the model-facing refusal when the tool
+    /// rejects them. `None` means the call is settled and must not run.
+    ///
+    /// One implementation for both reads: `Validating` runs before this call, and a
+    /// `Permitting` rewrite goes through it again — the rule that whatever runs has passed
+    /// the tool's own argument check is the same rule both times.
+    async fn prepare_call(
+        &mut self,
+        tool: &dyn pet_kernel::ports::Tool,
+        draft: &ToolCallDraft,
+        tool_context: &ToolContext,
+        operation_id: &str,
+    ) -> Result<Option<(PreparedCall, Vec<TargetObservation>)>, LoopError> {
+        match tool.prepare(&draft.arguments, tool_context) {
+            Ok(prepared) => match tool.auxiliary_targets(&prepared, tool_context) {
+                Ok(auxiliary) => Ok(Some((prepared, auxiliary))),
+                Err(error) => {
+                    self.record_rejected_call(
+                        operation_id,
+                        &draft.tool_name,
+                        &draft.arguments,
+                        error.class,
+                        error.message,
+                    )
+                    .await?;
+                    Ok(None)
+                }
+            },
+            Err(error) => {
+                self.record_rejected_call(
+                    operation_id,
+                    &draft.tool_name,
+                    &draft.arguments,
+                    error.class,
+                    error.message,
+                )
+                .await?;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Records a call a tool-side hook stopped before the harness dispatched it.
+    ///
+    /// There is no operation yet at `Validating` or `Permitting`, so the record has the shape
+    /// every pre-dispatch refusal has: a synthetic result with no `toolCall`, an intent or an
+    /// effect class to resolve.
+    async fn record_stopped_call(
+        &mut self,
+        operation_id: &str,
+        draft: &ToolCallDraft,
+        stop: &ToolStop,
+    ) -> Result<(), LoopError> {
+        match stop {
+            ToolStop::Blocked {
+                point,
+                hook_id,
+                reason: _,
+            } => {
+                self.record_rejected_call(
+                    operation_id,
+                    &draft.tool_name,
+                    &draft.arguments,
+                    ErrorClass::PermissionDenied,
+                    format!(
+                        "{} was not started: a policy hook refused it at {} ({hook_id})",
+                        draft.tool_name,
+                        point.as_str()
+                    ),
+                )
+                .await
+            }
+            ToolStop::Cancelled => {
+                self.record_rejected_call(
+                    operation_id,
+                    &draft.tool_name,
+                    &draft.arguments,
+                    ErrorClass::Cancelled,
+                    format!(
+                        "{} was not started: the turn was cancelled while a hook was running",
+                        draft.tool_name
+                    ),
+                )
+                .await
+            }
+            ToolStop::OutOfTime => {
+                self.record_rejected_call(
+                    operation_id,
+                    &draft.tool_name,
+                    &draft.arguments,
+                    ErrorClass::Timeout,
+                    format!(
+                        "{} was not started: the turn's wall clock ran out while a hook was running",
+                        draft.tool_name
+                    ),
+                )
+                .await
+            }
+            ToolStop::Continue => Ok(()),
+        }
+    }
+
+    /// Runs one tool-side point for one call, reporting the point's answer and whether a chain
+    /// was registered **when the point was entered**.
+    ///
+    /// The latch is taken before the chain runs: whether a hook was there is the only honest
+    /// answer to "could this point have waited", and it cannot be read from the registry
+    /// afterwards — a hook that times out is paused by its own policy, and a paused or
+    /// unregistered hook leaves the registry looking as though the point never had a chain.
+    ///
+    /// The answer also decides whether the point runs at all. A point the latch found empty is
+    /// answered here with the call unchanged instead of being handed to a second registry
+    /// read: a registration that landed between the two would otherwise run a chain this call
+    /// reports as never visited — no wait counted, the chain's directive lost, and nothing in
+    /// the record saying either happened. A hook registered that late takes effect from the
+    /// next point or the next group, which is the same rule a registration that lands while a
+    /// call is running already follows.
+    async fn tool_point_visited(
+        &mut self,
+        point: HookPoint,
+        draft: &ToolCallDraft,
+    ) -> Result<(ToolPointOutcome, bool), LoopError> {
+        if self
+            .runner
+            .hooks
+            .is_empty_for(&self.identity.session_id, point)
+        {
+            return Ok((ToolPointOutcome::Continue(draft.clone()), false));
+        }
+        let outcome = self.tool_point(point, draft).await?;
+        Ok((outcome, true))
+    }
+
+    /// Runs `Starting` for a call that has crossed the execute barrier.
+    ///
+    /// `stop: None` means the call may go on to the last extension point
+    /// ([`TurnSession::before_execute_gate`]). `stop: Some` means the call was closed here as
+    /// never started — nothing ran — and the turn must stop. Arguments are frozen at this
+    /// point: the durable `toolCall`, the permission decision and the authorization digest all
+    /// already name the call's arguments, so the registry turns a rewrite that would move them
+    /// into a typed fault. A directive still applies.
+    ///
+    /// `entered_chain` says whether this gate could have waited, which is what decides the
+    /// exec-point recheck that follows it (see [`GateOutcome`]).
+    async fn start_gate(&mut self, call: &StartedCall) -> Result<GateOutcome, LoopError> {
+        let (outcome, entered_chain) = self
+            .tool_point_visited(HookPoint::Starting, &call.draft)
+            .await?;
+        match outcome {
+            ToolPointOutcome::Continue(_) => Ok(GateOutcome {
+                entered_chain,
+                stop: None,
+            }),
+            ToolPointOutcome::Stop(stop) => {
+                let summary = unstarted_by_hook(&call.descriptor.name, &stop);
+                self.close_unstarted(call, &summary, unstarted_class(&stop))
+                    .await?;
+                Ok(GateOutcome {
+                    entered_chain,
+                    stop: Some(stop),
+                })
+            }
+        }
+    }
+
+    /// Runs `BeforeExecute` for a call that is about to run its side effect.
+    ///
+    /// The last extension point: every check, the `Starting` gate and the person's answer (when
+    /// the call asked one) are behind it, and `Tool::execute` has not been called. `stop: None`
+    /// means the side effect may begin; `stop: Some` means the call was closed here as never
+    /// started — the same `close_unstarted` (and therefore the same rewind settlement) a
+    /// `Starting` stop uses, so the refusal is `not_started`/paired with
+    /// `side_effect_started = false`, the shape `contracts/turn-lifecycle.md` §3.1 already has
+    /// for a call closed behind its barrier.
+    ///
+    /// This point may wait on a host the way `Starting` can, so `entered_chain` is also what
+    /// makes the group's recheck pass necessary ([`GateOutcome`]): one chain that ran means
+    /// every surviving call of the group is re-asked, because the wait was shared.
+    ///
+    /// The effective draft the chain hands back is ignored on purpose: arguments are frozen
+    /// once they are authorized, and the registry has already turned a `calls` rewrite that
+    /// would move them into a typed fault. Only a directive reaches the next request.
+    async fn before_execute_gate(&mut self, call: &StartedCall) -> Result<GateOutcome, LoopError> {
+        let (outcome, entered_chain) = self
+            .tool_point_visited(HookPoint::BeforeExecute, &call.draft)
+            .await?;
+        match outcome {
+            ToolPointOutcome::Continue(_) => Ok(GateOutcome {
+                entered_chain,
+                stop: None,
+            }),
+            ToolPointOutcome::Stop(stop) => {
+                let summary = unstarted_by_hook(&call.descriptor.name, &stop);
+                self.close_unstarted(call, &summary, unstarted_class(&stop))
+                    .await?;
+                Ok(GateOutcome {
+                    entered_chain,
+                    stop: Some(stop),
+                })
+            }
+        }
+    }
+
+    /// Closes a call the turn stopped before its side effect began.
+    ///
+    /// One shape for every tool-side stop behind the barrier: `Starting`,
+    /// `BeforeExecute` and a sibling a group stop caught before its own gate. The operation
+    /// crossed the execute barrier but `Tool::execute` was never called, which is a shape the
+    /// record already has a cell for: `started_cooperative` / `not_started` / paired,
+    /// quiescent. Nothing about this call is left for the recovery settlement.
+    async fn close_unstarted(
+        &mut self,
+        call: &StartedCall,
+        summary: &str,
+        class: ErrorClass,
+    ) -> Result<(), LoopError> {
+        // Before the result: the rewind row and the tool result must describe the same fact,
+        // and a settlement failure has to stop the write rather than leave the row unowned.
+        settle_unstarted_rewind(
+            &call.rewind,
+            call.rewind_prepared.as_ref(),
+            &call.operation_identity,
+            summary,
+            class,
+        )?;
+        let _ = self
+            .close_operation(
+                &call.operation_identity,
+                &call.operation_id,
+                Outcome::NotStarted,
+                PairState::Paired,
+                Some(summary),
+                Some(class),
+                // The tool never saw the call, so there is no declaration of its own to carry;
+                // `false` is the harness's own statement that no side effect began.
+                Some(false),
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Closes a call refused after its permission decision but before the execute barrier.
+    async fn close_pre_barrier_refusal(
+        &mut self,
+        operation_identity: &Identity,
+        operation_id: &str,
+        summary: &str,
+        class: ErrorClass,
+    ) -> Result<(), LoopError> {
+        let _ = self
+            .close_operation(
+                operation_identity,
+                operation_id,
+                Outcome::NotStarted,
+                PairState::Paired,
+                Some(summary),
+                Some(class),
+                None,
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// The last questions before a side effect: is this call still allowed, still approved for
+    /// these bytes, and still aimed at the target it was approved for?
+    ///
+    /// One implementation, asked wherever the answer can move. Before the execute barrier it
+    /// decides whether the durable `started` transition may be written at all; after each
+    /// tool-side point that may wait on a host it decides whether the side effect may actually
+    /// begin. It has to be asked more than once because those points may wait, and a policy
+    /// save, an approval that expires, or a target that moves during such a wait would
+    /// otherwise be judged by what was true before it. Asking it in one place is what keeps the
+    /// reads from drifting.
+    ///
+    /// `Ok(None)` means the call may run. `Ok(Some(refusal))` means it may not, and the caller
+    /// closes the operation with those words. A recheck that refuses the call as invalid input
+    /// — for example a `cwd` outside the workspace after the reach narrowed — is such a
+    /// refusal; any other `Err` is a harness fault: a recheck that cannot answer is not a
+    /// "yes".
+    #[allow(clippy::too_many_arguments)]
+    async fn exec_point_recheck(
+        &mut self,
+        tool: &dyn pet_kernel::ports::Tool,
+        descriptor: &ToolDescriptor,
+        prepared: &PreparedCall,
+        tool_context: &mut ToolContext,
+        facts: &ExecPointFacts,
+        operation_id: &str,
+    ) -> Result<Option<ExecPointRefusal>, LoopError> {
+        // This is the second of the two reads plan D1 asks for: the dispatch read the
+        // generation before deciding, and the side effect reads it again before starting, so
+        // nothing starts under a policy nobody read and an approval granted a moment ago
+        // cannot cover a revocation that landed since.
+        let mut at_barrier = self.runner.policy_for_session(&self.identity.session_id);
+        // The turn's own tier is the ceiling, exactly as at dispatch: a live widening cannot
+        // make the current answer look wider than the snapshot, so it is never mistaken for
+        // narrowing when the live value returns to the snapshot tier.
+        if at_barrier.exec_tier_rank() > self.snapshot.exec_tier_rank() {
+            at_barrier.exec_tier = self.snapshot.exec_tier();
+            at_barrier.allow_interpreters = false;
+        }
+        self.snapshot.limit_rule_relaxations(&mut at_barrier);
+        // The second read asks the *reach* question too, and the answer can only narrow: a
+        // save that took `host-auto` away while this call waited for its approval must not
+        // leave the tool layer's fences open for it. `&&` is not an extra rule — both reads
+        // come from `reach_outside_workspace()`, so "the stricter of the two" is one line.
+        let mut reach_narrowed = false;
+        if tool_context.outside_workspace && !at_barrier.reach_outside_workspace() {
+            tool_context.outside_workspace = false;
+            reach_narrowed = true;
+        }
+        let new_ask = at_barrier.permission_ask_tools.contains(&descriptor.name)
+            && !facts.ask_tools_at_decision.contains(&descriptor.name);
+        let revoked = crate::snapshot::withhold_tool(&at_barrier, descriptor)
+            .or_else(|| new_ask.then(|| "the current rule requires fresh approval".to_string()))
+            .or_else(|| {
+                (facts.relies_on_tool_allow && !at_barrier.allowed_tools.contains(&descriptor.name))
+                    .then(|| {
+                        "the tool allow that authorized this call is no longer in force".into()
+                    })
+            });
+        if let Some(reason) = revoked {
+            return Ok(Some(ExecPointRefusal {
+                summary: format!(
+                    "{} was revoked before its side effect started: {} took effect in policy \
+                     generation {}",
+                    descriptor.name, reason, at_barrier.permission_revision
+                ),
+                audit_policy_revision: Some(at_barrier.permission_revision),
+                follow_up_blocked: None,
+            }));
+        }
+        if let Some(refusal) =
+            at_barrier.exec_tier_narrowed_refusal(descriptor, prepared, facts.exec_tier_at_decision)
+        {
+            return Ok(Some(ExecPointRefusal {
+                summary: format!("exec-point recheck denied: {}", refusal.message),
+                audit_policy_revision: Some(at_barrier.permission_revision),
+                follow_up_blocked: None,
+            }));
+        }
+        let auxiliary = match tool.auxiliary_targets(prepared, tool_context) {
+            Ok(auxiliary) => auxiliary,
+            Err(error) if error.class == ErrorClass::InvalidInput => {
+                return Ok(Some(ExecPointRefusal {
+                    summary: format!("exec-point recheck refused: {}", error.message),
+                    audit_policy_revision: reach_narrowed.then_some(at_barrier.permission_revision),
+                    follow_up_blocked: None,
+                }));
+            }
+            Err(error) => {
+                return Err(LoopError::Internal(format!(
+                    "auxiliary target recheck failed: {}",
+                    error.message
+                )));
+            }
+        };
+        if auxiliary_paths_changed(&facts.auxiliary_decision, &auxiliary) {
+            return Ok(Some(ExecPointRefusal {
+                summary: "exec-point recheck denied: the call's auxiliary inputs now resolve to \
+                          different targets; a fresh decision is required"
+                    .to_string(),
+                audit_policy_revision: Some(at_barrier.permission_revision),
+                follow_up_blocked: None,
+            }));
+        }
+        if let Some(rules) =
+            pet_permission::hard_guard_denial(&at_barrier, descriptor, prepared, &auxiliary)
+        {
+            return Ok(Some(ExecPointRefusal {
+                summary: format!(
+                    "exec-point recheck denied: hard guards {} took effect in policy generation {}",
+                    rules.join(", "),
+                    at_barrier.permission_revision
+                ),
+                audit_policy_revision: Some(at_barrier.permission_revision),
+                follow_up_blocked: None,
+            }));
+        }
+        if !auxiliary.is_empty() {
+            let observed = match tool.observe_auxiliary_targets(prepared, tool_context, &auxiliary)
+            {
+                Ok(observed) => observed,
+                Err(error) if error.class == ErrorClass::InvalidInput => {
+                    return Ok(Some(ExecPointRefusal {
+                        summary: format!("exec-point recheck refused: {}", error.message),
+                        audit_policy_revision: reach_narrowed
+                            .then_some(at_barrier.permission_revision),
+                        follow_up_blocked: None,
+                    }));
+                }
+                Err(error) => {
+                    return Err(LoopError::Internal(format!(
+                        "auxiliary target observation failed: {}",
+                        error.message
+                    )));
+                }
+            };
+            if let Some(message) = auxiliary_observation_refusal(&auxiliary, &observed) {
+                return Ok(Some(ExecPointRefusal {
+                    summary: format!("exec-point recheck denied: {message}"),
+                    audit_policy_revision: Some(at_barrier.permission_revision),
+                    follow_up_blocked: None,
+                }));
+            }
+            if let Some(message) = auxiliary_version_drift(&facts.auxiliary_observed, &observed) {
+                return Ok(Some(ExecPointRefusal {
+                    summary: format!("exec-point recheck denied: {message}"),
+                    audit_policy_revision: Some(at_barrier.permission_revision),
+                    follow_up_blocked: None,
+                }));
+            }
+        }
+        let recheck = match tool.recheck(prepared, tool_context) {
+            Ok(recheck) => recheck,
+            Err(error) if error.class == ErrorClass::InvalidInput => {
+                return Ok(Some(ExecPointRefusal {
+                    summary: format!("exec-point recheck refused: {}", error.message),
+                    audit_policy_revision: reach_narrowed.then_some(at_barrier.permission_revision),
+                    follow_up_blocked: None,
+                }));
+            }
+            Err(error) => {
+                return Err(LoopError::Internal(format!(
+                    "recheck failed: {}",
+                    error.message
+                )));
+            }
+        };
+        match &facts.approval {
+            Some(approval) => match pet_permission::verify_execution(
+                approval,
+                prepared,
+                &recheck,
+                &RecheckContext {
+                    now: now_rfc3339_millis(),
+                    // The generation in force at the side effect, not the one the approval
+                    // was granted under: a mismatch is `RevisionChanged`, which is what
+                    // "an old approval cannot cover a new revocation" means mechanically.
+                    permission_revision: at_barrier.permission_revision,
+                    tool_implementation_version: descriptor.implementation_version.clone(),
+                },
+            ) {
+                RecheckVerdict::Proceed => Ok(None),
+                RecheckVerdict::Deny {
+                    mismatch_class,
+                    detail,
+                } => {
+                    if mismatch_class == MismatchClass::ApprovalExpired {
+                        // An expired approval is not a policy denial: the call did not run
+                        // and the model may rework it, but the old approval (and the grant
+                        // issued from it) cannot authorize the retry.
+                        self.runner.revoke_session_grants_for(&descriptor.name);
+                        self.operations.mark_approval_expired(operation_id);
+                        return Ok(Some(ExecPointRefusal {
+                            summary: approval_expired_summary(&descriptor.name, Some(&detail)),
+                            audit_policy_revision: None,
+                            follow_up_blocked: None,
+                        }));
+                    }
+                    Ok(Some(ExecPointRefusal {
+                        summary: format!("exec-point recheck denied: {detail}"),
+                        audit_policy_revision: None,
+                        // The approval this call carried no longer describes the target it
+                        // would write: the human's answer is spent, so a follow-up is not
+                        // available for the rest of this turn.
+                        follow_up_blocked: Some(format!(
+                            "the approved call to run {} no longer matched its target",
+                            descriptor.name
+                        )),
+                    }))
+                }
+            },
+            None if !recheck.matched => {
+                let class = recheck
+                    .mismatch_class
+                    .unwrap_or(MismatchClass::ContentChanged);
+                Ok(Some(ExecPointRefusal {
+                    summary: format!("exec-point recheck denied: {:?}", class),
+                    audit_policy_revision: None,
+                    follow_up_blocked: None,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Closes a call the exec-point questions refused, in the order the pre-barrier read has
+    /// always used: a spent approval stops any follow-up before the result is written, and the
+    /// policy-generation audit follows the result.
+    async fn settle_exec_point_refusal(
+        &mut self,
+        refusal: &ExecPointRefusal,
+        operation_identity: &Identity,
+        operation_id: &str,
+        crossed_barrier: bool,
+    ) -> Result<(), LoopError> {
+        if let Some(note) = &refusal.follow_up_blocked {
+            self.follow_up_blocked = Some(note.clone());
+        }
+        let _ = self
+            .close_operation(
+                operation_identity,
+                operation_id,
+                Outcome::NotStarted,
+                PairState::Paired,
+                Some(&refusal.summary),
+                Some(ErrorClass::PermissionDenied),
+                // `Some(false)` once the barrier had been crossed: the tool never saw the call,
+                // and the result says so instead of leaving a `started` row for the settlement.
+                crossed_barrier.then_some(false),
+                None,
+                None,
+                false,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await?;
+        if let Some(revision) = refusal.audit_policy_revision {
+            self.audit_policy_read(operation_id, revision);
+        }
+        Ok(())
+    }
+
+    /// Asks the exec-point questions again after a point that may have waited: after the
+    /// `Starting` hooks, after the person a question was put to, and after the `BeforeExecute`
+    /// hooks.
+    ///
+    /// Only the points that actually entered a chain are rechecked. A gate with no chain
+    /// cannot have waited on anything, so it cannot make an earlier answer stale; that is what
+    /// keeps a turn with no hooks at exactly the one exec-point read it always made. In a
+    /// group the wait is shared, so one chain that ran re-asks every surviving call.
+    ///
+    /// `true` means the call may run; `false` means it was closed as never started, with the
+    /// same words and the same class the pre-barrier read produces.
+    async fn refresh_exec_point(&mut self, call: &mut StartedCall) -> Result<bool, LoopError> {
+        let refusal = self
+            .exec_point_recheck(
+                &*call.tool,
+                &call.descriptor,
+                &call.prepared,
+                &mut call.tool_context,
+                &call.facts,
+                &call.operation_id,
+            )
+            .await?;
+        let Some(refusal) = refusal else {
+            return Ok(true);
+        };
+        // The same rewind obligation as any other call closed behind its barrier: this one
+        // may have prepared a document, and leaving it `prepared` would cost an earlier
+        // write of the same path its credential.
+        settle_unstarted_rewind(
+            &call.rewind,
+            call.rewind_prepared.as_ref(),
+            &call.operation_identity,
+            &refusal.summary,
+            ErrorClass::PermissionDenied,
+        )?;
+        self.settle_exec_point_refusal(
+            &refusal,
+            &call.operation_identity,
+            &call.operation_id,
+            true,
+        )
+        .await?;
+        Ok(false)
     }
 
     /// Everything about a call that happens **before** its side effect, up to and including
@@ -904,8 +2238,14 @@ impl<'a> TurnSession<'a> {
     ///
     /// `Settled` means the call is finished — it was refused, unknown, unparsable, not
     /// offered, revoked or cancelled — and whatever the model will read about it has already
-    /// been recorded. There is no execution to run and no result to write.
+    /// been recorded. There is no execution to run and no result to write. `Refused` means a
+    /// tool-side hook stopped the turn here; the call is settled the same way, and the caller
+    /// must write the terminal.
     async fn begin_tool_call(&mut self, draft: &ToolCallDraft) -> Result<CallDispatch, LoopError> {
+        // The call as it will run. A tool-side hook may replace the arguments (never the
+        // identity), and everything below — validation, the durable `toolCall`, the intent,
+        // the permission request and the decision — must describe the same bytes.
+        let mut draft = draft.clone();
         // One number per dispatched call, for the whole turn. `draft.call_index` is the
         // index inside *this* model response and restarts at 0 every round, so it can
         // only be used as a tie-breaker, never as the identity of the operation.
@@ -931,15 +2271,7 @@ impl<'a> TurnSession<'a> {
                 &draft.tool_name,
                 &draft.arguments,
                 ErrorClass::InvalidInput,
-                summary.clone(),
-                format!(
-                    "[the harness did not run this call] unknown tool {:?}: no tool with that \
-                     name is registered for this turn, so nothing ran and no side effect \
-                     happened. The tools the harness offers are listed in the capability \
-                     snapshot of the system message, and the tool definitions attached to \
-                     this request are the complete set.",
-                    draft.tool_name
-                ),
+                summary,
             )
             .await?;
             return Ok(CallDispatch::Settled);
@@ -976,7 +2308,6 @@ impl<'a> TurnSession<'a> {
                 &draft.arguments,
                 ErrorClass::PermissionDenied,
                 "outcome_unknown: schedule writes are blocked pending verification".into(),
-                "Do not submit another schedule change while an earlier effect is unknown.".into(),
             )
             .await?;
             return Ok(CallDispatch::Settled);
@@ -997,45 +2328,66 @@ impl<'a> TurnSession<'a> {
                 &draft.tool_name,
                 &draft.arguments,
                 ErrorClass::PermissionDenied,
-                summary.clone(),
-                format!(
-                    "[the harness did not run this call] {}. This turn was told its tools when \
-                     it started and nothing was added to them afterwards, so the call was \
-                     refused without starting anything. Ask again in the next turn, where the \
-                     current configuration decides what is offered.",
-                    summary
-                ),
+                summary,
             )
             .await?;
             return Ok(CallDispatch::Settled);
+        }
+        // Validating: the last point before the tool reads the arguments, and the one tool
+        // point whose rewrite can still change what runs. `prepare` below sees the rewritten
+        // call, and a rewrite that its own schema rejects is refused exactly like any other
+        // call with bad arguments — the same shape a `ToolBatchStarting` rewrite already had.
+        match self.tool_point(HookPoint::Validating, &draft).await? {
+            ToolPointOutcome::Continue(effective) => draft = effective,
+            ToolPointOutcome::Stop(stop) => {
+                self.record_stopped_call(&operation_id, &draft, &stop)
+                    .await?;
+                return Ok(CallDispatch::Refused(stop));
+            }
         }
         // The reach the tools will use is projected from the **clamped** policy above, not
         // from the frozen one this turn started with: a revocation that landed since must
         // close the fence for this call, the same way it takes a tool away from it.
         let mut tool_context = self.tool_context(&operation_id, &current_policy);
-        let prepared = match tool.prepare(&draft.arguments, &tool_context) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                self.record_rejected_call(
-                    &operation_id,
-                    &draft.tool_name,
-                    &draft.arguments,
-                    error.class,
-                    error.message.clone(),
-                    format!(
-                        "[the harness did not run this call] the arguments were rejected before \
-                         anything started: {}. Nothing ran and no side effect happened; call \
-                         again with arguments that match this tool's schema (the error names \
-                         the field).",
-                        error.message
-                    ),
-                )
-                .await?;
-                return Ok(CallDispatch::Settled);
-            }
+        let Some((mut prepared, mut auxiliary_targets)) = self
+            .prepare_call(&*tool, &draft, &tool_context, &operation_id)
+            .await?
+        else {
+            return Ok(CallDispatch::Settled);
         };
+        // Permitting: the gate at the permission decision. It runs before the call's intent,
+        // its `toolCall` and the decision are written, so a rewrite is still recordable: the
+        // rewritten arguments are validated again, and it is *that* call the record and the
+        // decision describe. The rewrite cannot change the call's identity — the registry
+        // refuses one that would — so `tool` above is still the right tool.
+        match self.tool_point(HookPoint::Permitting, &draft).await? {
+            ToolPointOutcome::Continue(effective) => {
+                if effective.arguments != draft.arguments {
+                    draft = effective;
+                    let Some((rewritten, rewritten_auxiliary)) = self
+                        .prepare_call(&*tool, &draft, &tool_context, &operation_id)
+                        .await?
+                    else {
+                        return Ok(CallDispatch::Settled);
+                    };
+                    prepared = rewritten;
+                    auxiliary_targets = rewritten_auxiliary;
+                }
+            }
+            ToolPointOutcome::Stop(stop) => {
+                self.record_stopped_call(&operation_id, &draft, &stop)
+                    .await?;
+                return Ok(CallDispatch::Refused(stop));
+            }
+        }
         let operation_identity = self.identity.clone().with_operation(&operation_id);
 
+        // The claim on the arguments blob ends with the `tool_call` event below, which is the
+        // record that names the digest.
+        let arguments_put = self
+            .store()
+            .put_blob_owned(draft.arguments.to_string().as_bytes())?;
+        let arguments_ref = arguments_put.reference().clone();
         // tool_call + intent in one transaction: the intent exists before any
         // authorization is asked for, and both become visible together.
         let call_payload = serde_json::to_value(ToolCallPayload {
@@ -1043,10 +2395,7 @@ impl<'a> TurnSession<'a> {
             tool_name: descriptor.name.clone(),
             tool_implementation_version: descriptor.implementation_version.clone(),
             arguments_digest: prepared.arguments_digest.clone(),
-            arguments_ref: Some(
-                self.store()
-                    .put_blob(draft.arguments.to_string().as_bytes())?,
-            ),
+            arguments_ref: Some(arguments_ref),
             effect_class: descriptor.effect_class,
             declared_read_only: Some(descriptor.read_only),
             declared_concurrent_safe: Some(descriptor.concurrent_safe),
@@ -1077,10 +2426,22 @@ impl<'a> TurnSession<'a> {
             ),
         ])
         .await?;
+        // The `tool_call` event is durable, so it — not this claim — keeps the arguments bytes
+        // readable from here on.
+        arguments_put.adopt();
         // The operation is dispatched: it is on the record from here on, so a cancel
         // that lands later resolves it instead of forgetting it.
-        self.operations
-            .dispatch(&operation_id, &descriptor.name, descriptor.effect_class);
+        let retry_key = exec_retry_key(
+            &descriptor.name,
+            &prepared.arguments,
+            prepared.exec.as_ref().and_then(|exec| exec.cwd.as_deref()),
+        );
+        self.operations.dispatch(
+            &operation_id,
+            &descriptor.name,
+            descriptor.effect_class,
+            retry_key,
+        );
 
         // Permission evaluation happens after the intent is durable, and against the policy
         // that is in force now: a save that revoked a capability must refuse this call even
@@ -1103,13 +2464,16 @@ impl<'a> TurnSession<'a> {
         let standing_grants = self
             .runner
             .session_grants_for(&operation_identity.session_id);
-        let evaluated = pet_permission::evaluate(&EvaluationInputs {
-            request: &permission_request,
-            config: &current_policy,
-            grants: &standing_grants,
-            approval: None,
-            session_revocation_epoch: 0,
-        });
+        let evaluated = pet_permission::evaluate_with_auxiliary(
+            &EvaluationInputs {
+                request: &permission_request,
+                config: &current_policy,
+                grants: &standing_grants,
+                approval: None,
+                session_revocation_epoch: 0,
+            },
+            &auxiliary_targets,
+        );
         // `config_allow` also records tier and endpoint answers to a hard-guard ask.
         // Only a layer-B policy allow with no independent waiver depends on this list.
         let relies_on_tool_allow = evaluated.decision == Decision::Allow
@@ -1118,6 +2482,7 @@ impl<'a> TurnSession<'a> {
             && permission_request.mode != PermissionMode::Yolo;
         let mut approval_record: Option<ApprovalRecord> = None;
         let mut decision = evaluated.decision;
+        let mut approval_expired = false;
         if decision == Decision::Ask {
             let expires_at = in_millis(self.runner.config.approval_timeout_ms());
             let request = ApprovalRequest {
@@ -1176,13 +2541,16 @@ impl<'a> TurnSession<'a> {
                         permission_revision: current_revision,
                         approval_scope: "once".to_string(),
                     };
-                    let re_evaluated = pet_permission::evaluate(&EvaluationInputs {
-                        request: &permission_request,
-                        config: &current_policy,
-                        grants: &standing_grants,
-                        approval: Some(&record),
-                        session_revocation_epoch: 0,
-                    });
+                    let re_evaluated = pet_permission::evaluate_with_auxiliary(
+                        &EvaluationInputs {
+                            request: &permission_request,
+                            config: &current_policy,
+                            grants: &standing_grants,
+                            approval: Some(&record),
+                            session_revocation_epoch: 0,
+                        },
+                        &auxiliary_targets,
+                    );
                     // A granted approval is the answer to the ask, not a change of the
                     // decision: the intersection table keeps `H=ask, C=allow → ask`
                     // (permission.md §4.2), so the record must still say "a human was
@@ -1226,8 +2594,7 @@ impl<'a> TurnSession<'a> {
                     .await?;
                 }
                 other => {
-                    decision = Decision::Deny;
-                    let mut block = ApprovalRecord {
+                    let block = ApprovalRecord {
                         approval_id: format!("approval:{}-{operation_seq}", self.turn_suffix),
                         request_id: request_id.clone(),
                         allow: false,
@@ -1253,25 +2620,33 @@ impl<'a> TurnSession<'a> {
                         approval_scope: Some(block.approval_scope.clone()),
                         permission_revision: block.permission_revision,
                     };
-                    block.allow = false;
-                    // A human (or the clock that stands in for one) refused this call.
-                    // That answer is for this turn: a verification follow-up would ask
-                    // the model to keep working, and could only get around the refusal.
-                    self.follow_up_blocked = Some(format!(
-                        "a human answered {:?} to the request to run {}",
-                        kind, descriptor.name
-                    ));
-                    // F4's other half, "取消授权立即使未启动操作失效": an explicit "no" from
-                    // a person to this tool withdraws the standing answers this session had
-                    // given to it, so the next call to it asks instead of riding the older
-                    // approval. Only this tool's grants go — refusing to run one program is
-                    // not a statement about writing a file — and only a *person's* refusal
-                    // counts: an expired card, a cancelled turn and a quota refusal are all
-                    // "nobody said no", and none of them takes an authorization away.
-                    if kind == ApprovalResponseKind::Denied
-                        && reply.responded_by == RespondedBy::User
-                    {
-                        self.runner.revoke_session_grants_for(&descriptor.name);
+                    if kind == ApprovalResponseKind::Expired {
+                        // Expiry is the clock, not a refusal: the call still does not run
+                        // and the model may rework the step, but the expired approval cannot
+                        // be reused and a retry must ask again.
+                        approval_expired = true;
+                    } else {
+                        decision = Decision::Deny;
+                        // A human (or the clock that stands in for one) refused this call.
+                        // That answer is for this turn: a verification follow-up would ask
+                        // the model to keep working, and could only get around the refusal.
+                        self.follow_up_blocked = Some(format!(
+                            "a human answered {:?} to the request to run {}",
+                            kind, descriptor.name
+                        ));
+                        // F4's other half, "取消授权立即使未启动操作失效": an explicit "no"
+                        // from a person to this tool withdraws the standing answers this
+                        // session had given to it, so the next call to it asks instead of
+                        // riding the older approval. Only this tool's grants go — refusing
+                        // to run one program is not a statement about writing a file — and
+                        // only a *person's* refusal counts: an expired card, a cancelled turn
+                        // and a quota refusal are all "nobody said no", and none of them takes
+                        // an authorization away.
+                        if kind == ApprovalResponseKind::Denied
+                            && reply.responded_by == RespondedBy::User
+                        {
+                            self.runner.revoke_session_grants_for(&descriptor.name);
+                        }
                     }
                     self.emit(
                         Category::PermissionDecision,
@@ -1300,7 +2675,9 @@ impl<'a> TurnSession<'a> {
             // like a malfunction rather than the promise the user is holding us to
             // (`H0-W75-G5-LEGACY-14` §3.1). The rule id stays in the record either way;
             // this only makes the visible line name plan mode and the way out.
-            let summary = if evaluated
+            let summary = if approval_expired {
+                approval_expired_summary(&descriptor.name, None)
+            } else if evaluated
                 .hard_guard
                 .rule_ids
                 .iter()
@@ -1310,39 +2687,233 @@ impl<'a> TurnSession<'a> {
                  until the plan is approved (HG-PLAN-READONLY); no side effect was started"
                     .to_string()
             } else {
+                let hint = if descriptor.name == "exec.run"
+                    && matches!(
+                        evaluated.decision_reason,
+                        DecisionReason::NoninteractiveDefaultDeny
+                    ) {
+                    ". This command needs approval, and a non-interactive run with nobody to \
+                     answer cannot approve it; if this run allows interpreters, write the \
+                     script into the workspace first and then have exec.run run that script \
+                     file (this does not guarantee the script will be allowed)"
+                } else {
+                    ""
+                };
                 format!(
-                    "{:?} by policy ({:?}); no side effect was started",
+                    "{:?} by policy ({:?}); no side effect was started{hint}",
                     evaluated.decision, evaluated.decision_reason
                 )
             };
-            self.close_operation(
+            let _ = self
+                .close_operation(
+                    &operation_identity,
+                    &operation_id,
+                    Outcome::NotStarted,
+                    PairState::Paired,
+                    Some(&summary),
+                    Some(ErrorClass::PermissionDenied),
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
+            if approval_expired {
+                self.operations.mark_approval_expired(&operation_id);
+            }
+            return Ok(CallDispatch::Settled);
+        }
+
+        // What authorized this call: the decision-time tier and ask list are the baseline a
+        // later narrowing or new ask is measured against.
+        let ask_tools_at_decision = current_policy.permission_ask_tools.clone();
+        let exec_tier_at_decision = current_policy.exec_tier_now();
+        // Re-read the live policy after any approval wait before observing or reading an
+        // auxiliary input. A revocation, a new ask, a tier narrowing or a scope/hard-guard
+        // change that landed while the answer was pending must refuse with zero reads.
+        let mut current_policy = self.runner.policy_for_session(&self.identity.session_id);
+        if current_policy.exec_tier_rank() > self.snapshot.exec_tier_rank() {
+            current_policy.exec_tier = self.snapshot.exec_tier();
+            current_policy.allow_interpreters = false;
+        }
+        self.snapshot.limit_rule_relaxations(&mut current_policy);
+        if tool_context.outside_workspace && !current_policy.reach_outside_workspace() {
+            tool_context.outside_workspace = false;
+        }
+        tool_context.permission_revision = current_policy.permission_revision;
+        let live_new_ask = current_policy
+            .permission_ask_tools
+            .contains(&descriptor.name)
+            && !ask_tools_at_decision.contains(&descriptor.name);
+        let live_revoked = crate::snapshot::withhold_tool(&current_policy, &descriptor)
+            .or_else(|| {
+                live_new_ask.then(|| "the current rule requires fresh approval".to_string())
+            })
+            .or_else(|| {
+                (relies_on_tool_allow && !current_policy.allowed_tools.contains(&descriptor.name))
+                    .then(|| {
+                        "the tool allow that authorized this call is no longer in force".to_string()
+                    })
+            });
+        if let Some(reason) = live_revoked {
+            let summary = format!(
+                "{} was revoked before its auxiliary inputs were observed: {} took effect in \
+                 policy generation {}",
+                descriptor.name, reason, current_policy.permission_revision
+            );
+            self.close_pre_barrier_refusal(
                 &operation_identity,
                 &operation_id,
-                Outcome::NotStarted,
-                PairState::Paired,
-                Some(&summary),
-                Some(ErrorClass::PermissionDenied),
-                None,
-                None,
-                None,
-                None,
-                false,
-                None,
-                None,
-                None,
-                None,
+                &summary,
+                ErrorClass::PermissionDenied,
+            )
+            .await?;
+            self.audit_policy_read(&operation_id, current_policy.permission_revision);
+            return Ok(CallDispatch::Settled);
+        }
+        if let Some(refusal) =
+            current_policy.exec_tier_narrowed_refusal(&descriptor, &prepared, exec_tier_at_decision)
+        {
+            let summary = format!("exec-point recheck denied: {}", refusal.message);
+            self.close_pre_barrier_refusal(
+                &operation_identity,
+                &operation_id,
+                &summary,
+                ErrorClass::PermissionDenied,
+            )
+            .await?;
+            self.audit_policy_read(&operation_id, current_policy.permission_revision);
+            return Ok(CallDispatch::Settled);
+        }
+        if let Some(record) = &approval_record {
+            if record.permission_revision != current_policy.permission_revision {
+                let summary = format!(
+                    "{} was revoked before its auxiliary inputs were observed: the approval was \
+                     granted under policy generation {} but the live policy now states generation \
+                     {}",
+                    descriptor.name, record.permission_revision, current_policy.permission_revision
+                );
+                self.close_pre_barrier_refusal(
+                    &operation_identity,
+                    &operation_id,
+                    &summary,
+                    ErrorClass::PermissionDenied,
+                )
+                .await?;
+                self.audit_policy_read(&operation_id, current_policy.permission_revision);
+                return Ok(CallDispatch::Settled);
+            }
+        }
+
+        // The permission decision admitted the call; only now may its auxiliary targets be
+        // observed (reading bytes to anchor a version). Re-resolve the paths first: a symlink
+        // retargeted while an approval waited must not be read, and a target that now lands
+        // under a hard guard is refused before any observation.
+        let current_auxiliary = match tool.auxiliary_targets(&prepared, &tool_context) {
+            Ok(current) => current,
+            Err(error) => {
+                let summary = format!(
+                    "auxiliary target could not be re-resolved before execution: {}",
+                    error.message
+                );
+                self.close_pre_barrier_refusal(
+                    &operation_identity,
+                    &operation_id,
+                    &summary,
+                    ErrorClass::PermissionDenied,
+                )
+                .await?;
+                return Ok(CallDispatch::Settled);
+            }
+        };
+        if auxiliary_paths_changed(&auxiliary_targets, &current_auxiliary) {
+            let summary = "an auxiliary target changed between the permission decision and the \
+                           execution point; a fresh decision is required"
+                .to_string();
+            self.close_pre_barrier_refusal(
+                &operation_identity,
+                &operation_id,
+                &summary,
+                ErrorClass::PermissionDenied,
             )
             .await?;
             return Ok(CallDispatch::Settled);
         }
+        if let Some(rules) = pet_permission::hard_guard_denial(
+            &current_policy,
+            &descriptor,
+            &prepared,
+            &current_auxiliary,
+        ) {
+            let summary = format!(
+                "auxiliary target denied by hard guards {}; no side effect was started",
+                rules.join(", ")
+            );
+            self.close_pre_barrier_refusal(
+                &operation_identity,
+                &operation_id,
+                &summary,
+                ErrorClass::PermissionDenied,
+            )
+            .await?;
+            return Ok(CallDispatch::Settled);
+        }
+        let auxiliary_observed = if current_auxiliary.is_empty() {
+            Vec::new()
+        } else {
+            match tool.observe_auxiliary_targets(&prepared, &tool_context, &auxiliary_targets) {
+                Ok(observed) => observed,
+                Err(error) => {
+                    let summary = format!(
+                        "auxiliary target could not be observed before execution: {}",
+                        error.message
+                    );
+                    self.close_pre_barrier_refusal(
+                        &operation_identity,
+                        &operation_id,
+                        &summary,
+                        ErrorClass::PermissionDenied,
+                    )
+                    .await?;
+                    return Ok(CallDispatch::Settled);
+                }
+            }
+        };
+        if let Some(message) =
+            auxiliary_observation_refusal(&current_auxiliary, &auxiliary_observed)
+        {
+            self.close_pre_barrier_refusal(
+                &operation_identity,
+                &operation_id,
+                &message,
+                ErrorClass::PermissionDenied,
+            )
+            .await?;
+            return Ok(CallDispatch::Settled);
+        }
+        // The facts the exec-point questions are answered on. They travel into
+        // [`StartedCall`] so the same questions can be asked again after each gate that may
+        // wait on a host (`Starting`, then `BeforeExecute`) while any of these answers can
+        // move.
+        let facts = ExecPointFacts {
+            ask_tools_at_decision,
+            relies_on_tool_allow,
+            approval: approval_record,
+            exec_tier_at_decision,
+            auxiliary_decision: current_auxiliary,
+            auxiliary_observed,
+        };
 
         let rewind = self.runner.rewind.clone();
-        let prepared = if rewind.is_some() {
-            self.ask_person(prepared, &operation_id, &request_id)
-                .await?
-        } else {
-            prepared
-        };
+        // The question this call may carry is asked **after** `Starting` has let it through
+        // (`ask_person_for_started`), on both dispatch branches below: a hook that refuses the
+        // call at that gate must not have put a card in front of a person first.
+        // `BeforeExecute` comes after the answer, so its refusal is the one case where a card
+        // was shown for a call that then did not run.
         let rewind_prepared = if let Some(service) = &rewind {
             let result = tool
                 .rewind_targets(&prepared, &tool_context)
@@ -1358,24 +2929,24 @@ impl<'a> TurnSession<'a> {
                 Ok(document) => document,
                 Err(error) => {
                     let summary = format!("rewind snapshot failed; operation not started: {error}");
-                    self.close_operation(
-                        &operation_identity,
-                        &operation_id,
-                        Outcome::NotStarted,
-                        PairState::Paired,
-                        Some(&summary),
-                        Some(ErrorClass::ExternalError),
-                        None,
-                        None,
-                        None,
-                        None,
-                        false,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                    .await?;
+                    let _ = self
+                        .close_operation(
+                            &operation_identity,
+                            &operation_id,
+                            Outcome::NotStarted,
+                            PairState::Paired,
+                            Some(&summary),
+                            Some(ErrorClass::ExternalError),
+                            None,
+                            None,
+                            None,
+                            false,
+                            None,
+                            None,
+                            None,
+                            None,
+                        )
+                        .await?;
                     return Ok(CallDispatch::Settled);
                 }
             }
@@ -1383,151 +2954,67 @@ impl<'a> TurnSession<'a> {
             None
         };
         if self.control.cancel.is_cancelled() {
-            self.close_operation(
+            let summary = "cancelled before execute barrier";
+            // The snapshot may already be on the record: `rewind.prepare` ran above, so a
+            // cancellation that lands here owns a `prepared` row exactly as a cross-barrier
+            // stop does, and it is settled the same way before the result is written.
+            settle_unstarted_rewind(
+                &rewind,
+                rewind_prepared.as_ref(),
                 &operation_identity,
-                &operation_id,
-                Outcome::NotStarted,
-                PairState::Paired,
-                Some("cancelled before execute barrier"),
-                Some(ErrorClass::Cancelled),
-                None,
-                None,
-                None,
-                None,
-                false,
-                None,
-                None,
-                None,
-                None,
-            )
-            .await?;
+                summary,
+                ErrorClass::Cancelled,
+            )?;
+            let _ = self
+                .close_operation(
+                    &operation_identity,
+                    &operation_id,
+                    Outcome::NotStarted,
+                    PairState::Paired,
+                    Some(summary),
+                    Some(ErrorClass::Cancelled),
+                    None,
+                    None,
+                    None,
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
             return Ok(CallDispatch::Settled);
         }
 
         // Exec-point recheck before the barrier: a target that moved between
         // approval and execution must not be written — and neither may a capability that was
-        // revoked after the decision was taken. This is the second of the two reads plan D1
-        // asks for: the dispatch read the generation before deciding, and the side effect
-        // reads it again before starting, so nothing starts under a policy nobody read and
-        // an approval granted a moment ago cannot cover a revocation that landed since.
-        let mut at_barrier = self.runner.policy_for_session(&self.identity.session_id);
-        self.snapshot.limit_rule_relaxations(&mut at_barrier);
-        // The second read asks the *reach* question too, and the answer can only narrow: a
-        // save that took `host-auto` away while this call waited for its approval must not
-        // leave the tool layer's fences open for it. `&&` is not an extra rule — both reads
-        // come from `reach_outside_workspace()`, so "the stricter of the two" is one line.
-        if tool_context.outside_workspace && !at_barrier.reach_outside_workspace() {
-            tool_context.outside_workspace = false;
-        }
-        let new_ask = at_barrier.permission_ask_tools.contains(&descriptor.name)
-            && !current_policy
-                .permission_ask_tools
-                .contains(&descriptor.name);
-        let revoked = crate::snapshot::withhold_tool(&at_barrier, &descriptor)
-            .or_else(|| new_ask.then(|| "the current rule requires fresh approval".to_string()))
-            .or_else(|| {
-                (relies_on_tool_allow && !at_barrier.allowed_tools.contains(&descriptor.name)).then(
-                    || "the tool allow that authorized this call is no longer in force".into(),
-                )
-            });
-        if let Some(reason) = revoked {
-            let summary = format!(
-                "{} was revoked before its side effect started: {} took effect in policy \
-                 generation {}",
-                descriptor.name, reason, at_barrier.permission_revision
-            );
-            self.close_operation(
-                &operation_identity,
-                &operation_id,
-                Outcome::NotStarted,
-                PairState::Paired,
-                Some(&summary),
-                Some(ErrorClass::PermissionDenied),
-                None,
-                None,
-                None,
-                None,
-                false,
-                None,
-                None,
-                None,
-                None,
-            )
-            .await?;
-            self.audit_policy_read(&operation_id, at_barrier.permission_revision);
-            return Ok(CallDispatch::Settled);
-        }
-        let recheck = tool
-            .recheck(&prepared, &tool_context)
-            .map_err(|error| LoopError::Internal(format!("recheck failed: {}", error.message)))?;
-        if let Some(approval) = &approval_record {
-            match pet_permission::verify_execution(
-                approval,
+        // revoked after the decision was taken. `exec_point_recheck` is the one implementation
+        // of that question; the side effect asks it again after every gate that may wait
+        // (`refresh_exec_point`), because `Starting` and `BeforeExecute` may both wait on a
+        // host.
+        if let Some(refusal) = self
+            .exec_point_recheck(
+                &*tool,
+                &descriptor,
                 &prepared,
-                &recheck,
-                &RecheckContext {
-                    now: now_rfc3339_millis(),
-                    // The generation in force at the side effect, not the one the approval
-                    // was granted under: a mismatch is `RevisionChanged`, which is what
-                    // "an old approval cannot cover a new revocation" means mechanically.
-                    permission_revision: at_barrier.permission_revision,
-                    tool_implementation_version: descriptor.implementation_version.clone(),
-                },
-            ) {
-                RecheckVerdict::Proceed => {}
-                RecheckVerdict::Deny { detail, .. } => {
-                    let summary = format!("exec-point recheck denied: {detail}");
-                    // The approval this call carried no longer describes the target it
-                    // would write: the human's answer is spent, so a follow-up is not
-                    // available for the rest of this turn.
-                    self.follow_up_blocked = Some(format!(
-                        "the approved call to run {} no longer matched its target",
-                        descriptor.name
-                    ));
-                    self.close_operation(
-                        &operation_identity,
-                        &operation_id,
-                        Outcome::NotStarted,
-                        PairState::Paired,
-                        Some(&summary),
-                        Some(ErrorClass::PermissionDenied),
-                        None,
-                        None,
-                        None,
-                        None,
-                        false,
-                        None,
-                        None,
-                        None,
-                        None,
-                    )
-                    .await?;
-                    return Ok(CallDispatch::Settled);
-                }
-            }
-        } else if !recheck.matched {
-            let class = recheck
-                .mismatch_class
-                .unwrap_or(MismatchClass::ContentChanged);
-            let summary = format!("exec-point recheck denied: {:?}", class);
-            self.close_operation(
-                &operation_identity,
+                &mut tool_context,
+                &facts,
                 &operation_id,
-                Outcome::NotStarted,
-                PairState::Paired,
-                Some(&summary),
-                Some(ErrorClass::PermissionDenied),
-                None,
-                None,
-                None,
-                None,
-                false,
-                None,
-                None,
-                None,
-                None,
             )
-            .await?;
+            .await?
+        {
+            // The snapshot was taken before this read, so a refusal here owes the same
+            // settlement a refusal behind the barrier does; the call itself is still
+            // `not_started` with no `started` row to rewind.
+            settle_unstarted_rewind(
+                &rewind,
+                rewind_prepared.as_ref(),
+                &operation_identity,
+                &refusal.summary,
+                ErrorClass::PermissionDenied,
+            )?;
+            self.settle_exec_point_refusal(&refusal, &operation_identity, &operation_id, false)
+                .await?;
             return Ok(CallDispatch::Settled);
         }
 
@@ -1583,24 +3070,20 @@ impl<'a> TurnSession<'a> {
         // crash it did not manufacture (`pet-harness/tests/l2_kill_during_execute.rs`).
         pet_kernel::failpoint::hit(pet_kernel::failpoint::EXECUTE_AFTER_STARTED);
 
-        let prepared = if rewind.is_none() {
-            self.ask_person(prepared, &operation_id, &request_id)
-                .await?
-        } else {
-            prepared
-        };
-        // Counted here, not in the finish: this is the number of side effects the turn
-        // started, and a batch of N calls started N of them whatever their outcomes were.
-        self.tool_executions += 1;
         Ok(CallDispatch::Started(Box::new(StartedCall {
             tool,
             descriptor,
+            draft,
             prepared,
+            request_id,
             tool_context,
             operation_id,
             operation_identity,
             rewind,
             rewind_prepared,
+            review_workspace_before: Vec::new(),
+            review_tracking_overflow: false,
+            facts,
         })))
     }
 
@@ -1609,11 +3092,20 @@ impl<'a> TurnSession<'a> {
     /// Takes the execution as a value: in a batch it was produced by a future that ran while
     /// this session was writing somebody else's records, so nothing here may assume it is the
     /// most recent thing any tool did. Everything this half needs travels in [`StartedCall`].
+    ///
+    /// `subscriptions` is the group's answer, taken before its first result was written: which
+    /// registrations each result point may reach, and whether keeping a value is worth
+    /// anything. Neither subscription keeps anything: the execution is dropped exactly where it
+    /// always was, the payload the close built is dropped with it, and the call site delivers
+    /// nothing. With a subscription the value travels back whole — the tool's own return for
+    /// `AfterExecute`, the typed payload and row state for `Observe` — together with the
+    /// snapshot that admitted it, so delivery cannot reach a handler registered later.
     async fn finish_tool_call(
         &mut self,
         started: StartedCall,
         execution: ToolExecution,
-    ) -> Result<(), LoopError> {
+        subscriptions: ResultSubscriptions,
+    ) -> Result<FinishReceipt, LoopError> {
         let StartedCall {
             descriptor,
             prepared,
@@ -1621,6 +3113,8 @@ impl<'a> TurnSession<'a> {
             operation_identity,
             rewind,
             rewind_prepared,
+            review_workspace_before,
+            review_tracking_overflow,
             ..
         } = started;
         // The one seam that sits **after** the side effect: `execution` is here, whatever the
@@ -1639,13 +3133,15 @@ impl<'a> TurnSession<'a> {
         // Fed before anything else reads the execution: the ledger's answer decides
         // whether this turn continues at the top of the next round, so a step that pushes
         // a ceiling must be recorded before that round starts.
-        self.note_progress(&descriptor, &prepared, &execution);
+        self.note_progress(
+            &descriptor,
+            &prepared,
+            &execution,
+            &review_workspace_before,
+            review_tracking_overflow,
+        );
         if let (Some(service), Some(document)) = (&rewind, rewind_prepared) {
-            service
-                .settle(&operation_identity, document, &execution)
-                .map_err(|error| {
-                    LoopError::Internal(format!("rewind settlement failed: {error}"))
-                })?;
+            settle_rewind(service, &operation_identity, document, &execution)?;
         }
         // Recorded from the harness's own read, not from what the tool or the model said
         // it wrote: an artifacts pass is only worth anything if the expectation it is
@@ -1655,40 +3151,36 @@ impl<'a> TurnSession<'a> {
             self.record_turn_artifact(&descriptor, &prepared, &execution);
             self.record_execution_artifacts(&execution);
         }
-        // A tool that read a picture stated the facts instead of the bytes (B12/F14). They
-        // are collected once, here, where every execution already passes: the next request
-        // is the first one allowed to carry them, and the result record below carries the
-        // two digests so they can be checked after the turn is over.
-        let media_facts = self.collect_read_media(&operation_id, &execution);
-
         let pair_state = if matches!(execution.outcome, Outcome::OutcomeUnknown) {
             self.side_effect_unknown = true;
             PairState::AuditOnly
         } else {
             PairState::Paired
         };
+        // A tool that read a picture stated the facts instead of the bytes (B12/F14). They
+        // are collected once, here, where every execution already passes: the next request
+        // is the first one allowed to carry them, and the result record below carries the
+        // two digests so they can be checked after the turn is over. Only a result the
+        // normal history may replay can contribute media; an audit-only or unknown result
+        // is excluded from history and must not feed the model a picture either.
+        let media_facts = if result_is_model_visible(execution.outcome, pair_state) {
+            self.collect_read_media(&operation_id, &execution)
+        } else {
+            Vec::new()
+        };
+        // The media bytes are only kept in memory here. They become durable when, and only
+        // when, admission decides to project that picture into a request; a refused picture
+        // leaves no replayable bytes behind.
         if !execution.execution_quiescent {
             self.execution_quiescent = false;
         }
         // The bytes the tool recorded, landed once: above or below the inline budget the
         // blob is the durable copy, because `truncated` describes the *answer* the model
-        // got, not the capture.
-        let output_ref = match &execution.output {
-            Some(bytes) => Some(self.store().put_blob(bytes)?),
+        // got, not the capture. The claim ends with the result record below, which is what
+        // names the digest.
+        let mut output_put = match &execution.output {
+            Some(bytes) => Some(self.store().put_blob_owned(bytes)?),
             None => None,
-        };
-        // The digest on the result states which bytes those are, so it has to describe
-        // the blob this store now holds rather than what a tool says about itself (D4.5-A4
-        // — the field was `None` on every result before this). A tool whose own digest
-        // disagrees is not believed: the recorded bytes are what a reader can check, so
-        // their digest is the one the record carries, and the disagreement stays visible
-        // as a fact of the turn instead of being smoothed over.
-        let output_digest = match (&output_ref, &execution.output_digest) {
-            (Some(reference), Some(claimed)) if claimed != &reference.digest => {
-                Some(reference.digest.clone())
-            }
-            (Some(reference), _) => Some(reference.digest.clone()),
-            (None, _) => None,
         };
         // The per-file summary, folded out of the scan the tool already made — not read
         // again from the tree. It is computed for every execution whose effect class can
@@ -1697,6 +3189,46 @@ impl<'a> TurnSession<'a> {
         // execution wrote does not depend on how it will be judged (W41 phase 1).
         let durable_artifacts =
             durable_artifact_summary(descriptor.effect_class, execution.details.as_ref());
+        let plan_update = if descriptor.name == PLAN_TOOL && execution.outcome == Outcome::Succeeded
+        {
+            match self.plan_revision_for(&execution, &prepared.arguments, &operation_identity) {
+                Ok(update) => Some(update),
+                Err(error) => {
+                    return Err(LoopError::Internal(format!(
+                        "plan revision could not be derived from durable history: {error}"
+                    )));
+                }
+            }
+        } else {
+            None
+        };
+        // The revision is a fact this half adds to the *record*, not one it may add to the
+        // tool's return: `execution` is the value `AfterExecute` is handed, and a tool told
+        // what it wrote is no longer the tool's return. So the rewrite lives entirely in
+        // commit-layer locals — the snapshot parsed here, the bytes it serializes and the
+        // blob those bytes land in — and `execution` is left exactly as it came back. The
+        // snapshot is the effective plan (checks kept when the call omitted them), so the
+        // stored bytes, revision digest, live block and compaction all read one statement.
+        if let Some((revision, plan)) = &plan_update {
+            self.fish_review.note_plan(plan, revision.revision);
+            let mut snapshot = plan.to_value();
+            let (bytes, revision_value) = rewrite_plan_update_snapshot(&mut snapshot, revision)?;
+            // The revision-bearing snapshot replaces the tool's own upload: once it exists no
+            // record names the bytes uploaded above, so assigning here ends that claim instead of
+            // pinning them for the rest of the turn. One claim on one digest either way.
+            output_put = Some(self.store().put_blob_owned(&bytes)?);
+            self.last_plan_revision = Some(revision_value);
+        }
+        // The plan is the fact a cut may not paraphrase, and this is where it becomes one: the
+        // block lands in the same batch as the revision it states, so the next request is
+        // assembled from the plan the log holds rather than from a summary of it.
+        self.last_plan_block = match &plan_update {
+            Some((revision, plan)) => self.plan_live_block(plan, revision, &self.identity)?,
+            None => None,
+        };
+        // The effective plan's own summary (checks preserved when the call omitted them) is
+        // what the record states; the tool's own return stays untouched for hooks.
+        let plan_summary = plan_update.as_ref().map(|(_, plan)| plan.summary());
         // The environment line the next request states is taken from the workspace, so a
         // call that could have changed the workspace makes it stale. Only those calls do:
         // a read-only round leaves the probe result valid, and re-probing it would buy a
@@ -1704,38 +3236,175 @@ impl<'a> TurnSession<'a> {
         if descriptor.effect_class.can_change_workspace() {
             self.environment_stale = true;
         }
-        self.close_operation(
-            &operation_identity,
-            &operation_id,
-            execution.outcome,
-            pair_state,
-            Some(&execution.summary),
-            execution.error_class,
-            Some(execution.side_effect_started),
-            execution.exit_code,
-            output_ref,
-            output_digest,
-            execution.outcome == Outcome::OutcomeUnknown,
-            Some(execution.execution_quiescent),
-            Some(execution.truncated),
-            if media_facts.is_empty() {
-                None
-            } else {
-                Some(media_facts.as_slice())
-            },
-            durable_artifacts.as_ref(),
-        )
-        .await?;
-        Ok(())
+        let committed = self
+            .close_operation(
+                &operation_identity,
+                &operation_id,
+                execution.outcome,
+                pair_state,
+                plan_summary.as_deref().or(Some(execution.summary.as_str())),
+                execution.error_class,
+                Some(execution.side_effect_started),
+                execution.exit_code,
+                output_put,
+                execution.outcome == Outcome::OutcomeUnknown,
+                Some(execution.execution_quiescent),
+                Some(execution.truncated),
+                if media_facts.is_empty() {
+                    None
+                } else {
+                    Some(media_facts.as_slice())
+                },
+                durable_artifacts.as_ref(),
+            )
+            .await?;
+        if let Some((_, plan)) = &plan_update {
+            self.progress.note_plan_update(plan);
+        }
+        // Only a subscribed point keeps its half, and it keeps the very values this half built:
+        // the execution the tool returned for `AfterExecute`, the payload the record carries and
+        // the row state the projection set for `Observe`. The snapshots travel beside them: the
+        // call site delivers them once the whole group is written down.
+        Ok(FinishReceipt {
+            after_execute: subscriptions
+                .after_execute
+                .wants_result()
+                .then(|| ExecutedCall {
+                    operation_id,
+                    tool_name: descriptor.name.clone(),
+                    execution,
+                }),
+            observe: subscriptions.observe.wants_result().then_some(committed),
+            subscriptions,
+        })
+    }
+
+    /// Runs one delivery-time proposal draft and judges **its own** outcome from the ledger
+    /// slice this call added (plus any pre-operation rejection it recorded), never from the
+    /// global last operation entry — a call refused at `prepare` records a rejected call
+    /// without pushing an operation entry, so `entries.last()` can belong to an older call.
+    pub(super) async fn run_delivery_draft(
+        &mut self,
+        draft: &ToolCallDraft,
+    ) -> Result<(ToolStop, bool), LoopError> {
+        let entries_before = self.operations.entries.len();
+        let rejected_before = self.rejected_calls.len();
+        let stop = self.run_tool_call(draft).await?;
+        let new_entries = &self.operations.entries[entries_before..];
+        let new_rejected = &self.rejected_calls[rejected_before..];
+        let committed = matches!(&stop, ToolStop::Continue)
+            && new_entries.len() == 1
+            && new_entries[0].outcome == Some(Outcome::Succeeded)
+            && new_rejected.is_empty();
+        Ok((stop, committed))
     }
 
     /// Runs one call to completion: everything above the barrier, then the side effect, then
     /// its result.
-    pub(super) async fn run_tool_call(&mut self, draft: &ToolCallDraft) -> Result<(), LoopError> {
+    pub(super) async fn run_tool_call(
+        &mut self,
+        draft: &ToolCallDraft,
+    ) -> Result<ToolStop, LoopError> {
         let cancel = self.control.cancel.clone();
         match self.begin_tool_call(draft).await? {
-            CallDispatch::Settled => Ok(()),
+            CallDispatch::Settled => {
+                self.note_refused_step(draft);
+                Ok(ToolStop::Continue)
+            }
+            CallDispatch::Refused(stop) => {
+                self.note_refused_step(draft);
+                Ok(stop)
+            }
             CallDispatch::Started(started) => {
+                let mut started = started;
+                // Starting: the gate past every decision and past the execute barrier. A stop
+                // here closes the operation as never started — the barrier was crossed,
+                // nothing ran.
+                let starting = self.start_gate(&started).await?;
+                if let Some(stop) = starting.stop {
+                    return Ok(stop);
+                }
+                // The question this call carries is put to the person here, once the
+                // `Starting` gate has let it through: a hook that refuses the call there must
+                // not have shown a card first, and a person who answered must not read that
+                // nothing ran.
+                let asked = self.ask_person_for_started(&mut started).await?;
+                // The hook may have waited on a host, and a question may have waited on a
+                // person. Ask the exec-point questions again on the bytes that are about to
+                // run: the policy, the approval and the target can all have moved while
+                // either wait was in progress, and the `started` row written above is a
+                // statement about an operation, not a licence to run it regardless.
+                //
+                // `starting.entered_chain` was latched before the chain ran, so a hook that
+                // paused or unregistered itself while it served the wait still counts as a
+                // wait that needs the recheck.
+                if (starting.entered_chain || asked)
+                    && !self.refresh_exec_point(&mut started).await?
+                {
+                    return Ok(ToolStop::Continue);
+                }
+                // BeforeExecute: the last extension point, after every question and every
+                // decision above. A stop closes the call as never started, with the same
+                // result and rewind settlement a `Starting` stop writes.
+                let before_execute = self.before_execute_gate(&started).await?;
+                if let Some(stop) = before_execute.stop {
+                    return Ok(stop);
+                }
+                // This point may wait on a host too, so a call that actually entered its chain
+                // is asked the exec-point questions once more on the bytes about to run. The
+                // answers above are one wait old, and an authorization or a target can move in
+                // that wait exactly as it can at `Starting`.
+                if before_execute.entered_chain && !self.refresh_exec_point(&mut started).await? {
+                    return Ok(ToolStop::Continue);
+                }
+                // Last look at the stop flag before the side effect. A cancel that landed
+                // during the wait is not turned into a run by the hook having answered.
+                if self.cancelled() {
+                    let summary = unstarted_sibling(&started.descriptor.name, &ToolStop::Cancelled);
+                    self.close_unstarted(&started, &summary, ErrorClass::Cancelled)
+                        .await?;
+                    return Ok(ToolStop::Cancelled);
+                }
+                // Counted here, not in the finish: this is the number of side effects the
+                // turn started, and a call a hook stopped at `Starting` or `BeforeExecute`
+                // never became one.
+                self.tool_executions += 1;
+                if self.runner.config.fish_school_enabled
+                    && started.descriptor.effect_class.can_change_workspace()
+                {
+                    let root = self.runner.policy.workspace_root.as_str();
+                    let merge_targets = if started.descriptor.name == "task.merge" {
+                        started
+                            .tool
+                            .rewind_targets(&started.prepared, &started.tool_context)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    self.fish_review.capture_original_baseline(
+                        root,
+                        &started.prepared,
+                        &started.descriptor,
+                    );
+                    for target in merge_targets {
+                        if target.target_kind == TargetKind::File {
+                            if let Some(path) = workspace_path_inside(root, &target.normalized) {
+                                self.fish_review.capture_original_baseline_for_path_in(
+                                    root,
+                                    &started.prepared.operation_id,
+                                    &path,
+                                );
+                            }
+                        }
+                    }
+                    started.review_workspace_before =
+                        review_workspace_baseline(root, self.fish_review.tracked_paths());
+                    started.review_tracking_overflow = self.fish_review.has_tracked_overflow();
+                }
+                // Asked once, before this call's result is written: a group closes with the
+                // set of subscribers it started with, so a registration that lands while the
+                // call is running is seen from the next group on.
+                let subscriptions = self.result_point_subscriptions();
                 let display = Arc::clone(&self.control.display);
                 let identity = started.operation_identity.clone();
                 let name = started.descriptor.name.clone();
@@ -1743,12 +3412,21 @@ impl<'a> TurnSession<'a> {
                     display,
                     identity,
                     &name,
-                    started
-                        .tool
-                        .execute(&started.prepared, started.tool_context.clone(), cancel),
+                    started.tool.execute_auxiliary_anchored(
+                        &started.prepared,
+                        started.tool_context.clone(),
+                        cancel,
+                        &started.facts.auxiliary_observed,
+                    ),
                 )
                 .await;
-                self.finish_tool_call(*started, execution).await
+                let receipt = self
+                    .finish_tool_call(*started, execution, subscriptions)
+                    .await?;
+                if let Some(stop) = self.deliver_finish_receipt(receipt).await? {
+                    return Ok(stop);
+                }
+                Ok(ToolStop::Continue)
             }
         }
     }
@@ -1778,9 +3456,12 @@ impl<'a> TurnSession<'a> {
     pub(super) async fn run_tool_batch(
         &mut self,
         drafts: &[ToolCallDraft],
-    ) -> Result<(), LoopError> {
+    ) -> Result<ToolStop, LoopError> {
         let cancel = self.control.cancel.clone();
-        let mut started: Vec<Box<StartedCall>> = Vec::new();
+        // Unboxed: `CallDispatch::Started` carries a `Box` so the enum stays small on the
+        // `Result` return of `begin_tool_call`, but a `Vec<Box<_>>` here would only add an
+        // allocation per call — the struct is moved once and never behind a pointer.
+        let mut started: Vec<StartedCall> = Vec::new();
         for (index, draft) in drafts.iter().enumerate() {
             // **Before** the barrier, not only after it. A stop that landed while the
             // previous call of this group was being prepared would otherwise let this call
@@ -1788,23 +3469,190 @@ impl<'a> TurnSession<'a> {
             // turn that has already stopped. Checking here means the calls after the stop
             // are recorded as never started, which is what they are.
             if self.cancelled() {
-                self.record_cancelled_calls(&drafts[index..]).await?;
-                return Ok(());
+                // One policy for both checks: the calls behind this group's barrier are
+                // closed as never started (they would otherwise be left for the recovery
+                // settlement to read as possibly executed), and the calls from this one on
+                // are recorded once each, with the cancelled shape a serial call gets.
+                return self.stop_batch(started, &drafts[index..]).await;
             }
-            if let CallDispatch::Started(call) = self.begin_tool_call(draft).await? {
-                started.push(call);
+            match self.begin_tool_call(draft).await? {
+                CallDispatch::Started(call) => started.push(*call),
+                CallDispatch::Settled => self.note_refused_step(draft),
+                CallDispatch::Refused(stop) => {
+                    self.note_refused_step(draft);
+                    // The call at `index` is settled by `begin_tool_call`; the ones after it
+                    // were asked for in the same reply and never reached, and a reply must
+                    // not be recorded as asking for less than it did.
+                    self.record_stopped_reply(&drafts[index + 1..], &stop)
+                        .await?;
+                    self.abandon_started(started, &stop).await?;
+                    return Ok(stop);
+                }
             }
             if self.cancelled() {
-                // The calls after this one never reached the barrier, and a call the model
-                // asked for with no record at all is a reply the store reports as asking for
-                // less than it did. They are recorded here, with the same shape a cancelled
-                // serial call gets; the caller records whatever lies beyond this group.
-                self.record_cancelled_calls(&drafts[index + 1..]).await?;
+                // The same policy as the check above, and it has to be the same: a call that
+                // crossed its barrier must get one paired result either way.
+                return self.stop_batch(started, &drafts[index + 1..]).await;
+            }
+            // The window between this group's two cancel checks: the call above has crossed
+            // its barrier and the next one has not been prepared yet. Only another thread can
+            // put a stop here; the seam is what lets a test do it deterministically.
+            pet_kernel::failpoint::hit(BATCH_BETWEEN_CANCEL_CHECKS);
+        }
+        // Starting, in call order, before any side effect of this group begins. The point is
+        // per call, so the chain of the first call runs before the second call's — the order
+        // the model asked for, which is the only order a batch's hooks can honestly claim.
+        // `entered_chain` is latched per call before its chain runs, so a hook that pauses
+        // itself while it waits still counts as a wait the recheck below has to answer for.
+        let mut stopped: Option<(usize, ToolStop)> = None;
+        let mut starting_entered_chain: Vec<bool> = Vec::with_capacity(started.len());
+        for (index, call) in started.iter().enumerate() {
+            let gate = self.start_gate(call).await?;
+            starting_entered_chain.push(gate.entered_chain);
+            if let Some(stop) = gate.stop {
+                stopped = Some((index, stop));
                 break;
             }
         }
+        if let Some((blocked, stop)) = stopped {
+            // The whole group stops: the blocked call is closed by `start_gate`, and the
+            // siblings it caught behind the barrier are closed here. None of them ran, and
+            // a `started` transition with no result would otherwise be left to the recovery
+            // settlement to guess about.
+            for (index, call) in started.iter().enumerate() {
+                if index != blocked {
+                    let summary = unstarted_sibling(&call.descriptor.name, &stop);
+                    self.close_unstarted(call, &summary, unstarted_class(&stop))
+                        .await?;
+                }
+            }
+            return Ok(stop);
+        }
+        // The questions this group carries, in call order, once every `Starting` gate has let
+        // its call through. Asking here rather than above the barrier is the point: a
+        // `Starting` block must not have put a card in front of a person for a call that then
+        // never ran, and a person answers one card at a time, in the order the model asked.
+        let mut asked = false;
+        for call in started.iter_mut() {
+            asked |= self.ask_person_for_started(call).await?;
+        }
+        // The gates may have waited on a host and the questions on a person, so every call
+        // that passed one is asked the exec-point questions again before this group's side
+        // effects begin. The pass runs after *all* gates on purpose: a change made while the
+        // second call's hook waited must still be caught for the first call, which passed its
+        // gate earlier.
+        if starting_entered_chain.iter().any(|entered| *entered) || asked {
+            let mut survivors: Vec<StartedCall> = Vec::with_capacity(started.len());
+            for mut call in started {
+                if self.refresh_exec_point(&mut call).await? {
+                    survivors.push(call);
+                }
+            }
+            started = survivors;
+        }
+        // BeforeExecute, in call order, once every check above is behind each call. The first
+        // refusal ends the group: nothing of it runs, even though every call had already
+        // passed its own `Starting` gate — a gate that let a call through is not a promise
+        // that its sibling will run. The refused call is closed by the gate itself; the
+        // siblings are closed here, so no `started` row is left for the recovery settlement
+        // to read as possibly executed.
+        let mut refusal: Option<(usize, ToolStop)> = None;
+        let mut before_execute_entered_chain: Vec<bool> = Vec::with_capacity(started.len());
+        for (index, call) in started.iter().enumerate() {
+            let gate = self.before_execute_gate(call).await?;
+            before_execute_entered_chain.push(gate.entered_chain);
+            if let Some(stop) = gate.stop {
+                refusal = Some((index, stop));
+                break;
+            }
+        }
+        if let Some((refused, stop)) = refusal {
+            for (index, call) in started.iter().enumerate() {
+                if index != refused {
+                    let summary = unstarted_sibling(&call.descriptor.name, &stop);
+                    self.close_unstarted(call, &summary, unstarted_class(&stop))
+                        .await?;
+                }
+            }
+            return Ok(stop);
+        }
+        // This point can wait on a host the way `Starting` can, so the exec-point questions are
+        // asked again once every gate has answered. One wait anywhere in the group makes every
+        // survivor's earlier answer stale: the calls share this pass, and a policy save, an
+        // expiring approval or a moved target is a fact about the bytes all of them are about
+        // to run — not only about the call whose hook happened to serve the wait. A group with
+        // no chain at all cannot have waited and keeps the one read per call it always made.
+        // A refusal culls that call alone — the same single-cull shape the `Starting` pass
+        // uses, and not a group stop: only a hook's own block above ends the group.
+        if before_execute_entered_chain.iter().any(|entered| *entered) {
+            let mut survivors: Vec<StartedCall> = Vec::with_capacity(started.len());
+            for mut call in started {
+                if self.refresh_exec_point(&mut call).await? {
+                    survivors.push(call);
+                }
+            }
+            started = survivors;
+        }
+        // Last look at the stop flag before the side effects begin. A cancel that landed
+        // during a wait is not turned into a run by the hooks having answered.
+        if self.cancelled() {
+            for call in &started {
+                let summary = unstarted_sibling(&call.descriptor.name, &ToolStop::Cancelled);
+                self.close_unstarted(call, &summary, ErrorClass::Cancelled)
+                    .await?;
+            }
+            return Ok(ToolStop::Cancelled);
+        }
+        // Counted once per call about to run, after the gate: a call the point stopped never
+        // became a side effect this turn started.
+        self.tool_executions += started.len() as u64;
+        if self.runner.config.fish_school_enabled
+            && started
+                .iter()
+                .any(|call| call.descriptor.effect_class.can_change_workspace())
+        {
+            let root = self.runner.policy.workspace_root.clone();
+            let tracked =
+                review_workspace_baseline(root.as_str(), self.fish_review.tracked_paths());
+            let overflow = self.fish_review.has_tracked_overflow();
+            for call in started.iter_mut() {
+                if call.descriptor.effect_class.can_change_workspace() {
+                    let merge_targets = if call.descriptor.name == "task.merge" {
+                        call.tool
+                            .rewind_targets(&call.prepared, &call.tool_context)
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    self.fish_review.capture_original_baseline(
+                        root.as_str(),
+                        &call.prepared,
+                        &call.descriptor,
+                    );
+                    for target in merge_targets {
+                        if target.target_kind == TargetKind::File {
+                            if let Some(path) =
+                                workspace_path_inside(root.as_str(), &target.normalized)
+                            {
+                                self.fish_review.capture_original_baseline_for_path_in(
+                                    root.as_str(),
+                                    &call.prepared.operation_id,
+                                    &path,
+                                );
+                            }
+                        }
+                    }
+                    call.review_workspace_before = tracked.clone();
+                    call.review_tracking_overflow = overflow;
+                }
+            }
+        }
+        // One answer for the whole group, taken before its first result is written: the
+        // point's subscribers are what the group started with, and a registration that lands
+        // while a call runs takes effect from the next group.
+        let subscriptions = self.result_point_subscriptions();
         match started.len() {
-            0 => return Ok(()),
+            0 => return Ok(ToolStop::Continue),
             1 => {
                 let call = started.pop().expect("one started call");
                 let display = Arc::clone(&self.control.display);
@@ -1814,11 +3662,21 @@ impl<'a> TurnSession<'a> {
                     display,
                     identity,
                     &name,
-                    call.tool
-                        .execute(&call.prepared, call.tool_context.clone(), cancel),
+                    call.tool.execute_auxiliary_anchored(
+                        &call.prepared,
+                        call.tool_context.clone(),
+                        cancel,
+                        &call.facts.auxiliary_observed,
+                    ),
                 )
                 .await;
-                return self.finish_tool_call(*call, execution).await;
+                let receipt = self
+                    .finish_tool_call(call, execution, subscriptions)
+                    .await?;
+                if let Some(stop) = self.deliver_finish_receipt(receipt).await? {
+                    return Ok(stop);
+                }
+                return Ok(ToolStop::Continue);
             }
             _ => {}
         }
@@ -1829,20 +3687,107 @@ impl<'a> TurnSession<'a> {
                 Arc::clone(&self.control.display),
                 call.operation_identity.clone(),
                 &call.descriptor.name,
-                call.tool
-                    .execute(&call.prepared, call.tool_context.clone(), cancel.clone()),
+                call.tool.execute_auxiliary_anchored(
+                    &call.prepared,
+                    call.tool_context.clone(),
+                    cancel.clone(),
+                    &call.facts.auxiliary_observed,
+                ),
             )));
         }
         // Every future is driven to completion and the answers come back in call order, so
         // each result still belongs to the operation id its own records were written under.
         let executions = parallel::join_all(futures).await;
+        // Every result of the group — and its projection and ledger fact — is written before
+        // either result point is told about any of them: a store, rewind, plan or projection
+        // failure above returns here and the group delivers nothing, and the callbacks below
+        // follow the surviving call order rather than the order the executions finished in.
+        let mut receipts: Vec<FinishReceipt> = Vec::new();
         for (call, execution) in started.into_iter().zip(executions) {
-            self.finish_tool_call(*call, execution).await?;
+            // One group answer for every call of the group: the snapshot is small (a session
+            // id, a point, a bound) and each receipt carries its own copy to delivery.
+            receipts.push(
+                self.finish_tool_call(call, execution, subscriptions.clone())
+                    .await?,
+            );
+        }
+        for receipt in receipts {
+            if let Some(stop) = self.deliver_finish_receipt(receipt).await? {
+                return Ok(stop);
+            }
+        }
+        Ok(ToolStop::Continue)
+    }
+
+    /// Records the calls of this group that a tool-side stop caught before they were reached.
+    ///
+    /// A block and a cancel already have their own shapes and their own words; this only
+    /// chooses between them, so a reply that asked for five things is never recorded as
+    /// asking for two.
+    async fn record_stopped_reply(
+        &mut self,
+        drafts: &[ToolCallDraft],
+        stop: &ToolStop,
+    ) -> Result<(), LoopError> {
+        match stop {
+            ToolStop::Blocked {
+                point,
+                hook_id,
+                reason,
+            } => {
+                self.record_blocked_calls(drafts, *point, hook_id, reason)
+                    .await
+            }
+            ToolStop::Cancelled => self.record_cancelled_calls(drafts).await,
+            ToolStop::OutOfTime => self.record_timed_out_calls(drafts).await,
+            ToolStop::Continue => Ok(()),
+        }
+    }
+
+    /// Ends a batch because a stop landed between two of its calls.
+    ///
+    /// The one policy both checks use: the calls that crossed their barrier are closed as
+    /// never started — the harness knows `Tool::execute` was never called, and a bare
+    /// `started` row would let the recovery settlement read them as possibly executed — and
+    /// the calls the loop never reached are recorded once each as cancelled. `remaining`
+    /// starts at the call the loop has not prepared.
+    async fn stop_batch(
+        &mut self,
+        started: Vec<StartedCall>,
+        remaining: &[ToolCallDraft],
+    ) -> Result<ToolStop, LoopError> {
+        // Reply order: the calls that were prepared come before the ones that were not, so
+        // their results are written first.
+        self.abandon_started(started, &ToolStop::Cancelled).await?;
+        self.record_cancelled_calls(remaining).await?;
+        Ok(ToolStop::Cancelled)
+    }
+
+    /// Closes calls that crossed the barrier but will not run because the group's turn stopped.
+    async fn abandon_started(
+        &mut self,
+        calls: Vec<StartedCall>,
+        stop: &ToolStop,
+    ) -> Result<(), LoopError> {
+        for call in calls {
+            let summary = unstarted_sibling(&call.descriptor.name, stop);
+            self.close_unstarted(&call, &summary, unstarted_class(stop))
+                .await?;
         }
         Ok(())
     }
 
-    /// Puts one question to the person, if this call has one, and hands the answer back.
+    /// Puts this call's question to the person, if it has one, and hands the answer back.
+    ///
+    /// Called **after** `Starting`, never before it: a hook that refuses the call at that gate
+    /// must not have put a card in front of a person first. `BeforeExecute` runs later, after
+    /// the answer, so a refusal there is the one shape where a person answered a call that
+    /// then did not run — the answer is on the record either way, and the result still says
+    /// `not_started`. The answer is written into `call.prepared` because that is the value
+    /// `Tool::execute` sees.
+    ///
+    /// Returns whether a question was actually put, which is also whether this call may have
+    /// waited on a person: the caller asks the exec-point questions again when it may have.
     ///
     /// Four rules, in the order they matter:
     ///
@@ -1862,29 +3807,25 @@ impl<'a> TurnSession<'a> {
     /// Nothing here reads the answer as anything but text: the result the tool renders carries
     /// it verbatim plus [`pet_kernel::question::NOT_A_PERMISSION`], and no grant, approval or
     /// policy change is written.
-    async fn ask_person(
-        &mut self,
-        prepared: PreparedCall,
-        operation_id: &str,
-        request_id: &str,
-    ) -> Result<PreparedCall, LoopError> {
-        let Some(question) = prepared.question.clone() else {
-            return Ok(prepared);
+    async fn ask_person_for_started(&mut self, call: &mut StartedCall) -> Result<bool, LoopError> {
+        let Some(question) = call.prepared.question.clone() else {
+            return Ok(false);
         };
+        let operation_id = call.operation_id.clone();
+        let request_id = call.request_id.clone();
         let question_id = format!("question:{}", operation_id.trim_start_matches("operation:"));
         let key = question.identity();
-        let operation_identity = self.identity.clone().with_operation(operation_id);
+        let operation_identity = self.identity.clone().with_operation(&operation_id);
         if let Some(previous) = self.asked_questions.get(&key).cloned() {
             let answer = QuestionAnswer {
                 status: QuestionStatus::Reused,
                 ..previous
             };
-            let payload = self.question_answered_payload(&question_id, operation_id, &answer);
+            let payload = self.question_answered_payload(&question_id, &operation_id, &answer);
             self.emit(Category::QuestionAnswered, &operation_identity, payload)
                 .await?;
-            let mut answered = prepared;
-            answered.question = Some(question.with_answer(answer));
-            return Ok(answered);
+            call.prepared.question = Some(question.with_answer(answer));
+            return Ok(true);
         }
 
         let asked_at = now_rfc3339_millis();
@@ -1892,8 +3833,8 @@ impl<'a> TurnSession<'a> {
         let expires_at = in_millis(timeout_ms);
         let pending = self.question_pending_payload(
             &question_id,
-            operation_id,
-            request_id,
+            &operation_id,
+            &request_id,
             &question,
             &asked_at,
             &expires_at,
@@ -1916,8 +3857,8 @@ impl<'a> TurnSession<'a> {
             let request = QuestionRequest {
                 identity: operation_identity.clone(),
                 question_id: question_id.clone(),
-                request_id: request_id.to_string(),
-                operation_id: operation_id.to_string(),
+                request_id: request_id.clone(),
+                operation_id: operation_id.clone(),
                 question_revision: question.revision,
                 expires_at: expires_at.clone(),
                 text: question.text.clone(),
@@ -1963,13 +3904,12 @@ impl<'a> TurnSession<'a> {
             }
         };
 
-        let payload = self.question_answered_payload(&question_id, operation_id, &answer);
+        let payload = self.question_answered_payload(&question_id, &operation_id, &answer);
         self.emit(Category::QuestionAnswered, &operation_identity, payload)
             .await?;
         self.asked_questions.insert(key, answer.clone());
-        let mut answered = prepared;
-        answered.question = Some(question.with_answer(answer));
-        Ok(answered)
+        call.prepared.question = Some(question.with_answer(answer));
+        Ok(true)
     }
 
     fn question_pending_payload(
@@ -2119,7 +4059,19 @@ impl<'a> TurnSession<'a> {
                 );
                 continue;
             };
-            self.read_media.push(fact.clone());
+            // One operation may report the same media more than once; a duplicate is the
+            // same attribution and is kept once. A different operation reading the same file
+            // keeps its own entry, because the attribution is part of what the record says.
+            if self.read_media.iter().any(|existing| {
+                existing.operation_id == operation_id && same_media_identity(&existing.fact, &fact)
+            }) {
+                continue;
+            }
+            self.read_media.push(crate::attachments::ReadMediaFact {
+                operation_id: operation_id.to_string(),
+                fact: fact.clone(),
+                round: self.rounds,
+            });
             accepted.push(fact);
         }
         accepted
@@ -2178,6 +4130,13 @@ impl<'a> TurnSession<'a> {
         .expect("payload serializes")
     }
 
+    /// Writes one call's result, its operation projection and its ledger fact.
+    ///
+    /// The typed payload comes back with the state this commit set, so the result points can
+    /// read the record they are told about instead of decoding the event again. A caller that
+    /// did not execute a tool — a refusal, a pre-barrier stop, a synthetic sibling — drops the
+    /// receipt: those shapes are not executions, and [`HookPoint::Observe`] is only ever told
+    /// about one.
     #[allow(clippy::too_many_arguments)]
     async fn close_operation(
         &mut self,
@@ -2190,20 +4149,38 @@ impl<'a> TurnSession<'a> {
         // The tool's own declaration of whether its side effect had begun (`refusals`
         // explains why the fifth state needs it); `None` for a call refused before
         // `Tool::execute` was ever called.
+        //
+        // `Some` is also the fact the projection below reads: only a call that reached its
+        // execute barrier has a `started` row to rewind, and a `not_started` result for one
+        // must rewind it in the same transaction as the result.
         side_effect_started: Option<bool>,
         exit_code: Option<i64>,
-        output_ref: Option<pet_kernel::BlobRef>,
-        output_digest: Option<String>,
+        // The claim on the tool's output bytes, if it recorded any. It ends with the result
+        // record this call commits — that record is what names the digest.
+        output: Option<pet_store::BlobPut>,
         unknown: bool,
         execution_quiescent: Option<bool>,
         truncated: Option<bool>,
         media: Option<&[ToolMediaFact]>,
         artifacts: Option<&ToolArtifactSummary>,
-    ) -> Result<(), LoopError> {
-        let result_payload = serde_json::to_value(ToolResultPayload {
+    ) -> Result<CommittedResult, LoopError> {
+        // Taken before anything can fail: a block left in the field after a failed settlement
+        // would be written under a later operation's identity.
+        let plan_block = self.last_plan_block.take();
+        // The digest on the result states which bytes its `outputRef` names, so it is derived
+        // from that reference — after the last step that could replace the blob, which is the
+        // plan revision written by `finish_tool_call` before this call. A digest taken when the
+        // tool's own upload landed would name bytes no record points at (D4.5-A4: the field was
+        // `None` on every result before it existed). The tool's own claim is not a second source
+        // for it; that stays with `progress_digest`, a stall heuristic.
+        let output_ref = output.as_ref().map(|put| put.reference().clone());
+        let output_digest = output_digest_for(output_ref.as_ref());
+        let typed_payload = ToolResultPayload {
             operation_id: operation_id.to_string(),
             outcome,
             pair_state,
+            tool_name: None,
+            target: None,
             output_ref,
             output_digest,
             summary: summary.map(str::to_string),
@@ -2220,16 +4197,27 @@ impl<'a> TurnSession<'a> {
             // by the fold above, which also counts every entry the bounds left out — the
             // durable record says how much of the difference it is missing.
             artifacts: artifacts.cloned(),
-        })
-        .expect("payload serializes");
+            plan_revision: self.last_plan_revision.take(),
+        };
+        let mut result_payload = serde_json::to_value(&typed_payload).expect("payload serializes");
         // The digest of the result record this call is about to commit. It is taken
         // from the payload itself, so it is the same value a reader recomputes from
         // the durable row (canonicalization is order-independent and the store keeps
         // the payload verbatim) — and unlike reading it back off the published batch,
         // it cannot be missing when a fact needs it.
+        if let Some(details) = &self.last_plan_revision {
+            result_payload["planRevision"] = details.clone();
+        }
         let result_digest = payload_digest(&result_payload)
             .map_err(|error| LoopError::Internal(error.to_string()))?;
+        let revision_payload = result_payload.get("planRevision").cloned();
         let mut entries = vec![(Category::ToolResult, identity.clone(), result_payload)];
+        if let Some(revision) = revision_payload {
+            entries.push((Category::PlanRevision, identity.clone(), revision));
+        }
+        if let Some(block) = plan_block {
+            entries.push((Category::LiveContextBlock, identity.clone(), block));
+        }
         if unknown {
             // The unknown state says who owes the decision (D4.5-A1). Here the
             // process is still alive and just watched the tool stop or fail to stop,
@@ -2261,8 +4249,11 @@ impl<'a> TurnSession<'a> {
                 .expect("payload serializes"),
             ));
         } else if matches!(outcome, Outcome::NotStarted) {
-            // No `started` was ever written, so there is no transition to close;
-            // leaving the operation at `intent` is the honest state.
+            // Nothing ran, and the result is the whole story. A call that crossed its
+            // barrier has its row rewound to `intent` **by the projection of this same
+            // transaction** — a second commit there would be the crash window this shape
+            // exists to close. A call refused before its barrier has no `started` row to
+            // rewind; its row is already `intent`.
         } else {
             entries.push((
                 Category::OperationTransition,
@@ -2293,12 +4284,39 @@ impl<'a> TurnSession<'a> {
                 .expect("payload serializes"),
             ));
         }
-        let projection = match (outcome, unknown) {
-            (_, true) => Some((operation_id.to_owned(), OperationState::Unknown)),
-            (Outcome::NotStarted, false) => None,
-            _ => Some((operation_id.to_owned(), OperationState::Committed)),
+        // The state this commit leaves on the row, decided in the same match that writes the
+        // projection so the receipt and the row cannot disagree. Both `not_started` shapes end
+        // at `intent`: one asks the projection to move a `started` row back, the other finds the
+        // row already there and states it below.
+        let (projection, projected_state) = match (outcome, unknown) {
+            (_, true) => (
+                Some((operation_id.to_owned(), OperationState::Unknown)),
+                OperationState::Unknown,
+            ),
+            // A `not_started` result for a call that **crossed the execute barrier** must
+            // move its row back to `intent` in the same transaction as the result. Written as
+            // two commits (result, then `set_operation_state`), a crash between them leaves a
+            // durable result beside a `started` row, and recovery reads that row as "may have
+            // executed" and appends a second, contradictory `unknown` result. `Some` here
+            // means the row exists in `started` — the projection writer only moves rows out of
+            // `started`, so a pre-barrier refusal (whose row is still `intent`) must not ask
+            // for it.
+            (Outcome::NotStarted, false) if side_effect_started.is_some() => (
+                Some((operation_id.to_owned(), OperationState::Intent)),
+                OperationState::Intent,
+            ),
+            (Outcome::NotStarted, false) => (None, OperationState::Intent),
+            _ => (
+                Some((operation_id.to_owned(), OperationState::Committed)),
+                OperationState::Committed,
+            ),
         };
         self.emit_with_operation_projection(entries, projection)?;
+        // The result record is durable, so it keeps the output bytes readable from here on; the
+        // claim that bridged the write and this commit is spent.
+        if let Some(put) = output {
+            put.adopt();
+        }
         // The result record is durable now: that is what makes the operation
         // `committed_before_cancel`, and its digest is the only thing a fact may name.
         self.operations.commit(
@@ -2311,7 +4329,10 @@ impl<'a> TurnSession<'a> {
             Some(result_digest),
             execution_quiescent,
         );
-        if outcome == Outcome::NotStarted {
+        if outcome == Outcome::NotStarted && side_effect_started.is_none() {
+            // No `started` row was ever written for this call (it was refused before its
+            // barrier), so there is nothing to rewind inside the result's transaction; the
+            // row is already `intent` and this keeps the historical statement of that.
             self.store().set_operation_state(
                 identity,
                 operation_id,
@@ -2319,10 +4340,64 @@ impl<'a> TurnSession<'a> {
                 None,
             )?;
         }
-        Ok(())
+        Ok(CommittedResult {
+            payload: typed_payload,
+            state: projected_state,
+        })
     }
 
-    fn tool_context(&self, operation_id: &str, policy: &PolicyConfig) -> ToolContext {
+    /// The server's revision of a `plan.update`, together with the plan it was derived from.
+    ///
+    /// The parsed plan comes back because the live block is built from this parse rather than a
+    /// second one: the revision and the text the block states are then one reading of one
+    /// snapshot, and a caller cannot accidentally pair a revision with a different plan.
+    fn plan_revision_for(
+        &self,
+        execution: &ToolExecution,
+        arguments: &Value,
+        identity: &Identity,
+    ) -> Result<(PlanRevision, Plan), String> {
+        let details = execution
+            .details
+            .as_ref()
+            .ok_or("plan.update result has no details")?;
+        let next_snapshot = details
+            .get("plan")
+            .ok_or("plan.update details have no plan snapshot")?;
+        Plan::parse(&next_snapshot.to_string()).map_err(|error| error.to_string())?;
+        let history = self
+            .store()
+            .writer_history_events(&identity.session_id, &identity.branch_id)
+            .map_err(|error| error.to_string())?;
+        plan_revision_from_history(self.store(), &history, arguments, identity)
+    }
+
+    /// The live block this plan update should write, or `None` when the branch already states
+    /// the same plan (or has already retired it).
+    ///
+    /// Three rules, all decided here so the block and the rendered text cannot disagree:
+    ///
+    /// * the value is [`Plan::live_block_value`] — the server's snapshot digest and the
+    ///   server's rendering, never the tool's own prose;
+    /// * the same text is not written twice. A model that repeats its plan would otherwise
+    ///   bump the block's revision every round, churning the dynamic tail where live blocks
+    ///   ride without stating any new fact;
+    /// * an empty plan retires the key. A cleared plan left rendering would be a plan the log
+    ///   no longer holds, presented to the next round as a standing fact.
+    ///
+    /// The newest version of the key is read from the whole log rather than the category's
+    /// newest record: goal blocks share the category, and the newest record of the category is
+    /// often not this key.
+    fn plan_live_block(
+        &self,
+        plan: &Plan,
+        revision: &PlanRevision,
+        identity: &Identity,
+    ) -> Result<Option<Value>, LoopError> {
+        plan_live_block_for(self.store(), plan, revision, identity)
+    }
+
+    pub(super) fn tool_context(&self, operation_id: &str, policy: &PolicyConfig) -> ToolContext {
         ToolContext {
             identity: self.identity.clone().with_operation(operation_id),
             workspace_root: std::path::PathBuf::from(&policy.workspace_root),
@@ -2352,6 +4427,8 @@ impl<'a> TurnSession<'a> {
         descriptor: &ToolDescriptor,
         prepared: &PreparedCall,
         execution: &ToolExecution,
+        review_workspace_before: &[(String, PathFingerprint)],
+        review_tracking_overflow: bool,
     ) {
         let result_digest = execution.progress_digest();
         let effective_progress =
@@ -2362,16 +4439,191 @@ impl<'a> TurnSession<'a> {
             Outcome::Failed => Some(progress::FailureClass::ToolFailure),
             _ => None,
         };
-        let reading = self.progress.record(&progress::StepOutcome {
-            tool_name: &descriptor.name,
-            arguments_digest: &prepared.arguments_digest,
-            result_digest: &result_digest,
-            read_only: descriptor.read_only,
-            effective_progress,
-            failure,
-        });
+        let reading = self.progress.record_tool_step(
+            &progress::StepOutcome {
+                tool_name: &descriptor.name,
+                arguments_digest: &prepared.arguments_digest,
+                result_digest: &result_digest,
+                read_only: descriptor.read_only,
+                effective_progress,
+                failure,
+            },
+            execution.outcome == Outcome::Succeeded,
+            Some(prepared),
+        );
         if reading.stall_steps == 0 {
             self.last_progress_at = Some(pet_kernel::time::now_epoch_millis() as u64);
+        }
+        for warning in self.progress.take_warnings() {
+            self.control.display.diagnostic(
+                &self.identity,
+                "progress",
+                &format!("Progress warning: {}", warning.message),
+            );
+            self.pending_progress_warnings.push(warning);
+        }
+        if execution.outcome == Outcome::Succeeded && !self.workspace_deliverable_written {
+            let wrote = if descriptor.effect_class == EffectClass::Write {
+                // Committed paths from a Write tool must actually resolve inside this
+                // workspace: a policy-permitted write outside it is not a deliverable write.
+                execution_committed_paths(
+                    &self.runner.policy.workspace_root,
+                    prepared,
+                    descriptor,
+                    execution,
+                )
+                .iter()
+                .any(|(_, inside)| *inside)
+            } else {
+                workspace_change(
+                    prepared,
+                    descriptor,
+                    execution,
+                    review_workspace_before,
+                    review_tracking_overflow,
+                ) == WorkspaceChange::Observed
+            };
+            if wrote {
+                self.workspace_deliverable_written = true;
+            }
+        }
+        let verification_candidate = super::finish::exec_verification_candidate(
+            prepared,
+            execution,
+            &self.runner.policy.workspace_root,
+        );
+        let is_verification_candidate = super::finish::record_verification_candidate(
+            &mut self.verification_candidates,
+            verification_candidate,
+        );
+        if self.runner.config.fish_school_enabled {
+            let change = workspace_change(
+                prepared,
+                descriptor,
+                execution,
+                review_workspace_before,
+                review_tracking_overflow,
+            );
+            apply_workspace_evidence(&mut self.fish_review, prepared, change);
+            let root = self.runner.policy.workspace_root.clone();
+            if change != WorkspaceChange::ProvenUnchanged {
+                let operation_id = prepared.operation_id.as_str();
+                let change_bindings = execution_baseline_bindings(&root, execution);
+                let tracked_bindings = tracked_baseline_bindings(&root, review_workspace_before);
+                for binding in change_bindings
+                    .iter()
+                    .chain(tracked_bindings.iter())
+                    .cloned()
+                {
+                    self.fish_review
+                        .bind_original_baseline_in(operation_id, binding);
+                }
+                let workspace = WorkspaceRoot::new(&root);
+                let mut reported: Vec<(String, bool)> = Vec::new();
+                let mut seen: HashMap<String, usize> = HashMap::new();
+                for binding in change_bindings.iter().chain(tracked_bindings.iter()) {
+                    let inside = workspace.contains_display(&binding.path);
+                    push_identity_path(&mut reported, &mut seen, binding.path.clone(), inside);
+                }
+                for (path, inside) in
+                    execution_committed_paths(&root, prepared, descriptor, execution)
+                {
+                    push_identity_path(&mut reported, &mut seen, path, inside);
+                }
+                if !reported.is_empty() {
+                    let classified: Vec<(String, bool)> = reported
+                        .into_iter()
+                        .map(|(path, inside)| {
+                            let scan_covered = inside
+                                && pet_tools::path_is_covered_by_scan_display(
+                                    workspace.display(),
+                                    &path,
+                                );
+                            (path, scan_covered)
+                        })
+                        .collect();
+                    self.fish_review.note_changed_paths_in(
+                        operation_id,
+                        classified
+                            .iter()
+                            .map(|(path, scan_covered)| (path.as_str(), *scan_covered)),
+                    );
+                }
+            }
+            // Record this execution's scan coverage only after binding its own changes:
+            // the coverage is history for later operations, and must not downgrade a
+            // Missing proof the same operation's point reads established before it ran.
+            if execution.side_effect_started
+                && matches!(
+                    descriptor.name.as_str(),
+                    "exec.run" | "exec.start" | "task.merge"
+                )
+            {
+                self.fish_review
+                    .note_execution_side_effect(execution_scan_coverage(execution));
+            }
+            if let Some(observation) = exec_host_observation(
+                prepared,
+                execution,
+                &self.runner.policy.workspace_root,
+                is_verification_candidate,
+            ) {
+                self.fish_review.note_host_observation(observation);
+            }
+            if descriptor.name == pet_tools::tasks::SPAWN_TOOL {
+                self.fish_spawn_seen = true;
+            } else if !descriptor.read_only
+                && !self.fish_spawn_seen
+                && !self.fish_reminder_pending
+                && !self.fish_reminder_sent
+            {
+                self.fish_reminder_pending = true;
+                self.fish_reminder_sent = true;
+                self.control.display.diagnostic(
+                    &self.identity,
+                    "progress",
+                    "Fish school: one delegation reminder will be written before the next request",
+                );
+            }
+        }
+    }
+
+    /// Feed a call that was refused before execution into the same shape ledger.
+    ///
+    /// A refusal writes a result but never reaches `finish_tool_call`, so without this the
+    /// model could repeat the same denied call forever without any stall counter moving
+    /// (plan-mode writes, withheld tools, invalid arguments). A refusal adds no evidence,
+    /// so it counts as a stalled step; the tool name and arguments digest keep the entry
+    /// visible to the repeat/stall guard.
+    fn note_refused_step(&mut self, draft: &ToolCallDraft) {
+        let arguments_digest = payload_digest(&draft.arguments).unwrap_or_default();
+        let read_only = self
+            .runner
+            .tools
+            .get(&draft.tool_name)
+            .map(|tool| tool.descriptor().read_only)
+            .unwrap_or(false);
+        let reading = self.progress.record_tool_step(
+            &progress::StepOutcome {
+                tool_name: &draft.tool_name,
+                arguments_digest: &arguments_digest,
+                result_digest: "refused_before_execution",
+                read_only,
+                effective_progress: false,
+                failure: None,
+            },
+            false,
+            None,
+        );
+        if reading.stall_steps > 0 {
+            for warning in self.progress.take_warnings() {
+                self.control.display.diagnostic(
+                    &self.identity,
+                    "progress",
+                    &format!("Progress warning: {}", warning.message),
+                );
+                self.pending_progress_warnings.push(warning);
+            }
         }
     }
 
@@ -2522,5 +4774,166 @@ mod progress_tests {
         .await;
         assert_eq!(execution.summary, "read");
         assert!(sink.0.lock().expect("beats").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod output_digest_tests {
+    use super::*;
+    use pet_kernel::canonical::sha256_digest;
+    use pet_kernel::time::now_epoch_millis;
+    use pet_store::{Store, StoreOptions};
+    use pet_tools::{Plan, PlanRevision};
+    use serde_json::{json, Value};
+
+    fn temp_store(label: &str) -> Store {
+        let root = std::env::temp_dir().join(format!(
+            "pet-loop-{label}-{}-{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        Store::open(StoreOptions::new(&root, "profile:test", "instance:test", 1))
+            .expect("store opens")
+    }
+
+    #[test]
+    fn a_plan_rewrite_moves_the_recorded_digest_to_the_blob_it_stores() {
+        // The bug this pins: the `tool_result` digest was derived from the tool's upload,
+        // before `finish_tool_call` replaced that blob with the revision-carrying one — so
+        // the record named bytes no record pointed at.
+        let store = temp_store("plan-output-digest");
+        let mut snapshot: Value =
+            json!({"items": [{"id": "step-1", "text": "write the fix", "status": "pending"}]});
+        let original = store
+            .put_blob(&serde_json::to_vec_pretty(&snapshot).expect("snapshot serializes"))
+            .expect("tool blob lands");
+        let revision =
+            PlanRevision::between("plan:session/branch", &Plan::default(), &Plan::default());
+        let (bytes, _) = rewrite_plan_update_snapshot(&mut snapshot, &revision).expect("rewrite");
+        let rewritten = store.put_blob(&bytes).expect("revision blob lands");
+
+        // The rewritten bytes are still a snapshot a reader can parse, now carrying the
+        // revision the record states.
+        let parsed = Plan::parse(std::str::from_utf8(&bytes).expect("snapshot is UTF-8"))
+            .expect("the rewritten snapshot parses");
+        assert_eq!(parsed.revision(), revision.revision);
+
+        assert_ne!(
+            original.digest, rewritten.digest,
+            "the revision changes the bytes"
+        );
+        let recorded = output_digest_for(Some(&rewritten)).expect("bytes means a digest");
+        assert_eq!(recorded, rewritten.digest);
+        assert_eq!(
+            recorded,
+            sha256_digest(&store.get_blob(&recorded).expect("blob reads"))
+        );
+        // The digest from before the rewrite names bytes the record no longer points at.
+        assert_ne!(output_digest_for(Some(&original)), Some(recorded));
+        // No output at all means neither a reference nor a digest.
+        let no_output: Option<pet_kernel::BlobRef> = None;
+        assert_eq!(output_digest_for(no_output.as_ref()), None);
+    }
+}
+
+#[cfg(test)]
+mod rejected_target_tests {
+    use super::*;
+
+    #[test]
+    fn absolute_and_sensitive_paths_are_never_recorded() {
+        for path in [
+            r"C:\Users\x\.ssh\id_rsa",
+            "/home/x/.ssh/id_rsa",
+            r"\\server\share\a.txt",
+            r"\rooted.txt",
+            r"..\secret.txt",
+            "src/../secret.txt",
+            "~/secret.txt",
+            "C:relative.txt",
+        ] {
+            let target = rejected_call_target("fs.read", &json!({"path": path}));
+            assert!(
+                target.is_none(),
+                "{path} must not become a target: {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn simple_relative_paths_are_kept_and_control_chars_cleaned() {
+        let target = rejected_call_target("fs.write", &json!({"path": "src/a.txt"}))
+            .expect("relative path target");
+        assert_eq!(target.target_kind, TargetKind::File);
+        assert_eq!(target.normalized_target.as_deref(), Some("src/a.txt"));
+        assert_eq!(target.version_state, None);
+        assert_eq!(target.target_version, None);
+
+        let directory = rejected_call_target("fs.list", &json!({"path": "src"}))
+            .expect("relative directory target");
+        assert_eq!(directory.target_kind, TargetKind::Directory);
+        assert_eq!(directory.normalized_target.as_deref(), Some("src"));
+
+        let cleaned = rejected_call_target("fs.read", &json!({"path": "src/\u{0007}a.txt"}))
+            .expect("control char cleaned target");
+        assert_eq!(cleaned.normalized_target.as_deref(), Some("src/ a.txt"));
+
+        let boundary = format!("src/{}", "a".repeat(252));
+        assert_eq!(boundary.chars().count(), 256);
+        assert!(rejected_call_target("fs.read", &json!({"path": boundary})).is_some());
+        let too_long = format!("src/{}", "a".repeat(253));
+        assert!(rejected_call_target("fs.read", &json!({"path": too_long})).is_none());
+    }
+
+    #[test]
+    fn only_bare_program_names_are_recorded_for_exec_calls() {
+        for program in ["node", "python", "cmd", "python.exe"] {
+            let target = rejected_call_target("exec.run", &json!({"program": program}))
+                .unwrap_or_else(|| panic!("{program} should be kept"));
+            assert_eq!(target.target_kind, TargetKind::Process);
+            assert_eq!(target.normalized_target.as_deref(), Some(program));
+        }
+        for program in [
+            r"C:\Windows\System32\cmd.exe",
+            "/usr/bin/node",
+            "bin/node",
+            r"..\node.exe",
+            "C:node",
+        ] {
+            assert!(
+                rejected_call_target("exec.run", &json!({"program": program})).is_none(),
+                "{program} must not become a target"
+            );
+        }
+        let too_long = "n".repeat(65);
+        assert!(rejected_call_target("exec.start", &json!({"program": too_long})).is_none());
+    }
+
+    #[test]
+    fn sensitive_tool_classes_never_project_targets() {
+        for tool in [
+            "schedule.create",
+            "schedule.update",
+            "memory.save",
+            "secret.read",
+            "config.write",
+        ] {
+            assert!(
+                rejected_call_target(tool, &json!({"path": "src/a.txt"})).is_none(),
+                "{tool} must never project a target"
+            );
+        }
+    }
+
+    #[test]
+    fn overlong_tool_names_are_truncated_char_safe() {
+        let ascii = rejected_tool_name(&"x".repeat(200));
+        assert_eq!(ascii.chars().count(), 128);
+        assert!(ascii.chars().all(|character| character == 'x'));
+        let unicode = rejected_tool_name(&"界".repeat(130));
+        assert_eq!(unicode.chars().count(), 128);
+        assert!(unicode.chars().all(|character| character == '界'));
+        assert_eq!(rejected_tool_name("fs.write"), "fs.write");
     }
 }

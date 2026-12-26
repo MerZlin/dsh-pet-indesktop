@@ -538,7 +538,7 @@ async fn a_verified_turn_with_no_answer_is_delivered_as_incomplete() {
             // The model spent its whole request budget on tool calls. The one wrap-up
             // request is the single delivery request allowed past that ceiling
             // (D4.5-A4): it is bounded, and the record counts it.
-            config.budget.max_model_requests = 2;
+            config.budget.max_model_requests = Some(2);
         })
         .await;
 
@@ -612,7 +612,7 @@ async fn a_verified_turn_with_no_answer_asks_for_one_wrap_up() {
         .run("submission:wrap-up", "write a.txt", |config| {
             // The token gate fires after the first round, with requests to spare.
             config.budget.max_tokens = Some(15);
-            config.budget.max_model_requests = 4;
+            config.budget.max_model_requests = Some(4);
         })
         .await;
 
@@ -683,7 +683,7 @@ async fn a_cancel_during_the_wrap_up_settles_as_cancelled_and_claims_nothing() {
             // Fire the spend gate on the first round, with requests to spare: the
             // wrap-up is exactly what follows.
             config.budget.max_tokens = Some(15);
-            config.budget.max_model_requests = 4;
+            config.budget.max_model_requests = Some(4);
         })
         .run_turn(
             fixture.request("submission:wrap-up-cancel", "write a.txt"),

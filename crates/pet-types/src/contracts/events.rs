@@ -175,6 +175,31 @@ pub fn build() -> Node {
                         properties_only([("category", const_str("steering_receipt"))]).required(["category"]),
                         properties_only([("payload", def_ref("payloadSteeringReceipt"))]),
                     ),
+                    when(
+                        properties_only([("category", const_str("live_context_block"))]).required(["category"]),
+                        properties_only([("payload", def_ref("payloadLiveContextBlock"))]),
+                    ),
+                    when(
+                        properties_only([("category", const_str("context_fold_declined"))]).required(["category"]),
+                        properties_only([("payload", def_ref("payloadContextFoldDeclined"))])
+                        .describe("One assembly needed a cut and found none. The record names why (no readable records, no boundary, a boundary that would split a call from its result, or a cut that would not advance) and the numbers the decision used, so \"over budget and never compacted\" stops being an unexplained state. It never replaces the context_compaction record a real cut writes: a decline is a fact about an attempt, not a cut."),
+                    ),
+                    when(
+                        properties_only([("category", const_str("side_question_started"))]).required(["category"]),
+                        properties_only([("payload", def_ref("payloadSideQuestion"))]),
+                    ),
+                    when(
+                        properties_only([("category", const_str("side_question_completed"))]).required(["category"]),
+                        properties_only([("payload", def_ref("payloadSideQuestion"))]),
+                    ),
+                    when(
+                        properties_only([("category", const_str("side_question_failed"))]).required(["category"]),
+                        properties_only([("payload", def_ref("payloadSideQuestion"))]),
+                    ),
+                    when(
+                        properties_only([("category", const_str("side_question_cancelled"))]).required(["category"]),
+                        properties_only([("payload", def_ref("payloadSideQuestion"))]),
+                    ),
                 ])
                 .describe("Provider-neutral event taxonomy for the authoritative event log. An event has exactly two watermark stages, durable and published: a record only exists at all after its transaction committed, and only a published record may be served to subscribers. There is no accepted stage on an event — acceptance is a lifecycle of the separate submission receipt record (see durability.md §2.1). Streaming display snapshots and progress frames are transport-level and are never events.")
         ,
@@ -189,7 +214,7 @@ pub fn build() -> Node {
             .min_len(20)
             .max_len(40)
             .format("date-time")),
-            ("eventCategory", enum_strs(&["user_intent", "model_message", "tool_call", "tool_result", "operation_transition", "permission_decision", "context_compaction", "branch", "verification_evidence", "delivery", "turn_terminal", "cancel_resolution", "question_pending", "question_answered", "context_projection", "plan_revision", "steering_receipt"])
+            ("eventCategory", enum_strs(&["user_intent", "model_message", "tool_call", "tool_result", "operation_transition", "permission_decision", "context_compaction", "branch", "verification_evidence", "delivery", "turn_terminal", "cancel_resolution", "question_pending", "question_answered", "context_projection", "plan_revision", "steering_receipt", "live_context_block", "context_fold_declined", "side_question_started", "side_question_completed", "side_question_failed", "side_question_cancelled"])
             .typed(TypeName::String)),
             ("eventIdentity", object([
                 ("profileId", def_ref("namespacedId")),
@@ -283,6 +308,12 @@ pub fn build() -> Node {
                 .typed(TypeName::String)),
                 ("payloadDigest", def_ref("digest")),
                 ("canonicalizationVersion", const_str("g1-cjson-v1")),
+                ("attachments", array_of(object([
+                    ("kind", const_str("image")),
+                    ("path", string().min_len(1)),
+                    ("bytes", integer().min(1)),
+                    ("sha256", def_ref("digest")),
+                ]).required(["kind", "path", "bytes"]).closed())),
                 ("contentRef", def_ref("blobRef")),
                 ("userTextRef", def_ref("blobRef")),
                 ("userTextVersion", const_int(1)),
@@ -402,6 +433,24 @@ pub fn build() -> Node {
                             null_type(),
                         ])
                         .describe("cachedInputTokens / inputTokens, null when either side is unknown. A 0 here means a reported miss, never a missing observation.")),
+                        ("previousInputTokens", one_of(vec![
+                            integer()
+                            .min(0),
+                            null_type(),
+                        ])
+                        .describe("Full input of the previous comparable Round row (planner/answer), null when there is none or this row is not a Round request. Used to tell a normal append from an unexplained miss.")),
+                        ("cacheMissTokens", one_of(vec![
+                            integer()
+                            .min(0),
+                            null_type(),
+                        ])
+                        .describe("inputTokens - cachedInputTokens when measured usage reported a cached count no larger than the input; null when the cache is unreported or the provider's count exceeds the input (inconsistent with L8 and never saturated into a fabricated full hit).")),
+                        ("missKind", one_of(vec![
+                            enum_strs(&["cache_unreported", "cold_start", "epoch_break", "shape_change", "normal_append", "server_miss_or_unknown"])
+                            .typed(TypeName::String),
+                            null_type(),
+                        ])
+                        .describe("Observation category for this request's cache miss: cache_unreported (no measured cache), cold_start (first comparable Round request), epoch_break (different prefix epoch), shape_change (non-Round request with no comparable Round prefix), normal_append (same epoch, miss within appended input plus alignment tolerance), server_miss_or_unknown (same epoch, larger miss or uncomputable). An observation, not a server-side diagnosis.")),
                     ])
                     .required(["previousEpochId", "prefixEpochUnchanged", "previousCachedInputTokens", "cachedDelta", "hitRate"])
                     .closed()),
@@ -425,6 +474,31 @@ pub fn build() -> Node {
                         null_type(),
                     ])
                     .describe("What this request's prompt was made of, when the producer states it. Optional and additive: a row written before this field existed carries no composition and is still a valid row, which is why an older log needs no migration. It is a **split of one estimate**, not a second usage account: every number in it is bytes-per-token arithmetic, the row's own inputTokens/outputTokens stay the only measurements, and `estimatedInputTokens` is the number the assembler's own estimate stated. A reader that finds a provider report must use it and treat the split as a hypothesis — which is what `measured` inside the composition is for.")),
+                    ("requestShape", one_of(vec![
+                        object([
+                            ("intent", enum_strs(&["round", "parent_wrap_up", "finalization", "checkpoint", "summary"])
+                            .typed(TypeName::String)
+                            .describe("The raw request intent the loop asked for: a plain Round, a parent wrap-up, a length/shape finalization, a checkpoint, or a compaction summary. Kept separate from requestKind, which merges the recovery shapes into finalization.")),
+                            ("reasoningEnabled", one_of(vec![
+                                boolean(),
+                                null_type(),
+                            ])
+                            .describe("Whether the request asked the provider to think, or null when the producer did not know (the interrupted-turn backfill carries no communication facts).")),
+                            ("toolsOffered", one_of(vec![
+                                boolean(),
+                                null_type(),
+                            ])
+                            .describe("Whether the request attached the turn's tool declarations, or null when unknown (the interrupted-turn backfill).")),
+                            ("shapeChanges", array_of(enum_strs(&["reasoning_disabled", "reasoning_enabled", "tools_withheld", "tools_restored"])
+                            .typed(TypeName::String))
+                            .max_items(2)
+                            .describe("How a Round request differs from the previous Round row's (reasoningEnabled, toolsOffered): reasoning_disabled/reasoning_enabled and tools_withheld/tools_restored. Empty for non-Round requests, for the first Round request, and for any dimension either side leaves unknown.")),
+                        ])
+                        .required(["intent", "reasoningEnabled", "toolsOffered", "shapeChanges"])
+                        .closed(),
+                        null_type(),
+                    ])
+                    .describe("What shape this request had on the wire, so a cache miss can be read against the request that caused it (a reasoning-disabled retry, a tools-withheld finalization, a checkpoint or a summary). Optional and additive: a row written before this field existed omits it (or carries null) and still validates with no migration.")),
                 ])
                 .required(["requestId", "attempt", "usageSource", "accountingBasis", "epochId", "requestKind", "inputTokens", "cachedInputTokens", "cacheWriteTokens", "outputTokens", "reasoningTokens", "totalTokens", "missing", "cache", "estimated"])
                 .closed()
@@ -583,6 +657,25 @@ pub fn build() -> Node {
                 .describe("outcome_unknown means the side effect may or may not have happened. It is never silently retried and never reported as not executed.")),
                 ("pairState", enum_strs(&["paired", "unpaired_synthetic", "audit_only"])
                 .typed(TypeName::String)),
+                ("toolName", string()
+                .min_len(1)
+                .max_len(128)
+                .describe("The tool the model asked for when this is an `unpaired_synthetic` result written for a call refused before a `tool_call` record existed (invalid arguments, policy refusal, cancellation, unknown tool). Absent for paired results (their `tool_call` record names the tool) and for older records.")),
+                ("target", object([
+                    ("targetKind", enum_strs(&["file", "directory", "remote", "process", "desktop", "unknown"])
+                    .typed(TypeName::String)),
+                    ("normalizedTarget", string()
+                    .max_len(4096)),
+                    ("versionState", enum_strs(&["present", "absent", "unknown"])
+                    .typed(TypeName::String)),
+                    ("targetVersion", one_of(vec![
+                        def_ref("digest"),
+                        null_type(),
+                    ])),
+                ])
+                .required(["targetKind"])
+                .closed()
+                .describe("A bounded, safe description of the target a refused call named, when its arguments carried one that can be extracted without recording the arguments themselves or any sensitive value. Present only on `unpaired_synthetic` results that preserve the refused call's known identity; absent when no safe target exists or on older records.")),
                 ("outputRef", def_ref("blobRef")),
                 ("outputDigest", def_ref("digest")),
                 ("summary", string()
@@ -658,6 +751,7 @@ pub fn build() -> Node {
                 )
                 .max_items(32)
                 .describe("The pictures this result recorded (B12/F14). Optional: a build before this field existed never wrote it, and a result that read no picture has nothing to say.")),
+                ("planRevision", def_ref("payloadPlanRevision")),
                 ("artifacts", object([
                     ("version", string()
                     .min_len(1)
@@ -912,6 +1006,12 @@ pub fn build() -> Node {
                     .describe("That user record's own sequence in the parent branch; `forkedAtSequence` must be its predecessor, so the recalled message and everything after it stay on the parent. A sequence of 1 means the cut is at 0: legal only when the parent branch is itself a fork (there is inherited history in front of it), which the store checks — a fork before a root branch's first event has no anchor at all and is refused.")),
                 ("actor", enum_strs(&["user", "policy", "system"]).typed(TypeName::String)
                     .describe("Who asked for the fork. `user` is a person taking a message back; `policy`/`system` are the harness itself. Creation time is the envelope's `recordedAt`, not a second field: two clocks could disagree.")),
+                ("anchorBranchId", def_ref("namespacedId")
+                    .describe("The ancestor branch that owns `anchorEventId` when the recalled message was inherited through earlier forks. Optional: records written before inherited-anchor support omit it and sit on a parent-local cut.")),
+                ("anchorLineagePosition", integer().min(1)
+                    .describe("The anchor's position in the parent's visible lineage. Present with `anchorBranchId`, and exactly one after `lineageCut`.")),
+                ("lineageCut", integer().min(0)
+                    .describe("The last visible lineage position the child inherits when `anchorBranchId` is set; `0` states no inherited record remains before the new head. Present with `anchorBranchId`.")),
             ])
             .required(["branchId", "parentBranchId", "forkedAtSequence", "reason", "fromTurnId", "anchorEventId", "anchorSequence", "actor"])
             .closed()),
@@ -1013,9 +1113,187 @@ object([
             ])
             .required(["kind", "stream", "sequence", "offset", "length", "outputRef"])
             .closed(),
+object([
+                    ("kind", const_str("background_started")),
+                    ("taskId", string().min_len(1)
+                        .describe("The background process run this fact starts.")),
+                    ("revision", integer().min(1)
+                        .describe("Which run of this task id on this branch this start is. A restart may reuse an in-memory id; the revision keeps receipts distinct.")),
+                    ("program", string().min_len(1)
+                        .describe("What was started, read back without trusting the in-memory process table.")),
+            ])
+            .required(["kind", "taskId", "revision", "program"])
+            .closed(),
+object([
+                    ("kind", const_str("background_ended")),
+                    ("taskId", string().min_len(1)),
+                    ("revision", integer().min(1)),
+                    ("program", string().min_len(1)),
+                    ("status", enum_strs(&["completed", "failed", "cancelled", "unknown"]).typed(TypeName::String)
+                        .describe("The terminal status. `unknown` is the honest answer when the owner process died before recording a terminal; it is never upgraded to completed.")),
+                    ("exitCode", one_of(vec![
+                    integer(),
+                    null_type(),
+                ])
+                        .describe("The process exit code when one was observed; null when the terminal is unknown.")),
+                    ("stopReason", one_of(vec![
+                    string(),
+                    null_type(),
+                ])),
+                    ("stdoutRef", one_of(vec![
+                    def_ref("blobRef"),
+                    null_type(),
+                ])
+                        .describe("The complete stdout log reference, when one landed. Null states there is no reference.")),
+                    ("stderrRef", one_of(vec![
+                    def_ref("blobRef"),
+                    null_type(),
+                ])
+                        .describe("The complete stderr log reference, when one landed. Null states there is no reference.")),
+            ])
+            .required(["kind", "taskId", "revision", "program", "status", "exitCode", "stopReason", "stdoutRef", "stderrRef"])
+            .closed(),
+object([
+                    ("kind", const_str("background_output_finalized")),
+                    ("taskId", string().min_len(1)),
+                    ("revision", integer().min(1)),
+                    ("stream", enum_strs(&["stdout", "stderr"]).typed(TypeName::String)),
+                    ("blobRef", def_ref("blobRef")
+                        .describe("The reference to one finished stream of this run. It is a separate fact because a stream can finish draining after the immutable terminal was written; the projection folds it into the run, so the terminal is never rewritten.")),
+                    ("complete", boolean()
+                        .describe("Whether the reader reached EOF, or stopped with an error instead.")),
+                    ("error", one_of(vec![
+                    string(),
+                    null_type(),
+                ])
+                        .describe("Why the reader stopped short, when it did. Null when the whole stream was read.")),
+            ])
+            .required(["kind", "taskId", "revision", "stream", "blobRef", "complete", "error"])
+            .closed(),
+object([
+                    ("kind", const_str("background_accepted")),
+                    ("taskId", string().min_len(1)),
+                    ("revision", integer().min(1)),
+            ])
+            .required(["kind", "taskId", "revision"])
+            .closed(),
+object([
+                    ("kind", const_str("task_guidance")),
+                    ("taskId", string().min_len(1)),
+                    ("runGeneration", integer().min(1)
+                        .describe("The child run generation this guidance targets; a resumed run never receives an earlier generation's guidance.")),
+                    ("messageId", def_ref("namespacedId")),
+                    ("message", string().min_len(1)),
+                    ("parentTurnId", string().min_len(1)),
+                    ("sourceKind", enum_strs(&["integration"]).typed(TypeName::String)
+                        .describe("Provenance: coordinator guidance is machine-authored integration input, never a real user message or user authorization.")),
+                    ("source", enum_strs(&["coordinator"]).typed(TypeName::String)),
+                    ("provenance", def_ref("eventIdentity")
+                        .describe("The sender's own identity (profile, instance, backend, session, branch, turn, operation). Optional: records written before it existed omit the key and stay readable. The envelope is the child branch's fact and names the writing instance, so the sender is only ever stated here.")),
+            ])
+            .required(["kind", "taskId", "runGeneration", "messageId", "message", "parentTurnId", "sourceKind", "source"])
+            .closed(),
+object([
+                    ("kind", const_str("task_guidance_accepted")),
+                    ("taskId", string().min_len(1)),
+                    ("runGeneration", integer().min(1)),
+                    ("messageId", def_ref("namespacedId")),
+            ])
+            .required(["kind", "taskId", "runGeneration", "messageId"])
+            .closed(),
+object([
+                    ("kind", const_str("task_response")),
+                    ("taskId", string().min_len(1)),
+                    ("runGeneration", integer().min(1)),
+                    ("responseId", def_ref("namespacedId")),
+                    ("responseKind", enum_strs(&["finding", "blocker", "progress"]).typed(TypeName::String)
+                        .describe("Structured child -> coordinator message kind, distinct from the child's terminal TaskResult.")),
+                    ("summary", string().min_len(1)),
+                    ("message", string().min_len(1)),
+                    ("parentTurnId", string().min_len(1)),
+                    ("sourceKind", enum_strs(&["integration"]).typed(TypeName::String)),
+                    ("source", enum_strs(&["subagent"]).typed(TypeName::String)),
+                    ("provenance", def_ref("eventIdentity")
+                        .describe("The sending child's own identity. Optional: records written before it existed omit the key and stay readable. The response is the parent branch's fact and its envelope names the writing instance, so the child's backend/session/turn is only stated here.")),
+            ])
+            .required(["kind", "taskId", "runGeneration", "responseId", "responseKind", "summary", "message", "parentTurnId", "sourceKind", "source"])
+            .closed(),
+object([
+                    ("kind", const_str("task_response_accepted")),
+                    ("taskId", string().min_len(1)),
+                    ("runGeneration", integer().min(1)),
+                    ("responseId", def_ref("namespacedId")),
+            ])
+            .required(["kind", "taskId", "runGeneration", "responseId"])
+            .closed(),
+object([
+                    ("kind", const_str("task_result")),
+                    ("taskId", string().min_len(1)),
+                    ("resultRevision", integer().min(1)
+                        .describe("Stable revision of this child's result; a resumed run writes the next revision and never overwrites an earlier one.")),
+                    ("parentTurnId", string().min_len(1)),
+                    ("resultKind", string().min_len(1)),
+                    ("summary", one_of(vec![
+                    string(),
+                    null_type(),
+                ])),
+                    ("resultRef", string().min_len(1)),
+                    ("artifactRefs", string().min_len(1)),
+                    ("verificationState", string().min_len(1)),
+                    ("baseDigest", one_of(vec![
+                    string(),
+                    null_type(),
+                ])),
+                    ("changedPaths", string().min_len(1)),
+                    ("requestsUsed", integer().min(0)),
+                    ("recordedAt", string().min_len(1)),
+                    ("origin", one_of(vec![
+                    string(),
+                    null_type(),
+                ])),
+            ])
+            .required(["kind", "taskId", "resultRevision", "parentTurnId", "resultKind", "summary", "resultRef", "artifactRefs", "verificationState", "baseDigest", "changedPaths", "requestsUsed", "recordedAt", "origin"])
+            .closed(),
+object([
+                    ("kind", const_str("task_result_accepted")),
+                    ("taskId", string().min_len(1)),
+                    ("resultRevision", integer().min(1)),
+            ])
+            .required(["kind", "taskId", "resultRevision"])
+            .closed(),
+object([
+                    ("kind", const_str("async_consumed")),
+                    ("requestId", def_ref("namespacedId")
+                        .describe("The logical model request whose served reply consumed this receipt; the consumption fact is written in the same transaction and publish batch as that reply's model_message, after it.")),
+                    ("receipt", string().min_len(1)
+                        .describe("The exact receipt identity the request carried (taskId@revision, exec:, guidance:, or reply: form). The consuming scope is the event's own session/branch/turn identity and replays through branch lineage cuts.")),
+            ])
+            .required(["kind", "requestId", "receipt"])
+            .closed(),
+object([
+                    ("kind", const_str("evaluator_verdict")),
+                    ("evaluatorId", def_ref("namespacedId")
+                        .describe("The evaluation itself: `evaluator:<instance>-<goal>-rev-<n>`. What the judge was (provider, model) and what its request was allowed to contain (no tools, one message, none of the producing conversation) are stated in the evidence record the verdict references, not repeated here.")),
+                    ("goalId", def_ref("namespacedId")),
+                    ("goalRevision", integer().min(1)
+                        .describe("The goal revision this verdict is about. The binding is part of the record: a verdict for revision 3 is not an answer about revision 4, and a reader that accepted it for one would be letting an old conclusion vouch for new work.")),
+                    ("parentTurnId", def_ref("namespacedId")
+                        .describe("The finished turn whose work was judged.")),
+                    ("subjectDigest", def_ref("digest")
+                        .describe("The workspace digest of the tree the evaluator read. Together with `goalRevision` it names exactly what was judged; a verdict whose digest no longer describes the tree is stale, not reusable.")),
+                    ("verdict", enum_strs(&["pass", "fail", "unknown"]).typed(TypeName::String)
+                        .describe("`unknown` is a real answer, not a soft `pass`: the material did not let the evaluator decide.")),
+                    ("evidenceRef", string()
+                        .min_len(1)
+                        .max_len(512)
+                        .describe("`blob:<sha256>` of the full evaluation record — the material digest, the criteria, the findings, the answer verbatim and the isolation facts. The reference is what makes the verdict checkable instead of a sentence.")),
+                    ("evidenceDigest", def_ref("digest")),
+            ])
+            .required(["kind", "evaluatorId", "goalId", "goalRevision", "parentTurnId", "subjectDigest", "verdict", "evidenceRef", "evidenceDigest"])
+            .closed(),
             ])
             .typed(TypeName::Object)
-            .describe("The lane's own audit records: the facts written under `category: \"branch\"` that are not the fork declaration itself. Each names its `kind`, and each is a closed object, because a reader of one of these records reads the fields it states and nothing else. An unknown `kind` is refused: a record nobody declares is a record nobody reads.")),
+            .describe("The lane's own audit records: the facts written under `category: \"branch\"` that are not the fork declaration itself — an approval question's route, a delegated approval's decision, a background process's retention and its stream references, durable parent/child task messages, and one goal's independent evaluation verdict. Each names its `kind`, and each is a closed object, because a reader of one of these records reads the fields it states and nothing else. An unknown `kind` is refused: a record nobody declares is a record nobody reads.")),
             ("payloadQuestionPending", object([
                 ("questionId", def_ref("namespacedId")),
                 ("questionRevision", integer()
@@ -1075,6 +1353,64 @@ object([
                 ("status", enum_strs(&["accepted", "drained", "deferred", "undelivered"]).typed(TypeName::String)),
                 ("reason", one_of(vec![string(), null_type()])),
             ]).required(["submissionId", "acceptedAt", "status"]).closed()),
+            ("payloadLiveContextBlock", object([
+                ("key", string()
+                .min_len(1)
+                .describe("Stable, namespaced name (`goal.objective`, `constraint.acceptance`, `plan.current`). A newer record for the same key replaces the older one; it never appends a second copy to the prompt.")),
+                ("value", string()
+                .describe("The text re-stated verbatim on every request. A compaction may not summarise it: the block is an input to the assembly, not a record the cut covers.")),
+                ("revision", integer()
+                .min(1)
+                .describe("One bump per replacement of this key. Newest wins by (revision, sequence), so a derived block with revision 0 can never displace a recorded one.")),
+                ("retired", boolean()
+                .describe("Withdraws the key. The earlier records stay in the log, which is what makes retirement a fact instead of a deletion. Absent means not retired.")),
+            ]).required(["key", "value", "revision"]).closed()),
+            ("payloadContextFoldDeclined", object([
+                ("reason", enum_strs(&["no_events", "no_boundary", "would_split_pair", "cut_would_not_advance"])
+                .typed(TypeName::String)
+                .describe("Why no cut was legal: there was nothing readable to cut (`no_events`), no turn start or closed round lies above the previous cut (`no_boundary`), every candidate boundary would separate a call from its result (`would_split_pair`), or the only cut available starts at or before the cut already made (`cut_would_not_advance`).")),
+                ("need", enum_strs(&["manual", "budget", "overflow", "branch"])
+                .typed(TypeName::String)
+                .describe("What the cut was for, in the vocabulary `context_compaction.reason` already uses: the prompt did not fit (`budget`) or the window dropped records the summary does not cover (`overflow`).")),
+                ("overBudget", boolean()
+                .describe("True when the prompt plus its reserved answer did not fit the window, i.e. the assembly was asking for a cut because it was over budget rather than because the window had a floor. A caller that sees this with an assembly still over the window must not send it.")),
+                ("fromSequence", integer()
+                .min(1)
+                .describe("Where this assembly's own fold may start: the previous cut's kept-from sequence, or 1.")),
+                ("floorSequence", integer()
+                .min(1)
+                .describe("The oldest record this assembly could still read.")),
+                ("estimatedTokens", integer()
+                .min(0)
+                .describe("What this build's estimator said the prompt weighed when the cut was refused.")),
+                ("windowTokens", integer()
+                .min(1)
+                .describe("The window the decision was measured against, already narrowed when the caller narrowed it.")),
+                ("reservedOutputTokens", integer()
+                .min(0)
+                .describe("What was reserved for the answer out of that window.")),
+            ]).required(["reason", "need", "overBudget", "fromSequence", "floorSequence", "estimatedTokens", "windowTokens", "reservedOutputTokens"]).closed()),
+            ("payloadSideQuestion", object([
+                ("sideQuestionId", def_ref("namespacedId")),
+                ("sideConversationId", def_ref("namespacedId")),
+                ("sideSessionId", def_ref("namespacedId")),
+                ("sideBranchId", def_ref("namespacedId")),
+                ("seedSnapshotRef", def_ref("blobRef")),
+                ("resultRef", one_of(vec![def_ref("blobRef"), null_type()])),
+                ("questionPreview", string().max_len(512)),
+                ("answerPreview", one_of(vec![string(), null_type()])),
+                ("error", one_of(vec![string(), null_type()])),
+                ("status", enum_strs(&["started", "completed", "failed", "cancelled"]).typed(TypeName::String)),
+                ("usage", one_of(vec![object_bare(), null_type()])),
+                ("cache", object([
+                    ("usedSnapshot", boolean()),
+                    ("sourceTurnId", one_of(vec![def_ref("namespacedId"), null_type()])),
+                    ("cacheReadTokens", one_of(vec![integer().min(0), null_type()])),
+                    ("cacheWriteTokens", one_of(vec![integer().min(0), null_type()])),
+                ]).required(["usedSnapshot"]).closed()),
+                ("durationMs", integer().min(0)),
+            ]).required(["sideQuestionId", "questionPreview", "status", "cache", "durationMs"]).closed()
+            .describe("One `/btw` side-question observability record. Side-channel data only: it never appears as a user/model message, and compact, goal accounting, todo projection and checkpoint creation ignore it.")),
             ("payloadVerificationEvidence", object([
                 ("verificationId", def_ref("namespacedId")),
                 ("verificationResultRef", string()
@@ -1175,7 +1511,8 @@ object([
                 )),
                 ("finalizationAttempts", integer()
                 .min(0)
-                .max(1)),
+                .max(3)
+                .describe("Number of bounded finalization/continuation attempts this turn consumed (0..=3).")),
             ])
             .required(["turnId", "terminalState", "reasonCodes"])
             .closed()

@@ -1,48 +1,33 @@
-use pet_kernel::ports::ModelLimits;
 use pet_kernel::time::now_rfc3339_millis;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BudgetConfig {
-    /// Ceiling on the tokens one **turn** may spend, and the caller's own when set.
+    /// Ceiling on the tokens one **turn** may spend, when the caller explicitly set one.
     ///
-    /// `None` is not "no ceiling": it means the ceiling is the one the turn's own
-    /// request budget implies — `max_model_requests` requests, each of which must fit
-    /// the model's declared `contextWindow` (see [`BudgetConfig::token_ceiling`]).
-    /// There is deliberately **no round limit**, and no default number here either:
-    /// a fixed 200 000 had nothing to do with the model in use — a real three-document
-    /// turn finished its work and was then stopped at 243 620 tokens on a model whose
-    /// own window is a megabyte.
-    ///
-    /// This is a **cross-request spend gate, not a context window.** One request must
-    /// fit in `contextWindow`; the turn may make many requests, each re-sending the
-    /// conversation, so what it spends adds up to a multiple of any single window.
-    /// Defaulting the gate to the window made those two dimensions one, and the spend
-    /// gate then won every race against compaction — see
-    /// [`BudgetConfig::token_ceiling`]. A caller who knows the task is bigger states
-    /// [`BudgetConfig::max_tokens`] itself.
+    /// `None` means no whole-turn cumulative token ceiling. It is never derived from the
+    /// model's window or the request count: one request still has to fit in the model's
+    /// declared `contextWindow`, while a long turn that makes hundreds of requests is
+    /// bounded by the wall clock, context window, progress/repeat/failure ceilings and any
+    /// explicit budget the caller states. A caller who knows the task's spend limit states
+    /// [`BudgetConfig::max_tokens`] itself (`--budget-tokens N`).
     pub max_tokens: Option<u64>,
-    /// Ceiling on model requests in one turn.
+    /// Ceiling on model requests in one turn, when the caller explicitly set one.
     ///
-    /// A token ceiling alone does not bound a turn. Every request re-sends the whole
-    /// context, so a loop that keeps taking small steps can run for a long time while
-    /// each single answer stays small: the end-to-end document run took 11 requests and
-    /// 217 000 prompt tokens on a 22-paragraph template, and only the token ceiling —
-    /// three times over the task's own budget — stopped it. The request ceiling is the
-    /// part of the budget a caller can predict from the task: list, read, a handful of
-    /// edits, read back, answer.
+    /// `None` is the default and means no request-count stop: a normal long task may run
+    /// hundreds of requests, bounded by the context window, wall clock, progress/repeat/
+    /// failure ceilings and any explicit token budget. `--max-requests N` states `Some(N)`
+    /// for tests, operations or a caller who wants a hard request cap.
     ///
-    /// 32 is derived from that shape: the run above was still exploring when it hit 11
-    /// requests, a full edit sequence needs roughly one request per position plus a few
-    /// to read, so 32 is about twice the observed exploration — room for real work,
-    /// without being a licence to burn a turn. Reaching it is an explicit
-    /// `budget_exhausted` carrying `budget_user_limit` — the reason-code set in
-    /// `contracts/turn-lifecycle` is closed, and a ceiling the caller asked for is what
-    /// that code means — with the two numbers in the detail. Never a silent stop, and
-    /// never the last word when the submission's own verification passes on what is
-    /// already on disk: `TurnSession::budget_terminal` decides that.
-    pub max_model_requests: u64,
+    /// Reaching an explicit ceiling is an explicit `budget_exhausted` carrying
+    /// `budget_user_limit` — the reason-code set in `contracts/turn-lifecycle` is closed,
+    /// and a ceiling the caller asked for is what that code means — with the two numbers
+    /// in the detail. Never a silent stop, and never the last word when the submission's
+    /// own verification passes on what is already on disk:
+    /// `TurnSession::budget_terminal` decides that.
+    pub max_model_requests: Option<u64>,
     /// Wall-clock ceiling excluding time spent waiting for a human approval.
     pub max_wall_clock_ms: u64,
 }
@@ -55,55 +40,40 @@ impl Default for BudgetConfig {
     fn default() -> Self {
         BudgetConfig {
             max_tokens: None,
-            max_model_requests: 32,
+            max_model_requests: None,
             max_wall_clock_ms: DEFAULT_MAX_WALL_CLOCK_MS,
         }
     }
 }
 
 impl BudgetConfig {
-    /// The token ceiling this turn runs against.
+    /// The cumulative token ceiling this turn runs against, when one was stated.
     ///
-    /// A caller's own number wins. Unstated, the ceiling is what this turn can spend
-    /// at most given the gates it already has: [`BudgetConfig::max_model_requests`]
-    /// requests, each of which has to fit the model's declared `contextWindow`. That
-    /// product is a fact about the turn, not a number about this build.
-    ///
-    /// It used to be the window alone, and that made two independent dimensions into
-    /// one. A turn pays for **every** request's prompt, so a gate equal to one window
-    /// is spent after the first request or two while each request was comfortably
-    /// inside it: a real run ended at 8 960 tokens against an 8 000-token window
-    /// (`evidence/45/D1-REAL-2026-11-13.md` §3d/§3f), and because the compaction
-    /// trigger sits just *under* the window, `context_compaction` could never fire —
-    /// the spend gate always fired first, and the turn stopped before the model said
-    /// anything. `contracts/context.md` §7.3 already says the token budget is one of
-    /// the independent dimensions of `contracts/budget.md`, "not derived from the
-    /// window and not a replacement for it"; this is that rule.
+    /// `None` is "no whole-turn token ceiling", stated as itself rather than hidden behind
+    /// a sentinel number. It is never derived from the model's window or the request count:
+    /// a turn pays for **every** request's prompt, so a gate equal to one window is spent
+    /// after the first request or two while each request was comfortably inside it, and
+    /// multiplying the window by a request count couples two independent dimensions.
     ///
     /// A value **above** the window is honoured rather than clamped: a multi-request
     /// turn legitimately spends more than any single request may hold, so clamping
-    /// would turn a spend gate back into a window.
-    pub fn token_ceiling(&self, limits: ModelLimits) -> u64 {
-        self.max_tokens.unwrap_or_else(|| {
-            limits
-                .context_window
-                .saturating_mul(self.max_model_requests.max(1))
-        })
+    /// would turn a spend gate back into a window. The per-request window remains a
+    /// separate constraint in the request builder.
+    pub fn token_ceiling(&self) -> Option<u64> {
+        self.max_tokens
     }
 
     /// The ceilings a round runs under once one top-up has been granted (D3).
     ///
-    /// A top-up is the **round's** second chance, not a second budget: the two ceilings
-    /// that bound *work* grow by exactly what was granted, and the token gate keeps the
-    /// number the caller stated. That last part is deliberate — the gate a caller set is
-    /// not this function's to rewrite, and a grant that silently widened it would make
-    /// "the caller asked for N tokens" untrue. When the caller stated no token gate the
-    /// ceiling is derived from the request count, so it follows the grant on its own
-    /// (see [`BudgetConfig::token_ceiling`]).
+    /// A top-up is the **round's** second chance, not a second budget: the ceilings that
+    /// bound the round grow by exactly what was granted. A request grant extends only an
+    /// explicit request ceiling; a round with no request ceiling keeps having none.
     pub fn topped_up(&self, grant: &BudgetTopUpGrant) -> BudgetConfig {
         BudgetConfig {
             max_tokens: self.max_tokens,
-            max_model_requests: self.max_model_requests.saturating_add(grant.requests),
+            max_model_requests: self
+                .max_model_requests
+                .map(|limit| limit.saturating_add(grant.requests)),
             max_wall_clock_ms: self.max_wall_clock_ms.saturating_add(grant.wall_clock_ms),
         }
     }
@@ -248,13 +218,14 @@ pub struct BudgetTopUpGrant {
     pub granted_at: String,
     pub requests: u64,
     pub wall_clock_ms: u64,
-    pub max_model_requests_before: u64,
-    pub max_model_requests_after: u64,
+    /// The request ceiling before/after the grant; `None` means the round had no explicit
+    /// request ceiling and the grant does not add one.
+    #[serde(default)]
+    pub max_model_requests_before: Option<u64>,
+    #[serde(default)]
+    pub max_model_requests_after: Option<u64>,
     pub max_wall_clock_ms_before: u64,
     pub max_wall_clock_ms_after: u64,
-    /// Whether the token gate is derived from the request count (and therefore moved with
-    /// this grant) or was stated by the caller (and therefore did not).
-    pub token_ceiling_derived: bool,
 }
 
 impl BudgetTopUpGrant {
@@ -426,10 +397,11 @@ pub fn decide_budget_top_up(
         requests: ask.requests,
         wall_clock_ms: ask.wall_clock_ms,
         max_model_requests_before: budget.max_model_requests,
-        max_model_requests_after: budget.max_model_requests.saturating_add(ask.requests),
+        max_model_requests_after: budget
+            .max_model_requests
+            .map(|limit| limit.saturating_add(ask.requests)),
         max_wall_clock_ms_before: budget.max_wall_clock_ms,
         max_wall_clock_ms_after: budget.max_wall_clock_ms.saturating_add(ask.wall_clock_ms),
-        token_ceiling_derived: budget.max_tokens.is_none(),
     })
 }
 
@@ -437,11 +409,6 @@ pub fn decide_budget_top_up(
 mod budget_top_up_tests {
     use super::*;
     use crate::{base_system_prompt, BASE_PROMPT_VERSION};
-
-    const SMALL_WINDOW: ModelLimits = ModelLimits {
-        context_window: 1_000,
-        max_output_tokens: 100,
-    };
 
     fn stopped(codes: &[&str]) -> Vec<String> {
         codes.iter().map(|code| code.to_string()).collect()
@@ -516,13 +483,24 @@ mod budget_top_up_tests {
         );
     }
 
-    /// The grant moves exactly the two ceilings it names, and a **derived** token gate
-    /// follows the request count on its own — that is the whole point of extending a
-    /// round instead of opening a new one.
+    /// The defaults are "no request ceiling" and "no whole-turn token ceiling"; neither
+    /// is derived from the other or from a model window.
     #[test]
-    fn a_top_up_raises_the_two_ceilings_it_names_and_a_derived_token_gate_follows() {
+    fn the_default_budget_has_no_request_or_token_ceiling() {
         let budget = BudgetConfig::default();
-        assert!(budget.max_tokens.is_none(), "the default gate is derived");
+        assert_eq!(budget.max_model_requests, None);
+        assert_eq!(budget.max_tokens, None);
+        assert_eq!(budget.token_ceiling(), None);
+    }
+
+    /// A top-up extends the explicit request ceiling when there is one and never invents
+    /// one when the round had none.
+    #[test]
+    fn a_top_up_extends_only_an_explicit_request_ceiling() {
+        let explicit = BudgetConfig {
+            max_model_requests: Some(32),
+            ..BudgetConfig::default()
+        };
         let codes = stopped(&["budget_user_limit"]);
         let grant = decide_budget_top_up(
             &round("turn:t1", "budget_exhausted", &codes),
@@ -530,22 +508,33 @@ mod budget_top_up_tests {
             BUDGET_TOP_UP_REQUESTED_BY,
             &BudgetTopUpAsk::standard(),
             None,
-            &budget,
+            &explicit,
         )
         .expect("a spent round may be topped up once");
-        assert_eq!(grant.root_turn_id, "turn:t1");
-        assert_eq!(grant.granted_turn_id, "turn:t2");
-        assert_eq!(grant.max_model_requests_before, 32);
-        assert_eq!(grant.max_model_requests_after, 40);
+        assert_eq!(grant.max_model_requests_before, Some(32));
+        assert_eq!(grant.max_model_requests_after, Some(40));
         assert_eq!(grant.max_wall_clock_ms_before, 30 * 60 * 1000);
         assert_eq!(grant.max_wall_clock_ms_after, 40 * 60 * 1000);
-        assert!(grant.token_ceiling_derived);
-        let raised = budget.topped_up(&grant);
-        assert_eq!(raised.max_model_requests, 40);
+        let raised = explicit.topped_up(&grant);
+        assert_eq!(raised.max_model_requests, Some(40));
         assert_eq!(raised.max_wall_clock_ms, 40 * 60 * 1000);
         assert_eq!(raised.max_tokens, None);
-        assert_eq!(budget.token_ceiling(SMALL_WINDOW), 32_000);
-        assert_eq!(raised.token_ceiling(SMALL_WINDOW), 40_000);
+
+        let unlimited = BudgetConfig::default();
+        let grant = decide_budget_top_up(
+            &round("turn:t1", "budget_exhausted", &codes),
+            "turn:t2",
+            BUDGET_TOP_UP_REQUESTED_BY,
+            &BudgetTopUpAsk::standard(),
+            None,
+            &unlimited,
+        )
+        .expect("a spent round may be topped up once");
+        assert_eq!(grant.max_model_requests_before, None);
+        assert_eq!(grant.max_model_requests_after, None);
+        let raised = unlimited.topped_up(&grant);
+        assert_eq!(raised.max_model_requests, None);
+        assert_eq!(raised.max_wall_clock_ms, 40 * 60 * 1000);
     }
 
     /// A token gate the caller stated is theirs. The grant does not rewrite it, and a
@@ -567,7 +556,6 @@ mod budget_top_up_tests {
             &budget,
         )
         .expect("a request-count stop is what a request top-up extends");
-        assert!(!grant.token_ceiling_derived);
         assert_eq!(budget.topped_up(&grant).max_tokens, Some(5_000));
 
         let tokens = stopped(&["budget_tokens"]);
@@ -689,10 +677,14 @@ mod budget_top_up_tests {
     }
 
     /// The record survives being written down: the durable row is the same object the
-    /// decision produced, field for field.
+    /// decision produced, field for field. An old row written while request ceilings were
+    /// always numeric still reads back, with its numeric values as `Some`.
     #[test]
     fn the_grant_round_trips_through_the_durable_shape() {
-        let budget = BudgetConfig::default();
+        let budget = BudgetConfig {
+            max_model_requests: Some(32),
+            ..BudgetConfig::default()
+        };
         let codes = stopped(&["budget_user_limit"]);
         let grant = decide_budget_top_up(
             &round("turn:t1", "budget_exhausted", &codes),
@@ -709,9 +701,42 @@ mod budget_top_up_tests {
         assert_eq!(value["grantedTurnId"], "turn:t2");
         assert_eq!(value["requestedBy"], "user");
         assert_eq!(value["requests"], 8);
+        assert_eq!(value["maxModelRequestsBefore"], 32);
         assert_eq!(value["maxModelRequestsAfter"], 40);
-        assert_eq!(value["tokenCeilingDerived"], true);
         assert_eq!(BudgetTopUpGrant::from_value(&value).expect("parses"), grant);
+
+        let unlimited = BudgetConfig::default();
+        let grant = decide_budget_top_up(
+            &round("turn:t1", "budget_exhausted", &codes),
+            "turn:t2",
+            BUDGET_TOP_UP_REQUESTED_BY,
+            &BudgetTopUpAsk::standard(),
+            None,
+            &unlimited,
+        )
+        .expect("grant");
+        let value = grant.to_value();
+        assert_eq!(value["maxModelRequestsBefore"], Value::Null);
+        assert_eq!(value["maxModelRequestsAfter"], Value::Null);
+
+        let legacy = json!({
+            "rootTurnId": "turn:t1",
+            "stoppedTurnId": "turn:t1",
+            "grantedTurnId": "turn:t2",
+            "requestedBy": "user",
+            "grantedAt": "2026-01-01T00:00:00.000Z",
+            "requests": 8,
+            "wallClockMs": 600_000,
+            "maxModelRequestsBefore": 32,
+            "maxModelRequestsAfter": 40,
+            "maxWallClockMsBefore": 1_800_000,
+            "maxWallClockMsAfter": 2_400_000,
+            "tokenCeilingDerived": true
+        });
+        let decoded = BudgetTopUpGrant::from_value(&legacy).expect("legacy row reads back");
+        assert_eq!(decoded.max_model_requests_before, Some(32));
+        assert_eq!(decoded.max_model_requests_after, Some(40));
+        assert_eq!(decoded.requests, 8);
     }
 
     /// The wire shape of the ask: named fields, and a wrong one refused by name.

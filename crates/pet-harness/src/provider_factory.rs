@@ -28,6 +28,7 @@
 //! the parent's key while its role names another connection, is telling the user it used a
 //! model it never reached.
 
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -536,6 +537,345 @@ pub fn frozen_auth_mode(connection: &Value) -> Option<String> {
     }
 }
 
+/// One model the automatic fish-school dispatcher may assign to a child.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoModelChoice {
+    pub connection_id: String,
+    pub model_id: String,
+    pub protocol: String,
+    /// Why this candidate was selected (main reference or ranked fallback).
+    pub selection_reason: String,
+    /// Candidates skipped before it, with their reasons. Names and reasons only; no key
+    /// values and no raw tool arguments.
+    pub excluded_candidates: Vec<String>,
+}
+
+/// Why one candidate `(connection, model)` was not eligible, for the refusal sentence.
+///
+/// Automatic roles must call tools, so only a model that **declares** tool calling supported
+/// is eligible. `Unknown` (including a missing fact) is refused like `Unsupported`: treating
+/// an undeclared capability as supported is how an automatic child lands on a model that
+/// cannot call tools at all.
+fn auto_candidate_blocker(target: &ModelTarget) -> Option<String> {
+    match target.capabilities.tool_calling {
+        CapabilityState::Supported => {}
+        CapabilityState::Unsupported => {
+            return Some(format!(
+                "`{}` on `{}` declares tool calling unsupported",
+                target.model_id, target.connection_id
+            ));
+        }
+        CapabilityState::Unknown => {
+            return Some(format!(
+                "`{}` on `{}` has tool calling unknown; an automatic role requires a model \
+                 that declares tool calling supported",
+                target.model_id, target.connection_id
+            ));
+        }
+    }
+    if !target.auth_mode.honoured_by(&target.protocol) {
+        return Some(format!(
+            "`{}` on `{}` cannot honour its auth mode",
+            target.model_id, target.connection_id
+        ));
+    }
+    if target.auth_mode == AuthMode::Bearer {
+        let present = std::env::var(&target.api_key_env)
+            .ok()
+            .filter(|key| !key.trim().is_empty())
+            .is_some();
+        if !present {
+            return Some(format!(
+                "`{}` on `{}` has no credential ({})",
+                target.model_id, target.connection_id, target.api_key_env
+            ));
+        }
+    }
+    None
+}
+
+/// A model's stated cost for automatic-role ranking, read from its `pricing` block.
+///
+/// Only facts the directory states are used: `inputPerMillion` and `outputPerMillion` in one
+/// currency. A missing or unreadable rate is unknown, never zero, so a block that states only
+/// one side is [`AutoCostTier::Unknown`] rather than a free model. `cachedInputPerMillion` is a
+/// subset of input traffic and is not added again. Currencies are never converted.
+#[derive(Clone, Debug, PartialEq)]
+enum AutoCostTier {
+    Known { currency: String, per_million: f64 },
+    Unknown,
+}
+
+fn auto_cost_tier(model: &Value) -> AutoCostTier {
+    let Some(pricing) = model.get("pricing").and_then(Value::as_object) else {
+        return AutoCostTier::Unknown;
+    };
+    let Some(currency) = pricing
+        .get("currency")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|currency| !currency.is_empty())
+    else {
+        return AutoCostTier::Unknown;
+    };
+    let rate = |key: &str| {
+        pricing
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|amount| amount.is_finite() && *amount >= 0.0)
+    };
+    let (Some(input), Some(output)) = (rate("inputPerMillion"), rate("outputPerMillion")) else {
+        return AutoCostTier::Unknown;
+    };
+    AutoCostTier::Known {
+        currency: currency.to_string(),
+        per_million: input + output,
+    }
+}
+
+/// How well an eligible candidate matches the capabilities the directory declares.
+///
+/// Tool calling is the hard gate (already checked before ranking); the remaining declared
+/// facts are a tie-break after the cost tier: among equally priced eligible models the one
+/// that declares more supported capabilities wins. `Unknown` and `Unsupported` score nothing.
+fn auto_capability_match(target: &ModelTarget) -> u8 {
+    let mut score = 0u8;
+    if target.capabilities.tool_calling == CapabilityState::Supported {
+        score += 1;
+    }
+    if target.capabilities.thinking == CapabilityState::Supported {
+        score += 1;
+    }
+    if target.capabilities.image_input == CapabilityState::Supported {
+        score += 1;
+    }
+    if !target.declared_reasoning_efforts.is_empty() {
+        score += 1;
+    }
+    score
+}
+
+/// The directory entry one `(connection, model)` pair names, for facts read beside the target.
+fn document_model_entry<'a>(
+    document: &'a Value,
+    connection_id: &str,
+    model_id: &str,
+) -> Option<&'a Value> {
+    document
+        .get("connections")?
+        .as_array()?
+        .iter()
+        .find(|connection| {
+            connection.get("connectionId").and_then(Value::as_str) == Some(connection_id)
+        })?
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|model| model.get("id").and_then(Value::as_str) == Some(model_id))
+}
+
+/// One eligible candidate with the facts the automatic-role ranking compares.
+struct AutoCandidate {
+    document_index: usize,
+    target: ModelTarget,
+    cost: AutoCostTier,
+    capability_match: u8,
+}
+
+/// The ranking key of one eligible candidate: stated price first (cheapest currency block
+/// first, cheaper inside the same currency), then no price, then more declared capabilities,
+/// then document order. `Unknown` cost sorts after `Known` because an unstated price is not
+/// zero; currencies are ordered by first appearance because there is no exchange rate here.
+fn auto_candidate_less(
+    left: &AutoCandidate,
+    right: &AutoCandidate,
+    currencies: &[String],
+) -> Ordering {
+    let cost_key = |cost: &AutoCostTier| match cost {
+        AutoCostTier::Known {
+            currency,
+            per_million,
+        } => {
+            let currency_group = currencies
+                .iter()
+                .position(|known| known == currency)
+                .unwrap_or(currencies.len());
+            (0u8, currency_group, *per_million)
+        }
+        AutoCostTier::Unknown => (1u8, 0usize, 0.0),
+    };
+    let left_cost = cost_key(&left.cost);
+    let right_cost = cost_key(&right.cost);
+    left_cost
+        .0
+        .cmp(&right_cost.0)
+        .then_with(|| left_cost.1.cmp(&right_cost.1))
+        .then_with(|| left_cost.2.total_cmp(&right_cost.2))
+        .then_with(|| right.capability_match.cmp(&left.capability_match))
+        .then_with(|| left.document_index.cmp(&right.document_index))
+}
+
+/// Picks the model an automatic fish-school role runs on from the committed connections
+/// document and `assistantModelRef`.
+///
+/// Deterministic on purpose: `assistantModelRef` first when it is buildable. Otherwise the
+/// eligible candidates are ranked by stated cost (`pricing.inputPerMillion +
+/// pricing.outputPerMillion`; a known price beats unknown, cheaper beats dearer inside one
+/// currency, currencies are never converted), then by declared capability match, then by
+/// document order. A candidate is skipped when its protocol has no adapter, its endpoint is
+/// unusable, it declares no context window, it does **not** declare tool calling supported
+/// (`unsupported` and `unknown` are both refused for an automatic role), or its own connection
+/// credential is unavailable. Nothing is guessed and no other connection's key is borrowed. The
+/// returned choice records why it was selected and which earlier candidates were skipped so
+/// the execution snapshot can keep that fact beside the model.
+pub fn select_auto_role_model(
+    document: &Value,
+    role_kind: &str,
+) -> Result<AutoModelChoice, String> {
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    let mut primary: Option<(String, String)> = None;
+    let mut push = |connection_id: String, model_id: String| {
+        if connection_id.trim().is_empty() || model_id.trim().is_empty() {
+            return;
+        }
+        let pair = (connection_id, model_id);
+        if !candidates.contains(&pair) {
+            candidates.push(pair);
+        }
+    };
+    if let Some(reference) = document.get("assistantModelRef").and_then(Value::as_object) {
+        let connection = reference
+            .get("connectionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let model = reference
+            .get("modelId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if !connection.is_empty() && !model.is_empty() {
+            primary = Some((connection.clone(), model.clone()));
+        }
+        push(connection, model);
+    }
+    for connection in document
+        .get("connections")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let connection_id = connection
+            .get("connectionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        for model in connection
+            .get("models")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let model_id = model
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            push(connection_id.clone(), model_id);
+        }
+    }
+    let mut blockers: Vec<(usize, String)> = Vec::new();
+    let mut eligible: Vec<AutoCandidate> = Vec::new();
+    for (document_index, (connection_id, model_id)) in candidates.iter().enumerate() {
+        match target_from_document(document, connection_id, model_id) {
+            Ok(target) => {
+                if let Some(blocker) = auto_candidate_blocker(&target) {
+                    blockers.push((document_index, blocker));
+                    continue;
+                }
+                let cost = document_model_entry(document, connection_id, model_id)
+                    .map(auto_cost_tier)
+                    .unwrap_or(AutoCostTier::Unknown);
+                eligible.push(AutoCandidate {
+                    document_index,
+                    capability_match: auto_capability_match(&target),
+                    target,
+                    cost,
+                });
+            }
+            Err(error) => blockers.push((
+                document_index,
+                format!("`{model_id}` on `{connection_id}`: {error}"),
+            )),
+        }
+    }
+    if eligible.is_empty() {
+        let messages: Vec<String> = blockers.into_iter().map(|(_, blocker)| blocker).collect();
+        if messages.is_empty() {
+            return Err("the connections directory has no model listed".to_string());
+        }
+        return Err(format!(
+            "no buildable model for the automatic `{role_kind}` role: {}",
+            messages.join("; ")
+        ));
+    }
+    let primary_is = |candidate: &AutoCandidate| {
+        primary
+            .as_ref()
+            .is_some_and(|(primary_connection, primary_model)| {
+                primary_connection == &candidate.target.connection_id
+                    && primary_model == &candidate.target.model_id
+            })
+    };
+    let chosen_position = match eligible.iter().position(primary_is) {
+        Some(position) => position,
+        None => {
+            let mut currencies: Vec<String> = Vec::new();
+            for candidate in &eligible {
+                if let AutoCostTier::Known { currency, .. } = &candidate.cost {
+                    if !currencies.contains(currency) {
+                        currencies.push(currency.clone());
+                    }
+                }
+            }
+            eligible
+                .iter()
+                .enumerate()
+                .min_by(|(_, left), (_, right)| auto_candidate_less(left, right, &currencies))
+                .map(|(position, _)| position)
+                .unwrap_or(0)
+        }
+    };
+    let chosen = &eligible[chosen_position];
+    let excluded_candidates: Vec<String> = blockers
+        .into_iter()
+        .filter(|(document_index, _)| *document_index < chosen.document_index)
+        .map(|(_, blocker)| blocker)
+        .collect();
+    let is_primary = primary_is(chosen);
+    let selection_reason = if is_primary {
+        "selected the main model reference (`assistantModelRef`): tool calling is declared supported, its auth mode is honoured, and its credential is available".to_string()
+    } else if primary.is_some() {
+        format!(
+            "selected the eligible fallback candidate by lowest cost tier, then capability match, then document order after excluding {} earlier candidate(s); tool calling is declared supported, its auth mode is honoured, and its credential is available",
+            excluded_candidates.len()
+        )
+    } else {
+        "selected the eligible candidate by lowest cost tier, then capability match, then document order (no `assistantModelRef` was declared): tool calling is declared supported, its auth mode is honoured, and its credential is available".to_string()
+    };
+    Ok(AutoModelChoice {
+        protocol: chosen.target.protocol.clone(),
+        connection_id: chosen.target.connection_id.clone(),
+        model_id: chosen.target.model_id.clone(),
+        selection_reason,
+        excluded_candidates,
+    })
+}
+
 /// Resolves one `(connection, model)` reference from a connections document.
 ///
 /// Nothing is inferred: no protocol default, no discovery request, no window from a model name.
@@ -654,6 +994,21 @@ pub fn target_from_document(
 /// Builds the provider one target names. The **only** place this build constructs an adapter
 /// from a resolved target: `main.rs` resolves its own target from flags and calls this, and a
 /// role child resolves one from the directory and calls the same function.
+fn openai_chat_config(target: &ModelTarget) -> pet_providers::OpenAiCompatConfig {
+    let mut config =
+        pet_providers::OpenAiCompatConfig::new(&target.base_url, &target.model_id, target.limits)
+            .with_capabilities(target.capabilities)
+            // 档位：意图 + 模型声明。两者到了适配器里还要过方言那一关，
+            // 缺一件就不写字段（见 `OpenAiCompatConfig::wire_effort`）。
+            .with_reasoning_effort(target.reasoning_effort)
+            .with_reasoning_efforts(target.declared_reasoning_efforts)
+            // 认证方式是这一条连接的一句话，和上面几件一起进适配器；适配器据此决定
+            // 读不读环境变量、写不写那个头。
+            .with_auth_mode(target.auth_mode);
+    config.api_key_env = target.api_key_env.clone();
+    config
+}
+
 pub fn provider_for(target: &ModelTarget) -> Result<Arc<dyn Provider>, FactoryError> {
     // A connection that authenticates nothing has no key to look for: the absence of one is
     // the mode's own statement, not a gap. Every other mode needs one from **its own**
@@ -678,20 +1033,7 @@ pub fn provider_for(target: &ModelTarget) -> Result<Arc<dyn Provider>, FactoryEr
     }
     let provider: Arc<dyn Provider> = match target.protocol.as_str() {
         "openai_chat" => {
-            let mut config = pet_providers::OpenAiCompatConfig::new(
-                &target.base_url,
-                &target.model_id,
-                target.limits,
-            )
-            .with_capabilities(target.capabilities)
-            // 档位：意图 + 模型声明。两者到了适配器里还要过方言那一关，
-            // 缺一件就不写字段（见 `OpenAiCompatConfig::wire_effort`）。
-            .with_reasoning_effort(target.reasoning_effort)
-            .with_reasoning_efforts(target.declared_reasoning_efforts)
-            // 认证方式是这一条连接的一句话，和上面几件一起进适配器；适配器据此决定
-            // 读不读环境变量、写不写那个头。
-            .with_auth_mode(target.auth_mode);
-            config.api_key_env = target.api_key_env.clone();
+            let config = openai_chat_config(target);
             // One construction either way: `from_env` reads the variable only for `bearer`,
             // `without_key` is the local-engine path. Both go through the adapter's single
             // pairing rule, so a key can never travel with `none`.
@@ -835,8 +1177,8 @@ mod tests {
             target.declared_reasoning_efforts,
             ReasoningEfforts {
                 low: true,
-                medium: false,
                 high: true,
+                ..ReasoningEfforts::NONE
             }
         );
 
@@ -1006,6 +1348,8 @@ mod tests {
             output_derived: derived,
             auth_mode: None,
             facts: json!({}),
+            selection_reason: None,
+            excluded_candidates: Vec::new(),
         }
     }
 
@@ -1401,6 +1745,55 @@ mod tests {
     }
 
     #[test]
+    fn a_deepseek_chat_connection_is_wired_to_the_thinking_type_dialect() {
+        use pet_providers::openai::{
+            request_body_for_test, sample_request, OpenAiCompatProvider, ReasoningDialect,
+        };
+        for (base_url, expected) in [
+            (
+                "https://api.deepseek.com/v1",
+                ReasoningDialect::ThinkingType,
+            ),
+            ("http://127.0.0.1:9/v1", ReasoningDialect::OpenAiEffort),
+            ("https://api.openai.com/v1", ReasoningDialect::OpenAiEffort),
+            (
+                "https://api.deepseek.com.evil.example/v1",
+                ReasoningDialect::OpenAiEffort,
+            ),
+        ] {
+            let mut document = document();
+            document["connections"][0]["baseUrl"] = json!(base_url);
+            let target =
+                target_from_document(&document, "conn:work", "work-model").expect("target");
+            let config = openai_chat_config(&target);
+            assert_eq!(config.reasoning_dialect, expected, "{base_url}");
+            let provider =
+                OpenAiCompatProvider::with_key(config, "sk-test-not-a-real-key").expect("provider");
+            let mut request = sample_request();
+            request.reasoning_enabled = false;
+            let body = request_body_for_test(&provider, &request);
+            if expected == ReasoningDialect::ThinkingType {
+                assert_eq!(
+                    body["thinking"],
+                    json!({"type": "disabled"}),
+                    "{base_url}: {body:?}"
+                );
+                assert!(
+                    body.get("reasoning_effort").is_none(),
+                    "{base_url}: {body:?}"
+                );
+            } else {
+                assert_eq!(
+                    body["reasoning_effort"],
+                    json!("none"),
+                    "{base_url}: {body:?}"
+                );
+                assert!(body.get("thinking").is_none(), "{base_url}: {body:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_missing_key_is_not_a_fallback() {
         let target = target_from_document(&document(), "conn:work", "work-model").expect("target");
         // The parent's usual variable is set; the role's own is not.
@@ -1414,5 +1807,326 @@ mod tests {
             Ok(_) => panic!("the parent's key was used for a role that has none"),
         }
         std::env::remove_var("OPENAI_API_KEY");
+    }
+
+    fn selection_document(tool_calling: &str) -> Value {
+        json!({
+            "assistantModelRef": {"connectionId": "conn:main", "modelId": "unknown-model"},
+            "connections": [
+                {
+                    "connectionId": "conn:main",
+                    "protocol": "openai_chat",
+                    "baseUrl": "http://127.0.0.1:9/v1",
+                    "authMode": "none",
+                    "models": [
+                        {"id": "unknown-model", "facts": {
+                            "contextWindow": {"value": 32768},
+                            "toolCalling": {"state": "unknown"}
+                        }},
+                        {"id": "unsupported-model", "facts": {
+                            "contextWindow": {"value": 32768},
+                            "toolCalling": {"state": "unsupported"}
+                        }},
+                        {"id": "missing-fact-model", "facts": {
+                            "contextWindow": {"value": 32768}
+                        }}
+                    ]
+                },
+                {
+                    "connectionId": "conn:work",
+                    "protocol": "openai_chat",
+                    "baseUrl": "http://127.0.0.1:9/v1",
+                    "authMode": "none",
+                    "models": [{"id": "work-model", "facts": {
+                        "contextWindow": {"value": 32768},
+                        "toolCalling": {"state": tool_calling}
+                    }}]
+                }
+            ]
+        })
+    }
+
+    /// Astra #4: an automatic role needs tool calling, and only `supported` qualifies.
+    /// `Unknown` (including a missing fact) is not "probably fine".
+    #[test]
+    fn the_auto_selector_treats_unknown_tool_calling_as_ineligible() {
+        let document = selection_document("supported");
+        let unknown = target_from_document(&document, "conn:main", "unknown-model").unwrap();
+        let unsupported =
+            target_from_document(&document, "conn:main", "unsupported-model").unwrap();
+        let missing = target_from_document(&document, "conn:main", "missing-fact-model").unwrap();
+        let supported = target_from_document(&document, "conn:work", "work-model").unwrap();
+        assert_eq!(unknown.capabilities.tool_calling, CapabilityState::Unknown);
+        assert_eq!(missing.capabilities.tool_calling, CapabilityState::Unknown);
+        assert_eq!(
+            auto_candidate_blocker(&supported),
+            None,
+            "supported tool calling is the only eligible state"
+        );
+        let unknown_block = auto_candidate_blocker(&unknown).expect("unknown is refused");
+        assert!(
+            unknown_block.contains("tool calling unknown"),
+            "{unknown_block}"
+        );
+        let missing_block = auto_candidate_blocker(&missing).expect("missing fact is refused");
+        assert!(
+            missing_block.contains("tool calling unknown"),
+            "{missing_block}"
+        );
+        let unsupported_block =
+            auto_candidate_blocker(&unsupported).expect("unsupported is refused");
+        assert!(
+            unsupported_block.contains("tool calling unsupported"),
+            "{unsupported_block}"
+        );
+
+        let choice = select_auto_role_model(&document, "executor").expect("a fallback is picked");
+        assert_eq!(choice.connection_id, "conn:work");
+        assert_eq!(choice.model_id, "work-model");
+        assert!(
+            choice.selection_reason.contains("fallback"),
+            "the reason names the fallback: {}",
+            choice.selection_reason
+        );
+        assert_eq!(
+            choice.excluded_candidates.len(),
+            3,
+            "{:?}",
+            choice.excluded_candidates
+        );
+        assert!(
+            choice
+                .excluded_candidates
+                .iter()
+                .any(|row| row.contains("unknown-model") && row.contains("tool calling unknown")),
+            "{:?}",
+            choice.excluded_candidates
+        );
+        assert!(
+            choice
+                .excluded_candidates
+                .iter()
+                .any(|row| row.contains("unsupported-model") && row.contains("unsupported")),
+            "{:?}",
+            choice.excluded_candidates
+        );
+        assert!(
+            choice
+                .excluded_candidates
+                .iter()
+                .any(|row| row.contains("missing-fact-model")),
+            "{:?}",
+            choice.excluded_candidates
+        );
+    }
+
+    #[test]
+    fn the_auto_selector_records_the_main_reference_when_it_is_eligible() {
+        let mut document = selection_document("supported");
+        document["assistantModelRef"] =
+            json!({"connectionId": "conn:work", "modelId": "work-model"});
+        let choice = select_auto_role_model(&document, "planner").expect("main is eligible");
+        assert_eq!(choice.connection_id, "conn:work");
+        assert_eq!(choice.model_id, "work-model");
+        assert!(
+            choice.selection_reason.contains("assistantModelRef"),
+            "{}",
+            choice.selection_reason
+        );
+        assert!(choice.excluded_candidates.is_empty());
+    }
+
+    #[test]
+    fn the_auto_selector_refuses_when_every_candidate_lacks_supported_tool_calling() {
+        let document = selection_document("unknown");
+        let error = select_auto_role_model(&document, "executor").expect_err("no eligible model");
+        assert!(error.contains("tool calling unknown"), "{error}");
+        assert!(error.contains("tool calling unsupported"), "{error}");
+        assert!(error.contains("missing-fact-model"), "{error}");
+        let document = selection_document("unsupported");
+        let error = select_auto_role_model(&document, "executor").expect_err("no eligible model");
+        assert!(
+            error.contains("toolCalling") || error.contains("tool calling"),
+            "{error}"
+        );
+        assert!(error.contains("work-model"), "{error}");
+    }
+
+    fn pricing(input: f64, output: f64) -> Value {
+        json!({
+            "currency": "CNY",
+            "inputPerMillion": input,
+            "outputPerMillion": output,
+            "source": "test price list",
+            "effectiveAt": "2026-11-20"
+        })
+    }
+
+    fn priced_model(id: &str, price: Option<Value>, overrides: Value) -> Value {
+        let mut facts = json!({
+            "contextWindow": {"value": 32768},
+            "toolCalling": {"state": "supported"}
+        });
+        if let Some(overrides) = overrides.as_object() {
+            for (key, value) in overrides {
+                facts[key] = value.clone();
+            }
+        }
+        let mut model = json!({"id": id, "facts": facts});
+        if let Some(price) = price {
+            model["pricing"] = price;
+        }
+        model
+    }
+
+    fn priced_connection(models: Vec<Value>) -> Value {
+        json!({
+            "connectionId": "conn:work",
+            "protocol": "openai_chat",
+            "baseUrl": "http://127.0.0.1:9/v1",
+            "authMode": "none",
+            "models": models
+        })
+    }
+
+    #[test]
+    fn the_auto_selector_prefers_the_cheaper_eligible_fallback() {
+        // Document order lists the dearer model first; the stated price decides instead.
+        let document = json!({
+            "assistantModelRef": {"connectionId": "conn:work", "modelId": "blocked-model"},
+            "connections": [priced_connection(vec![
+                priced_model(
+                    "blocked-model",
+                    Some(pricing(0.5, 0.5)),
+                    json!({"toolCalling": {"state": "unknown"}})
+                ),
+                priced_model("dear-model", Some(pricing(10.0, 30.0)), json!({})),
+                priced_model("cheap-model", Some(pricing(1.0, 2.0)), json!({})),
+            ])]
+        });
+        let choice = select_auto_role_model(&document, "executor").expect("eligible fallback");
+        assert_eq!(choice.model_id, "cheap-model");
+        assert!(
+            choice.selection_reason.contains("fallback"),
+            "{}",
+            choice.selection_reason
+        );
+        assert_eq!(
+            choice.excluded_candidates.len(),
+            1,
+            "{:?}",
+            choice.excluded_candidates
+        );
+        assert!(choice.excluded_candidates[0].contains("blocked-model"));
+    }
+
+    #[test]
+    fn the_auto_selector_keeps_the_main_reference_ahead_of_a_cheaper_model() {
+        // The explicit/main reference keeps its priority even when a later candidate is cheaper.
+        let model = |id: &str, price: Value| {
+            json!({
+                "id": id,
+                "facts": {
+                    "contextWindow": {"value": 32768},
+                    "toolCalling": {"state": "supported"}
+                },
+                "pricing": price
+            })
+        };
+        let document = json!({
+            "assistantModelRef": {"connectionId": "conn:work", "modelId": "main-model"},
+            "connections": [priced_connection(vec![
+                model("main-model", pricing(10.0, 30.0)),
+                model("cheap-model", pricing(1.0, 2.0)),
+            ])]
+        });
+        let choice = select_auto_role_model(&document, "planner").expect("main is eligible");
+        assert_eq!(choice.model_id, "main-model");
+        assert!(
+            choice.selection_reason.contains("assistantModelRef"),
+            "{}",
+            choice.selection_reason
+        );
+        assert!(choice.excluded_candidates.is_empty());
+    }
+
+    #[test]
+    fn unknown_or_partial_pricing_is_not_treated_as_free() {
+        let document = json!({
+            "connections": [priced_connection(vec![
+                priced_model(
+                    "partial-model",
+                    Some(json!({
+                        "currency": "CNY",
+                        "inputPerMillion": 0.1,
+                        "source": "test",
+                        "effectiveAt": "2026-11-20"
+                    })),
+                    json!({})
+                ),
+                priced_model("unpriced-model", None, json!({})),
+                priced_model("priced-model", Some(pricing(1.0, 2.0)), json!({})),
+            ])]
+        });
+        let choice = select_auto_role_model(&document, "reviewer").expect("ranked candidate");
+        assert_eq!(choice.model_id, "priced-model");
+
+        // With no stated price anywhere the document order stays the deterministic tie-break.
+        let unpriced = json!({
+            "connections": [priced_connection(vec![
+                priced_model("first-model", None, json!({})),
+                priced_model("second-model", None, json!({})),
+            ])]
+        });
+        let choice = select_auto_role_model(&unpriced, "reviewer").expect("document order");
+        assert_eq!(choice.model_id, "first-model");
+    }
+
+    #[test]
+    fn equal_cost_candidates_prefer_the_higher_capability_match() {
+        let document = json!({
+            "connections": [priced_connection(vec![
+                priced_model("basic-model", Some(pricing(1.0, 2.0)), json!({})),
+                priced_model(
+                    "capable-model",
+                    Some(pricing(1.0, 2.0)),
+                    json!({
+                        "thinking": {"state": "supported"},
+                        "imageInput": {"state": "supported"},
+                        "reasoningEfforts": {"value": ["low", "high"]}
+                    })
+                ),
+            ])]
+        });
+        let choice = select_auto_role_model(&document, "planner").expect("capable candidate");
+        assert_eq!(choice.model_id, "capable-model");
+    }
+
+    #[test]
+    fn an_execution_snapshot_keeps_selection_reason_and_old_rows_stay_readable() {
+        let mut chosen = snapshot(Some(200_000), Some(8_192), false);
+        chosen.selection_reason = Some("selected the first eligible fallback candidate".into());
+        chosen.excluded_candidates =
+            vec!["`main-model` on `conn:main` has tool calling unknown".to_string()];
+        let written = serde_json::to_value(&chosen).expect("snapshot serializes");
+        assert_eq!(written["selectionReason"], json!(chosen.selection_reason));
+        assert_eq!(
+            written["excludedCandidates"][0],
+            json!("`main-model` on `conn:main` has tool calling unknown")
+        );
+        let read: ExecSnapshot = serde_json::from_value(written).expect("readable");
+        assert_eq!(read.selection_reason, chosen.selection_reason);
+        assert_eq!(read.excluded_candidates, chosen.excluded_candidates);
+
+        // An older row written before the selection fields existed still reads, and a
+        // snapshot without a selection writes no selection keys at all.
+        let older = serde_json::to_value(snapshot(Some(200_000), Some(8_192), false))
+            .expect("snapshot serializes");
+        assert!(older.get("selectionReason").is_none());
+        assert!(older.get("excludedCandidates").is_none());
+        let read: ExecSnapshot = serde_json::from_value(older).expect("old row readable");
+        assert_eq!(read.selection_reason, None);
+        assert!(read.excluded_candidates.is_empty());
+        assert!(read.is_executable());
     }
 }
