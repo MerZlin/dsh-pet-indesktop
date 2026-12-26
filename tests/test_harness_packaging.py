@@ -470,6 +470,7 @@ class TestLocateVerifiesThePackagedCopy:
         bindir.mkdir(parents=True)
         binary = bindir / locate_mod.binary_name()
         binary.write_bytes(b"stub harness payload")
+        binary.chmod(0o755)
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         (bindir / locate_mod.MANIFEST_NAME).write_text(json.dumps({
             "schemaVersion": 1,
@@ -493,6 +494,7 @@ class TestLocateVerifiesThePackagedCopy:
         override = tmp_path / "dev-tree" / helper.BINARY_NAME
         override.parent.mkdir(parents=True)
         override.write_bytes(b"stub dev harness")
+        override.chmod(0o755)
         monkeypatch.setenv(locate_mod.ENV_BIN, str(override))
         monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
         assert locate_mod.locate_pet_harness() == override
@@ -532,7 +534,9 @@ class TestLocateVerifiesThePackagedCopy:
         meipass = tmp_path / "_internal"
         bindir = meipass / locate_mod.PACKAGE_BIN_DIR
         bindir.mkdir(parents=True)
-        (bindir / locate_mod.binary_name()).write_bytes(b"stub")
+        stub_binary = bindir / locate_mod.binary_name()
+        stub_binary.write_bytes(b"stub")
+        stub_binary.chmod(0o755)
         monkeypatch.setattr(sys, "_MEIPASS", str(meipass), raising=False)
         with pytest.raises(locate_mod.HarnessBinaryMismatch):
             locate_mod.verify_packaged_binary()

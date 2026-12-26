@@ -14,11 +14,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from pet import platform_facts
 from pet.harness_launcher import _find_launch_command, is_running
-
-
-import pytest
 
 
 @pytest.fixture(autouse=True)
@@ -117,6 +116,7 @@ def test_supports_no_open_probe_failure_defaults_false(monkeypatch, tmp_path):
 def test_supports_no_open_disk_cache(monkeypatch, tmp_path):
     """落盘缓存：版本匹配时直接用缓存零探测；版本变了才重新慢探测。"""
     import json as _json
+
     from pet import harness_launcher as hl
 
     cache_file = tmp_path / "cache.json"
@@ -458,6 +458,7 @@ def test_console_child_processes_are_decoded_as_the_system_codepage(monkeypatch)
     """
     import locale
     import os
+    import subprocess
 
     from pet import harness_launcher as hl
 
@@ -468,6 +469,7 @@ def test_console_child_processes_are_decoded_as_the_system_codepage(monkeypatch)
         return SimpleNamespace(returncode=1, stdout="", stderr="")
 
     monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
     monkeypatch.setattr(hl.subprocess, "run", fake_run)
     monkeypatch.setattr(hl, "is_running_pid", lambda pid: False)
 

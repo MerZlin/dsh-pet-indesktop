@@ -18,7 +18,8 @@ import sys
 
 import pytest
 
-from pet.music import players as music_players, settings as settings_music
+from pet.music import players as music_players
+from pet.music import settings as settings_music
 from pet.settings_widgets import ToggleSwitch, _line_edit
 
 pytest.importorskip("PySide6")
@@ -203,6 +204,7 @@ def test_every_registered_player_has_a_picker_a_row_and_its_own_label(dialog):
         assert _row(dialog, f"music_player_{key}").label.text() == f"{label}程序"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="音乐播放器路径设置项为 Windows 专属")
 def test_rows_follow_the_registry_order_before_the_detect_button(dialog):
     """行序 = 注册表序（网易云 / QQ音乐 / 酷狗 / 汽水），检测按钮垫底，「识别诊断」最后。
 
@@ -767,6 +769,7 @@ def test_save_source_settings_skips_missing_widgets(tmp_path):
     assert cfg.get("foobar_lyrics_enabled") is True, "缺控件不该把开关写成 False"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="音乐播放器路径设置项为 Windows 专属")
 def test_foobar_controls_are_editable_on_the_child_page(monkeypatch, tmp_path):
     """子宠页：foobar 两键可编辑，保存落**主配置**（歌词源解析读的就是它）。
 
@@ -775,9 +778,9 @@ def test_foobar_controls_are_editable_on_the_child_page(monkeypatch, tmp_path):
     """
     import json
 
-    from pet.music import settings as settings_music
     from pet.config import Config
     from pet.modern_settings_dialog import ModernSettingsDialog
+    from pet.music import settings as settings_music
 
     app = _qapp()
     monkeypatch.setattr(sys, "platform", "win32")   # 两键仅在 Windows 建
@@ -807,13 +810,14 @@ def test_foobar_controls_are_editable_on_the_child_page(monkeypatch, tmp_path):
         app.processEvents()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="音乐播放器路径设置项为 Windows 专属")
 def test_browser_media_control_is_editable_on_the_child_page(monkeypatch, tmp_path):
     """子宠页：「浏览器媒体会话参与歌词」与 foobar 同组同规——可编辑 + 落主配置。"""
     import json
 
-    from pet.music import settings as settings_music
     from pet.config import Config
     from pet.modern_settings_dialog import ModernSettingsDialog
+    from pet.music import settings as settings_music
 
     app = _qapp()
     monkeypatch.setattr(sys, "platform", "win32")   # 控件仅在 Windows 建

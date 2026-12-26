@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
@@ -30,6 +31,10 @@ from .protocol import read_available
 from .stdio_reap import close_stdio_stream, reap_stdio_child
 
 PIPE_PREFIX = r"\\.\pipe\pet-harness-"
+_ERROR_PIPE_BUSY = 231
+_NONBLOCK_WOULD_BLOCK_ERRNOS = frozenset({
+    errno.EAGAIN, errno.EWOULDBLOCK, errno.EBUSY, errno.ENOSPC,
+})
 _PIPE_NOWAIT = 0x00000001
 
 
@@ -446,6 +451,11 @@ class StdioTransport(Transport):
                     written = os.write(fd, remaining)
                 except BlockingIOError:
                     written = 0
+                except OSError as write_error:
+                    # 部分 Windows CRT/管道驱动把非阻塞管道暂满报成 EBUSY/ENOSPC 而非 EAGAIN。
+                    if getattr(write_error, "errno", None) not in _NONBLOCK_WOULD_BLOCK_ERRNOS:
+                        raise
+                    written = 0
                 if written:
                     remaining = remaining[written:]
                 else:
@@ -491,7 +501,7 @@ if platform_facts.is_windows():  # pragma: no cover - 平台分支
     _OPEN_EXISTING = 3
     _FILE_FLAG_OVERLAPPED = 0x40000000
     _INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
-    _ERROR_PIPE_BUSY = 231
+
     _ERROR_IO_INCOMPLETE = 996
     _ERROR_IO_PENDING = 997
     _STATUS_PENDING = 0x103

@@ -17,6 +17,7 @@ OS 边界）、不启动任何播放器。
 """
 from __future__ import annotations
 
+import sys
 import time
 
 import pytest
@@ -129,6 +130,7 @@ def _controller(monkeypatch, *, now: float = 100.0):
 # --------------------------------------------------- 矛盾实例 1：静音在放
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="输出音频峰值读取仅 Windows")
 def test_silent_output_with_playing_session_stops_singing(monkeypatch):
     """会话说在播、系统没有声音：唱歌不许继续（修复前的唱歌侧本来就不唱）。"""
     _prime_peak(monkeypatch, 0.0)
@@ -141,6 +143,7 @@ def test_silent_output_with_playing_session_stops_singing(monkeypatch):
     assert music_detect.is_music_playing() is False
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="输出音频峰值读取仅 Windows")
 def test_silent_output_with_playing_session_freezes_lyrics(monkeypatch):
     """同一份事实下歌词也不许换行——这是本批统一掉的**真实矛盾**。
 
@@ -179,6 +182,7 @@ def test_audible_output_advances_lyrics(monkeypatch):
     assert win.last_text == "B", win.shown
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="输出音频峰值读取仅 Windows")
 def test_silence_recovers_when_sound_returns(monkeypatch):
     """静音结束就接着走：冻结不是单向门（迟滞计数器要复位）。"""
     _prime_peak(monkeypatch, 0.0)
@@ -219,6 +223,7 @@ def test_stopped_player_does_not_advance_lyrics_even_with_sound(monkeypatch):
 # ----------------------------------------------------------- 接线本身的契约
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="输出音频峰值读取仅 Windows")
 @pytest.mark.parametrize(
     "peak,session,expected_playing",
     [

@@ -17,7 +17,6 @@ from pet.music import foobar as foobar_playing
 from pet.music import players as music_players
 from pet.music import title as music_title
 
-
 # --------------------------------------------------------------- 播放器表
 
 
@@ -114,6 +113,7 @@ def _stub_pids_windows(monkeypatch, rows, windows):
     monkeypatch.setattr(foobar_playing, "_player_windows", lambda pids: list(windows))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="播放器窗口标题源仅 Windows")
 def test_read_track_attributes_the_playing_player(monkeypatch):
     """多播放器同开时带上**真实 exe**：诊断能看到是哪台播放器给的曲目。"""
     _stub_pids_windows(
@@ -129,6 +129,7 @@ def test_read_track_attributes_the_playing_player(monkeypatch):
     assert (found.title, found.artist) == ("周杰伦 - 晴天", "周杰伦 - 晴天")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="播放器窗口标题源仅 Windows")
 def test_read_track_prefers_the_parseable_window(monkeypatch):
     """空闲窗口（只剩程序名）不参与竞争：能解析出曲目的那条胜出。"""
     _stub_pids_windows(
@@ -149,16 +150,19 @@ def test_unavailable_reason_on_non_windows(monkeypatch):
     assert "仅 Windows" in foobar_playing.window_unavailable_reason()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="播放器窗口标题源仅 Windows")
 def test_unavailable_reason_without_psutil(monkeypatch):
     monkeypatch.setitem(sys.modules, "psutil", None)
     assert "psutil" in foobar_playing.window_unavailable_reason()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="播放器窗口标题源仅 Windows")
 def test_unavailable_reason_without_players(monkeypatch):
     monkeypatch.setattr(foobar_playing, "player_pids", lambda **kw: ())
     assert "没有检测到" in foobar_playing.window_unavailable_reason()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="播放器窗口标题源仅 Windows")
 def test_unavailable_reason_when_titles_carry_no_track(monkeypatch):
     _stub_pids_windows(monkeypatch, [(100, "aimp.exe")], [(100, "AIMP")])
     found = foobar_playing.read_track_with_source("")

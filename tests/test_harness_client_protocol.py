@@ -41,7 +41,6 @@ from pet.harness_client.projection import (
     event_from_notification,
 )
 from pet.harness_client.protocol import NdjsonReader, encode_request
-
 from tests.test_harness_client_support import make_identity
 
 
@@ -621,6 +620,7 @@ def test_a_missing_binary_is_a_visible_error_with_the_search_list(tmp_path, monk
 def test_an_explicit_binary_path_is_used_verbatim(tmp_path):
     fake = tmp_path / "pet-harness.exe"
     fake.write_bytes(b"")
+    fake.chmod(0o755)
     assert locate_pet_harness(fake) == fake
 
 

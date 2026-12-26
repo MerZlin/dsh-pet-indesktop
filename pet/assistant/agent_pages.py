@@ -349,7 +349,7 @@ def _reveal_focus(target):
 
 
 def _focus(target):
-    from PySide6.QtCore import QTimer, Qt
+    from PySide6.QtCore import Qt, QTimer
 
     target.setFocus(Qt.FocusReason.TabFocusReason)
     QTimer.singleShot(0, target, lambda: _reveal_focus(target))
@@ -596,7 +596,6 @@ class SkillsWidget:
         )
 
         from ..speech_bubble import FlowLayout
-
         from .readonly_fact import ElidedFact, WrappingFact
 
         self.page = page
@@ -1413,7 +1412,6 @@ class AddServerForm:
         )
 
         from .inline_surface import InlineForm
-
         from .settings_visual import SettingsCombo, column, field
 
         self.sink = sink
@@ -1507,6 +1505,13 @@ class AddServerForm:
         self.fields.setVisible(mode != self.MODE_JSON)
         self.command_edit.parentWidget().setVisible(mode == self.MODE_COMMAND)
         self.url_edit.parentWidget().setVisible(mode == self.MODE_URL)
+        # 显式钉住键盘 Tab 链：Qt 6.12 起默认 Tab 顺序会随布局顺序而非创建顺序变化。
+        fields = ([self.json_text] if mode == self.MODE_JSON else
+                  [self.server_id_edit, self.label_edit,
+                   self.command_edit if mode == self.MODE_COMMAND else self.url_edit])
+        chain = [self.mode, *fields, self.save_button, self.cancel_button]
+        for first, second in zip(chain, chain[1:]):
+            self.form.setTabOrder(first, second)
 
     def open_add(self):
         self.original = None

@@ -1,3 +1,7 @@
+import sys
+
+import pytest
+
 from pet.menu_layout import (
     load_default_menu_layout,
     materialize_implicit_separators,
@@ -413,7 +417,7 @@ def test_saved_layout_drops_removed_mouse_through_action(tmp_path):
 
 def test_menu_registry_no_longer_registers_mouse_through():
     """入口收敛：右键菜单注册表里不再有「鼠标穿透」，开关只留在设置页与托盘菜单。"""
-    from pet.context_menus.registry import MENU_ACTIONS, ACTION_ICONS, ACTION_LABELS
+    from pet.context_menus.registry import ACTION_ICONS, ACTION_LABELS, MENU_ACTIONS
 
     assert "mouse_through" not in MENU_ACTIONS.ids
     assert "mouse_through" not in ACTION_LABELS
@@ -436,8 +440,10 @@ def test_unknown_schema_uses_safe_fallback_with_migration_diagnostic():
     assert [node["id"] for node in result.nodes] == ["modern_settings", "quit"]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_default_layout_populates_real_qmenu_hierarchy(monkeypatch):
     import sys
+
     from PySide6.QtGui import QPixmap
     from PySide6.QtWidgets import QApplication, QMenu
 
@@ -2681,6 +2687,7 @@ def test_pending_preview_refresh_is_cancelled_when_editor_destroyed():
     app.processEvents()  # 不得抛 RuntimeError（旧实现此处必红）
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_music_align_ready_and_callback_routing(monkeypatch):
     """「歌词对齐」的可用性判定与回调路由。
 
@@ -2777,6 +2784,7 @@ def test_system_font_stack_matches_platform():
     单族但不存在（或覆盖不了中文）三种写法都会触发，所以这里只允许单族。
     """
     import sys
+
     from pet.context_menus.menu_styles.common import SYSTEM_FONT_STACK
     from pet.context_menus.menu_styles.modern import modern_menu_stylesheet
 
@@ -2952,8 +2960,8 @@ def test_music_submenu_registers_and_places_every_known_player():
     断言改成「按注册表逐键核菜单」：以后加播放器不用再改这张期望清单，只有"注册表
     加了而菜单/模板漏了"才红。
     """
-    from pet.music import players as music_players
     from pet.context_menus.registry import ACTION_ICONS, ACTION_LABELS, MENU_ACTIONS
+    from pet.music import players as music_players
 
     player_keys = music_players.player_keys()
     # 注册表里登记过的播放器都必须有菜单入口：后端再加播放器时不会漏掉菜单一侧。
@@ -2983,6 +2991,7 @@ def test_music_submenu_registers_and_places_every_known_player():
     assert children[len(children) - len(launch) - 1] == "music.separator-launch"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_new_player_entries_click_routes_its_own_key_through_the_shared_worker(monkeypatch):
     """酷狗 / 汽水入口各自把**自己的**键交给共用的启动 worker。
 
@@ -2992,8 +3001,9 @@ def test_new_player_entries_click_routes_its_own_key_through_the_shared_worker(m
     """
     from PySide6.QtWidgets import QApplication
 
-    from pet.music import players as music_players, now_playing
     from pet.context_menus import shared
+    from pet.music import now_playing
+    from pet.music import players as music_players
 
     monkeypatch.setattr(music_players, "warm_cache_async", lambda key, manual="": True)
     monkeypatch.setattr(
@@ -3032,6 +3042,7 @@ def test_new_player_entries_click_routes_its_own_key_through_the_shared_worker(m
             app.processEvents()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_new_player_entry_labels_follow_the_player_registry(monkeypatch):
     """新入口文案取自播放器注册表的显示名，不另抄一份标签。
 
@@ -3056,6 +3067,7 @@ def test_new_player_entry_labels_follow_the_player_registry(monkeypatch):
         assert expected in entries, f"{key} 的入口缺失或文案错位：{sorted(entries)}"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_cold_cache_keeps_every_entry_optimistic_and_warms_each_once(monkeypatch):
     """冷缓存：每个入口都乐观启用（不置灰），并各自幂等触发一次后台预热。"""
     from pet.music import players as music_players
@@ -3080,6 +3092,7 @@ def test_cold_cache_keeps_every_entry_optimistic_and_warms_each_once(monkeypatch
         f"冷缓存下每个播放器各触发一次幂等预热（期望 {len(_PLAYER_KEYS)} 个）")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_inflight_warm_keeps_entry_enabled_and_stays_idempotent(monkeypatch):
     """预热在途：入口保持乐观启用，且再次开菜单不会重复起一条扫描。"""
     from pet.music import players as music_players
@@ -3105,6 +3118,7 @@ def test_inflight_warm_keeps_entry_enabled_and_stays_idempotent(monkeypatch):
         _restore_player_cache(saved)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_negative_cache_greys_the_new_entry_with_settings_hint(monkeypatch):
     """负缓存命中（扫过、本机没有）：置灰 + 保留说明，且不再重扫。"""
     from pet.music import players as music_players
@@ -3129,6 +3143,7 @@ def test_negative_cache_greys_the_new_entry_with_settings_hint(monkeypatch):
     assert "kugou" not in warms, "负缓存命中不该再预热"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单布局断言包含 Windows 专属音乐/识屏条目")
 def test_manual_player_path_is_authoritative_for_the_new_entry(tmp_path, monkeypatch):
     """手填路径就是权威：命中启用；文件不存在时置灰并指向设置页（不静默回退）。"""
     from pet.music import players as music_players

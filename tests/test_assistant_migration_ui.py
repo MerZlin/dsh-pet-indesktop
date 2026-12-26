@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import ast
 import os
-import types
 import subprocess
+import tempfile
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -38,7 +39,6 @@ from pet.assistant import harness_session as session_mod  # noqa: E402
 from pet.assistant import migrate_ui  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
-
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -115,7 +115,7 @@ class _Runner:
 
 
 def _surface(*, runner=None, service_probe=None, lane=None, busy_probe=None):
-    cfg = Config(base=Path(os.environ["TEMP"]) / "migrate-ui-cfg")
+    cfg = Config(base=Path(tempfile.gettempdir()) / "migrate-ui-cfg")
     return migrate_ui.MigrationSurface(
         cfg, None,
         runner=runner if runner is not None else _Runner(

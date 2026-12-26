@@ -18,19 +18,19 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from pet import config as config_mod
 from pet.agent_exec import confirm as confirm_module
 from pet.agent_exec.audit import AUDIT_FILENAME
-from pet.chat import exec_trust as trust_module
-from pet.chat import exec_runtime as exec_runtime_module
 from pet.chat import agent_exec_tool as tool_module
-from pet import config as config_mod
-
+from pet.chat import exec_runtime as exec_runtime_module
+from pet.chat import exec_trust as trust_module
 
 # ---------------------------------------------------------------- 替身与夹具
 
@@ -438,6 +438,7 @@ def _exec_events(config_dir) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="受控执行器依赖 Windows Job Object")
 def test_always_mode_really_runs_a_recipe_and_keeps_the_audit_chain(tmp_path):
     config_dir, workspace = _dirs(tmp_path)
     _config, runtime = _runtime(config_dir, workspace)
@@ -461,6 +462,7 @@ def test_always_mode_really_runs_a_recipe_and_keeps_the_audit_chain(tmp_path):
         [_exec_events(config_dir)[0]["request_id"]]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="受控执行器依赖 Windows Job Object")
 def test_the_confirm_budget_still_counts_one_and_the_ledger_still_blocks_replays(tmp_path):
     config_dir, workspace = _dirs(tmp_path)
     _config, runtime = _runtime(config_dir, workspace)
@@ -509,6 +511,7 @@ def test_policy_denials_are_untouched_by_the_trust_mode(tmp_path, payload, expec
     assert _auto_records(config_dir) == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="受控执行器依赖 Windows Job Object")
 def test_quiet_mode_runs_anyway_under_always_but_still_denies_under_confirm(tmp_path, monkeypatch):
     """免打扰只管「要不要弹卡」，不管「能不能干活」——两档分别验一遍。"""
     monkeypatch.setattr(exec_runtime_module, "_surface_available", lambda _config: False)

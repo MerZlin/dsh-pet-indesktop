@@ -82,7 +82,7 @@ def test_names_that_only_differ_in_case_land_on_two_distinct_paths(tmp_path):
     assert result.ok, result.problems
     assert len(result.files) == 2, result.files
     paths = [Path(staged.path) for staged in result.files]
-    assert len({str(path).casefold() for path in paths}) == 2, (
+    assert len({os.path.normcase(str(path)) for path in paths}) == 2, (
         f"两个名字落到了同一个文件上：{paths}")
     # 磁盘上就是这两份字节，一份都没被另一份盖掉
     assert {path.read_bytes() for path in paths} == {upper.read_bytes(), lower.read_bytes()}

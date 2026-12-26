@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import _thread
+import json
 import os
 import subprocess
 import sys
@@ -16,7 +17,6 @@ import pytest
 from pet.harness_client.errors import HarnessConnectError, HarnessTransportClosed
 from pet.harness_client.transport import NamedPipeTransport, StdioTransport, pipe_name_for
 from tests.test_harness_client_support import child_env
-
 
 _WAIT = 10
 

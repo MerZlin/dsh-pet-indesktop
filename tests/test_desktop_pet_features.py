@@ -1,12 +1,13 @@
 from __future__ import annotations
 
-import sys
-
 import importlib.util
 import json
 import os
 import re
+import sys
 from pathlib import Path
+
+import pytest
 
 from tests.test_module_manifest import load_packaging_datas
 
@@ -409,7 +410,7 @@ def test_change_scale_with_destroyed_bubble_is_noop():
 def test_self_talk_images_and_duration_are_normalized_and_scheduled_after_hide(tmp_path, monkeypatch):
     from PIL import Image
 
-    from pet.config import Config, DEFAULT_SELF_TALK_DURATION_SECONDS
+    from pet.config import DEFAULT_SELF_TALK_DURATION_SECONDS, Config
     from pet.speech_bubble import list_self_talk_images
     from pet.window import PetWindow
 
@@ -430,6 +431,7 @@ def test_self_talk_images_and_duration_are_normalized_and_scheduled_after_hide(t
 
     from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QApplication
+
     from pet.speech_bubble import PetSpeechBubble
 
     app = QApplication.instance() or QApplication([])
@@ -469,6 +471,7 @@ def test_self_talk_image_scale_config_and_bubble_size(tmp_path):
 
     from PySide6.QtCore import QRect
     from PySide6.QtWidgets import QApplication
+
     from pet.speech_bubble import PetSpeechBubble
 
     app = QApplication.instance() or QApplication([])
@@ -828,13 +831,14 @@ def test_pet_avatar_menu_icon_fills_native_slot_and_stays_centered(monkeypatch):
     app.processEvents()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="现代右键菜单完整分组含 Windows 专属条目")
 def test_modern_context_menu_has_compact_semantic_groups(monkeypatch):
     from PySide6.QtGui import QPixmap
     from PySide6.QtWidgets import QApplication, QMenu
 
-    import pet.window as window_mod
     import pet.context_menus.registry as registry_mod
     import pet.context_menus.shared as shared_menu_mod
+    import pet.window as window_mod
 
     class FakeConfig:
         def __init__(self):
@@ -2141,10 +2145,9 @@ def test_wired_petwindow_offers_settings_entry(tmp_path):
     from PySide6.QtWidgets import QApplication, QMenu
 
     import pet.app as app_mod
-    from pet.context_menu import populate_context_menu
-    from pet.config import Config
-
     import tests.test_context_menu_lifecycle as lc
+    from pet.config import Config
+    from pet.context_menu import populate_context_menu
 
     class _Shell:  # AppShell 经 self.shell 路由的进程级方法（本用例不触发）
         def __getattr__(self, name):
@@ -2322,8 +2325,8 @@ def test_reopened_animation_menu_reuses_cached_images_immediately():
     from PySide6.QtGui import QImage
     from PySide6.QtWidgets import QApplication, QMenu
 
-    from pet.context_menus.shared import build_animation_categories
     from pet.context_menus.menu_styles.modern import apply_modern_menu_style
+    from pet.context_menus.shared import build_animation_categories
 
     class Pet:
         idles = ["idle-a"]
@@ -2436,8 +2439,8 @@ def test_visible_animation_submenu_does_not_relayout_when_thumbnail_finishes():
     from PySide6.QtGui import QImage
     from PySide6.QtWidgets import QApplication, QMenu
 
-    from pet.context_menus.shared import build_animation_categories
     from pet.context_menus.menu_styles.modern import apply_modern_menu_style
+    from pet.context_menus.shared import build_animation_categories
 
     class Pet:
         idles = ["idle-a"]
@@ -2485,8 +2488,8 @@ def test_animation_hover_only_dispatches_bounded_background_work():
     from PySide6.QtGui import QImage
     from PySide6.QtWidgets import QApplication, QMenu
 
-    from pet.context_menus.shared import build_animation_categories
     from pet.context_menus.menu_styles.modern import apply_modern_menu_style
+    from pet.context_menus.shared import build_animation_categories
 
     class Pet:
         idles = turns = moves = clicks = []

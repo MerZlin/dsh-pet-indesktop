@@ -253,7 +253,7 @@ def test_a_long_file_name_keeps_a_provenance_that_points_at_the_real_copy(tmp_pa
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     config = workspace_ledger_config(tmp_path)
-    long_name = "很长的名字" * 20 + ".txt"          # 120+ 字符
+    long_name = "很长的名字" * 13 + ".txt"          # 65 字符（约 200 UTF-8 字节，低于 POSIX 255 字节 NAME_MAX）
     source = tmp_path / long_name
     source.write_text("长名字的一份", encoding="utf-8")
     _turn_dir(workspace, "turn-long").mkdir(parents=True)

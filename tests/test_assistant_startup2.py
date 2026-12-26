@@ -340,6 +340,7 @@ print("JSON" + json.dumps({"first_ms": first, "steady_ms": steady,
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="真实显示窗口探针使用 Windows 原生 QPA 插件")
 def test_first_send_is_instant_on_a_real_display():
     """**真显示下**（`QT_QPA_PLATFORM=windows`）首次发送 ≤150 ms —— 这条才是用户的那一刀。
 
@@ -622,6 +623,7 @@ print("JSON" + json.dumps({
     assert payload["input"] == "", "发出去了但输入区没清空：%r" % (payload["input"],)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="真实显示窗口探针使用 Windows 原生 QPA 插件")
 def test_warmup_primes_the_card_menu_glyph():
     """预热必须把 `⋯`（U+22EF）的首次字形整形**在发送之前**做掉。
 

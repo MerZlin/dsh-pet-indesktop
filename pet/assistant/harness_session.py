@@ -37,9 +37,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from .. import document_worker
+from .. import document_worker, platform_facts, qt_delivery
 from ..chat.models import HARNESS_PROTOCOLS, CredentialStoreUnavailable, resolve_api_key_value
-from ..harness_client import supervisor as supervisor_mod
 from ..harness_client import (
     ApprovalRequest,
     HarnessBackpressure,
@@ -62,18 +61,13 @@ from ..harness_client import (
     release_shared_supervisor,
     shared_supervisor,
 )
-from . import gui_identity
-from . import off_gui
-from . import harness_context
-from . import budget_top_up as top_up_mod
-from . import harness_projection as view_mod
-from . import host_services
-from . import jobs as jobs_mod
-from . import ui_prefs
-from .. import platform_facts
-from .. import qt_delivery
-from .turn_watchdog import TurnWatchdog
+from ..harness_client import supervisor as supervisor_mod
 from ..token_scale import compact_tokens
+from . import budget_top_up as top_up_mod
+from . import gui_identity, harness_context, host_services, off_gui, ui_prefs
+from . import harness_projection as view_mod
+from . import jobs as jobs_mod
+from .turn_watchdog import TurnWatchdog
 
 log = logging.getLogger(__name__)
 
@@ -3085,8 +3079,10 @@ class HarnessAssistant:
         self._approval_explicit = approval is not None
         self.profile_id = str(profile_id)
         self.backend_id = str(backend_id)
-        self.transport = str(transport or (ENGINE_STDIO if self.engine == ENGINE_STDIO
-                                           else ENGINE_PIPE))
+        default_transport = (ENGINE_STDIO
+                             if self.engine == ENGINE_STDIO or not platform_facts.is_windows()
+                             else ENGINE_PIPE)
+        self.transport = str(transport or default_transport)
         explicit_args = tuple(args)
         self._provider_from_config = not explicit_args and not self.script
         #: 调用方显式给的 `env=`（原样保留，优先级最高）。`_child_env` 只对它**自己带进来的**

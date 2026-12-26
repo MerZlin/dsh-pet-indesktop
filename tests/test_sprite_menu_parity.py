@@ -36,6 +36,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import json
 
+import pytest
 from PySide6.QtCore import QSize
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QApplication
@@ -340,6 +341,7 @@ def test_menu_is_grouped_under_submenus(tmp_path):
 
 
 # ---------------------------------------------------------------- 2. 显式清单
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_required_entries_all_present(tmp_path):
     # 歌词四件套按 `music_lyric_enabled` 门控（注册表 available 过滤，默认关）：
     # 要断言完整音乐子菜单就得把功能打开，与 test_menu_layout 同口径。
@@ -391,6 +393,7 @@ def test_ai_settings_stays_merged_into_pet_settings_entry(tmp_path):
         shell._delete_runtime_marker()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_music_menu_lyric_align_availability_matches_the_registry(tmp_path):
     """音乐子菜单装有「歌词对齐」，且可用性语义与新版注册表逐点一致。
 
@@ -441,6 +444,7 @@ def test_music_menu_lyric_align_availability_matches_the_registry(tmp_path):
         win.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_capabilities_exposed_in_the_overlay_menu(tmp_path):
     shell, _instance, _config = _make_overlay(tmp_path)
     try:
@@ -459,6 +463,7 @@ def test_capabilities_exposed_in_the_overlay_menu(tmp_path):
         shell._delete_runtime_marker()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_music_submenu_offers_every_player_a_launch_entry(tmp_path):
     """overlay 侧音乐子菜单给每个播放器一条「打开…给主人放歌」入口。
 
@@ -589,6 +594,7 @@ def test_network_info_entry_enabled_by_default(tmp_path):
 
 
 # ---------------------------------------------------------------- 4. 音乐服务门
+@pytest.mark.skipif(sys.platform != "win32", reason="该菜单对等断言包含 Windows 专属音乐/识屏条目")
 def test_music_group_hidden_when_service_unavailable(tmp_path, monkeypatch):
     shell, _instance, _config = _make_overlay(tmp_path)
     try:

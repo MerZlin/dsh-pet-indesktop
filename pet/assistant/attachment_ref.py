@@ -40,7 +40,6 @@
 from __future__ import annotations
 
 import hashlib
-import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -118,7 +117,7 @@ def classify(source) -> str:
     path = _as_path(source)
     if path is None:
         return KIND_OTHER
-    if (mimetypes.guess_type(path.name)[0] or "").startswith("image/"):
+    if guess_mime(path.name).startswith("image/"):
         return KIND_IMAGE
     text_ext, docx_ext = _extension_tables()
     suffix = path.suffix.lower()

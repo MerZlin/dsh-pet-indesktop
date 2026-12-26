@@ -23,7 +23,6 @@ import pytest
 
 from pet.chat import agent_tools as at
 
-
 # ---------------------------------------------------------------- 注册表
 
 def _echo_registry(**kw) -> at.ToolRegistry:
@@ -862,11 +861,18 @@ def test_build_agent_runtime_off_switch(tmp_path):
     assert at.build_agent_runtime(cfg, 'char-1') is None
 
 
-def test_build_agent_runtime_without_character_keeps_fs_only(tmp_path):
+def test_build_agent_runtime_without_character_keeps_fs_only(tmp_path, monkeypatch):
     from pet.config import Config
 
-    cfg = Config(tmp_path)
-    runtime = at.build_agent_runtime(cfg, '')
+    for name in ("Desktop", "Documents", "Downloads"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(at.Path, "home", classmethod(lambda cls: tmp_path))
+    at.default_fs_roots.cache_clear()
+    try:
+        cfg = Config(tmp_path)
+        runtime = at.build_agent_runtime(cfg, '')
+    finally:
+        at.default_fs_roots.cache_clear()
     assert runtime is not None
     assert runtime.memory_path is None
     assert runtime.fs_roots

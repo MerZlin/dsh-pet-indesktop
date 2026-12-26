@@ -297,7 +297,7 @@ class TestPrTestWorkflow:
         text = _text(PR_TEST)
         registry_at = text.index("- name: Harness reason-code registry")
         assert registry_at < text.index("- name: Pytest (main suite)")
-        assert registry_at < text.index("- name: Pytest (main suite, Windows shards)")
+        assert registry_at < text.index("- name: Pytest (webm lifecycle family, isolated)")
 
     def test_harness_build_exports_the_pinned_engine_path(self):
         """构建步骤要把绝对路径交给后续步骤；否则分片预检还得再猜一份。"""
@@ -331,28 +331,36 @@ class TestPrTestCaptureAndFailureDiagnostics:
     PREFIX_DIAGNOSTICS = "Pytest (Linux prefix diagnostics after main-suite failure)"
 
     def test_main_suite_is_one_step_not_per_os_copies(self):
-        # 主套件的判据是它自己那份 --ignore 清单：按 OS 复制出第二个主套件步骤 =
-        # 每轮多跑 13-15 分钟，而且两处命令必然漂移
-        assert _text(PR_TEST).count("--ignore=tests/test_webm_reader_lifecycle.py") == 1
+        # 三端共用一个主套件步骤、走同一份 ci_shards.py；忽略清单只在 ci_shards.IGNORES 维护
+        assert _text(PR_TEST).count("run: python scripts/ci_shards.py") == 1
+        from scripts import ci_shards
+        assert ci_shards.IGNORES == [
+            "tests/test_webm_reader_lifecycle.py",
+            "tests/test_webm_clip_lifecycle.py",
+            "tests/test_webm_first_frame_lock.py",
+            "tests/test_low_priority_warm_interaction_yield.py",
+        ]
 
-    @pytest.mark.parametrize("os_name", sorted(RUNNER_OS))
-    def test_capture_flag_follows_runner_os(self, os_name):
-        step = _step_block(_text(PR_TEST), self.MAIN_SUITE)
-        rendered = _render_run(_run_text(step), runner_os=RUNNER_OS[os_name])
-        assert rendered.startswith("python -m pytest -q "), rendered
-        if RUNNER_OS[os_name] == "Linux":
-            assert "--capture=tee-sys" in rendered, (
-                "Linux 主套件要改用 tee-sys：默认 fd 捕获把原生写 fd 的输出"
-                "（glibc abort 文本、Qt 默认消息处理器、faulthandler 转储）吞进临时文件"
-            )
+    @pytest.mark.parametrize("platform_value", ["linux", "win32", "darwin"])
+    def test_capture_flag_follows_runner_os(self, platform_value, monkeypatch):
+        import sys as _sys
+        from types import SimpleNamespace
+
+        from scripts import ci_shards
+
+        seen: list[list[str]] = []
+        monkeypatch.setattr(ci_shards, "sys", SimpleNamespace(
+            platform=platform_value, executable=_sys.executable))
+        monkeypatch.setattr(ci_shards.subprocess, "call",
+                           lambda args, *, env: seen.append(list(args)) or 0)
+        monkeypatch.setattr(ci_shards, "_report_counts", lambda _p: None)
+        ci_shards._run(["tests/test_probe.py"], {})
+        args = seen[0]
+        assert "-q" in args and args[args.index("-q") + 1:] == ["tests/test_probe.py"]
+        if platform_value == "linux":
+            assert "--capture=tee-sys" in args and args.index("--capture=tee-sys") < args.index("-q")
         else:
-            assert "--capture=tee-sys" not in rendered, f"{os_name} 应保持默认 fd 捕获 + -q"
-        # 三个 OS 跑的是同一条命令：忽略清单必须都还在（只有捕获开关按 OS 展开）
-        for marker in ("--ignore=tests/test_webm_reader_lifecycle.py",
-                       "--ignore=tests/test_webm_clip_lifecycle.py",
-                       "--ignore=tests/test_webm_first_frame_lock.py",
-                       "--ignore=tests/test_low_priority_warm_interaction_yield.py"):
-            assert marker in rendered, marker
+            assert "--capture=tee-sys" not in args
 
     def test_prefix_diagnostics_condition_is_linux_failure_only(self):
         condition = _if_condition(_step_block(_text(PR_TEST), self.PREFIX_DIAGNOSTICS))
@@ -794,24 +802,27 @@ class TestWindowsShardRunner:
     def _refuse_child(*_args, **_kwargs):
         raise AssertionError("收集失败时不许再起任何 pytest 子进程")
 
-    def test_shard_step_exists_windows_only_and_runs_script(self):
-        step = _step_block(_text(PR_TEST), self.SHARD_STEP)
+    def test_main_suite_step_runs_shards_on_all_three_os(self):
+        text = _text(PR_TEST)
+        assert self.SHARD_STEP not in text, "不再保留单独的 Windows 分片步骤，三端共用主套件分片步骤"
+        step = _step_block(text, TestPrTestCaptureAndFailureDiagnostics.MAIN_SUITE)
         assert "python scripts/ci_shards.py" in _run_text(step)
-        assert "runner.os == 'Windows'" in _if_condition(step)
+        assert "if:" not in step, "主套件分片步骤必须三端都跑，不许按 OS 跳过"
 
-    def test_monolithic_main_suite_skips_windows(self):
-        # 两个步骤合起来仍是「每端恰好一条主套件路径」
-        condition = _if_condition(_step_block(
-            _text(PR_TEST), TestPrTestCaptureAndFailureDiagnostics.MAIN_SUITE))
-        assert "runner.os != 'Windows'" in condition
+    def test_no_second_monolithic_main_suite_step(self):
+        text = _text(PR_TEST)
+        assert text.count("- name: Pytest (main suite)\n") == 1
+        assert "python -m pytest -q ${{" not in text
 
-    def test_shard_script_ignores_parity_with_main_suite(self):
-        # 分片脚本里的忽略清单必须与主套件步骤同源同内容——漂移=漏跑一族
+    def test_shard_script_ignores_are_all_covered_by_isolated_steps(self):
+        # 分片脚本摘出的 IGNORES 一族都不能消失：必须逐文件出现在 workflow 的独立步骤里
         mod = self._ci_shards()
-        run = _run_text(_step_block(
-            _text(PR_TEST), TestPrTestCaptureAndFailureDiagnostics.MAIN_SUITE))
+        text = _text(PR_TEST)
+        isolated_text = "\n".join(
+            line for line in text.splitlines()
+            if "python -m pytest -q tests/" in line)
         for path in mod.IGNORES:
-            assert f"--ignore={path}" in run, f"主套件步骤缺 {path}"
+            assert path in isolated_text, f"独立步骤缺被分片忽略的族文件 {path}"
         assert len(mod.IGNORES) == 4 and len(set(mod.IGNORES)) == 4
 
     def test_partition_keeps_every_collected_node_exactly_once(self):

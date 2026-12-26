@@ -44,18 +44,18 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import mimetypes
 import os
 import shutil
 import stat
 import threading
 import time
-from functools import wraps
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 
 from .. import platform_facts
 from .. import video_input as video_mod
+from ..attachment_mime import guess_mime
 
 log = logging.getLogger(__name__)
 _WORKSPACE_LOCKS = tuple(threading.RLock() for _ in range(32))
@@ -1101,7 +1101,7 @@ def publish_image_pick_gate(config, button=None) -> ImagePickGate:
 def picker_filter_for(filters: str, *, allow_images: bool) -> str:
     """选择器过滤串 → 按"这个模型能不能收图片"摘掉图片那一档，其余一个字不动。
 
-    判据与接受面同一条规则（`mimetypes` 的 `image/*`，也就是
+    判据与接受面同一条规则（`guess_mime` 的 `image/*`，也就是
     `pet.chat.attachments._suffix_is_image` 用的那条），所以这里不可能与"真正会被
     拒绝的文件"分叉，也就不需要第二份图片后缀清单。`allow_images=True` 时原样返回。
     """
@@ -1118,7 +1118,7 @@ def picker_filter_for(filters: str, *, allow_images: bool) -> str:
 
 def _is_image_pattern(token: str) -> bool:
     suffix = token[1:] if token.startswith("*") else token
-    return (mimetypes.guess_type("probe" + suffix)[0] or "").startswith("image/")
+    return guess_mime("probe" + suffix).startswith("image/")
 
 
 __all__ = [

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""CI 主套件分片执行器（Windows 专用，见 .github/workflows/pr-test.yml）。
+"""CI 主套件分片执行器（三端统一，见 .github/workflows/pr-test.yml；4 个独立主分片受控并行）。
 
 为什么存在：Windows CI（hosted runner，Python 3.11.9 toolcache + PySide6 6.12.0）上
 整套件单进程跑到 ~2/3 处会偶发 access violation（崩点漂移、堆腐蚀签名，mac/Linux
@@ -49,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.etree import ElementTree
 
@@ -240,11 +241,17 @@ def _report_counts(report: Path) -> Counter[str] | None:
 
 
 def _run(paths: list[str], child_env: dict[str, str]) -> tuple[int, Counter[str] | None]:
-    """同一 pytest 子进程写机器账目，原样保留退出码与控制台输出。"""
+    """同一 pytest 子进程写机器账目，原样保留退出码与控制台输出。
+
+    Linux 用 `--capture=tee-sys`（放在 `-q` 之前），避免默认 fd 捕获吞掉 glibc/Qt/faulthandler
+    直接写 fd 的原生崩溃文本；Windows/macOS 保持默认 fd 捕获。捕获参数位于 `-q` 之前，
+    `-q` 之后只有纯测试路径（父进程核账与守卫测试按这一约定切分参数）。
+    """
     with tempfile.TemporaryDirectory(prefix="ci-shards-") as directory:
         report = Path(directory) / "pytest.xml"
+        capture = ["--capture=tee-sys"] if sys.platform.startswith("linux") else []
         code = subprocess.call(
-            [sys.executable, "-m", "pytest", f"--junitxml={report}", "-q", *paths],
+            [sys.executable, "-m", "pytest", f"--junitxml={report}", *capture, "-q", *paths],
             env=child_env,
         )
         return code, _report_counts(report)
@@ -302,9 +309,16 @@ def main(shard_index: int | None = None) -> int:
             isolated_passed += passed
             isolated_missing += missing
 
-    totals: Counter[str] = Counter()
-    missing_reports = 0
-    shard_shas: dict[int, tuple[str | None, str | None]] = {}
+    def _run_main_shard(item):
+        index, shard = item
+        before_sha, before = _shard_identity(index, "before", child_env)
+        try:
+            code, counts = _run(shard, child_env)
+        finally:
+            after_sha, after = _shard_identity(index, "after", child_env)
+        return index, shard, code, counts, before_sha, after_sha, before, after
+
+    selected: list[tuple[int, list[str]]] = []
     for index, shard in enumerate(shards, start=1):
         if shard_index is not None and index != shard_index:
             continue
@@ -314,13 +328,23 @@ def main(shard_index: int | None = None) -> int:
             if shard_index is not None:
                 failed.append(f"shard {index} 无文件")
             continue
-        print(f"\n===== shard {index}/{SHARDS}（{len(shard)} 个文件"
-              f"：{shard[0]} … {shard[-1]}）=====", flush=True)
-        before_sha, before = _shard_identity(index, "before", child_env)
-        try:
-            code, counts = _run(shard, child_env)
-        finally:
-            after_sha, after = _shard_identity(index, "after", child_env)
+        selected.append((index, shard))
+
+    # 主分片之间不共享进程与 Qt 堆；受控并发（macOS 2、其余 4）压缩串行墙钟。
+    # 父进程 import 任何 Qt/产品代码仍为零；身份核对与账目汇总全在父线程按分片号结算。
+    workers = min(len(selected) or 1, 2 if sys.platform == "darwin" else 4)
+    results = []
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for result in pool.map(_run_main_shard, selected):
+            results.append(result)
+            index, shard, code = result[0], result[1], result[2]
+            print(f"\n[shard {index}/{SHARDS} finished] files={len(shard)} exit={code} "
+                  f"first={shard[0] if shard else ''} last={shard[-1] if shard else ''}", flush=True)
+
+    totals: Counter[str] = Counter()
+    missing_reports = 0
+    shard_shas: dict[int, tuple[str | None, str | None]] = {}
+    for index, _shard, code, counts, before_sha, after_sha, before, after in sorted(results, key=lambda r: r[0]):
         shard_shas[index] = before_sha, after_sha
         if before_sha is None or after_sha is None or before_sha != after_sha or before != after:
             failed.append(f"shard {index} 引擎身份读取失败或发生变化")

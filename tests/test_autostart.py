@@ -3,13 +3,13 @@
 
 import ast
 import logging
+import sys
 from pathlib import Path
 
 import pytest
 
 from pet import autostart as autostart_mod
-from pet import platform_facts
-from pet import uninstall_cleanup
+from pet import platform_facts, uninstall_cleanup
 from pet.config import Config
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -234,6 +234,7 @@ def test_disable_recognises_this_install_through_command_shapes(monkeypatch, tmp
     assert VALUE not in fake.values, f"{shape} 形态被误判成「不是本安装」"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 8.3 短路径 API 仅 Windows")
 def test_disable_recognises_this_install_through_short_path(monkeypatch, tmp_path):
     """8.3 短名（``DS3FAC~1`` 形态）与长名等价——注册表里两种都可能出现。"""
     import ctypes

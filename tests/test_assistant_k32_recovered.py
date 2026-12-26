@@ -6,18 +6,18 @@
 from __future__ import annotations
 
 import json
-
+import sys
 from types import SimpleNamespace
 
 import pytest
 import shiboken6
 from PySide6.QtWidgets import QApplication
 
-from pet.config import Config
 from pet.assistant import task_tree as tt
 from pet.assistant.k32_ui import presentation as pres
 from pet.assistant.k32_ui.backend import draft_store_for
 from pet.assistant.k32_ui.side_question import SideQuestionResult, clean_side_error
+from pet.config import Config
 
 
 @pytest.fixture(scope="module")
@@ -224,6 +224,7 @@ def test_clickframe_keyboard_focus_draws_without_geometry_change(app):
 
 def test_shell_shadow_pixmap_dpr_center_and_soft_margin(app):
     from PySide6.QtCore import QSize
+
     from pet.assistant.k32_ui.window_shell import build_shell_shadow_pixmap
 
     pm = build_shell_shadow_pixmap(QSize(400, 300), ratio=1.5)
@@ -262,6 +263,7 @@ def test_fish_school_last_in_list_flag_follows_membership(app):
 
 def test_whale_avatar_crossfade_box_and_reduced_motion_settles(app):
     import inspect
+
     from pet.assistant.k32_ui.identity import WhaleAvatar
 
     src = inspect.getsource(WhaleAvatar.paintEvent)
@@ -284,6 +286,7 @@ def test_whale_avatar_crossfade_box_and_reduced_motion_settles(app):
 
 def test_library_close_focus_restore_and_prewarm_guard_without_engine(app, tmp_path):
     from PySide6.QtCore import QEventLoop, QTimer
+
     from pet.assistant import harness_session as hsm
     from pet.assistant.k32_ui.panel import K32RecoveredPanel
 
@@ -343,6 +346,7 @@ def _pump_until_qt(app, cond, timeout_s=8.0):
 
 def test_permission_set_execution_tier_pairs_approval_and_mirrors_launch_keys(app, tmp_path, monkeypatch):
     from PySide6.QtCore import QObject
+
     from pet.assistant import harness_config as hc
     from pet.assistant.k32_ui.backend import K32BackendController
 
@@ -513,6 +517,7 @@ def test_friendly_engine_reason_translates_raw_stdio_close_and_model_jargon():
 
 def test_turn_started_does_not_yank_user_who_scrolled_up_while_preparing(app, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QWidget
+
     from pet.assistant import harness_session as hsm
     from pet.assistant.k32_ui.panel import K32RecoveredPanel
 
@@ -863,6 +868,7 @@ def _assert_approval_buttons_enabled(app, host, dock, check_focus):
 def test_approval_dock_button_state_recovers_across_submitting_reset_present(app):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QVBoxLayout, QWidget
+
     from pet.assistant.k32_ui.identity import ApprovalDock
 
     host = QWidget()
@@ -1076,13 +1082,12 @@ def test_tool_trace_group_manual_pin_survives_stream_and_failed_collapse(app):
 
 
 def test_approval_dock_left_right_cycles_among_visible_buttons(app):
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QVBoxLayout
-    from pet.assistant.k32_ui.identity import ApprovalDock
-    from PySide6.QtWidgets import QWidget
+    from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QKeyEvent
-    from PySide6.QtCore import QEvent
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QVBoxLayout, QWidget
+
+    from pet.assistant.k32_ui.identity import ApprovalDock
     host = QWidget()
     lay = QVBoxLayout(host)
     dock = ApprovalDock()
@@ -1136,6 +1141,7 @@ def test_k32_navbtn_focus_ring_has_pixel_change_without_geometry_shift(app):
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QPushButton, QVBoxLayout
+
     from pet.assistant.k32_ui.theme import STYLESHEET
     for active in (False, True):
         host = __import__("PySide6.QtWidgets", fromlist=["QWidget"]).QWidget()
@@ -1157,7 +1163,8 @@ def test_k32_navbtn_focus_ring_has_pixel_change_without_geometry_shift(app):
         import ctypes
         hwnd = int(host.winId())
         for _ in range(50):
-            ctypes.windll.user32.SetForegroundWindow(hwnd)
+            if sys.platform == "win32":
+                ctypes.windll.user32.SetForegroundWindow(hwnd)
             app.processEvents()
             if host.isActiveWindow():
                 break
@@ -1190,7 +1197,8 @@ def test_k32_navbtn_focus_ring_has_pixel_change_without_geometry_shift(app):
 def test_failed_tool_meta_renders_danger_color_not_muted(app):
     from PySide6.QtGui import QPalette
     from PySide6.QtWidgets import QVBoxLayout
-    from pet.assistant.k32_ui.theme import C, STYLESHEET
+
+    from pet.assistant.k32_ui.theme import STYLESHEET, C
     from pet.assistant.k32_ui.widgets import ToolTraceRow
     host = __import__("PySide6.QtWidgets", fromlist=["QWidget"]).QWidget()
     host.setStyleSheet(STYLESHEET)
@@ -1473,6 +1481,7 @@ def test_round2_builtin_tool_verbs_cover_verified_harness_tools():
 
 def test_round2_turn_block_failure_banner_renders_reason_actions_and_recovers(app):
     from PySide6.QtWidgets import QVBoxLayout, QWidget
+
     from pet.assistant.k32_ui.theme import STYLESHEET
     from pet.assistant.k32_ui.turn_block import TurnBlock
 
@@ -1564,6 +1573,7 @@ def test_round2_panel_banner_settings_opens_models_and_side_result_clears_notice
 
 def test_round2_approval_dock_equal_height_submitting_text_and_recovery(app):
     from PySide6.QtWidgets import QVBoxLayout, QWidget
+
     from pet.assistant.k32_ui.identity import ApprovalDock
     from pet.assistant.k32_ui.theme import STYLESHEET
 
@@ -1611,6 +1621,7 @@ def test_round2_approval_dock_equal_height_submitting_text_and_recovery(app):
 
 def test_round2_session_row_elides_long_title_and_keeps_full_text(app):
     from PySide6.QtWidgets import QVBoxLayout, QWidget
+
     from pet.assistant.k32_ui.widgets import ElidedLabel, SessionRow
 
     full = "核对连接配置读写边界与模型供应商失败降级行为的长标题会话"
@@ -1679,6 +1690,7 @@ def test_round2_theme_disabled_primary_has_border_and_warm_tokens():
     assert "border-color:" in block and "border:" not in block.replace("border-color:", "")
 def test_round2_question_dock_equal_height_and_submitting_recovery(app):
     from PySide6.QtWidgets import QVBoxLayout, QWidget
+
     from pet.assistant.k32_ui.decision_cards import QuestionDock
     from pet.assistant.k32_ui.theme import STYLESHEET
 
@@ -1862,9 +1874,9 @@ def test_usability_stop_turn_restores_queued_messages_instead_of_auto_sending(ap
 
 def test_usability_approval_receipt_reports_real_thirty_minute_scope(app):
     """A-1：allow 回执必须说清 30 分钟会话作用域（引擎 allow 即 30 分钟 grant，不能写「这一次」）。"""
-    from pet.assistant.k32_ui.backend import K32BackendController
-
     from PySide6.QtCore import QObject, Signal
+
+    from pet.assistant.k32_ui.backend import K32BackendController
 
     class _Mini(QObject):
         approvalReceipt = Signal(str, bool)
@@ -1960,6 +1972,7 @@ def test_usability_switch_model_menu_initial_active_action_matches_current(app):
     """M-1：切换模型菜单打开时 activeAction 与视觉当前项一致，一次 Down 即移到下一个模型。"""
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
+
     from tests.test_ai_settings_panel import build
 
     window, _connection = build(app)
@@ -2124,7 +2137,9 @@ def test_rework_approval_receipt_remains_visible_after_turn_end(app, tmp_path, m
 def test_rework_model_status_slot_stable_and_no_duplicate_busy_status(app):
     """返修 3：status 出现后真实 4.5s 自动隐藏仍 isVisible()==False，但父布局与下方块零位移；busy 不重复写状态行。"""
     import threading
+
     from PySide6.QtCore import QPoint, Qt
+
     from pet.assistant.ai_settings_client import ProbeResult
     from tests.test_ai_settings_panel import build
 
@@ -2193,7 +2208,8 @@ def test_rework_model_status_slot_stable_and_no_duplicate_busy_status(app):
 
 def test_rework_model_row_meta_inline_positive_only_and_reason_in_tooltip(app):
     """返修 4：行内只写上下文与已声明正向能力；未声明/不支持/不可删原因移到 tooltip 等非主阅读位置。"""
-    from pet.assistant import model_list as ml, model_caps, settings_copy
+    from pet.assistant import model_caps, settings_copy
+    from pet.assistant import model_list as ml
     from tests.test_ai_settings_panel import build
 
     facts = {

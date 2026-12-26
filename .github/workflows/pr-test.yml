@@ -153,11 +153,16 @@ jobs:
           set -euo pipefail
           TARGET_DIR="$RUNNER_TEMP/harness-target"
           cargo build --release -p pet-harness --manifest-path .harness-src/Cargo.toml --target-dir "$TARGET_DIR"
+          SUFFIX="${{ runner.os == 'Windows' && '.exe' || '' }}"
+          BIN_DIR="$RUNNER_TEMP/harness-bin"
+          mkdir -p "$BIN_DIR"
+          cp "$TARGET_DIR/release/pet-harness${SUFFIX}" "$BIN_DIR/pet-harness${SUFFIX}"
+          # 测试期只跑这一个二进制：删掉编译中间产物，避免占满 runner 磁盘（上轮实测 ENOSPC）。
+          rm -rf "$TARGET_DIR"
           SRC_DIR="$RUNNER_TEMP/harness-src"
           rm -rf "$SRC_DIR"
           mv .harness-src "$SRC_DIR"
-          SUFFIX="${{ runner.os == 'Windows' && '.exe' || '' }}"
-          echo "PET_HARNESS_BIN=$TARGET_DIR/release/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_BIN=$BIN_DIR/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
           echo "PET_HARNESS_SOURCE=$SRC_DIR" >> "$GITHUB_ENV"
           echo "PET_HARNESS_SRC=$SRC_DIR" >> "$GITHUB_ENV"
 
@@ -188,34 +193,15 @@ jobs:
           node --test tests/test_bridge_exit_flush.js tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js tests/test_bridge_channel_isolation.js
           node integrations/dsh-pet-bridge/verify_import.mjs
 
-      # 捕获方式按 OS 分流（2026-10-12）：Linux 主套件加 --capture=tee-sys，
-      # Windows/macOS 保持默认 fd 捕获 + -q。默认 fd 捕获把 fd 1/2 重定向到临时文件，
-      # 于是**直接写 fd 的原生输出**（glibc 的 abort 文本、Qt 默认消息处理器、pytest
-      # faulthandler 插件在 pytest_configure 里 os.dup 的那份 fd 2 转储）全落进临时
-      # 文件；进程被原生信号杀死时那份临时文件从不进日志——这正是 Linux 连续两轮
-      # abort 日志里一行原生栈都没有的原因（取证见 .scratch/ci243/
-      # WIN-LINUX-NATIVE-CRASH-FINDINGS-2026-10-11.md §3.4/§7.2b）。
-      # tee-sys 只替换 sys.stdout/stderr（tee 把同一份写回真流）**不碰 fd**，原生输出
-      # 直接进 CI 日志；Python 层输出照旧被捕获，capsys/capsysbinary 夹具自己起
-      # SysCapture、语义不变（本仓无 capfd 用例，也没有进程内读 stdin 的用例：
-      # sys.stdin 只出现在子进程脚本里）。
-      # 只给 Linux 加这一口：按 OS 条件内联拼出**同一条命令**，不复制出第二个主套件
-      # 步骤——主套件单跑就是 13-15 分钟（round3 实测 mac 13:10 / Windows 15:18）。
+      # 三端主套件统一走 scripts/ci_shards.py：收集序切成 4 个独立 pytest 进程受控并行
+      # （macOS 2 并发、Win/Linux 4 并发），故意崩族每节点单独进程。webm 生命周期与低优
+      # 预热 4 个 IGNORES 文件由下方独立步骤照跑（覆盖面不缩）。单进程整跑在当前套件
+      # 规模下实测 90-110 分钟，且 macOS 两轮在 15% 同一位置段错误（前序失败用例的后台
+      # 线程/状态跨用例累积）；分片让每个进程的堆状态有界，同时把墙钟压回约 25-40 分钟。
+      # Linux 子进程在 ci_shards._run 内加 `--capture=tee-sys`（保留 fd 原生崩溃文本）。
       # id 供下面那条诊断步骤按 `steps.main_suite.outcome` 判定「红的正是主套件」。
       - name: Pytest (main suite)
         id: main_suite
-        if: runner.os != 'Windows'
-        run: python -m pytest -q ${{ runner.os == 'Linux' && '--capture=tee-sys' || '' }} --ignore=tests/test_webm_reader_lifecycle.py --ignore=tests/test_webm_clip_lifecycle.py --ignore=tests/test_webm_first_frame_lock.py --ignore=tests/test_low_priority_warm_interaction_yield.py
-
-      # Windows 主套件走分片（scripts/ci_shards.py：收集序四等分、四个独立进程）：
-      # 2026-10-13 起 hosted runner（Python 3.11.9 toolcache + PySide6 6.12.0）单进程
-      # 整跑在 ~2/3 处反复 access violation（崩点漂移的堆腐蚀签名，mac/Linux/本机
-      # 6.11.2 均不复现；main 同样受累）。分片让每个进程的堆状态从头开始，腐蚀没有
-      # 积累窗口（诊断分支两轮零崩），且崩溃归因更准（崩在哪个分片日志直接点名）。
-      # 不掩盖失败：任一分片红 = 本步红 = job 红。取证链见
-      # .scratch/ci243/WIN-AV-HUNT-2026-10-13.md（注：.scratch 不入库，属本地档案）。
-      - name: Pytest (main suite, Windows shards)
-        if: runner.os == 'Windows'
         run: python scripts/ci_shards.py
 
       # Linux 主套件失败后的**受限前缀**重跑（诊断，不是覆盖）：只跑收集序前缀

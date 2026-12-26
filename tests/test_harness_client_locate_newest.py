@@ -28,6 +28,7 @@ from pet.harness_client import locate
 def _touch(path, *, newer: bool) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"stub")
+    path.chmod(0o755)
     now = time.time()
     stamp = now if newer else now - 3600
     os.utime(path, (stamp, stamp))

@@ -248,6 +248,7 @@ def _call_off_thread(func, *, budget=WIDE):
 # ------------------------------------------------------ 契约 1：读取必须有界
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="SMTC COM 卡死语义仅 Windows")
 def test_get_now_playing_returns_when_a_sync_com_call_hangs(gate):
     """同步 COM 卡死时 ``get_now_playing()`` 必须有界返回 ``None``。
 
@@ -272,6 +273,7 @@ def test_session_probe_sample_is_bounded_under_a_sync_com_deadlock(gate):
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="SMTC COM 卡死语义仅 Windows")
 def test_sampling_thread_keeps_ticking_and_lyrics_recover_after_the_deadlock(
     qapp, gate, monkeypatch
 ):
@@ -303,6 +305,7 @@ def test_sampling_thread_keeps_ticking_and_lyrics_recover_after_the_deadlock(
 # ------------------------------------------------ 契约 3/4：恢复与用户重试
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="SMTC COM 卡死语义仅 Windows")
 def test_next_sample_replaces_a_deadlocked_reader(gate):
     """卡死那一拍降级之后，下一拍必须换一条读线程——不需要用户动手。"""
     assert _call_off_thread(now_playing.get_now_playing)[1] == [None]
@@ -314,6 +317,7 @@ def test_next_sample_replaces_a_deadlocked_reader(gate):
     assert playback.track.title == "夜曲"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="SMTC COM 卡死语义仅 Windows")
 def test_retry_reads_swaps_the_reader_on_demand(gate):
     """用户重试（重开歌词 / 重新进入音乐模式）时立刻换读线程。"""
     assert _call_off_thread(now_playing.get_now_playing)[1] == [None]
@@ -348,6 +352,7 @@ def test_repeated_deadlocks_never_pile_up_read_threads(gate):
 # ------------------------------------- 契约 7/8：超时降级的预算账本（Astra P2）
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="SMTC COM 卡死语义仅 Windows")
 def test_recovering_timeouts_do_not_leak_the_reader_budget(monkeypatch):
     """短暂超时（调用慢过期限、随后自己回来）退役的**空闲**读线程必须被叫醒退出。
 
@@ -403,6 +408,7 @@ def test_recovering_timeouts_do_not_leak_the_reader_budget(monkeypatch):
     )
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="SMTC COM 卡死语义仅 Windows")
 def test_a_genuine_hang_still_holds_the_budget(gate):
     """反例的另一半：真卡死（调用永不返回）的退役线程必须继续占预算。
 

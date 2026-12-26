@@ -29,8 +29,8 @@ import shlex
 import sys
 from pathlib import Path
 
-from .config import APP_DIR_NAME
 from . import platform_facts
+from .config import APP_DIR_NAME
 
 # macOS LaunchAgent 按变体隔离（plist 文件名/Label），避免多版本互覆盖
 _APP_BASE_ID = "com.merzlin.dsh-pet-standalone"
@@ -162,14 +162,21 @@ def _canonical(path_text) -> str | None:
     text = text.strip().strip('"').strip()
     if not text:
         return None
-    text = os.path.expandvars(text)
-    # 相对路径由 Windows 目录（System32）解析，不是"本次安装目录"的等价形态
-    if not os.path.isabs(text):
+    is_win_style = bool(re.match(r"^[A-Za-z]:[\\/]", text)) or text.startswith("\\\\")
+    if not is_win_style and (not text.startswith("/") or re.fullmatch(r"/[A-Za-z0-9]", text)):
         return None
-    if platform_facts.is_windows() and not (re.match(r"^[A-Za-z]:[\\/]", text) or text.startswith("\\\\")):
+    import ntpath
+    import posixpath
+
+    mod = ntpath if is_win_style else posixpath
+    text = mod.expandvars(text)
+    if not mod.isabs(text):
         return None
     try:
-        text = os.path.realpath(text) if os.path.exists(text) else os.path.abspath(text)
+        if is_win_style:
+            text = ntpath.realpath(text) if (os.name == "nt" and os.path.exists(text)) else ntpath.normpath(text)
+        else:
+            text = posixpath.realpath(text)
     except (OSError, RuntimeError, ValueError):
         return None
     return text.replace("\\", "/").rstrip("/").lower()

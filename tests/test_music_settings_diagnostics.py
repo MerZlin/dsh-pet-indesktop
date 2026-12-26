@@ -17,7 +17,6 @@
 from __future__ import annotations
 
 import sys
-
 import time
 
 import pytest
@@ -54,6 +53,7 @@ def dialog(tmp_path, monkeypatch):
     return settings_mod.ModernSettingsDialog(Config(tmp_path), include_ai=True)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="音乐识别诊断行仅在 Windows 设置页构造")
 def test_diagnostics_row_is_offered_on_windows(dialog):
     rows = settings_music.diagnostics_rows(dialog)
     assert [row.objectName() for row in rows] == ["settingRow_music_diagnostics"]
@@ -68,6 +68,7 @@ def test_diagnostics_row_is_absent_off_windows(dialog, monkeypatch):
     assert settings_music.diagnostics_rows(dialog) == []
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="音乐识别诊断行仅在 Windows 设置页构造")
 def test_run_diagnostics_shows_the_rendered_text(dialog, monkeypatch):
     box = _InfoBox()
     monkeypatch.setattr(settings_music, "_show_diagnostics_box", box)
@@ -91,6 +92,7 @@ def test_run_diagnostics_shows_the_rendered_text(dialog, monkeypatch):
     assert dialog.music_diagnostics_btn.text() == settings_music.DIAGNOSTICS_BUTTON_LABEL
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="音乐识别诊断行仅在 Windows 设置页构造")
 def test_run_diagnostics_times_out_without_leaving_the_button_stuck(dialog, monkeypatch):
     """采样线程不返回时，轮询到期限就收尾并说明"没采到"，不许永久 disabled。"""
     box = _InfoBox()
@@ -113,6 +115,7 @@ def test_run_diagnostics_times_out_without_leaving_the_button_stuck(dialog, monk
     assert dialog.music_diagnostics_btn.isEnabled() is True
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="音乐识别诊断行仅在 Windows 设置页构造")
 def test_collect_is_called_off_the_gui_thread(dialog, monkeypatch):
     """采样必须在别的线程上跑：GUI 线程同步碰 COM 会把窗口冻住（#339 的教训）。"""
     import threading

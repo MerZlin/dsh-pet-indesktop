@@ -24,6 +24,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -386,6 +387,7 @@ def test_a_link_inside_the_directory_is_not_followed_and_is_reported(
 
 
 # ---------------------------------------------------------------- 9. 只读
+@pytest.mark.skipif(sys.platform != "win32", reason="只读属性/占用阻止删除是 Windows 语义")
 def test_a_read_only_file_blocks_only_its_own_removal(cfg, workspace):
     """只读：撤"创建"要删掉目录里的东西，只读那一项删不掉 → 如实报失败，不谎报已删。
 
@@ -414,6 +416,7 @@ def test_a_read_only_file_blocks_only_its_own_removal(cfg, workspace):
 
 
 # ---------------------------------------------------------------- 10. 被占用
+@pytest.mark.skipif(sys.platform != "win32", reason="只读属性/占用阻止删除是 Windows 语义")
 def test_a_busy_directory_is_not_deleted_and_the_ledger_says_unchanged(cfg, workspace):
     """被占用：目录里有打开的文件句柄（Windows 上 rename 必然失败）→ 删除如实失败，
     账本上这一项**等于没动过**（撤回时不会去删一个还在原处的目录）。"""

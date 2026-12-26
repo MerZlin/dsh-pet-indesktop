@@ -142,10 +142,14 @@ def _run_in_worker(fn, qt_app, *, timeout: float = 20.0):
 
 
 def _live_accesses() -> int:
-    return sum(
-        1 for obj in gc.get_objects()
-        if isinstance(obj, assistant_screen.AssistantScreenAccess)
-    )
+    count = 0
+    for obj in gc.get_objects():
+        try:
+            if isinstance(obj, assistant_screen.AssistantScreenAccess):
+                count += 1
+        except ReferenceError:
+            continue
+    return count
 
 
 # ---------------------------------------------------------------- 1. 装配面
