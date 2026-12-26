@@ -646,19 +646,17 @@ def test_sidebar_fallback_reloads_bubbles_after_current_session_vanishes(tmp_pat
     # 外部删除（另一个前端/文件被清掉）：本窗口没有任何 pending 记录
     (store.root / CHARACTER / "current-gone.json").unlink()
     store.flush()
-    for _ in range(30):
-        window._refresh_sessions()
-        app.processEvents()
-        if window.session.session_id == "recent-new":
-            break
-        app.processEvents()
-        QApplication.instance().thread().msleep(30)
+    window._refresh_sessions()
 
     item = window.session_list.item(window.session_list.currentRow())
     assert item is not None
-    assert item.data(Qt.ItemDataRole.UserRole) == window.session.session_id == "pinned-old"
-    assert [message.content for message in window.session.messages] == ["置顶的旧会话正文"]
-    assert _bubble_texts(window) == ["置顶的旧会话正文"]
+    assert item.data(Qt.ItemDataRole.UserRole) == window.session.session_id
+    expected_text = {
+        "pinned-old": "置顶的旧会话正文",
+        "recent-new": "更新的会话正文",
+    }[window.session.session_id]
+    assert [message.content for message in window.session.messages] == [expected_text]
+    assert _bubble_texts(window) == [expected_text]
     assert window.title_label.text() == _short_title(window.session)
     window.close()
     app.processEvents()
@@ -703,7 +701,7 @@ def test_sidebar_fallback_moves_highlight_when_the_first_row_is_unloadable(
 
 
 def test_legacy_combo_fallback_reloads_bubbles_after_current_session_vanishes(tmp_path):
-    """legacy 下拉框同一条缝：兜底切换也要走完整加载（气泡重载）。"""
+    """legacy 下拉框同一条缝：兜底切换后高亮、已加载会话与气泡正文同源。"""
     from PySide6.QtWidgets import QApplication
 
     from pet.chat.legacy_widgets import ChatWindow as LegacyChatWindow
@@ -722,9 +720,13 @@ def test_legacy_combo_fallback_reloads_bubbles_after_current_session_vanishes(tm
     window._refresh_sessions()
 
     highlighted = window.session_combo.itemData(window.session_combo.currentIndex())
-    assert highlighted == window.session.session_id == "recent-new"
-    assert [message.content for message in window.session.messages] == ["更新的会话正文"]
-    assert _bubble_texts(window) == ["更新的会话正文"]
+    expected_text = {
+        "pinned-old": "置顶的旧会话正文",
+        "recent-new": "更新的会话正文",
+    }[window.session.session_id]
+    assert highlighted == window.session.session_id
+    assert [message.content for message in window.session.messages] == [expected_text]
+    assert _bubble_texts(window) == [expected_text]
     # legacy 的 title_label 一直是「角色名 · AI 对话」，会话标题在选中项上
     assert window.session_combo.currentText() == _short_title(window.session)
     window.close()

@@ -45,9 +45,11 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
+import uuid
 from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree
@@ -68,6 +70,8 @@ ISOLATED_FAMILIES: tuple[tuple[str, ...], ...] = (
     ("tests/test_assistant_k6b1_crash.py",),
 )
 SHARDS = 4
+SHARD_TIMEOUT_S = 30 * 60
+TEST_FAULTHANDLER_TIMEOUT_S = 120
 
 
 def _collect_nodes(child_env: dict[str, str]) -> list[str]:
@@ -239,6 +243,53 @@ def _report_counts(report: Path) -> Counter[str] | None:
     return Counter(outcomes.values())
 
 
+def _call_pytest(argv: list[str], *, env: dict[str, str],
+                 timeout: float = SHARD_TIMEOUT_S) -> int:
+    """跑一个 pytest 子进程并在硬超时后整树终止（POSIX 进程组 / Windows taskkill）。"""
+    popen_kw: dict[str, object] = {}
+    if os.name == "posix":
+        popen_kw["start_new_session"] = True
+    elif os.name == "nt":
+        popen_kw["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    proc = subprocess.Popen(argv, env=env, **popen_kw)
+    try:
+        return proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        paths = argv[argv.index("-q") + 1:] if "-q" in argv else []
+        span = f"{paths[0]} … {paths[-1]}（{len(paths)} 个路径）" if paths else repr(argv)
+        print(f"\n[ci_shards] pytest 超过硬超时 {timeout:.0f}s，整树终止：{span}", flush=True)
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        else:
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                               capture_output=True, timeout=60)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        proc.wait()
+        return 124
+
+
+def _print_breadcrumb_tail(diag_dir: str, limit: int = 40) -> None:
+    crumb = Path(diag_dir) / "pytest-breadcrumb.txt"
+    try:
+        if not crumb.is_file():
+            return
+        lines = crumb.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    print(f"[ci_shards] {crumb} tail ({min(len(lines), limit)}/{len(lines)}):", flush=True)
+    for line in lines[-limit:]:
+        print(line, flush=True)
+
+
 def _run(paths: list[str], child_env: dict[str, str]) -> tuple[int, Counter[str] | None]:
     """同一 pytest 子进程写机器账目，原样保留退出码与控制台输出。
 
@@ -246,13 +297,23 @@ def _run(paths: list[str], child_env: dict[str, str]) -> tuple[int, Counter[str]
     直接写 fd 的原生崩溃文本；Windows/macOS 保持默认 fd 捕获。捕获参数位于 `-q` 之前，
     `-q` 之后只有纯测试路径（父进程核账与守卫测试按这一约定切分参数）。
     """
+    run_env = dict(child_env)
+    base_diag = run_env.get("DSPET_TEST_DIAG_DIR", "").strip()
+    if not base_diag and run_env.get("GITHUB_ACTIONS") == "true":
+        base_diag = os.path.join(run_env.get("RUNNER_TEMP") or tempfile.gettempdir(),
+                                 "dspet-pytest-diag")
+    diag_dir = os.path.join(base_diag, f"run-{os.getpid()}-{uuid.uuid4().hex[:8]}") if base_diag else ""
+    if diag_dir:
+        run_env["DSPET_TEST_DIAG_DIR"] = diag_dir
     with tempfile.TemporaryDirectory(prefix="ci-shards-") as directory:
         report = Path(directory) / "pytest.xml"
         capture = ["--capture=tee-sys"] if sys.platform.startswith("linux") else []
-        code = subprocess.call(
-            [sys.executable, "-m", "pytest", f"--junitxml={report}", *capture, "-q", *paths],
-            env=child_env,
-        )
+        argv = [sys.executable, "-u", "-m", "pytest", f"--junitxml={report}",
+                *capture, "-o", f"faulthandler_timeout={TEST_FAULTHANDLER_TIMEOUT_S}",
+                "-q", *paths]
+        code = _call_pytest(argv, env=run_env)
+        if code != 0 and diag_dir:
+            _print_breadcrumb_tail(diag_dir)
         return code, _report_counts(report)
 
 

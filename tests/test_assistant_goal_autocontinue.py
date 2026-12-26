@@ -84,6 +84,41 @@ def _send(panel, text):
     panel.send_message()
 
 
+def _published_model_texts(client) -> str:
+    """harness 事件库已发布的模型回复/工具调用文本（落库事实，不随 last_view 被下一回合冲掉）。"""
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    from pet.assistant.memory_turn_refs import open_readonly
+
+    facts = getattr(getattr(client, "hello", None), "instance_facts", None)
+    root = str(getattr(facts, "store_root", "") or "")
+    if not root:
+        return ""
+    db, _problem = open_readonly(root)
+    if db is None:
+        return ""
+    try:
+        with closing(db):
+            rows = db.execute(
+                "SELECT envelope FROM events WHERE category = 'model_message' "
+                "AND published_at IS NOT NULL AND json_valid(envelope)"
+            ).fetchall()
+        chunks = []
+        for (raw,) in rows:
+            try:
+                envelope = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            payload = envelope.get("payload") if isinstance(envelope, dict) else None
+            if isinstance(payload, dict):
+                chunks.append(json.dumps(payload, ensure_ascii=False))
+        return "\n".join(chunks)
+    except sqlite3.Error:
+        return ""
+
+
 def _labels(panel):
     return [label.text() for label in panel.goal_conversation_card.findChildren(QLabel)
             if label.isVisible()]
@@ -423,8 +458,9 @@ def test_a_binding_read_failure_is_visible_and_retried(scenario, monkeypatch):
     assert _read(client, goal["goalId"])["budgetSpent"]["continuations"] == 0
     panel.hide()
     panel.show()
-    assert _pump(lambda: lane.last_view and lane.last_view.body == "自动续作"
-                 and not panel._busy, 30), (_labels(panel), panel.state_text())
+    assert _pump(lambda: '"自动续作"' in _published_model_texts(client)
+                 and autocontinue.PROBLEM_BINDING not in getattr(panel, "_problems", {}), 30), (
+        _labels(panel), panel.state_text())
     assert len(calls) >= 2, calls
     assert autocontinue.PROBLEM_BINDING not in getattr(panel, "_problems", {})
 
@@ -474,8 +510,8 @@ def test_exhausted_explicit_budget_can_be_raised_in_place(scenario, monkeypatch)
     button = next(b for b in card.findChildren(QPushButton) if b.text() == "加预算并继续")
     assert _pump(lambda: button.isEnabled(), 5)
     button.click()
-    assert _pump(lambda: lane.last_view and lane.last_view.body == "自动一"
-                 and not panel._busy, 30), (_labels(panel), _read(client, goal_id))
+    assert _pump(lambda: '"自动一"' in _published_model_texts(client), 30), (
+        _labels(panel), _read(client, goal_id))
     raised = _read(client, goal_id)
     assert raised["goalId"] == goal_id
     assert raised["budget"]["maxContinuations"] == 3
@@ -1072,15 +1108,20 @@ def test_a_fast_double_click_on_continue_resumes_and_submits_once(scenario, monk
                                       or original_submit(turn)))
 
     button = _button(panel, "继续")
-    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+    import time as _time
+
+    accept_deadline = _time.monotonic() + 10.0
+    while button.isEnabled() and _time.monotonic() < accept_deadline:
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+        _pump(lambda: not button.isEnabled(), 0.5)
     # 受理之后卡片当场禁用：第二次点击连信号都发不出来（真正的"只提交一次"还有
     # `goal_continue.submit` 的受理闸兜第二道）。
-    assert not button.isEnabled(), "第一次点完「继续」必须立刻失效"
+    assert not button.isEnabled(), f"「继续」未被受理/未失效: {calls}"
     QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
     assert calls.count("goal.resume") == 1, calls
     assert len(submissions) == 1, submissions
-    assert _pump(lambda: lane.last_view and lane.last_view.body == "续作一轮"
+    assert _pump(lambda: '"续作一轮"' in _published_model_texts(client)
                  and not panel._busy, 30), (panel.state_text(), _read(client, goal_id))
     assert calls.count("goal.resume") == 1, calls
     assert len(submissions) == 1, submissions

@@ -40,8 +40,11 @@ def records(bubble) -> tuple[str, list]:
     step strip's lines. Success, failure and stop all go through here, so the persisted
     evidence has exactly one shape regardless of how the turn ended.
     """
-    reasoning, activity = bubble.thinking.record
-    return reasoning, list(activity) + [line for line in bubble.steps_text().splitlines()]
+    thinking = getattr(bubble, "thinking", None)
+    record = getattr(thinking, "record", None) if thinking is not None else None
+    reasoning, activity = record if record is not None else ("", [])
+    steps = bubble.steps_text() if bubble.steps_text is not None else ""
+    return reasoning, list(activity) + [line for line in str(steps or "").splitlines()]
 
 
 def split(activity) -> tuple[list, list]:

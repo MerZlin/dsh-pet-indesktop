@@ -393,7 +393,7 @@ def _close_probe_socket(sock) -> None:
     except Exception:  # noqa: BLE001 - 未 connect 或已关闭时 shutdown 失败属正常
         pass
     try:
-        sock._real_close()
+        _socket.socket.close(sock)
     except Exception:  # noqa: BLE001 - C 层 _socket.close 对同一对象幂等，不关复用 fd
         pass
 
@@ -447,7 +447,7 @@ def _probe_open_tcp_socket(address, timeout, source_address, ctx):
             with ctx["lock"]:
                 ctx["active_sockets"].pop(sock, None)
             try:
-                sock._real_close()
+                _socket.socket.close(sock)
             except Exception:  # noqa: BLE001
                 pass
             if ctx["is_cancelled"]() or ctx["flags"]["cancel_closed"]:

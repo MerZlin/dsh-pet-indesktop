@@ -6396,7 +6396,8 @@ class AssistantPanel(
         if bubble is None:
             return
         if kind == "reasoning":
-            bubble.thinking.append_reasoning(text)
+            if bubble.thinking is not None:
+                bubble.thinking.append_reasoning(text)
         else:
             # P1-2：计划模式拦住执行侧工具时，旁白行里带的是原因码
             # （`plan_mode_readonly`）。在**上屏与落盘之前**换成人话——用户看到的是一句

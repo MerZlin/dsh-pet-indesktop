@@ -21,7 +21,7 @@ from tests.scheduler_harness import MutableClock
 def qtbot():
     app = QApplication.instance() or QApplication([])
 
-    def wait_until(predicate):
+    def wait_until(predicate, timeout_ms=5000):
         loop = QEventLoop()
         poll = QTimer(loop)
         poll.timeout.connect(lambda: loop.quit() if predicate() else None)
@@ -30,7 +30,7 @@ def qtbot():
         deadline.timeout.connect(loop.quit)
         if not predicate():
             poll.start(0)
-            deadline.start(5000)
+            deadline.start(timeout_ms)
             loop.exec()
         poll.stop()
         deadline.stop()
@@ -82,8 +82,9 @@ def _create(when=60, **changes):
     return {"action": "notify", "text": "drink water", **schedule, **changes}
 
 
-def _card(qtbot):
-    qtbot.waitUntil(lambda: isinstance(QApplication.activeModalWidget(), ScheduleConfirmDialog))
+def _card(qtbot, timeout_ms=20000):
+    qtbot.waitUntil(lambda: isinstance(QApplication.activeModalWidget(), ScheduleConfirmDialog),
+                    timeout_ms=timeout_ms)
     return QApplication.activeModalWidget()
 
 

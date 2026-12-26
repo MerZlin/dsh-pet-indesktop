@@ -1375,6 +1375,8 @@ def test_gui_ticks_stay_under_100ms_while_a_tool_runs_in_the_worker(tmp_path, qa
             break
     while service.has_running_workers() and time.monotonic() < deadline:
         loop.processEvents(QEventLoop.AllEvents, 10)
+    while time.perf_counter() - started < 0.15 and time.monotonic() < deadline:
+        loop.processEvents(QEventLoop.AllEvents, 10)
     timer.stop()
     elapsed = time.perf_counter() - started
     assert finished.is_set(), "worker 没有在预算内结束"

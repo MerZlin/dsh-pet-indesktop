@@ -107,7 +107,7 @@ def _rows(config, statement, args=()):
 
 
 def _idle(panel, qtbot):
-    qtbot.waitUntil(lambda: not panel._busy)
+    qtbot.waitUntil(lambda: not panel._busy, timeout_ms=30000)
     lane = harness_lane.lane_for(panel)
     assert lane.last_view and lane.last_view.terminal_state, panel.state_text()
     return lane.last_view

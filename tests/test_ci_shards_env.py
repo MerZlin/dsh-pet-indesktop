@@ -37,7 +37,7 @@ def test_collection_and_shards_inherit_harness_override(monkeypatch, override):
 
     monkeypatch.setattr(ci_shards, "_resolve_identity", resolve)
     monkeypatch.setattr(ci_shards.subprocess, "run", collect)
-    monkeypatch.setattr(ci_shards.subprocess, "call", run_shard)
+    monkeypatch.setattr(ci_shards, "_call_pytest", run_shard)
     assert ci_shards.main() == 0
     assert child_overrides == [override] * (
         2 + 3 * ci_shards.SHARDS + len(ci_shards.ISOLATED_FAMILIES))

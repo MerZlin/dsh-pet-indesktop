@@ -4082,13 +4082,20 @@ class TestInstallFinishedGuard:
             lambda *a, **kw: QMessageBox.StandardButton.Yes,
         )
 
+        entered = threading.Event()
+        release = threading.Event()
+
         def boom(cls):
+            entered.set()
+            release.wait(timeout=5.0)
             raise RuntimeError("磁盘写坏了")
 
         monkeypatch.setattr(DshMonitor, "install_bridge", classmethod(boom))
 
         mgr.set_enabled("dsh", True)
+        assert entered.wait(timeout=5.0), "安装线程未进入桩函数"
         install_thread = self._install_thread()
+        release.set()
         install_thread.join(timeout=5.0)
         assert not install_thread.is_alive(), "安装线程没有收尾"
         deadline = time.monotonic() + 3.0

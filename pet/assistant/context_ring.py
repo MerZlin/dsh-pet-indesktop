@@ -1324,12 +1324,16 @@ class ContextRingButton(QWidget):
 
     def _return_focus(self) -> None:
         """Esc / 选中之后把焦点还给环（一次性浮层，不留悬空焦点）。"""
-        if self.isVisible():
+        from shiboken6 import isValid
+
+        if isValid(self) and self.isVisible():
             self.setFocus(Qt.FocusReason.PopupFocusReason)
-        QTimer.singleShot(0, self._focus_after_sheet_close)
+        QTimer.singleShot(0, self, self._focus_after_sheet_close)
 
     def _focus_after_sheet_close(self) -> None:
-        if self.isVisible() and self.isEnabled():
+        from shiboken6 import isValid
+
+        if isValid(self) and self.isVisible() and self.isEnabled():
             self.setFocus(Qt.FocusReason.PopupFocusReason)
 
 

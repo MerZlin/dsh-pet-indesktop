@@ -731,6 +731,9 @@ for thread in pool:
 print("CHILD_POOL_AFTER %d" % len(fc._shared_threads))
 print("CHILD_FINISHED_AFTER %d" % sum(1 for t in pool if t.isFinished()))
 print("CHILD_RUNNING_AFTER %d" % sum(1 for t in pool if t.isRunning()))
+native_deadline = time.monotonic() + 3.0
+while process.num_threads() - baseline_native != 0 and time.monotonic() < native_deadline:
+    time.sleep(0.02)
 print("CHILD_NATIVE_DELTA_AFTER %d" % (process.num_threads() - baseline_native))
 print("CHILD_PYTHON_THREADS_AFTER %d" % len(threading.enumerate()))
 print("CHILD_END")

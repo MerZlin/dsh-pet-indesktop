@@ -351,7 +351,7 @@ class TestPrTestCaptureAndFailureDiagnostics:
         seen: list[list[str]] = []
         monkeypatch.setattr(ci_shards, "sys", SimpleNamespace(
             platform=platform_value, executable=_sys.executable))
-        monkeypatch.setattr(ci_shards.subprocess, "call",
+        monkeypatch.setattr(ci_shards, "_call_pytest",
                            lambda args, *, env: seen.append(list(args)) or 0)
         monkeypatch.setattr(ci_shards, "_report_counts", lambda _p: None)
         ci_shards._run(["tests/test_probe.py"], {})
@@ -863,7 +863,7 @@ class TestWindowsShardRunner:
         mod = self._ci_shards(monkeypatch)
         monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
             returncode=3, stdout="ERROR tests/test_x.py - RuntimeError: boom"))
-        monkeypatch.setattr(mod.subprocess, "call", self._refuse_child)
+        monkeypatch.setattr(mod, "_call_pytest", self._refuse_child)
         with pytest.raises(SystemExit) as excinfo:
             mod.main()
         assert "收集失败" in str(excinfo.value)
@@ -874,7 +874,7 @@ class TestWindowsShardRunner:
         mod = self._ci_shards(monkeypatch)
         monkeypatch.setattr(mod.subprocess, "run", lambda *_a, **_k: SimpleNamespace(
             returncode=0, stdout="no tests ran in 0.01s\n"))
-        monkeypatch.setattr(mod.subprocess, "call", self._refuse_child)
+        monkeypatch.setattr(mod, "_call_pytest", self._refuse_child)
         with pytest.raises(SystemExit) as excinfo:
             mod.main()
         assert "0 条用例" in str(excinfo.value)
@@ -909,7 +909,7 @@ class TestWindowsShardRunner:
             return 1 if args[-1] == crash_nodes[1] else 0
 
         monkeypatch.setattr(mod.subprocess, "run", collect)
-        monkeypatch.setattr(mod.subprocess, "call", run)
+        monkeypatch.setattr(mod, "_call_pytest", run)
         assert mod.main() == 1
         crash_runs = [args[args.index("-q") + 1:] for args in calls
                       if any(node in args for node in crash_nodes)]
@@ -930,7 +930,7 @@ class TestWindowsShardRunner:
             return 0
 
         monkeypatch.setattr(mod.subprocess, "run", collect)
-        monkeypatch.setattr(mod.subprocess, "call", run)
+        monkeypatch.setattr(mod, "_call_pytest", run)
         assert mod.main() == 0
         targets = [target for args in calls for target in args[args.index("-q") + 1:]]
         executed = [node for target in targets

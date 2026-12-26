@@ -832,6 +832,7 @@ real = heavy_imports._run_import
 def spy(name):
     if threading.current_thread().name != "MainThread":
         offthread.append((name, threading.current_thread().name))
+    time.sleep(0.05)
     return real(name)
 
 
