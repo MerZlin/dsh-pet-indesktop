@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import os
+from types import SimpleNamespace
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -34,11 +35,13 @@ import tests.test_overlay_independent_screens as indep
 from pet.config import Config
 from pet.overlay_shell import OverlayShell
 from pet.pet_sprite import PetSprite
+from pet.sprite_edge_probe import OFF
 from tests.test_overlay_hosts_multiscreen import (
     _hittable, _move, _press, _release)
 from tests.test_overlay_independent_screens import (
     _child, _pets, _profile, _teardown)
 from tests.test_overlay_screen_migration import FakeScreen
+from tests.test_sprite_collision_edge_probe import ASSETS, _School
 
 app = QApplication.instance() or QApplication([])
 
@@ -389,6 +392,75 @@ def test_child_without_memory_does_not_follow_the_main_pet(tmp_path, monkeypatch
             "没换过屏的子宠不许跟着主宠跑到副屏")
     finally:
         _teardown(revived)
+
+
+@pytest.mark.parametrize("allow_cross_screen", [False, True])
+def test_peek_under_pressure_saves_visible_geometry_without_reassigning_screen(
+        tmp_path, monkeypatch, allow_cross_screen):
+    primary, secondary = two_screens()
+    _install(monkeypatch, [primary, secondary])
+    cfg = _config(tmp_path, allow_cross_screen=allow_cross_screen, edge_probe_enabled=True)
+    _seed_two_pets(cfg.dir, slot0_screen="DISPLAY1", slot1_screen="DISPLAY2")
+
+    def library(_self, _character_id):
+        lib = indep.fac.RichLibrary()
+        lib.character_id = "shenshen"
+        lib.geometry_root = ASSETS / "shenshen" / "videos"
+        return lib
+
+    monkeypatch.setattr(indep._Instance, "_create_library", library)
+    from pet import sprite_collision, sprite_edge_probe
+
+    now = [0.0]
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+    monkeypatch.setattr(sprite_edge_probe, "time", clock)
+    monkeypatch.setattr(sprite_collision, "time", clock)
+    shell = _shell(cfg, primary)
+    try:
+        main = shell.sprite
+        host = shell.host_for_sprite(main)
+        bounds = main.bounds.toRect()
+
+        def advance(dt):
+            now[0] += dt
+            shell._advance_screen_sync(dt)
+
+        school = _School("left", bounds=bounds, main=main, host=host, advance_screen_sync=advance)
+        assert shell._screen_of_sprite(main) is primary
+        preexisting = set(_pets(shell))
+        for _ in range(3):
+            shell.spawn_pet()
+        pressers = [sprite for sprite in _pets(shell) if sprite not in preexisting]
+        assert len(pressers) == 3
+        widths = school.pressure(pressers)
+        assert min(widths) > 0
+        assert host.probe.mode_of(main) == OFF
+        assert bounds.contains(main.body_rect())
+        assert shell._screen_of_sprite(main) is primary
+        shell.save_position()
+        shell.save_spawned_positions()
+        profile = _profile(cfg.dir, "slot-0")
+        measured = shell._sprite_geometry(main, shell._screen_rect(primary))
+        assert profile["screen_name"] == "DISPLAY1"
+        assert (profile["rx"], profile["ry"]) == (measured["rx"], measured["ry"])
+        assert 0.0 <= profile["rx"] <= 1.0
+        other = _profile(cfg.dir, "slot-1")
+        assert other["screen_name"] == "DISPLAY2"
+        assert shell._screen_of_sprite(shell._sprite_for_slot(1)) is (secondary if allow_cross_screen else primary)
+        if not allow_cross_screen:
+            assert (other["rx"], other["ry"]) == (0.25, 0.75)
+    finally:
+        _teardown(shell)
+
+    restored = _shell(cfg, primary)
+    try:
+        main = restored.sprite
+        host = restored.host_for_sprite(main)
+        assert restored._screen_of_sprite(main) is primary
+        assert host.probe.mode_of(main) == OFF
+        assert host.bounds.contains(main.body_rect())
+    finally:
+        _teardown(restored)
 
 
 def test_a_temporarily_missing_screen_keeps_the_remembered_assignment(

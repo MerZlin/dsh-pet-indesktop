@@ -53,9 +53,9 @@ pytestmark = pytest.mark.usefixtures("non_macos_overlay_topology")
 ])
 def test_macos_unit_dpr_screens_use_separate_windows(
         tmp_path, monkeypatch, cross_screen, count, expected):
-    import pet.overlay_shell as overlay_mod
+    from pet import platform_facts
 
-    monkeypatch.setattr(overlay_mod, "_IS_MACOS", True, raising=False)
+    monkeypatch.setattr(platform_facts, "is_macos", lambda: True)
     main = FakeScreen((0, 0, 1920, 1080), (0, 30, 1920, 1010), name="MAIN")
     left = FakeScreen((-1920, 0, 1920, 1080), (-1920, 30, 1920, 1010), name="LEFT")
     _install_screens(monkeypatch, *(main, left)[:count])

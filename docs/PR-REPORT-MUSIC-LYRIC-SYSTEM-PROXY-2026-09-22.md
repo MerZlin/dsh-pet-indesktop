@@ -81,7 +81,7 @@
 
 ### 未改动（故意）
 
-- `pet/voice_chime_service.py`（edge-tts 合成）、`pet/self_talk_voice.py`（本机 CosyVoice 预缓存）、
+- `pet/voice/chime_service.py`（edge-tts 合成）、`pet/self_talk_voice.py`（本机 CosyVoice 预缓存）、
   `pet/click_sound.py`（音效，且它**不联网**）、`pet/balance.py`、`pet/updater.py`、
   `pet/vision.py` 的代理行为**一律不动**：实测更新清单只有走代理才通、TTS 端点直连也
   可用，所以"一刀切绕过代理"会踩坏别的功能（逐条数字见

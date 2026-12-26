@@ -34,5 +34,6 @@ def test_importing_media_modules_installs_hide_patch():
 
 def test_install_is_noop_off_windows(monkeypatch):
     monkeypatch.setattr(ffmpeg_hide, "_INSTALLED", False)
-    monkeypatch.setattr(ffmpeg_hide.sys, "platform", "linux")
+    # 平台事实的唯一 seam：模块已不 import sys，判定走 pet.platform_facts（F5）。
+    monkeypatch.setattr(ffmpeg_hide.platform_facts, "is_windows", lambda: False)
     assert ffmpeg_hide.install() is False

@@ -2,7 +2,7 @@
 """OverlayShell.eventFilter 快路径回归（offscreen）：应用级 Esc 兜底契约 + 零白跑。
 
 背景（实机 py-spy，120s 窗口、3 sprite 持续运动）：该过滤器由
-``self.app.installEventFilter(self)``（overlay_shell.py:2501）注册在
+``self.app.installEventFilter(self)``（``pet/overlay_shell.py``）注册在
 QApplication 上，每个事件（110Hz 重绘 + 定时器 + 输入，每秒数千个）都要过
 一遍 Python，占 GUI 线程 9.4%——而其中只有「弹弓瞄准中按 Esc」才需要动手。
 本轮把它改成快路径：非 KeyPress 第一行直接 ``return False``，不再走
@@ -65,6 +65,14 @@ class _FakeClip(QObject):
 
     def stop(self):
         return True
+
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
 
 
 class _ClipLibrary(FakeLibrary):

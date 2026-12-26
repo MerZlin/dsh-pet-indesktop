@@ -30,12 +30,11 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import sys
 import threading
 
-logger = logging.getLogger(__name__)
+from . import platform_facts
 
-_IS_WINDOWS = sys.platform == 'win32'
+logger = logging.getLogger(__name__)
 
 # JobObjectExtendedLimitInformation（winnt.h 的枚举序号；传给
 # SetInformationJobObject 的 JobObjectInfoClass 参数）
@@ -114,7 +113,7 @@ def _api():
 def _ensure_job():
     """创建并配置单例 job（幂等）；失败返回 None 并只告警一次。"""
     global _job_handle, _configure_failed
-    if not _IS_WINDOWS or _configure_failed:
+    if not platform_facts.is_windows() or _configure_failed:
         return _job_handle
     with _lock:
         if _job_handle is not None or _configure_failed:
@@ -156,7 +155,7 @@ def adopt(proc) -> bool:
       与读者线程对 Popen 的独占所有权纪律不冲突（纯内核句柄操作）。
     - 进程已退出 / 句柄不可得：返回 False（进程已死，无需再杀），不抛异常。
     """
-    if not _IS_WINDOWS or proc is None:
+    if not platform_facts.is_windows() or proc is None:
         return False
     handle = _ensure_job()
     if handle is None:

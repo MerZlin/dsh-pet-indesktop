@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """弹弓蓄力瞄准（单合成窗架构移植）：拖拽中右键进瞄准 / 松左键发射 / Esc·右键取消。
 
-旧窗口路径蓝本（只读参考，本刀不改）：pet/window.py:2987-3087
+旧窗口路径蓝本（只读参考，本刀不改）：``pet/window.py`` 的滑弓段（``PetWindow._enter_slingshot`` … ``PetWindow._launch_slingshot``）
 （``_enter_slingshot`` / ``_update_slingshot_aim`` / ``_cancel_slingshot_to_anchor``
 / ``_cancel_slingshot_to_drag`` / ``_launch_slingshot``）与 paintEvent:2367-2413
 （橡皮带 + 轨迹预览）。参数与数学**不复制**：拉拽距离上下限、初速曲线、
@@ -86,7 +86,7 @@ def _point(value) -> QPointF:
 
 
 def trajectory_anchor(character_rect: QRect, launch: QPointF) -> QPointF:
-    """角色中心沿 ``launch`` 方向射出可见矩形的交点（旧 window.py:2959-2975 同式）。
+    """角色中心沿 ``launch`` 方向射出可见矩形的交点（旧 ``window.py::PetWindow._slingshot_trajectory_anchor`` 同式）。
 
     轨迹预览的起点：橡皮带把角色拉向一边，弹射方向是 ``pull`` 的反向……
     注意旧机口径就是「沿 pull 方向」——``pull = 锚点光标 - 当前光标``，
@@ -209,7 +209,7 @@ class SlingshotController:
         return math.hypot(self._pull.x(), self._pull.y())
 
     def progress(self) -> float:
-        """蓄力进度 0..1（旧 window.py:2916-2919 同式：拉拽长度 / 上限）。"""
+        """蓄力进度 0..1（旧 ``window.py::PetWindow._slingshot_progress`` 同式：拉拽长度 / 上限）。"""
         maximum = self._max_distance()
         distance = min(self.pull_length(), maximum)
         return max(0.0, min(1.0, distance / max(1.0, maximum)))
@@ -330,6 +330,7 @@ class SlingshotController:
             snap = getattr(sprite, "_snap_into_screen_if_needed", None)
             if callable(snap):
                 snap()
+            sprite.user_throw = False
             sprite.interaction_state = INTERACTION_NORMAL
         if progress > 0.0:
             self._write(sprite, "squash")            # 旧 _start_slingshot_rebound 回弹反馈
@@ -362,6 +363,7 @@ class SlingshotController:
         self._write(sprite, "set_pos", anchor)
         self._write(sprite, "set_velocity",
                     QPointF(pull.x() / length * speed, pull.y() / length * speed))
+        sprite.user_throw = True
         sprite.interaction_state = INTERACTION_THROWN
         if progress > 0.0:
             self._write(sprite, "squash")            # 旧 _start_slingshot_rebound 回弹反馈
@@ -371,7 +373,7 @@ class SlingshotController:
     def band(self) -> tuple[QPointF, QPointF] | None:
         """橡皮带两端：(角色身体框朝光标一侧的边缘, 当前光标)。
 
-        旧 ``_slingshot_band_points``（window.py:2977-2985）同式：起点 = 角色中心
+        旧 ``_slingshot_band_points``（``window.py::PetWindow._slingshot_band_points``）同式：起点 = 角色中心
         沿「中心→光标」方向射出可见矩形的交点；终点 = 真实光标（拉拽超上限时
         也不回缩，观感上「拉到头了」）。
         """

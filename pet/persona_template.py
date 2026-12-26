@@ -9,7 +9,7 @@ from .persona_phrases import phrase_keys
 
 TEMPLATE_VERSION = "persona-phrases/v1"
 
-# 显式注入的展示参数：每个 key 渲染时由调用点（pet/agent_link.py、pet/app.py）
+# 显式注入的展示参数：每个 key 渲染时由调用点（pet/agent_link/__init__.py、pet/app.py）
 # 直接以 kwargs 传入，保证可用。上游记录附带字段见 UPSTREAM_FIELDS。
 # 对齐审计见 docs/PERSONA-TEMPLATE-FIELD-ALIGNMENT-2026-09-05.md。
 VARIABLES = {

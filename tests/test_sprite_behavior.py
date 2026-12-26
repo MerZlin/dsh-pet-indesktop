@@ -83,6 +83,14 @@ class FakeClip(QObject):
     def stop(self):
         self.started = False
 
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
+
 
 class FakeLibrary:
     """轻量库协议：直接暴露 idles/turns/moves/clicks 池属性（无 names()）。"""
@@ -413,7 +421,7 @@ def test_drag_release_not_taken_over_when_thrown():
 def test_probe_session_degrades_acts_bucket_to_idle():
     """F7：探头会话期间 acts 桶降级 idle（只允许待机/转向）。
 
-    旧实现 window_optional_services.py:223-233 _effects_filter_switch：会话
+    旧实现 window_optional_services.py::WindowFeatureGateMixin._effects_filter_switch _effects_filter_switch：会话
     期间非 idle/turn 的动画请求一律降级随机待机。
     """
     lib = _library_with_acts()
@@ -492,7 +500,7 @@ def test_bind_failure_builds_no_move_plan():
 
 
 def test_bind_failure_falls_back_to_acts_pool():
-    """F6：开播失败走旧机同款回退链（window.py:2740 _switch 失败 → acts 池）。"""
+    """F6：开播失败走旧机同款回退链（window_playback.py::WindowPlaybackMixin._switch _switch 失败 → acts 池）。"""
     lib = _library_with_acts()
     sprite = _make_sprite(lib, facing="right")
     c = BehaviorController(BOUNDS, rng=ScriptedRng(rolls=(0.99,), ints=(100, 0), choices=(1,)))
@@ -544,7 +552,7 @@ def test_play_move_once_bind_failure_returns_false():
 def test_capture_marks_suspended_and_drops_move_plan_on_return():
     """F5：接管期间打 suspended；回到 normal 后移动态收口回待机，绝不 snap。
 
-    旧实现 window.py:4174-4177 _enter_physics_mode→_cancel_move：物理接管
+    旧实现 ``window.py::PetWindow._enter_physics_mode``→``::PetWindow._cancel_move``：物理接管
     即撤销自主移动计划，否则松手后 elapsed 继续累加、一到 duration 就
     set_pos(旧目标) 瞬移。
     """
@@ -747,7 +755,7 @@ def test_anim_of_reports_bound_clip_without_changing_click_contract():
 
 
 def test_play_once_rejects_name_outside_library():
-    """``play_once`` 入口守卫（旧 window.py:1624-1629）：动画名不在素材库
+    """``play_once`` 入口守卫（``window_playback.py::WindowPlaybackMixin._switch``）：动画名不在素材库
     → 直接失败，绝不置 ACTS。
 
     缺这道守卫时 ``library.movie()`` 抛的 KeyError 虽被壳吞掉，但

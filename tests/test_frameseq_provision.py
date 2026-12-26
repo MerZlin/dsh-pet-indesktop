@@ -70,6 +70,7 @@ from PySide6.QtCore import QLockFile
 from PySide6.QtWidgets import QApplication
 
 from pet import frameseq_provision as fp
+from pet import platform_facts
 from pet import library as library_mod
 from pet.library import MovieLibrary
 from pet.webm_clip import set_session_ending
@@ -591,6 +592,30 @@ def test_convert_clip_idempotent_skip(tmp_path, monkeypatch):
     assert fp.is_complete(out_dir, sha=fp.source_sha256(webm)) is True
 
 
+def test_convert_clip_idempotent_skip_reclaims_leftover_tmp(tmp_path, monkeypatch):
+    """幂等跳过也要回收同名 ``<世代名>.tmp/``：否则它再也没人清。
+
+    半成品只在两条路上被清：进入转换（建 tmp 前）与转换收尾（失败/取消）。世代
+    完好时两条路都不走 ⇒ 上一次被打断的 tmp 永久残留——它既不在世代命名空间里
+    （``scan_generations`` 只认 ``<stem>.g<戳>``）、也不进清扫候选。仓库里那个
+    107 帧的 ``.tmp`` 就是这样活过一整天的（缓存垃圾，不是"半个目标"）。
+    """
+    videos, frameseq = _make_pack(tmp_path, {"idle": ["a.webm"]})
+    webm = videos / "idle" / "a.webm"
+    out_dir = fp.clip_out_dir(webm, videos, frameseq)
+    _install_fake_ffmpeg(monkeypatch)
+    assert fp.convert_clip(webm, out_dir) == (True, "")
+    tmp_dir = out_dir.with_name(out_dir.name + fp.TMP_SUFFIX)
+    _write_frames(tmp_dir, 107)                     # 上一轮被打断的半成品
+    (tmp_dir / "meta.json").write_bytes(b"{}")
+
+    calls = _install_fake_ffmpeg(monkeypatch)
+    assert fp.convert_clip(webm, out_dir) == (False, "")   # 幂等跳过，不重转
+    assert calls == []
+    assert out_dir.is_dir() and fp.is_complete(out_dir, sha=fp.source_sha256(webm)) is True
+    assert not tmp_dir.exists()                     # 半成品必须回收
+
+
 def test_convert_clip_discards_output_when_source_identity_drifts(tmp_path, monkeypatch):
     """转换期间源被同尺寸 + mtime 复原地换掉：产物丢弃，绝不发布戳与帧不符的世代。
 
@@ -698,6 +723,65 @@ def test_convert_clip_publish_rename_failure_keeps_old_target(tmp_path, monkeypa
     assert fp.is_complete(out_dir) is False      # 复位的是旧内容，不是半成品
     assert not aside.exists()                    # 不留 .replacing 残壳
     assert not out_dir.with_name(out_dir.name + fp.TMP_SUFFIX).exists()
+
+
+def _die_on_move_aside(monkeypatch, target: Path) -> list:
+    """桩 ``os.rename``：让「旧目标 → ``.replacing``」这一步**进程直接死掉**。
+
+    发布序列是 ``旧目标 → .replacing`` 然后 ``新 tmp → 目标``。两次 rename 之间是
+    目标目录不存在的唯一窗口（旧世代已改名、新世代还没就位），也是产品在 fresh /
+    路由用例里被 kill 时最可能的落点。``KeyboardInterrupt`` 就是"没人执行后面的
+    回滚"的确定性形态：真正的 kill 与断电都不会留下回滚。
+    """
+    real_rename = os.rename
+    aside = target.with_name(target.name + fp.REPLACE_SUFFIX)
+    attempts: list = []
+
+    def _rename(src, dst):
+        attempts.append((Path(src), Path(dst)))
+        if Path(dst) == aside:
+            real_rename(src, dst)              # 这一步真的做了……
+            raise KeyboardInterrupt("killed inside the publish window")   # ……然后进程没了
+        return real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", _rename)
+    return attempts
+
+def test_a_kill_between_aside_and_publish_leaves_the_old_generation_recoverable(
+        tmp_path, monkeypatch):
+    """发布窗口被杀：旧世代必须能在重启后被恢复，而不是既选不中也删不掉。
+
+    被杀时的现场是「目标不存在、``.replacing`` 里那份旧世代是完整的、``.tmp`` 里
+    还有一份没发布的半成品」。``.replacing`` 不在世代命名空间里（``scan_generations``
+    只认 ``<stem>.g<戳>``），所以它既不会被采纳、也不会被清扫——不恢复的话，这个
+    clip 每轮都被当成"没有可用世代"重转一份（冷集几分钟），旧缓存永远躺在盘上。
+    """
+    videos, frameseq = _make_pack(tmp_path, {"idle": ["a.webm"]})
+    webm = videos / "idle" / "a.webm"
+    out_dir = _stamped(webm, videos, frameseq)
+    aside = out_dir.with_name(out_dir.name + fp.REPLACE_SUFFIX)
+    assert fp.is_complete(out_dir) is True
+    calls = _install_fake_ffmpeg(monkeypatch)
+    attempts = _die_on_move_aside(monkeypatch, out_dir)
+
+    with pytest.raises(KeyboardInterrupt):
+        fp.convert_clip(webm, out_dir, force=True)     # 维修/重建形态
+
+    # 被杀时的现场：目标空着，新旧两份都在盘上但都不叫目标名。
+    assert [dst for _src, dst in attempts] == [aside]
+    assert len(calls) == 1
+    assert not out_dir.exists()
+    assert fp.frames_on_disk(aside) == FRAME_COUNT
+
+    # 重启后的下一轮供给：先恢复，再走采纳闸门——**绝不重转**。
+    restarted = _install_fake_ffmpeg(monkeypatch, fail=True)
+    converted, err = fp.convert_clip(webm, out_dir)
+
+    assert (converted, err) == (False, "")
+    assert restarted == []                        # 一次 ffmpeg 都没起手 = 没有重转
+    assert fp.is_complete(out_dir) is True
+    assert fp.frames_on_disk(out_dir) == FRAME_COUNT
+    assert not aside.exists()                     # 不是"再拷一份"，是挪回原位
 
 
 def test_convert_clip_recovers_from_stray_workbench_file(tmp_path, monkeypatch):
@@ -933,6 +1017,58 @@ def test_sweep_does_not_scan_frame_hashes(tmp_path, monkeypatch):
 
     monkeypatch.setattr("builtins.open", _no_reads)
     assert fp.sweep_retired(videos, frameseq) == [gen]
+
+
+def test_sweep_refuses_when_keep_set_is_empty_but_tree_holds_valid_generations(
+        tmp_path, caplog):
+    """根参数失配（keep 集算成另一棵树）⇒ **拒绝清扫**，当前世代一帧都不许删。
+
+    ``sweep_retired`` 的 keep 集完全来自传入的 ``videos_dir``（见 ``_current_dirs``）：
+    传错一棵树 ⇒ keep 集为空 ⇒ 每一个满宽限的退役世代都是"待清扫候选"——包括当前
+    世代（它带着回朝遗留的旧标记时正是候选）。这不是假想形态：A3 已真复现"每代都
+    带满龄标记 + ``videos_dir`` 失配 ⇒ 删光当前世代"。自检判据是「当前世代集为空、
+    而树里仍有带合法身份 meta 的世代」这个异常形态——不是"一个都不许删"。
+    """
+    videos, frameseq = _make_pack(tmp_path, {"idle": ["a.webm"]})
+    webm = videos / "idle" / "a.webm"
+    current = _stamped(webm, videos, frameseq)              # 当前世代的完好产物
+    older = _past_generation(webm, videos, frameseq)        # 上一版源的世代
+    for gen in (current, older):                            # 回朝遗留的旧标记：已满龄
+        assert fp.mark_retired(gen) is True
+        _age(fp.retired_marker(gen), days=2.0)
+
+    wrong_videos = tmp_path / "another-tree" / "videos"     # 失配的素材根：一个 webm 都没有
+    wrong_videos.mkdir(parents=True)
+    caplog.set_level(logging.WARNING, logger=fp.logger.name)
+
+    assert fp.sweep_retired(wrong_videos, frameseq) == []
+
+    assert current.is_dir() and fp.frames_on_disk(current) == FRAME_COUNT
+    assert older.is_dir() and fp.frames_on_disk(older) == FRAME_COUNT
+    assert current.is_dir() and fp.is_complete(current) is True
+    assert fp.retired_marker(current).is_file()             # 未清扫：标记留给正确的根
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("拒绝清扫" in text and str(wrong_videos) in text for text in warnings), warnings
+
+
+def test_sweep_still_removes_aged_generations_without_valid_meta(tmp_path):
+    """自检窄口：keep 集为空但树里**没有**带合法身份 meta 的世代 ⇒ 照常清扫。
+
+    "确实该退役全部旧代"的场景不许被自检卡住：判据是「当前世代集为空 ∧ 树里还有
+    合法世代」，不是"keep 集为空就不删"。这里的世代连 meta.json 都没有（半拷贝/
+    手工残留），删它们没有"删掉在用缓存"的风险。
+    """
+    videos, frameseq = _make_pack(tmp_path, {"idle": ["a.webm"]})
+    webm = videos / "idle" / "a.webm"
+    gen = _past_generation(webm, videos, frameseq)
+    (gen / "meta.json").unlink()                            # 无身份凭证：不是可用缓存
+    assert fp.mark_retired(gen) is True
+    _age(fp.retired_marker(gen), days=2.0)
+
+    wrong_videos = tmp_path / "another-tree" / "videos"
+    wrong_videos.mkdir(parents=True)
+    assert fp.sweep_retired(wrong_videos, frameseq) == [gen]
+    assert not gen.exists() and not fp.retired_marker(gen).exists()
 
 
 # ------------------------------------------------- 清扫可中断（关机窗口的有界收口）
@@ -2915,10 +3051,10 @@ def test_creation_flags_hide_ffmpeg_console_on_windows(monkeypatch):
     monkeypatch.setattr(fp, "subprocess", SimpleNamespace(
         CREATE_NO_WINDOW=CREATE_NO_WINDOW,
         BELOW_NORMAL_PRIORITY_CLASS=BELOW_NORMAL))
-    monkeypatch.setattr(fp, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     flags = fp._creation_flags()
     assert flags & CREATE_NO_WINDOW, "转换子进程不能闪终端窗口"
     assert flags & BELOW_NORMAL, "低优先级档位不能丢"
 
-    monkeypatch.setattr(fp, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: False)
     assert fp._creation_flags() == 0

@@ -8,7 +8,10 @@ pass itself as the host, so existing callers and test patches continue to work.
 （``DesktopArea``），``band_bounds()`` 按宠物当前所在的屏幕带收窄它——
 **仅 legacy/capture 路径**（``move_window_towards`` / ``throw_bounds``）仍在用；
 overlay 路径 2026-10-22 起改用过缝通行语义（``snap_to_nearest_screen`` +
-各收口吸附，见 ``docs/PR-REPORT-CROSS-SCREEN-CORRIDOR-2026-10-22.md``）。
+各收口吸附，见 ``docs/PR-REPORT-CROSS-SCREEN-CORRIDOR-2026-10-22.md``）；
+过缝通行**域**本身（横放竖不放）的唯一来源是 ``corridor_bounds()``——拖拽
+（``PetSprite.set_pos``）与抛掷（``ThrowPhysicsController._effective_bounds``）
+共用，见 ``docs/PR-REPORT-XSCREEN-COORD-CHAIN-2026-10-23.md``。
 没有快照时逐位退回本屏语义（单屏用户与漫游/落位/边缘探头不受影响）。见
 ``docs/PR-REPORT-ISSUE-186-TRAY-MENU-2026-09-23.md``。
 """
@@ -193,6 +196,37 @@ def band_bounds(area: DesktopArea, body: QRect) -> QRect:
     top = min(r.top() for r in vertical_band)
     bottom = max(r.bottom() for r in vertical_band)
     return QRect(left, top, right - left + 1, bottom - top + 1)
+
+
+def corridor_bounds(screens, body: QRect) -> QRect:
+    """过缝通行域（overlay 路径拖拽/抛掷的活动域）：横放竖不放。
+
+    两轴语义必须分开，这正是跨屏坐标链最容易写错的一环：
+
+    - **左右 = 各屏并集外接矩形**。横向穿缝必须允许身体暂时落在两块屏之间的
+      空洞里（主 2560×1440 右 + 副 1920×1080 左，主屏底部那条带正对副屏下方
+      的空洞）——按屏收窄左边界就是"一堵墙"（4.4.0 实机主诉）。
+    - **上下 = 与身体 x 带相交的屏带**（``band_bounds`` 的纵向部分）。异高屏上
+      把并集最深的底也放开，等于让宠在矮屏上沉到没有显示器的那条带里（实机
+      "运动时沉到屏幕底边以下、静止又被吸附拉回"，见 ``pet/sprite_physics``）。
+
+    单一来源：``ThrowPhysicsController._effective_bounds``（抛掷）与
+    ``PetSprite.set_pos``（拖拽）都走这里。单矩形域恒等该矩形（行为逐位不变）；
+    没有任何有效矩形时返回空矩形，调用方按"没有可用域"处理。
+    """
+    rects = [QRect(int(r.x()), int(r.y()), int(r.width()), int(r.height()))
+             for r in (screens or ()) if r is not None]
+    rects = [r for r in rects if r.width() > 0 and r.height() > 0]
+    if not rects:
+        return QRect()
+    union = rects[0]
+    for rect in rects[1:]:
+        union = union.united(rect)
+    band = band_bounds(DesktopArea(bounds=union, screens=tuple(rects)),
+                       QRect(body))
+    top = band.top()
+    bottom = band.bottom()
+    return QRect(union.left(), top, union.width(), bottom - top + 1)
 
 
 def virtual_pos(host) -> QPoint:

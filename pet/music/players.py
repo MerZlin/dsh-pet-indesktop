@@ -21,9 +21,9 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import threading
 from pathlib import Path
+from .. import platform_facts
 
 log = logging.getLogger(__name__)
 
@@ -199,7 +199,7 @@ def _search(player_key: str) -> str | None:
 
 
 def _search_filesystem(player_key: str) -> str | None:
-    if sys.platform != "win32":
+    if not platform_facts.is_windows():
         return None
     _, exe_name, dir_names = PLAYERS[player_key]
     for root in _SEARCH_ROOTS:

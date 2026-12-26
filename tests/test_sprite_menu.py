@@ -10,7 +10,7 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QContextMenuEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QMenu
 
@@ -184,7 +184,15 @@ def test_context_menu_event_hit_execs_menu_miss_ignores(monkeypatch):
     overlay.contextMenuEvent(hit)
     assert len(execs) == 1                        # 命中：弹出菜单
     menu, args = execs[0]
-    assert args[0] == QPoint(300, 300)            # 在全局光标处弹出
+    # 弹出点不再直接取右键点（那版把菜单以光标为左上角张开、正压在角色头上，
+    # 见「overlay 菜单避让」用例族）：这里应落在身体框右侧的短间距处。
+    assert args[0] != QPoint(300, 300)
+    assert args[0].x() >= sprite.rect().right() + 10
+    screen = QApplication.primaryScreen()
+    assert screen is not None
+    assert screen.availableGeometry().contains(
+        QRect(args[0], menu.sizeHint()))
+    assert menu.layoutDirection() == Qt.LayoutDirection.LeftToRight
     assert _find(menu, "戳一下").isEnabled()      # behavior 已接线
     assert hit.isAccepted()
 

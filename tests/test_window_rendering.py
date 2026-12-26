@@ -11,6 +11,7 @@ from PySide6.QtCore import QPoint, QRect, Qt
 from PySide6.QtGui import QBitmap, QColor, QImage, QMoveEvent, QPainter, QPixmap, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
+from pet import platform_facts
 from pet import window as window_mod
 from pet import catalog
 
@@ -67,7 +68,7 @@ def test_sync_mask_updates_bounds_and_respects_platform(monkeypatch):
 
     fake.setMask = set_mask
 
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="posix"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: False)
     window_mod.PetWindow._sync_mask(fake)
     assert fake._mask_bounds is not None
     assert not fake._mask_bounds.isEmpty()
@@ -78,7 +79,7 @@ def test_sync_mask_updates_bounds_and_respects_platform(monkeypatch):
     clear_calls = []
     fake.clearMask = lambda: clear_calls.append(True)
     fake.mask = lambda: QRegion(0, 0, 10, 10)
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     window_mod.PetWindow._sync_mask(fake)
     assert not mask_sets, "Windows 不应再调用 setMask"
     assert clear_calls, "Windows 上存在旧 mask 时应 clearMask"
@@ -95,18 +96,17 @@ def test_is_transparent_at_uses_frame_alpha():
     assert window_mod.PetWindow._is_transparent_at(fake, QPoint(10, 2)) is True
 
 
-def test_input_controller_survives_init():
+def test_input_controller_survives_init(tmp_path):
     """回归：控制器必须由窗口持有，保证轮询持续运行。"""
     _qapp()
     import sys
     if sys.platform != "win32":
         pytest.skip("逐像素命中测试仅 Windows")
 
-    import tempfile
     from pet.config import Config
     from pet.library import MovieLibrary
     lib = MovieLibrary(character_id='shenshen')
-    win = window_mod.PetWindow(lib, Config(base=Path(tempfile.mkdtemp())))
+    win = window_mod.PetWindow(lib, Config(base=tmp_path))
     assert win._input_controller is not None
     win.close()
 
@@ -278,7 +278,7 @@ def test_windows_mask_bounds_from_frame_alpha_matches_reference(monkeypatch):
     fake._frame_pixmap = pm
     fake._hit_alpha_image = img
     mask_sets, clear_calls = _install_nt_mask_stubs(fake)
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
 
     window_mod.PetWindow._sync_mask(fake)
     rect = window_mod.PetWindow._frame_draw_rect(fake)
@@ -299,7 +299,7 @@ def test_windows_mask_bounds_dpr_scaling_matches_reference(monkeypatch):
     fake._frame_pixmap = pm
     fake._hit_alpha_image = img
     _install_nt_mask_stubs(fake)
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
 
     window_mod.PetWindow._sync_mask(fake)
     rect = window_mod.PetWindow._frame_draw_rect(fake)
@@ -320,7 +320,7 @@ def test_windows_mask_bounds_follows_squash_geometry(monkeypatch):
     fake._squash_active = True
     fake._squash_progress = 0.3
     _install_nt_mask_stubs(fake)
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
 
     window_mod.PetWindow._sync_mask(fake)
     rect = window_mod.PetWindow._frame_draw_rect(fake)
@@ -348,7 +348,7 @@ def test_windows_mask_bounds_semi_transparent_edge_threshold(monkeypatch):
     fake._frame_pixmap = pm
     fake._hit_alpha_image = img
     _install_nt_mask_stubs(fake)
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
 
     window_mod.PetWindow._sync_mask(fake)
     rect = window_mod.PetWindow._frame_draw_rect(fake)
@@ -367,7 +367,7 @@ def test_windows_collision_local_bounds_union_stable(monkeypatch):
     fake._frame_pixmap = QPixmap.fromImage(img)
     fake._hit_alpha_image = img
     _install_nt_mask_stubs(fake)
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
 
     window_mod.PetWindow._sync_mask(fake)
     first = QRect(fake._mask_bounds)
@@ -391,7 +391,7 @@ def test_windows_collision_local_bounds_union_stable(monkeypatch):
 def _windows_sync_and_reference(fake, monkeypatch):
     """Windows 分支跑 _sync_mask，返回（新 bounds, 旧 QRegion 基准, 绘制矩形）。"""
     _install_nt_mask_stubs(fake)
-    monkeypatch.setattr(window_mod, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     window_mod.PetWindow._sync_mask(fake)
     # 用实例方法取矩形：_ClippingPet 可能覆盖了 _frame_draw_rect（越界几何）
     rect = fake._frame_draw_rect()

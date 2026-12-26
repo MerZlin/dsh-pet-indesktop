@@ -22,6 +22,8 @@ overlay_window / platform_win 里既无 ``raise_()`` 也无 ``SetWindowPos``）�
 """
 from __future__ import annotations
 
+import sys
+
 from pathlib import Path
 
 import pytest
@@ -205,7 +207,7 @@ def test_macos_reassert_does_not_raise_or_activate(tmp_path, monkeypatch):
         from pet.island import dynamic_island as island_mod
 
         fallbacks: list = []
-        monkeypatch.setattr(island_mod.sys, "platform", "darwin")
+        monkeypatch.setattr(sys, "platform", "darwin")
         monkeypatch.setattr(
             DynamicIsland, "raise_", lambda self: fallbacks.append(self))
         assert island.reassert_topmost() is True

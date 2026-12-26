@@ -73,7 +73,7 @@ class IslandChatBubble(QuickChatBubble):
 
     def show_reply(self, text: str) -> None:
         """只展示一条回复：不发送也不落库（落库由发送方负责）。"""
-        self._active_request_id = None
+        self._invalidate_in_flight_request()
         self.hint_label.setText("")
         self._set_reply_text(str(text or ""))
         self._render_reply()

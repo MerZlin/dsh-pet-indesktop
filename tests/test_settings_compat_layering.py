@@ -120,6 +120,9 @@ def test_cursor_passthrough_is_back_in_the_window_group(tmp_path, monkeypatch):
             "settingRow_auto_hide_fullscreen",
             "settingRow_cursor_hidden_passthrough",
             "settingRow_cross_screen",
+            # 4.5 小项：跨屏的缩进二级行（父开关关着时整行隐藏，但行本身在主组里）
+            # 「混合缩放跨屏（试验）」那一行已随试验开关删除（2026-11-30 收口）
+            "settingRow_cross_screen_size_mode",
         ]
         assert section.advanced is False, "窗口旗标类偏好不该进高级折叠"
         assert not section.card.isHidden(), "主组默认是展开的"

@@ -1,0 +1,40 @@
+# 主动识屏模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 14 个 proactive_screen.* 子键；请求走 chat 的视觉 provider，所以硬依赖 chat。
+schema_version = 1
+
+[module]
+id = "proactive"
+name = "主动识屏"
+desc = "你在某个窗口停留久了，它会主动看一眼并给出建议。"
+category = "智能"
+batch = 3
+entry = "pet.proactive"
+
+search_aliases = ["主动识屏", "主动", "看一眼", "建议", "proactive"]
+requires = ["chat"]
+optional_deps = []
+menu_action_ids = ["proactive_screen"]
+config_keys = [
+    "proactive_screen.enabled",
+    "proactive_screen.dry_run",
+    "proactive_screen.preset",
+    "proactive_screen.allow_when_mouse_through",
+    "proactive_screen.whitelist",
+    "proactive_screen.dwell_seconds",
+    "proactive_screen.require_idle",
+    "proactive_screen.min_idle_seconds",
+    "proactive_screen.cooldown_minutes",
+    "proactive_screen.daily_cap",
+    "proactive_screen.min_request_interval_seconds",
+    "proactive_screen.change_threshold",
+    "proactive_screen.prefer_free_provider",
+    "proactive_screen.pre_cue",
+]
+needs_network = true
+needs_paid = true
+needs_external_process = false
+entry_names = ["「主动识屏」与停留建议气泡"]

@@ -46,6 +46,7 @@ import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
+from . import platform_facts
 
 log = logging.getLogger("pet.sound_winmm")
 
@@ -86,7 +87,7 @@ def _com_call(ppv: int, index: int, restype, argtypes, *args):
 
 def _default_render_device_id() -> "str | None":
     """当前默认渲染端点 ID；非 Windows/查询失败返回 None（替换点供测试使用）。"""
-    if sys.platform != "win32":
+    if not platform_facts.is_windows():
         return None
     try:
         ole32 = ctypes.windll.ole32
@@ -374,7 +375,7 @@ class WinmmApi:
     @classmethod
     def load(cls) -> "WinmmApi | None":
         """加载 winmm；非 Windows / 加载失败返回 None（调用方回退 Qt 路径）。"""
-        if os.name != "nt":
+        if not platform_facts.is_windows():
             return None
         try:
             dll = ctypes.WinDLL("winmm")
@@ -540,7 +541,12 @@ class WinmmSoundPool:
         _LIVE_POOLS.add(self)
 
     def _follow_default_device(self) -> None:
-        """默认设备变了就整池重建（限频；查询失败绝不动——宁可留旧设备也不误清）。"""
+        """默认设备变了就整池重建（限频；查询失败绝不动——宁可留旧设备也不误清）。
+
+        对账点唯一挂在 :meth:`play_clip`（``play`` 也汇流到这里）与 :meth:`warm`：
+        只挂 ``play`` 会漏掉上层 ``ClickSoundPool`` 的两条 ``play_clip`` 直通路径，
+        而那正是 PCM16 wav 的热路径（issue #315 的实际复发点）。
+        """
         now = time.monotonic()
         if now - self._device_checked_at < _DEVICE_CHECK_INTERVAL_S:
             return
@@ -549,6 +555,12 @@ class WinmmSoundPool:
         if current is None:
             return
         if self._device_id is None:
+            # 首轮读到端点。正常情况下 warm/首次播放先记账、此刻手上没有句柄；
+            # 但若此前查询一直失败而句柄已在**某台**设备上开好，就无法证明它们
+            # 跟当前默认端点一致——一次性作废（~70ms 按需重开），之后稳态零新增。
+            if self._formats:
+                log.info("默认音频端点首次可读且已有句柄，按当前默认设备重建")
+                self.clear()
             self._device_id = current      # 首次记录
             return
         if current != self._device_id:
@@ -575,15 +587,23 @@ class WinmmSoundPool:
     # ---------------- 播放 ----------------
 
     def play(self, path: str | Path, volume: float = 1.0) -> bool:
-        """提交一次播放。True = 已交给声卡（异步），False = 本次没播成。"""
-        self._follow_default_device()
+        """提交一次播放。True = 已交给声卡（异步），False = 本次没播成。
+
+        默认设备对账在 :meth:`play_clip`（本方法汇流到那里），此处不重复。
+        """
         clip = read_pcm16(path)
         if clip is None:
             return False
         return self.play_clip(clip, volume)
 
     def play_clip(self, clip: WavClip, volume: float = 1.0) -> bool:
-        """提交一段已解析的 PCM16（调用方已解析过时避免重复读盘）。"""
+        """提交一段已解析的 PCM16（调用方已解析过时避免重复读盘）。
+
+        这是**所有发声的唯一漏斗**（``play`` 也走这里），所以默认设备对账挂在
+        本方法入口：句柄一旦在旧端点上开好就不会自己迁移，热路径漏一次对账
+        = 一直从旧设备出声（issue #315）。
+        """
+        self._follow_default_device()
         api = self._ensure_api()
         if api is None:
             return False
@@ -643,7 +663,11 @@ class WinmmSoundPool:
         ``waveOutOpen`` 实测约 70ms（首次更贵），而 ``waveOutWrite`` 只有
         ~0.2ms——预热必须把句柄**一次开满**，否则快速连点会在 GUI 线程上
         一次一次地付开设备的钱。
+
+        入口先对一次默认设备：预热开的句柄同样绑死在"开的那一刻"的端点上，
+        不在这里记账，就会留下"会话内第一次切设备漏迁移"的洞。
         """
+        self._follow_default_device()
         api = self._ensure_api()
         if api is None:
             return 0
@@ -725,6 +749,28 @@ class WinmmSoundPool:
         if total and self._timer is not None and self.pending() == 0:
             self._stop_reaper()
         return total
+
+    def stop(self) -> int:
+        """停掉本池所有在途 buffer（逐句柄 ``waveOutReset``），返回重置的句柄数。
+
+        只动**自己开出来的**句柄：池还没开过设备时直接返回 0——"停止"这个动作
+        不该为了停而先付一次 ``waveOutOpen``（~70ms/句柄）。reset 之后立刻 ``reap``
+        把 WHDR_DONE 的 header 收掉，避免 header 与 PCM 缓冲留在句柄上。
+        """
+        api = self._api
+        if api is None:
+            return 0
+        count = 0
+        for pool in list(self._formats.values()):
+            for handle in list(pool.handles):
+                try:
+                    api.reset(handle)
+                    count += 1
+                except Exception:
+                    log.debug("waveOutReset 失败 handle=%s", handle, exc_info=True)
+        if count:
+            self.reap()
+        return count
 
     def pending(self) -> int:
         """在途（未播完）buffer 总数。"""

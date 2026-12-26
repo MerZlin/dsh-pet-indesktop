@@ -13,7 +13,7 @@ from PySide6.QtGui import QFontMetrics, QGuiApplication
 from PySide6.QtWidgets import QApplication, QWidget
 
 from pet.island import balance as balance_mod
-from pet.app import _show_balance_payload
+from pet.services.balance import _show_balance_payload
 from pet.speech_bubble import PetSpeechBubble
 
 _WORD_JOINER = "\u2060"

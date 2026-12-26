@@ -12,6 +12,9 @@
 - **模块激活 ≠ 功能开关**。`FeatureSpec.config_keys` 列的是「该模块拥有的键」；
   模块激活后这些键的行为语义原样保留（`weather_enabled` 关着 = 有菜单但不自动
   出气泡）。两层语义不合并。
+- **活键与兼容键分两个桶**。`config_keys` 只放有消费者的键；历史上「有控件、
+  零读点」的死开关收进 `legacy_config_keys`（键与默认值都留着，不丢旧用户的值，
+  但它们不再冒充模块的配置面）。判据见 `tests/test_feature_config_key_liveness.py`。
 - **合法空集不回落**。`normalize_enabled([])` 返回空启用集，绝不回退成「全部
   启用」——那是用户明确选择的纯核心。
 - **损坏不冒充新装**。形状不认识（dict / str / int / 含非字符串元素的 list /
@@ -23,11 +26,27 @@
 `{"agent_link": {"dsh": ...}}`）；把一整棵字典当一档登记的（`chat`、
 `dynamic_island`）在旁注里指到 ENTRY-INVENTORY 的逐键小节——那种字典的子键有
 二十余个，逐个抄进本文件只会制造两份会漂移的真相。
+
+**声明层（4.5.0 B-2 注册机制雏形）**：模块契约不再只写在本文件的静态清单里——
+功能包可以自带 `<包>/module.toml`（schema 见 `pet/module_manifest.py`），装载器
+扫目录把它读成同一套 `FeatureSpec`。过渡期两层并存：
+
+- `STATIC_FEATURES` 是本文件里的静态清单，扮演**回退层 + 未迁移模块/核心能力
+  的登记面**（打包产物没带上 `module.toml` 时它就是全部）；
+- `DECLARED_FEATURES` 是磁盘上扫到的声明；`FEATURES` 是两者合成后的**运行期
+  唯一真源**（同 id 时取声明建出来的那份对象，字段必须与静态清单逐字段一致，
+  不一致在 import 期直接报错——两处都写、各说一套是最坏的过渡态）；
+- 对外查询面（`all_features` / `get` / `feature_for_action` /
+  `normalize_enabled` / `resolve_dependencies`）签名与语义都没变，仍然是读
+  `FEATURES`。全量迁移完成后静态清单会只剩核心/未迁移项，届时删这里即可。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Iterable, NamedTuple
+
+from . import module_manifest
 
 # ---------------------------------------------------------------- 分组与批次
 #: 功能页的分组（顺序即 `all_features()` 组内排序的依据）。
@@ -70,7 +89,8 @@ class FeatureSpec:
     - 依赖：`requires`（硬依赖，缺一个该模块就不可运行）/ `optional_deps`
       （可选增强，缺了只是少一块能力，**不**影响激活——见 `resolve_dependencies`）。
     - 门控落点：`menu_action_ids`（`pet/context_menus/registry.py` 的动作 id）/
-      `config_keys`（该模块拥有的配置键）。
+      `config_keys`（该模块拥有的**活**配置键）/ `legacy_config_keys`
+      （零读点的配置兼容键，只为不丢旧用户的值而保留）。
     - 构建与平台约束：`needs_network`（运行期会发网络请求）/ `needs_paid`
       （主路径要用户自备付费凭据）/ `needs_external_process`（会拉起子进程或
       外部程序）/ `batch`（分批实施的编号）。
@@ -92,6 +112,11 @@ class FeatureSpec:
     #: 用户能在右键菜单/设置里认出来的入口名（功能页卡片「对应：」行）——
     #: 告诉用户关掉这张卡后具体哪些东西会消失。没有显性入口的模块为空。
     entry_names: tuple[str, ...] = ()
+    #: 配置兼容键：零运行时读点、没有任何消费者，键与默认值只为**不丢旧用户的
+    #: 值**而保留（GATES 的死开关纪律：撤掉可见承诺，不删数据）。它们与
+    #: ``config_keys`` 互斥——一个键只属于一个桶，判据见
+    #: ``tests/test_feature_config_key_liveness.py``。
+    legacy_config_keys: tuple[str, ...] = ()
 
 
 #: 没有右键菜单动作的模块（`menu_action_ids` 刻意为空，不是抄漏）。
@@ -99,23 +124,28 @@ class FeatureSpec:
 #: SPEC §3 的「每个模块都要有菜单/设置入口」在代码里有一处例外：文件解读的
 #: **唯一触发面是「把文件拖到桌宠身上」**——`pet/context_menus/` 全目录 grep 无
 #: `file_interpret`（ENTRY-INVENTORY §文件解读·菜单动作 = 无），拖放链接线在
-#: `pet/file_eater.py:262-320` 与 `pet/sprite_feeding.py:59-101`。
+#: `pet/file_interpret/eater.py::FileEaterDropHandler` 与 `pet/sprite_feeding.py:59-101`。
 #:
 #: 把它登记成白名单而不是编一个假的动作 id：编出来的 id 在注册表里查不到，
 #: 门控会静默失效（菜单编辑器里也点不到），比空着更危险。
 MENU_LESS_FEATURES = frozenset({"file_interpret", "stream_capture", "cross_screen"})
 
 
-# ---------------------------------------------------------------- 模块清单
+# ---------------------------------------------------------------- 静态清单（回退层）
 # 证据格式：`文件:行号`，全部取自 ENTRY-INVENTORY.md（2026-10-21 调查）。
 # 行号会随代码漂移，所以这里只作为「从哪来的」的索引，不作为断言来源——
 # 唯一被测试钉住的是本文件内部的自洽性（id 唯一、依赖存在、硬依赖无环等）。
+#
+# 名字带 STATIC_ 是刻意的：这是**静态回退层**。运行期真源是下面合成出来的
+# `FEATURES`（= 本表 + 各包自带 module.toml 的声明）。已迁移的模块两处都写，
+# 一致性由 `load_declared` / `merge_declared` 在 import 期校验；声明层同时是
+# 排序的兜底——同 id 覆盖不改变本表的顺序，未迁移/新增的声明模块追加在末尾。
 
-FEATURES: dict[str, FeatureSpec] = {
+STATIC_FEATURES: dict[str, FeatureSpec] = {
     # ============================================================ 第一批：生活
     # 天气 weather —— ENTRY-INVENTORY §天气
-    #   菜单：registry.py:394-405（weather / weather_cities）
-    #   配置：config.py:1330-1336（4 键，全全局键）
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（weather / weather_cities）
+    #   配置：config.py::Config._initial_data（4 键，全全局键）
     "weather": FeatureSpec(
         id="weather",
         name="天气",
@@ -131,16 +161,16 @@ FEATURES: dict[str, FeatureSpec] = {
             "weather_city_list",
             "weather_city_codes",
         ),
-        needs_network=True,  # 中国天气网检索/实况 + open-meteo 兜底（pet/weather.py:75-83）
+        needs_network=True,  # 中国天气网检索/实况 + open-meteo 兜底（pet/weather/__init__.py:75-83）
         needs_paid=False,
         needs_external_process=False,
         batch=BATCH_FIRST,
         entry_names=("「查看天气」「天气城市」",),
     ),
     # 抽签 divination —— ENTRY-INVENTORY §抽签
-    #   菜单：registry.py:389-391（divination_draw）
-    #   配置：config.py:1313-1318（4 键；divination_state 是运行时状态，无设置行）
-    #   「念出来」经共用音频通道，网络在 voice 模块（divination_service.py:279-288），
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（divination_draw）
+    #   配置：config.py::Config._initial_data（4 键；divination_state 是运行时状态，无设置行）
+    #   「念出来」经共用音频通道，网络在 voice 模块（divination/service.py::DivinationService._channel），
     #   所以本模块自己不计联网。
     "divination": FeatureSpec(
         id="divination",
@@ -164,8 +194,8 @@ FEATURES: dict[str, FeatureSpec] = {
         entry_names=("「抽支签」",),
     ),
     # 待办 todo —— ENTRY-INVENTORY §待办
-    #   菜单：registry.py:374-376（todo_panel）
-    #   配置：config.py:1257-1261（3 键）；条目不落配置，在 todo_items-<slot>.json
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（todo_panel）
+    #   配置：config.py::Config._initial_data（3 键）；条目不落配置，在 todo_items-<slot>.json
     "todo": FeatureSpec(
         id="todo",
         name="待办提醒",
@@ -187,10 +217,12 @@ FEATURES: dict[str, FeatureSpec] = {
         entry_names=("「待办提醒」面板与到点通知",),
     ),
     # 节日 festival —— ENTRY-INVENTORY §节日
-    #   菜单：registry.py:383-388（festival_now / festival_toggle，默认布局 visible:false）
-    #   配置：config.py:1292-1308（13 键，全全局键）
-    #   ⚠️ festival_reminder_animation 与 festival_birthday 是既有「死开关」
-    #   （清单附录 1：除设置页与默认值外零读点）——仍如实登记，停用时要连行一起藏。
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（festival_now / festival_toggle，默认布局 visible:false）
+    #   配置：config.py::Config._initial_data（11 活键 + 2 兼容键，全全局键）
+    #   其中 festival_reminder_animation / festival_birthday 是**配置兼容键**（4.5.0
+    #   收口）：零运行时读点、没有设置行/控件——历史上是"有控件、零读点"的死开关。
+    #   按 GATES 的死开关纪律撤掉可见承诺、保留键与默认值（旧用户的值原样留在盘上），
+    #   登记进 legacy_config_keys 而不是 config_keys：它们不是模块的配置面。
     "festival": FeatureSpec(
         id="festival",
         name="节日提醒",
@@ -210,10 +242,12 @@ FEATURES: dict[str, FeatureSpec] = {
             "festival_reminder_times",
             "festival_reminder_show_quote",
             "festival_reminder_speak",
-            "festival_reminder_animation",
-            "festival_birthday",
             "festival_custom_quotes_cn",
             "festival_custom_quotes_west",
+        ),
+        legacy_config_keys=(
+            "festival_reminder_animation",
+            "festival_birthday",
         ),
         needs_network=False,
         needs_paid=False,
@@ -223,9 +257,9 @@ FEATURES: dict[str, FeatureSpec] = {
     ),
     # ============================================================ 第二批：声音
     # 语音 voice —— ENTRY-INVENTORY §语音报时 + §点击朗读 + §TTS 注册表
-    #   菜单：registry.py:377-382（voice_chime_now / voice_chime_toggle）
-    #   配置：config.py:1263-1289（20 个 voice_chime_*，含各 TTS 后端字段键）
-    #         + config.py:1155-1157/1116（点击朗读四键）
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（voice_chime_now / voice_chime_toggle）
+    #   配置：config.py::Config._initial_data（20 个 voice_chime_*，含各 TTS 后端字段键）
+    #         + 点击朗读四键（同表）
     #   点击朗读的「使能半边」click_show_self_talk 本体属互动域的核心行为，
     #   朗读部分归本模块（SPEC §5.2 点名的那类拆行）；预缓存名单第二来源是
     #   character_profiles.<角色>.click_talk_bindings（每宠嵌套，不登记为配置键）。
@@ -261,6 +295,7 @@ FEATURES: dict[str, FeatureSpec] = {
             "voice_chime_doubao_speaker",
             "voice_chime_doubao_pitch",
             "self_talk_speak_enabled",
+            "self_talk_periodic_speak",
             "click_show_self_talk",
             "self_talk_voice_precache_enabled",
             "self_talk_texts",
@@ -272,10 +307,10 @@ FEATURES: dict[str, FeatureSpec] = {
         entry_names=("「语音报时」「点击台词朗读」「助手回复朗读」",),
     ),
     # 音乐 music —— ENTRY-INVENTORY §音乐
-    #   菜单：registry.py:327-343（9 个注册动作）。`music`「音乐」子菜单容器只是
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（9 个注册动作）。`music`「音乐」子菜单容器只是
     #         布局节点（menu_templates/modern-default-v1.json:15-26），不在注册表
     #         SPECS 里，所以不登记为 menu_action_id。
-    #   配置：config.py:1163-1184（9 键，全全局键）
+    #   配置：config.py::Config._initial_data（9 键，全全局键）
     "music": FeatureSpec(
         id="music",
         name="音乐",
@@ -306,17 +341,17 @@ FEATURES: dict[str, FeatureSpec] = {
             "foobar_title_format",
             "music_player_paths",
         ),
-        needs_network=True,  # 取词三源并发（pet/music_lyric.py:772-775）
+        needs_network=True,  # 取词三源并发（pet/music/lyric.py）
         needs_paid=False,
-        needs_external_process=True,  # 拉起外部播放器（shared.py:1237-1242）
+        needs_external_process=True,  # 拉起外部播放器（``context_menus/shared.py::_launch_player_and_play``）
         batch=BATCH_SECOND,
         entry_names=("「音乐」子菜单（唱歌/歌词/播放器）",),
     ),
     # ============================================================ 第三批：智能
     # AI 对话 chat —— ENTRY-INVENTORY §AI 对话
-    #   菜单：registry.py:303（chat）
-    #   配置：config.py:414-445（`chat` 整棵字典：provider/历史预算/联网搜索）
-    #         + config.py:1206-1216、1254-1256（聊天窗 UI 键）+ 1327（hotkey_open_chat）
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（chat）
+    #   配置：config.py::Config._initial_data（`chat` 整棵字典：provider/历史预算/联网搜索）
+    #         + 聊天窗 UI 键与 hotkey_open_chat 同在此表
     #   chat 不依赖 voice（SPEC §3：免打扰/音频是被别人消费的通道，不是它的前置）。
     "chat": FeatureSpec(
         id="chat",
@@ -349,10 +384,53 @@ FEATURES: dict[str, FeatureSpec] = {
         batch=BATCH_THIRD,
         entry_names=("「AI 对话」聊天窗口与快捷聊天",),
     ),
+    # 肥鱼助手 assistant（4.5.0 助手分离）—— 声明层在 pet/assistant/module.toml，
+    # 两处必须逐字段一致。硬依赖 chat：provider / 工具循环 / 确认卡 / 审计都在那边。
+    # 六项工具权限复用 chat_agent_*（历史命名债），只声明新增的 assistant_persona。
+    "assistant": FeatureSpec(
+        id="assistant",
+        name="肥鱼助手",
+        desc="让桌宠替你干活：读写文件、查资料、定时任务，每一步都可查。",
+        category=CATEGORY_INTELLIGENCE,
+        search_aliases=("助手", "agent", "干活", "任务", "assistant"),
+        requires=("chat",),
+        optional_deps=("vision", "voice"),
+        menu_action_ids=("assistant",),
+        config_keys=(
+            "assistant_persona",
+            "assistant_harness_engine",
+            "assistant_harness_approval",
+            "assistant_harness_root",
+            "assistant_harness_args",
+            "assistant_harness_script",
+            "assistant_harness_verify",
+            "assistant_reasoning_expanded",
+            "assistant_keep_running_on_close",
+            "assistant_goal_autocontinue",
+        ),
+        # 2026-11-30（设置瘦身第一批）：`assistant_harness_engine` 仍是**活键**——设置页
+        # 那一行删了，但 `harness_session.engine_mode` 照旧认它：显式选过旧引擎（`off`）的
+        # 用户继续走旧引擎，新用户默认走内置 Harness。所以它留在 `config_keys` 里。
+        # `assistant_step_density` 则相反：折叠行数固定 4 行，卡片不再读它（零读点），
+        # 键与出厂默认值只为不丢旧用户的值而保留——与 `allow_cross_screen_mixed_dpr`
+        # 同一条纪律，处置见 `docs/SETTINGS-CHANGE-GATES.md`。
+        # `assistant_harness_timeout` 同理且更彻底：产品侧不再有默认空闲/墙钟回合上限
+        # （只在显式配置或传输失联时收口），这个键自 2026-11-30 起零读点、不参与任何
+        # 判定；键与默认值保留只为不丢旧用户盘上的值。守卫
+        # `tests/test_assistant_harness_timeout_is_not_consumed.py`
+        # 会在有人把它读回来的那一刻变红——想恢复这个旋钮，先改那条守卫并写清理由。
+        legacy_config_keys=("assistant_harness_timeout", "assistant_step_density"),
+        needs_network=True,
+        needs_paid=True,  # 复用 chat 的 provider 与凭据
+        # R2-Wiring：默认引擎是 Rust Harness（`pet-harness` 子进程），按"有外部进程"对待。
+        needs_external_process=True,
+        batch=BATCH_THIRD,
+        entry_names=("「肥鱼助手」面板与设置抽屉",),
+    ),
     # 文件解读 file_interpret —— ENTRY-INVENTORY §文件解读
     #   菜单：**无**（唯一入口是拖文件，见 MENU_LESS_FEATURES）
-    #   配置：config.py:397-404（`file_interpret` 字典：enabled / progress_interval_seconds）
-    #   硬依赖 chat：它自建 ChatService（file_interpret.py:236-296），chat 缺失时
+    #   配置：config.py::Config._initial_data（`file_interpret` 字典：enabled / progress_interval_seconds）
+    #   硬依赖 chat：它自建 ChatService（file_interpret/__init__.py:236-296），chat 缺失时
     #   只降级成一句气泡（:236-244）——所以模块层面是硬依赖，不是可选增强。
     "file_interpret": FeatureSpec(
         id="file_interpret",
@@ -374,13 +452,13 @@ FEATURES: dict[str, FeatureSpec] = {
         entry_names=("拖文件到桌宠身上解读",),
     ),
     # 手动视觉 vision（看看屏幕 / 截图提问）—— ENTRY-INVENTORY §看看屏幕
-    #   菜单：registry.py:304（look_screen）、307-309（screen_capture）
-    #   配置：**没有自己的顶层键**，全部寄生在 chat provider 上
-    #         （config.py 不写默认值，只有 chat/models.py:60-62 的 dataclass 默认）
-    #         + config.py:1328-1329（hotkey_look_screen / hotkey_screen_capture）
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（look_screen / screen_capture）
+    #   配置：除一个顶层键外全部寄生在 chat provider 上（config.py 不写默认值，只有
+    #         chat/models.py::ProviderConfig 的字段默认）+ 两个热键（hotkey_look_screen /
+    #         hotkey_screen_capture）
     #   硬依赖 chat：翻译/问答走 chat 文本接口（screen_capture/translate.py:60-80）。
     #   ⚠️ pet/vision.py 同时提供「前台窗口/光标查询」，被全屏自动隐藏与光标穿透
-    #   复用（platform_win.py:380、window_screen.py:70），门控只能切「截图→模型」
+    #   复用（``window_screen.py::fs_watch_loop``、``platform_win.py::WindowsPerPixelInputController._apply_through``），门控只能切「截图→模型」
     #   那一段，不能整模块挡——本清单只声明模块边界，切点留给执行层。
     "vision": FeatureSpec(
         id="vision",
@@ -402,13 +480,14 @@ FEATURES: dict[str, FeatureSpec] = {
         ),
         needs_network=True,
         needs_paid=True,  # 复用 chat 的 provider（视觉模型按 provider 配置）
-        needs_external_process=True,  # OCR 子进程 python -m pet.screen_capture.ocr_worker
+        # 外部进程只有一条：OCR 子进程 python -m pet.screen_capture.ocr_worker
+        needs_external_process=True,
         batch=BATCH_THIRD,
         entry_names=("「看看屏幕」「截图提问」及对应全局快捷键",),
     ),
     # 主动识屏 proactive —— ENTRY-INVENTORY §主动识屏
-    #   菜单：registry.py:364-367（proactive_screen）
-    #   配置：config.py:234-250（`proactive_screen` 字典，14 键）
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（proactive_screen）
+    #   配置：config.py::Config._initial_data（`proactive_screen` 字典，14 键）
     "proactive": FeatureSpec(
         id="proactive",
         name="主动识屏",
@@ -442,19 +521,21 @@ FEATURES: dict[str, FeatureSpec] = {
     ),
     # ============================================================ 第三批：联动
     # Agent 联动 agent_link —— ENTRY-INVENTORY §agent_link
-    #   菜单：registry.py:363（agent_link）；消费统计 agent_cost 按清单归属本模块
-    #         （registry.py:326，恒可用），位置在「桌宠控制」子菜单。
-    #   配置：config.py:253-272（`agent_link` 字典，14 个子键）
-    #         + config.py:1185（agent_cost_enabled）+ config.py:1204（pnpm_bin，与
-    #         系统工具的 Harness 共用）
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（agent_link）；消费统计 agent_cost 按清单归属本模块
+    #         （context_menus/registry.py::MenuActionRegistry.__init__，恒可用），位置在「桌宠控制」子菜单。
+    #   配置：config.py::Config._initial_data（`agent_link` 字典，14 个子键）
+    #         + config.py::Config._initial_data（agent_cost_enabled）
+    #   4.5 曾短暂加过第五路 external（快照 + hook 安装链），已按范围复审整条撤出：
+    #   内置通道回到四路，用户自己 key=external 的 custom_agents 条目照旧有效。
     #   needs_network：监视器本身只读本地，但消费统计线程会直接拉余额
-    #   （agent_link.py:5547-5579），所以记 True。
+    #   （``agent_link/__init__.py::_query_cost_balance`` 的后台线程），所以记 True。
     "agent_link": FeatureSpec(
         id="agent_link",
         name="Agent 联动",
         desc="把 DSH、Claude Code、Cursor、OpenCode 的工作进度接到桌宠身上。",
         category=CATEGORY_LINK,
-        search_aliases=("Agent", "联动", "DSH", "Claude", "Cursor", "OpenCode", "harness"),
+        search_aliases=("Agent", "联动", "DSH", "Claude", "Cursor", "OpenCode", "自定义 Agent",
+                        "harness"),
         requires=(),
         optional_deps=(),
         menu_action_ids=("agent_link", "agent_cost"),
@@ -474,27 +555,27 @@ FEATURES: dict[str, FeatureSpec] = {
             "agent_link.sound_done_enabled",
             "agent_link.sound_error_enabled",
             "agent_cost_enabled",
-            "pnpm_bin",
         ),
         needs_network=True,
         needs_paid=False,
-        needs_external_process=True,  # 装桥走 pnpm 子进程（agent_link.py:2622-2711）
+        # 装桥是本地复制 + 校验（bridge_install.py），不起任何子进程、不联网
+        needs_external_process=False,
         batch=BATCH_THIRD,
         entry_names=("「Agent 联动」与状态气泡、「消费统计」",),
     ),
     # 灵动岛 dynamic_island（含 FPS、余额两个子能力）—— ENTRY-INVENTORY §dynamic_island
-    #   菜单：registry.py:357（balance）、406-411（network_info）。岛本身是进程级窗口，
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（balance / network_info）。岛本身是进程级窗口，
     #         不是菜单动作；这两条是它暴露在菜单上的两个入口。
     #         ⚠️ network_info 在清单里被标为「相邻项，待裁决」（与岛指标同一实现
     #         settings_network，但落在「菜单」域）——暂按岛的入口登记，裁决后再动。
-    #   配置：config.py:608-632（`dynamic_island` 整棵字典，20+ 子键，逐键见清单）
+    #   配置：config.py::Config._initial_data（`dynamic_island` 整棵字典，20+ 子键，逐键见清单）
     #         + island_metrics / network_probe_interval_seconds /
     #         spawn_inherit_dynamic_island / click_show_balance（唯一 per-slot 键）
     #         + FPS 两键（game_fps_target_mode / game_fps_process）
     #         + 余额五键（balance_refresh_minutes / balance_tier_*）
     #   `island_network_enabled` 已废弃为写入来源（只在归一化时单向迁进 island_metrics），
-    #   不作为模块键登记。`dynamic_island.enabled` 两处缺省值不一致（config.py:611=True
-    #   vs 设置页 .get(...,False)），门控不得用它判「模块是否激活」。
+    #   不作为模块键登记。`dynamic_island.enabled` 的缺键默认由 config.py 归一化为 True；
+    #   模块激活仍是独立门控，不能用这个行为开关判「模块是否激活」。
     #   类别归「联动」：岛的读数是系统指标，但它存在的价值是把 AI/Agent/余额状态
     #   聚合到桌面，与 agent_link 同组；FPS/余额是它的子能力，不单独成模块。
     "dynamic_island": FeatureSpec(
@@ -529,8 +610,8 @@ FEATURES: dict[str, FeatureSpec] = {
     ),
     # ============================================================ 第四批：工具
     # 快捷启动 quick_launch —— ENTRY-INVENTORY §快捷启动
-    #   菜单：registry.py:352-356（quick_launch）
-    #   配置：config.py:1137（quick_launch_apps，单键，上限 20 条）
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（quick_launch）
+    #   配置：config.py::Config._initial_data（quick_launch_apps，单键，上限 20 条）
     "quick_launch": FeatureSpec(
         id="quick_launch",
         name="快捷启动",
@@ -578,6 +659,9 @@ FEATURES: dict[str, FeatureSpec] = {
         optional_deps=(),
         menu_action_ids=(),
         config_keys=("allow_cross_screen",),
+        # 混合缩放跨屏的试验开关已在 4.5 收口删除（2026-11-30）：能力恒开，键与
+        # 出厂默认值保留只为不丢旧用户的值（旧配置里可能写着 false，它已无读点）。
+        legacy_config_keys=("allow_cross_screen_mixed_dpr",),
         needs_network=False,
         needs_paid=False,
         needs_external_process=False,
@@ -585,13 +669,12 @@ FEATURES: dict[str, FeatureSpec] = {
         entry_names=("常规页「允许桌宠跨屏」",),
     ),
     # 系统工具 system_tools —— ENTRY-INVENTORY §系统工具（D1 回收内存 + D2 Harness）
-    #   菜单：registry.py:346（memory_trim，非 Windows 整条不出现）、
+    #   菜单：context_menus/registry.py::MenuActionRegistry.__init__（memory_trim，非 Windows 整条不出现）、
     #         358（harness）。⚠️ harness 的可用性今天绑在 on_open_chat 上
-    #         （registry.py:358）——chat 一停连带 harness 消失，这是现存耦合，
+    #         （context_menus/registry.py::MenuActionRegistry.__init__）——chat 一停连带 harness 消失，这是现存耦合，
     #         模块化时要显式解绑（SPEC §6 期 4 的验收项）。
-    #   配置：config.py:1192-1193（mem_*，无设置行，只存在于 config.json）
-    #         + config.py:1195/1200（harness_autostart / harness_launch_target）
-    #         + config.py:1204（pnpm_bin，与 agent_link 共用）
+    #   配置：config.py::Config._initial_data（mem_*，无设置行，只存在于 config.json）
+    #         + config.py::Config._initial_data（harness_autostart / harness_launch_target）
     "system_tools": FeatureSpec(
         id="system_tools",
         name="系统工具",
@@ -606,7 +689,7 @@ FEATURES: dict[str, FeatureSpec] = {
             "mem_min_size_mb",
             "harness_autostart",
             "harness_launch_target",
-        ),  # pnpm_bin 唯一归 agent_link（归属守卫：一键一主）
+        ),
         needs_network=False,
         needs_paid=False,
         needs_external_process=True,  # 拉起 dsh 子进程（harness_launcher.py:503-556）
@@ -614,6 +697,143 @@ FEATURES: dict[str, FeatureSpec] = {
         entry_names=("「回收内存」「DeepSeek Harness」",),
     ),
 }
+
+
+# ---------------------------------------------------------------- 声明式装载（B-2）
+#: 包根目录：`<PACKAGE_ROOT>/<包>/module.toml` 是模块自带的声明。
+#: 只扫这一个根——「目录放进来就能跑」验证的是内置包的装载路径，**不**对外部
+#: 插件开放（没有插件目录、没有用户可写搜索路径；权限模型随 agent v2）。
+#: 有的 `<包>/` 目录只放这一份声明（实现没有以 id 命名的包，见 `module_manifest`
+#: 模块文档）：那种目录**永远不许**长出 `__init__.py`——它会静默顶掉同名 `.py`。
+#: 名册与入口落点的机器判据在 `tests/test_module_manifest.py`。
+PACKAGE_ROOT = Path(__file__).resolve().parent
+
+
+def _requirement_cycles(specs: dict[str, FeatureSpec]) -> list[tuple[str, ...]]:
+    """按 ``requires`` 找硬依赖环（DFS 三色），返回每条环的路径（首尾同 id）。
+
+    环在装载期就报错，理由和「依赖不存在的模块」一样：alpha 等 beta 启用、beta 等
+    alpha 启用，两者永远都不可用，而 ``resolve_dependencies`` 只会把它们都丢进
+    ``blocked``——用户在设置页看到两个互相满足不了的模块，却没有任何一处说为什么。
+
+    自环不在这里报：那份声明已经被判成「依赖了自己」，同一件事不换个措辞再说一遍。
+    环按最小 id 旋转做规范化，多条路径上的同一个环只报一次。
+    """
+    white, grey, black = 0, 1, 2
+    color = {feature_id: white for feature_id in specs}
+    stack: list[str] = []
+    cycles: list[tuple[str, ...]] = []
+    reported: set[tuple[str, ...]] = set()
+
+    def visit(feature_id: str) -> None:
+        color[feature_id] = grey
+        stack.append(feature_id)
+        for dep in specs[feature_id].requires:
+            if dep not in specs or dep == feature_id:
+                continue
+            if color[dep] == grey:
+                cycle = stack[stack.index(dep):]
+                pivot = cycle.index(min(cycle))
+                cycle = cycle[pivot:] + cycle[:pivot]
+                canonical = tuple(cycle + [cycle[0]])
+                if canonical not in reported:
+                    reported.add(canonical)
+                    cycles.append(canonical)
+            elif color[dep] == white:
+                visit(dep)
+        stack.pop()
+        color[feature_id] = black
+
+    for feature_id in specs:
+        if color[feature_id] == white:
+            visit(feature_id)
+    return cycles
+
+
+def load_declared(
+    static: dict[str, FeatureSpec], root: str | Path = PACKAGE_ROOT
+) -> tuple[tuple[module_manifest.ModuleManifest, ...], dict[str, FeatureSpec]]:
+    """扫包目录读声明，返回 ``(声明表, id → FeatureSpec)``；任何问题抛错。
+
+    装载期做五道检查（都在启动早期，任何可选服务构造之前）：
+
+    1. 形状（缺字段/未知键/类型不对）——`module_manifest.parse_manifest`；
+    2. 入口真实存在（文件级检查，绝不 import）；
+    3. 分组与批次在册（`CATEGORY_ORDER` / `BATCH_*`）；
+    4. 依赖指向真实模块（静态清单 ∪ 声明层，声明之间可以互相依赖）；
+    5. 硬依赖不成环（合成表上跑 DFS，见 :func:`_requirement_cycles`）。
+
+    与静态清单的**逐字段一致性**不在这里判，交给 :func:`merge_declared`——那是
+    合成时才知道的事（同 id 才需要一致）。
+    """
+    manifests = module_manifest.discover(root)
+    declared_ids = {manifest.id for manifest in manifests}
+    known = set(static) | declared_ids
+    problems: list[str] = []
+    specs: dict[str, FeatureSpec] = {}
+    for manifest in manifests:
+        origin = f"{manifest.id}（{manifest.path}）" if manifest.path else manifest.id
+        if manifest.category not in CATEGORY_ORDER:
+            problems.append(f"{origin}: 未登记的分组 {manifest.category!r}（见 CATEGORY_ORDER）")
+        if manifest.batch not in (BATCH_FIRST, BATCH_SECOND, BATCH_THIRD, BATCH_TOOLS):
+            problems.append(f"{origin}: 未知批次 {manifest.batch!r}（见 BATCH_*）")
+        for dep in manifest.requires + manifest.optional_deps:
+            if dep == manifest.id:
+                problems.append(f"{origin}: 依赖了自己")
+            elif dep not in known:
+                problems.append(f"{origin}: 依赖不存在的模块 {dep!r}")
+        specs[manifest.id] = module_manifest.spec_from_manifest(manifest)
+    for cycle in _requirement_cycles({**static, **specs}):
+        problems.append(
+            f"硬依赖成环：{' → '.join(cycle)}"
+            "（互相等对方启用的模块永远不可用，装载期就报错）"
+        )
+    if problems:
+        raise module_manifest.ModuleManifestError(Path(root), problems)
+    return manifests, specs
+
+
+def merge_declared(
+    static: dict[str, FeatureSpec],
+    declared: dict[str, FeatureSpec],
+    manifests: Iterable[module_manifest.ModuleManifest] = (),
+    root: str | Path = PACKAGE_ROOT,
+) -> dict[str, FeatureSpec]:
+    """合成运行期模块表：静态清单打底，声明层按 id 覆盖（新 id 追加在末尾）。
+
+    过渡期的核心判据：**同一模块两处都写时必须逐字段一致**，不一致直接抛错并
+    指名哪几个字段（`name: 静态 '天气' / 声明 '天汽'`）。理由不是洁癖——两处
+    都写、各说一套时，门控读的是合成表、功能页读的也是合成表，但排查的人会去
+    看静态清单，于是"代码明明写着要 chat"变成一个查不出来的悬案。
+
+    顺序语义：静态清单里已有的 id **原地覆盖**（`dict` 更新不改插入位置），
+    只在声明层出现的 id 追加在末尾——`all_features()` 的批次/分组稳定排序因此
+    不变，`MIGRATION_BASELINE`（写死的历史全集顺序）也不会被一次声明搅乱。
+    """
+    paths = {manifest.id: manifest.path for manifest in manifests if manifest.path}
+    problems: list[str] = []
+    merged = dict(static)
+    for feature_id, spec in declared.items():
+        base = static.get(feature_id)
+        if base is not None:
+            diffs = module_manifest.spec_differences(base, spec)
+            location = paths.get(feature_id, feature_id)
+            problems.extend(
+                f"{feature_id}（{location}）: 声明与静态清单不一致——{diff}" for diff in diffs
+            )
+        merged[feature_id] = spec
+    if problems:
+        raise module_manifest.ModuleManifestError(Path(root), problems)
+    return merged
+
+
+#: 磁盘上扫到的声明（打包产物没带 module.toml 时为空元组 → 纯静态清单）。
+MANIFESTS, DECLARED_FEATURES = load_declared(STATIC_FEATURES)
+
+#: 运行期模块表：静态回退层 + 声明层（两张表同 id 时内容必须一致，见上）。
+FEATURES: dict[str, FeatureSpec] = merge_declared(
+    STATIC_FEATURES, DECLARED_FEATURES, MANIFESTS
+)
 
 
 #: 迁移基线：老用户升级时继承的模块全集（**写死**，不随 `FEATURES` 增长）。
@@ -631,6 +851,10 @@ MIGRATION_BASELINE: tuple[str, ...] = (
     "voice",
     "music",
     "chat",
+    # 肥鱼助手（4.5.0）：**升级用户继承**——它是 chat 那套既有能力的去处
+    # （AI 对话不再挂 Agent 工具），升级后若默认关，老用户的"能干活"会凭空消失。
+    # 它硬依赖 chat，所以只有开着 chat 的用户真的会看到它。
+    "assistant",
     "file_interpret",
     "vision",
     "proactive",
@@ -643,6 +867,23 @@ MIGRATION_BASELINE: tuple[str, ...] = (
     "stream_capture",
     "cross_screen",
     "system_tools",
+)
+
+
+#: v1 之后新增的模块：v1 **已判定**的老配置升到当前版本时，只补这一份名单。
+#:
+#: 为什么要一张显式表，而不是从别处推出来：`MIGRATION_BASELINE` 是「升级用户
+#: 继承的全集」，按上面的规矩它只增不改，所以 `set(FEATURES) - set(baseline)`
+#: 既混着「该补给老用户的新模块」也混着「故意默认关的模块」，推不出这张表。
+#: 而漏登记的代价是没有别的地方会红：那批用户的启用集合里永远不会有这个 id，
+#: 菜单投影/设置页/执行层三层都当它未激活，用户连关都没得关——2026-10-24 实机
+#: 回归就是这一类（老用户升级到 4.5.0 后右键菜单没有「肥鱼助手」）。
+#:
+#: 规矩：加一个**升级用户该继承**的新模块时，同步登记到本表；只加进
+#: `FEATURES`（默认关、谁都不继承）则不用。两边必须对齐，守卫在
+#: `tests/test_feature_activation.py::test_introduced_after_v1_is_registered_for_every_post_v1_module`。
+INTRODUCED_AFTER_V1: tuple[str, ...] = (
+    "assistant",
 )
 
 
@@ -801,3 +1042,31 @@ def resolve_dependencies(enabled: Iterable[str]) -> ResolvedFeatures:
 
     active = frozenset(feature_id for feature_id in requested if feature_id not in blocked)
     return ResolvedFeatures(active=active, blocked=blocked)
+
+
+def hard_dependency_closure(feature_id: str) -> tuple[str, ...]:
+    """该模块的硬依赖**传递闭包**（不含自身），广度优先、去重保序。
+
+    功能页「一并开启」勾的就是这一组：只补直接依赖会在链式依赖上留下一层
+    「刚勾的依赖自己也缺东西」的提示，用户得再点一次才知道；一次补齐才是
+    「点击即懂」。可选增强不在内（缺了只是少一块能力，见 `optional_deps`）。
+
+    未知 id 返回空元组（未知是常态：降级/再升级会让它回来，不该在这里报错）。
+    """
+    if feature_id not in FEATURES:
+        return ()
+    closure: list[str] = []
+    seen: set[str] = {feature_id}
+    queue = list(FEATURES[feature_id].requires)
+    while queue:
+        dep = queue.pop(0)
+        if dep in seen:
+            continue
+        seen.add(dep)
+        closure.append(dep)
+        # 清单自洽由 tests/test_features.py 的「依赖边指向真实模块」钉住；
+        # 这里仍按 .get 取值，避免手改清单期间把设置页一起打崩。
+        spec = FEATURES.get(dep)
+        if spec is not None:
+            queue.extend(spec.requires)
+    return tuple(closure)

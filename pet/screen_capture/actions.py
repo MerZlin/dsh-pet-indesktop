@@ -150,7 +150,7 @@ def resolve_ocr_engine() -> Callable | None:
 
 
 def resolve_translator() -> Callable | None:
-    """旧的翻译引擎 seam（``translate.py::translate_selection``）。
+    """旧的翻译引擎 seam（``translate.py::translate_text``）。
 
     当前翻译走 ``translate.translate_text``（编排层经 ``_build_translator`` 装配，
     需要宿主配置面）；这个按名解析的 seam 留给"独立翻译引擎模块"的后续扩展，

@@ -411,7 +411,9 @@ def test_save_and_exit_button_asks_for_the_save_icon(tmp_path, monkeypatch):
 
     **为什么断言的是"要了哪个名字"而不是渲染结果**：名字是"这一枚字形画的是什么"的唯一
     判据（``save``/``back`` 历史上一度同形），而按钮的图标与 tooltip 现在都由
-    ``pet/settings_widgets.settings_save_exit_button`` 落——所以拦的是**控件库**里的渲染入口。
+    ``pet/settings/shell.settings_save_exit_button`` 落——所以拦的是**控件库**里的渲染入口。
+    补丁要打在**住着实现的那个模块**上（``pet.settings.shell``）而不是兼容门面
+    ``pet.settings_widgets``：门面只 re-export 名字，改它不会传到实现里的全局引用。
     """
     import pet.context_menus.icons as icons_mod
     from pet.modern_settings_dialog import vector_widget_icon as real_renderer
@@ -423,7 +425,7 @@ def test_save_and_exit_button_asks_for_the_save_icon(tmp_path, monkeypatch):
         requested.append(name)
         return real_renderer(widget, name, size)
 
-    monkeypatch.setattr("pet.settings_widgets.vector_widget_icon", _recording_renderer)
+    monkeypatch.setattr("pet.settings.shell.vector_widget_icon", _recording_renderer)
     dialog = _dialog(tmp_path, monkeypatch)
     try:
         assert "save" in requested, f"保存并退出没按 save 渲染图标（实得 {requested}）"

@@ -39,7 +39,10 @@ ROLEPLAY_GUIDE = (
     "⑥ 节奏：一次回复两三句到一小段为宜，别写成整章小说，也别把所有线索一次抖完。\n"
     "⑦ 绝不替用户做决定，不写用户的动作、台词和心理——用户的（动作）是剧情的一部分，"
     "接着演，不重复不点评。\n"
-    "⑧ 场景卡是硬设定：与场景卡冲突时以场景卡为准。"
+    "⑧ 场景卡是硬设定：与场景卡冲突时以场景卡为准。\n"
+    "⑨ 工具与系统给出的约束（红线教训、只读/写入/执行限制、工具返回里标注的禁止事项）"
+    "永远压过扮演：与场景卡或以上任何一条冲突时，先服从约束，再用扮演的方式把这件事"
+    "带进戏里（例如角色收手、改口、解释一句），不得为了戏感绕过它。"
 )
 
 
@@ -304,7 +307,7 @@ def test_legacy_and_quick_read_roleplay_from_slot_profile(surface, tmp_path, qap
     route = _slot_routed_config(tmp_path)
     sent: list[list[dict]] = []
 
-    def fake_send(messages, config, request_id=None):
+    def fake_send(messages, config, request_id=None, **kwargs):
         sent.append(messages)
         return request_id or "test-request"
 
@@ -313,6 +316,7 @@ def test_legacy_and_quick_read_roleplay_from_slot_profile(surface, tmp_path, qap
         window.service.send = fake_send
         try:
             window._begin_generation("你好")
+            window._controller.stop_active(discard=True)
             route.set("roleplay_enabled", False)
             window._begin_generation("再来")
         finally:
@@ -324,6 +328,7 @@ def test_legacy_and_quick_read_roleplay_from_slot_profile(surface, tmp_path, qap
         try:
             bubble.input.setText("你好")
             bubble._send()
+            bubble._invalidate_in_flight_request()
             route.set("roleplay_enabled", False)
             bubble.input.setText("再来")
             bubble._send()

@@ -461,10 +461,16 @@ def test_shell_auto_pop_on_global_chat_finished_when_hidden(tmp_path):
     try:
         shell._sync_dynamic_island()
         shell.island.set_pet_visible(False)
+        # 预览态"不抢焦点"必须显式建立前置条件：先记下**此刻**的活动窗口，再说它没被
+        # 换掉。原先断的是 `activeWindow() is not bubble`——那是个否定式，任何**别人的**
+        # 活动窗口都能满足它（实测：污染用一个外来活动窗时该断言照样通过，气泡自己
+        # 稍后还真的当过活动窗），所以它证明不了"产品没抢焦点"。
+        anchor = QApplication.activeWindow()
         shell._on_global_chat_finished("半夜好呀")
         bubble = shell.island_chat
         assert bubble is not None and bubble.isVisible()
-        assert QApplication.activeWindow() is not bubble  # 预览态不抢焦点
+        assert QApplication.activeWindow() is anchor, "活动窗口被这次弹气泡换掉了"
+        assert anchor is not bubble, "前置条件：气泡不是活动窗口"
         assert bubble._reply_full == "半夜好呀"
         assert bubble._auto_collapse.isActive()  # 超时自动收回已排程
         # 岛气泡在场（多半自己刚回完话）：不重复弹、不重置锚定状态
@@ -536,10 +542,15 @@ def test_island_chat_feedback_preview(tmp_path):
     island = _island(tmp_path)
     bubble = IslandChatBubble(Config(base=tmp_path))
     try:
+        # 同 `test_shell_auto_pop_on_global_chat_finished_when_hidden`：先记下此刻的
+        # 活动窗口，再断言它没被换掉。否定式的 `is not bubble` 在污染下由**别人的**
+        # 窗口满足，证明不了产品没抢焦点。
+        anchor = QApplication.activeWindow()
         bubble.show_feedback(island, "DSH 正在认真想办法……", subtitle="DSH", duration_ms=1234)
 
         assert bubble.isVisible()
-        assert QApplication.activeWindow() is not bubble, "预览式弹出不抢焦点"
+        assert QApplication.activeWindow() is anchor, "预览式弹出不抢焦点"
+        assert anchor is not bubble, "前置条件：气泡不是活动窗口"
         assert bubble._auto_collapse.isActive()
         assert bubble._auto_collapse.interval() == 1234
         assert "认真想办法" in bubble.output.text()
@@ -734,26 +745,28 @@ def test_island_switch_character_drops_queued_late_delta_and_completion(tmp_path
         bubble.service.provider = provider
         phase = {"now": "in_flight"}
         forwarded: list[tuple[str, str]] = []
-        for name in ("delta", "finished"):
+        for name in ("delta", "finished", "stopped"):
             getattr(bubble.service, name).connect(
                 lambda *args, _name=name: forwarded.append((_name, phase["now"])))
         bubble.input.setText("你在吗")
         bubble._send()
         assert provider.started.wait(timeout=10), "前提：请求已进入 provider"
 
+        emitted = []
+        worker = bubble.service._worker
+        worker.delta_received.connect(lambda _text: emitted.append("delta"), Qt.DirectConnection)
+        worker.completed.connect(lambda _text: emitted.append("finished"), Qt.DirectConnection)
         done = threading.Event()
         bubble.service._worker.finished.connect(lambda: done.set(), Qt.DirectConnection)
         provider.release.set()
         assert done.wait(timeout=10), "前提：worker 已把增量 + 完成 emit 进队列"
 
+        assert emitted == ["delta", "finished"]
         phase["now"] = "after_switch"
         bubble.switch_character("nova")
 
-        delivered = {name for name, _ in forwarded}
-        assert _pump_until(lambda: {"delta", "finished"} <= {name for name, _ in forwarded}), \
-            f"前提：两类信号必须真的被投递过（实际 {delivered}）"
-        assert all(where == "after_switch" for _, where in forwarded), \
-            f"前提：投递必须发生在切角色之后（实际 {forwarded}）"
+        assert _pump_until(lambda: bool(forwarded)), "旧请求必须收到停止终态"
+        assert forwarded == [("stopped", "after_switch")], forwarded
         assert bubble.output.text() == "", "迟到的增量不许上岛"
         assert not [m for m in bubble.session.messages if m.role == "assistant"], \
             "迟到的完成信号不许落进新角色的会话"

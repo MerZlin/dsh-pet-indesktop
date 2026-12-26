@@ -23,6 +23,8 @@
 """
 from __future__ import annotations
 
+import sys
+
 import json
 import os
 
@@ -54,10 +56,13 @@ _SUPPORTED_TYPES = (ToggleSwitch, ModernSelect, BrowserSpinBox, QLineEdit)
 #: 现状文档化：新增这类行会让覆盖率用例变红，逼一次显式归类（不是静默漏掉）。
 NO_DEFAULT_ROWS = frozenset({
     # AI 服务商逐条目字段：每个服务商一套值，没有单一默认值可比
-    "provider_name", "api_url", "model", "api_key", "timeout", "max_tokens", "skip_ssl",
+    "provider_name", "api_url", "model", "api_key", "timeout", "skip_ssl",
     "vision_same", "vision_model", "vision_url", "vision_key",
     # 深度思考开关/强度也是逐服务商字段（ProviderConfig.thinking/reasoning_effort）
     "thinking_mode", "reasoning_effort",
+    # 协议（ProviderConfig.protocol）同样是逐服务商字段：默认 openai 不落盘，
+    # "改回默认"没有可比的单一默认值，标记整行不参与。
+    "provider_protocol",
     # 搜索 API Key 是凭据字段（优先系统钥匙串），没有可比默认值
     "web_search_key",
     # 岛指标行是 island_metrics **列表**的成员，不是标量键
@@ -436,11 +441,11 @@ def test_macos_only_rows_align_with_the_same_snapshot(tmp_path, monkeypatch):
     本机是 Windows，macOS 专属行（「显示 Dock 图标」）在这里根本不存在——行键
     （``dock_icon``）与配置键（``show_dock_icon``）不同名，漏进映射表只会在
     macOS 上以「快照多出一个行键」的形式变红。故按既有平台分支测试模式
-    （``test_desktop_pet_features.py::test_dock_icon_visibility_defaults_on_...``）
+    （``test_desktop_pet_features.py::test_dock_icon_visibility_defaults_on_and_is_saved_by_modern_settings``）
     模拟 darwin 建窗，用同一份口径复验。
     """
     monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
-    monkeypatch.setattr(settings_mod.sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "platform", "darwin")
     dialog = settings_mod.ModernSettingsDialog(Config(base=tmp_path), include_ai=True)
     dialog.show()
     app.processEvents()

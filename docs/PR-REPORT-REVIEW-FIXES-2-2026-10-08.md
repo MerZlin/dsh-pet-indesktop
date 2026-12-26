@@ -44,8 +44,8 @@
 |---|---|---|
 | `pet/quick_chat.py` | +9 / −0 | 新增 `QuickChatBubble.request_in_flight()`（C1）：`_active_request_id is not None or service.busy`。把"气泡里有没有自己发出的、未到终态的请求"变成一个**有名有据**的判据——任何"接管气泡显示"的外部入口（目前是岛反馈面）都必须先问它，预览式改写会清掉 request_id、让真实回调静默返回。 |
 | `pet/app.py` | +11 / −1 | `_island_feedback_bubble` 在调用 `show_feedback` **之前**问 `request_in_flight()`，在途则返回 False（C1）：丢弃本轮反馈让调用方维持原丢弃行为，**不排队**（瞬时状态压到回答之后等于送过期消息，与 `_on_global_chat_finished` 的"气泡在场则跳过"同一取舍）。docstring 写明这条取舍与理由。 |
-| `pet/todo_reminder.py` | +47 / −13 | ① `set_items()` 返回 `bool`，**落盘成功才提交内存态**（C2）：失败保持内存原样并返回 False；② 新增 `store_path()` 供失败提示指路（C2）；③ `_fire_datetimes` 的 daily 天选择改为"当天那次已过且次日那次的提前档已到点则取次日"（C5）；④ `summarize_next` 的 daily 分支同样按"due 已过即取次日"选天（C5 同族残留，旧实现只认 `fired_due_slot`，跨午夜与戳未落盘两种情形都会把「下一条」留空）。 |
-| `pet/todo_panel.py` | +33 / −7 | ① `_save_items` 返回落盘结果，新增 `_persist_or_warn()`（C2）：失败弹 `QMessageBox.warning`（标题「保存失败」，正文写明"这次改动没有保存"+ 条目文件路径）；② `save_editor` 落盘失败**不收编辑器**（草稿留在控件里，可原地改路径后重试），成功才 `close_editor()` + `reload_items()`；③ 勾选/删除两条同路走 `_persist_or_warn`，删除失败不再把正在编辑的编辑器收掉。**附注**：本文件首行的 UTF-8 BOM 随本次编辑写回被移除——它是全仓 884 个受版本控制文件中**唯一**一个带 BOM 的源文件（`git ls-tree -r 23e57be` 逐 blob 扫描实测 1/883），Python 3 与全部工具链都不依赖它（全仓 grep：只有 `scripts/check_bundle_encoding.py` 处理**打包文本资源**的 BOM 容忍，与源码无关），移除后与其余文件一致；如实登记，避免评审把它当成漏改。 |
+| `pet/todo/reminder.py` | +47 / −13 | ① `set_items()` 返回 `bool`，**落盘成功才提交内存态**（C2）：失败保持内存原样并返回 False；② 新增 `store_path()` 供失败提示指路（C2）；③ `_fire_datetimes` 的 daily 天选择改为"当天那次已过且次日那次的提前档已到点则取次日"（C5）；④ `summarize_next` 的 daily 分支同样按"due 已过即取次日"选天（C5 同族残留，旧实现只认 `fired_due_slot`，跨午夜与戳未落盘两种情形都会把「下一条」留空）。 |
+| `pet/todo/panel.py` | +33 / −7 | ① `_save_items` 返回落盘结果，新增 `_persist_or_warn()`（C2）：失败弹 `QMessageBox.warning`（标题「保存失败」，正文写明"这次改动没有保存"+ 条目文件路径）；② `save_editor` 落盘失败**不收编辑器**（草稿留在控件里，可原地改路径后重试），成功才 `close_editor()` + `reload_items()`；③ 勾选/删除两条同路走 `_persist_or_warn`，删除失败不再把正在编辑的编辑器收掉。**附注**：本文件首行的 UTF-8 BOM 随本次编辑写回被移除——它是全仓 884 个受版本控制文件中**唯一**一个带 BOM 的源文件（`git ls-tree -r 23e57be` 逐 blob 扫描实测 1/883），Python 3 与全部工具链都不依赖它（全仓 grep：只有 `scripts/check_bundle_encoding.py` 处理**打包文本资源**的 BOM 容忍，与源码无关），移除后与其余文件一致；如实登记，避免评审把它当成漏改。 |
 | `pet/config.py` | +42 / −32 | C3 家族化收口：① `context_menu_template` / `chat_ui_style` 改 `str()` 后再判成员（原写法 list/dict 抛 `TypeError: unhashable`）；② `_clean_island_coordinate` 改为**先在整数域比上限、再对浮点判有限性**（顺序反了会在大整数上先抛 `OverflowError`）；③ `dynamic_island.opacity`、`chat_background_opacity`、`modern_chat_background_opacity`、`modern_chat_card_opacity`、`_clean_menu_appearance` 的圆角/字号改走既有 `_float_or_default` 再取整（替换手写 `float()/int()` + 只捕 TypeError/ValueError 的写法）；④ `_float_or_default` 补 NaN 分支回默认（与 `net_monitor.clamp_interval`、`speech_bubble_text.clamp_bubble_text_scale` 同规；原先 NaN 会落到区间**上限**，是 max/min 参数顺序的副产品）；⑤ `normalize_quiet_minutes` 与 `reload()` 的 `version` 解析补 `OverflowError`。 |
 | `pet/music_lyric_controller.py` | +20 / −0 | C4 代次守卫：① 新增类级 `_generation` / `_dispatch_generation`；② `_reset()`（所有关闭路径——`sync_enabled(False)`、`set_music_mode_enabled(False)`、`shutdown()`——的汇聚点）递增代次；③ `_on_tick` 派发时记下本拍所属代次；④ `_on_playback_ready` 先清 `_sampling`（保证采样不停摆）再校验代次，不符直接丢弃。 |
 
@@ -62,7 +62,7 @@
 
 - `pet/window_alerts.py`：改道调用方的"失败即放弃"语义一字未改（C1 的"让路"就是
   走这条既有契约返回 False，没有引入新分支行为）。
-- `pet/todo_reminder.py` 的 `TodoStore.save` / `load`：读写实现不动（C2 只改
+- `pet/todo/reminder.py` 的 `TodoStore.save` / `load`：读写实现不动（C2 只改
   **谁检查返回值**与**内存何时提交**；`load` 遇目录仍是 `OSError → []`）。
 - `pet/chat/service.py` / `pet/chat/session_store.py`：C1 的修法不动聊天链路
   （request_id 匹配与原子追加落盘照旧），只在反馈面加了一道前置问询。
@@ -230,10 +230,10 @@ C1 2 / C2 2 / C3 9 / C4 3 / C5 5）。
 | # | 回滚的文件 | 消融结果（重跑新增 focused） |
 |---|---|---|
 | C1 | `pet/app.py`（保留 `quick_chat.py`） | `test_island_feedback_yields_to_inflight_request` FAILED（`assert True is False`），非回归条照常 PASS |
-| C2 | `pet/todo_reminder.py` + `pet/todo_panel.py` | 两条 FAILED（`_editor_card.isHidden() is True`；`items()` 被写入内存后的 `[...] == []`） |
+| C2 | `pet/todo/reminder.py` + `pet/todo/panel.py` | 两条 FAILED（`_editor_card.isHidden() is True`；`items()` 被写入内存后的 `[...] == []`） |
 | C3 | `pet/config.py` | 8 FAILED / 1 passed（探针把 12 个键 × 脏值逐个列出；合法值保留条照常 PASS） |
 | C4 | `pet/music_lyric_controller.py` | 两条 FAILED（`fetched` 出现取词、`shown` 非空），开启态非回归条 PASS |
-| C5 | `pet/todo_reminder.py` → `d8c8a3f~1` | 两条 FAILED（`summarize_next` 返回 `''`；服务级 `bubbles == []`） |
+| C5 | `pet/todo/reminder.py` → `d8c8a3f~1` | 两条 FAILED（`summarize_next` 返回 `''`；服务级 `bubbles == []`） |
 
 **全量**（最后一条 docs 提交之前冻结的代码/测试树上跑的，本报告随后只补记结果、未动
 任何代码或测试）：

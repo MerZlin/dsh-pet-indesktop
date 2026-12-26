@@ -904,6 +904,19 @@ def test_seed_slot_config_refresh_preserves_slot_position(tmp_path):
     assert refreshed["facing"] == "right"
 
 
+def test_multi_process_seed_preserves_explicit_disabled_dynamic_island(tmp_path):
+    config_dir = tmp_path / APP_DIR_NAME
+    config_dir.mkdir(parents=True, exist_ok=True)
+    (config_dir / "config.json").write_text(json.dumps({
+        "dynamic_island": {"enabled": False},
+    }), encoding="utf-8")
+
+    assert slot_manager_mod.seed_slot_config_from_main(config_dir, 2) is True
+    cfg = Config(base=tmp_path, instance_id="slot-2")
+
+    assert cfg.get("dynamic_island")["enabled"] is False
+
+
 def test_multi_process_start_seed_then_config_roundtrip(tmp_path):
     """批 C：多进程启动路径（main 先 seed 再构造 Config）落种含 spawn 逻辑，Config 可读回。"""
     config_dir = tmp_path / APP_DIR_NAME
@@ -1224,7 +1237,7 @@ def test_settings_dialog_clear_button_routes_through_shell_chain(
                           QMessageBox.StandardButton.Yes)[1])
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **kw: None)
 
-    # 对话框父窗 = 已接线 on_clear_spawned_pets 的 PetWindow（app.py:361 形态）。
+    # 对话框父窗 = 已接线 on_clear_spawned_pets 的 PetWindow（``app.py::PetInstance.__init__`` 形态）。
     pet_win = QWidget()
     pet_win.on_clear_spawned_pets = shell.clear_spawned_pets
     dialog = ModernSettingsDialog(config, pet_win, include_ai=False)

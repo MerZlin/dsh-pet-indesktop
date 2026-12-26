@@ -606,3 +606,88 @@ def parse_foobar_title(window_title: str, fmt: str = "") -> tuple[str, str] | No
     if not _usable(title):
         return None
     return title, artist if _usable(artist) else ""
+
+
+# ------------------------------------------------- 播放器窗口标题解析（多播放器）
+#
+# 上面 ``parse_foobar_title`` 只管"标题内容 → 歌名/歌手"，不知道标题是谁写的。
+# 不注册 SMTC 的播放器不止 foobar2000（AIMP / Winamp / MusicBee / iTunes 同样），
+# 它们**默认把程序名拼在标题尾部**（``Artist - Title - AIMP``），空闲时标题只剩
+# 程序名（``AIMP``）。照原样交给标题解析，尾部会变成一段"看起来像歌手/歌名"的
+# 东西：拿 ``AIMP`` 去搜歌词就是本模块最要避免的"搜到别人"。
+#
+# 所以窗口标题源只需要一个公开入口 :func:`parse_window_title`：先按 exe 剥尾巴、
+# 再判"只剩程序名"，最后交给同一个内容解析器。表里只登记**确认过默认标题形态**
+# 的播放器；不认识的 exe 一律不剥也不判空闲（认不出就不猜，交给内容解析器）。
+
+#: ``exe -> (尾部字面量, 空闲时的程序名)``。尾部字面量为空串 = 该播放器没有固定
+#: 尾巴（只登记空闲名）。foobar2000 **不在表里**：它按用户配置的 titleformat
+#: 渲染，尾部没有固定字面量，空闲判据由 ``_IDLE_RE`` 在内容解析里负责。
+_PLAYER_TITLE_MARKS: dict[str, tuple[str, str]] = {
+    "aimp.exe": (" - AIMP", "AIMP"),
+    "winamp.exe": (" - Winamp", "Winamp"),
+    "cloudmusic.exe": (" - 网易云音乐", "网易云音乐"),
+    "qqmusic.exe": ("", "QQ音乐"),
+    "kugou.exe": ("", "酷狗音乐"),
+    "sodamusic.exe": ("", "汽水音乐"),
+}
+
+#: 「程序名后面只剩版本号」的形状（``v5.30`` / ``2.24.1``）。紧凑形式里空格已被
+#: 去掉，所以这里不必容忍空白。
+_VERSION_ONLY_RE = re.compile(r"v?\d+(?:\.\d+)*", re.IGNORECASE)
+
+
+def _strip_player_tail(text: str, exe: str) -> str:
+    """剥掉播放器自带的尾部程序名标识；不认识的 exe 原样返回。
+
+    只剥**完整的一段尾部字面量**（不区分大小写），不做子串搜索——标题里的歌名
+    即使叫 "AIMP" 也不会被挖掉半截。
+    """
+    mark = _PLAYER_TITLE_MARKS.get(exe)
+    if not mark:
+        return text
+    tail = mark[0]
+    if tail and text.lower().endswith(tail.lower()):
+        return text[: len(text) - len(tail)].strip()
+    return text
+
+
+def _is_player_only(text: str, exe: str) -> bool:
+    """窗口标题是否只剩播放器程序名（= 没在播歌）。表外的 exe 一律 False（不猜）。
+
+    允许程序名后面跟一个版本号（``AIMP v5.30`` / ``foobar2000 v2.24.1``）：那是
+    播放器自报的版本，不是曲目。与内容解析里 ``_IDLE_RE`` 对 foobar2000 的口径
+    一致——那里一直允许版本尾巴，这里不许就等于扩表后新引入一个"拿版本号当歌名"
+    的漏洞。
+    """
+    mark = _PLAYER_TITLE_MARKS.get(exe)
+    if not mark:
+        return False
+    compact = _compact(text)
+    name = _compact(mark[1])
+    if compact == name:
+        return True
+    if not compact.startswith(name):
+        return False
+    return bool(_VERSION_ONLY_RE.fullmatch(compact[len(name):]))
+
+
+def parse_window_title(window_title: str, exe: str = "", fmt: str = ""):
+    """播放器窗口标题 → ``(歌名, 歌手)``；解析不出可用歌名时返回 ``None``。
+
+    **窗口标题源的唯一公开入口**（修复前只有 :func:`parse_foobar_title` 一个
+    单播放器入口，多播放器扩表后"剥尾巴 / 判空闲"没有落点）。``exe`` 是播放器
+    进程名（小写、含 ``.exe``）。
+
+    刻意的取舍：**不按 exe 猜"歌名在前还是歌手在前"**。``_parse_auto`` 的口径
+    是"顺序不可知时整条同时作歌名与歌手"（取词用拼接串、歌手校验是包含关系，
+    两种顺序都能命中）；替某个播放器硬编码布局会把猜错的代价从"搜不到"变成
+    "把歌名当歌手去校验"，那是更糟的错。作者线对这四家客户端登记了布局表，本批
+    不采——理由见报告（未在本机核对过它们的默认窗口标题形态）。
+    """
+    exe_key = str(exe or "").strip().lower()
+    text = re.sub(r"\s+", " ", str(window_title or "")).strip()
+    text = _strip_player_tail(text, exe_key)
+    if not text or _is_player_only(text, exe_key):
+        return None
+    return parse_foobar_title(text, fmt)

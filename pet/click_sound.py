@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import logging
 import hashlib
-import os
 import random
 import shutil
 import subprocess
@@ -30,6 +29,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from . import platform_facts
 from . import sound_winmm
 
 log = logging.getLogger("pet.click_sound")
@@ -586,7 +586,7 @@ class ClickSoundPool:
             return True
 
         # 非 Windows 回退系统播放器
-        if os.name != "nt":
+        if not platform_facts.is_windows():
             return _play_with_system_player(target)
 
         log.warning("QtMultimedia 不可用，音频播放跳过: %s", target)
@@ -597,6 +597,36 @@ class ClickSoundPool:
         return self.play_sound(path, volume=volume)
 
     # ---------------- 生命周期（GUI 线程） ----------------
+
+    def stop_all(self) -> bool:
+        """停掉本应用自己正在响的声音（试听「停止」的唯一实现）。
+
+        - winmm：只在**已经开过设备**时动（不为了停止去开设备，那是 ~70ms/句柄 的
+          一次性开销），逐句柄 ``waveOutReset`` 后立刻回收 header；
+        - Qt 侧：逐个 ``stop`` 但**不丢对象**——下次播放仍走缓存，不付重建/重载的
+          代价；丢对象那条路是 ``clear()`` 的语义（进程级生命周期），不是这里；
+        - 返回 True 只表示"停止请求已执行"，不表示"刚才真有一段在响"。
+        """
+        winmm = self._winmm_pool
+        if winmm is not None:
+            try:
+                winmm.stop()
+            except Exception:
+                log.debug("winmm 停止失败", exc_info=True)
+        for effect in list(self._qt_effects.values()):
+            try:
+                effect.stop()
+            except Exception:
+                pass
+        players = list(self._qt_player_pool)
+        if self._qt_player is not None:
+            players.append((self._qt_player, self._qt_audio))
+        for player, _audio in players:
+            try:
+                player.stop()
+            except Exception:
+                pass
+        return True
 
     def clear(self) -> None:
         """释放全部 Qt 音效对象并复位池状态（GUI 线程调用）。
@@ -711,6 +741,11 @@ def play_sound(path: Path | str, volume: float = 1.0) -> bool:
 def play_click_sound(path: Path | str, volume: float = 1.0) -> bool:
     """兼容旧 API 的薄包装别名。"""
     return _pool.play_click_sound(path, volume)
+
+
+def stop_all() -> bool:
+    """停掉本应用自己正在响的声音（试听「停止」入口；只停、不丢对象）。"""
+    return _pool.stop_all()
 
 
 # ---------------------------------------------------------------------------

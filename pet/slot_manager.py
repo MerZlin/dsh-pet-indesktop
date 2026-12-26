@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 from . import catalog
+from . import platform_facts
 from .config import _bool_or_default, atomic_replace_with_retry
 
 
@@ -340,7 +341,7 @@ def pid_alive(pid: int) -> bool:
     """跨平台探活：Windows 用 OpenProcess + GetExitCodeProcess，其余用 kill(pid, 0)。"""
     if pid <= 0:
         return False
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         import ctypes
         from ctypes import wintypes
 

@@ -217,7 +217,8 @@ def test_apply_ops_update_miss_becomes_add(tmp_path):
     assert entries[0]["source"] == "auto"
 
 
-def test_apply_ops_forget_hit_removes_and_miss_ignored(tmp_path):
+def test_apply_ops_forget_hit_soft_archives_and_miss_ignored(tmp_path):
+    """v2d P2-4：FORGET 命中改成软封存（盘上仍在、正文不动），未命中仍忽略。"""
     mem = ChatMemory(tmp_path / "memory.json")
     mem.add("要忘掉的")
     mem.add("要保留的")
@@ -225,7 +226,11 @@ def test_apply_ops_forget_hit_removes_and_miss_ignored(tmp_path):
         [{"op": "FORGET", "text": "要忘掉的"}, {"op": "FORGET", "text": "不存在的"}],
         source="auto",
     )
-    assert [e["text"] for e in mem.load()] == ["要保留的"]
+    entries = {entry["text"]: entry for entry in mem.load()}
+    assert set(entries) == {"要忘掉的", "要保留的"}   # 不物理删除 = 不丢用户数据
+    assert entries["要忘掉的"]["archived"] is True
+    assert entries["要忘掉的"]["archived_reason"] == "user_forget"
+    assert entries["要保留的"].get("archived") is None
 
 
 def test_apply_ops_empty_is_noop(tmp_path):
@@ -378,6 +383,7 @@ def test_service_finished_hook_exception_does_not_propagate():
     service._extract_user_text = "我不吃辣"
     service._extract_config = object()
     service._finished("r1", "回复")  # hook 炸穿也必须照常发出 finished
+    assert service.accept_finished("r1")
     assert seen == [("r1", "回复")]
 
 
@@ -589,3 +595,30 @@ def test_transcript_total_budget_keeps_newest(tmp_path):
     text = me._dialogue_transcript(turns)
     assert len(text) <= me._DIALOGUE_TOTAL_CHARS
     assert "用户4" in text and "回复4" in text  # 最新的一定在
+
+
+# ---------------------------------------------------------------- feature_id（4.5.0）
+# 助手把同一套提炼接到自己的命名空间：调度层按 `feature_id` 选模块闸，
+# 默认仍是 `"chat"`（现调用点逐字节不变）。
+def test_feature_id_default_is_chat_and_gates_on_chat():
+    import inspect
+
+    sig = inspect.signature(schedule_extraction)
+    assert sig.parameters["feature_id"].default == "chat"
+
+
+def test_feature_id_reads_literal_module_gates():
+    """模块闸用两条字面量分支，不允许 `is_active(变量)`。
+
+    门控守卫要求每个门控实参可归属到模块；动态实参会让拼错变量时门控静默失效。
+    两个消费面（AI 对话 / 肥鱼助手）各一条字面量分支，未知取值一律未激活。
+    """
+    import inspect
+
+    import pet.chat.memory_extract as extract_mod
+
+    source = inspect.getsource(extract_mod._module_active)
+    assert '_fa.is_active("chat")' in source
+    assert '_fa.is_active("assistant")' in source
+    assert "_fa.is_active(feature_id)" not in inspect.getsource(extract_mod)
+    assert extract_mod._module_active("typo") is False

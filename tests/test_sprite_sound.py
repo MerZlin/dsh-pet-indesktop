@@ -10,6 +10,7 @@ play_sound 全程打桩，不出声。
 from __future__ import annotations
 
 import os
+import random
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -226,7 +227,7 @@ def test_gate_flip_before_deferred_play_cancels(monkeypatch):
 
 
 def test_pack_change_resolves_new_source(monkeypatch):
-    """音效包变化不复用旧音源（旧实现：window.py:3245「切换音效包时不能复用旧 pair」）。"""
+    """音效包变化不复用旧音源（旧实现：「切换音效包时不能复用旧 pair」）。"""
     player, events, cfg = _gated_player(
         monkeypatch, {"click_sound_pack": {"kind": "builtin", "id": "duck"}})
     player.on_click()
@@ -399,7 +400,7 @@ def _fire(player, event):
 
 
 def test_duck_collision_plays_press_source(monkeypatch, tmp_path):
-    """duck 包碰撞播 pair[0]（press，已转码 wav）——旧 window.py:3533-3535。"""
+    """duck 包碰撞播 pair[0]（press，已转码 wav）——legacy ``window.py``。"""
     press = tmp_path / "Ya1-9f8d7c.wav"      # 解析入口返回的已是转码产物
     release = tmp_path / "Ya2-1a2b3c.wav"
     monkeypatch.setattr(click_sound, "resolve_click_sound_pair",
@@ -414,7 +415,7 @@ def test_duck_collision_plays_press_source(monkeypatch, tmp_path):
 
 
 def test_folder_pack_collision_uses_random_pick(monkeypatch, tmp_path):
-    """非 duck 包（自定义文件夹多文件）碰撞每次随机挑，旧 window.py:3537-3540。
+    """非 duck 包（自定义文件夹多文件）碰撞每次随机挑，legacy ``window.py``。
 
     候选列表进缓存、随机结果不进缓存：缓存把随机钉死成固定一个就等于取消随机。
     """
@@ -566,3 +567,44 @@ def test_click_gate_picks_from_the_whole_candidate_list(monkeypatch, tmp_path):
     assert picks == [3, 3, 3], "点击门必须把**整个**候选列表交给 choose_sound"
     paths = [str(path) for path, _ in played]
     assert len(set(paths)) > 1, f"多文件包点击必须换文件，实际：{paths}"
+
+
+def test_click_folder_pack_plays_the_whole_folder(monkeypatch, tmp_path):
+    """真实目录端到端：点击音效选「自定义文件夹（随机）」必须轮到每个文件。
+
+    上面那条 ``test_click_gate_picks_from_the_whole_candidate_list`` 把解析入口
+    **和** ``choose_sound`` 都打了桩，只证明播放器把整张候选表交给挑选器；
+    解析层被截成 ``candidates[:1]``、或挑选器退回 ``candidates[0]``，那条用例
+    仍然绿。本用例不打这两个桩（真目录 + 真解析 + 真挑选），只替身 OS 边界
+    ``play_sound``：v4.3.3 的点击门（``candidates[0]``）在这里会红。
+
+    随机源换成定种子的 ``Random`` 实例，挑选逻辑仍是产品实现，结论不靠概率。
+    """
+    folder = tmp_path / "click_pack"
+    folder.mkdir()
+    files = []
+    for index in range(5):
+        path = folder / f"{index}.wav"
+        path.write_bytes(b"not-a-real-audio-file")     # 播放出口已替身，只要存在
+        files.append(path)
+    plays = []
+    monkeypatch.setattr(click_sound, "play_sound",
+                        lambda path, volume: plays.append(path) or True)
+    monkeypatch.setattr(click_sound, "random", random.Random(20261031))
+    _pump()
+    plays.clear()
+    player = SpriteSoundPlayer(
+        _Cfg({"click_sound_pack": {"kind": "folder", "id": "custom", "path": str(folder)}}),
+        SimpleNamespace(hit_min_dv=100.0),
+        clock=lambda: 1000.0,
+    )
+    for _ in range(60):
+        player._last_play = 0.0        # 绕过节流：本用例只测选源
+        player.on_click()
+        _pump()
+
+    assert len(plays) == 60, f"每次点击都该提交一声，实际 {len(plays)}"
+    assert set(plays) == set(files), (
+        "60 次点击必须覆盖文件夹里的每个音频，实际只用了 "
+        f"{sorted({path.name for path in plays})}"
+    )

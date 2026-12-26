@@ -67,7 +67,7 @@ import logging
 from dataclasses import dataclass, replace
 
 from . import overlay_settings_command, pet_profiles
-from .config import Config, chat_secret_carryover, normalize_pet_profile_snapshot
+from .config import Config, WriteIntent, chat_secret_carryover, normalize_pet_profile_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +236,21 @@ class SlotRoutedConfig:
             return value if value is not None else default
         return self._main.get(key, default)
 
+    def persisted_get(self, key, default=None):
+        """读主配置**上一次成功落盘/读取**的那一份（未保存的草稿不算）。
+
+        非路由键（`chat_agent_*` 这些全局键）转发给 ``self._main.persisted_get``：
+        这份视图自己是"设置页的编辑面"，它的 pending 与刚 `set` 进主配置内存的值都还没
+        落盘，**不能**拿去当运行态的授权（复审 P0-1）。路由/本地键仍按本视图口径读——
+        它们不属于本次修复面，口径一个字没动。
+        """
+        if key in SLOT_ROUTED_KEYS or key in SLOT_LOCAL_KEYS:
+            return self.get(key, default)
+        reader = getattr(self._main, "persisted_get", None)
+        if callable(reader):
+            return reader(key, default)
+        return self.get(key, default)
+
     def set(self, key, value):
         """写一个设置键：分流键 → slot 文件（延后到 :meth:`save` 原子写），其余 → 主配置。
 
@@ -247,6 +262,45 @@ class SlotRoutedConfig:
             return
         self._pending_main[key] = value
         self._main.set(key, value)
+
+    def capture_write_intent(self, key) -> WriteIntent:
+        """快照某键此刻的待写状态：主配置那份显式提交标记 + 本视图的 pending 登记。
+
+        内存原值（``present`` / ``value``）直接沿用主配置那一份——分流/本地键在这份视图里
+        没有独立的内存副本，它们的"当前值"就是 pending 登记本身（下面按快照还原登记）。
+        """
+        inner = self._main.capture_write_intent(key)
+        pending = self._book_for(key)
+        common = dict(explicit=inner.explicit, present=inner.present, value=inner.value)
+        if key in pending:
+            return WriteIntent(pending=True, pending_value=pending[key], **common)
+        return WriteIntent(**common)
+
+    def restore_without_intent(self, key, value, intent: WriteIntent | None = None) -> None:
+        """把一键退回操作前的样子：内存复原 + pending 登记按快照还原，不留新意图。
+
+        只清主配置那份 `_explicit_keys` 是**不够的**（astra 四审）：本视图的
+        ``_pending_main`` / ``_pending_slot`` 也是"这次要写出去"的登记，留着它
+        `reload()` 就会一直走窄刷新（不当成"没有草稿"），而它记的值又和退回后的内存
+        打架。两条都要按快照还原——操作前就有的登记原样保留，这次新加的撤掉。
+
+        ``value`` 只对主配置那一路有意义：分流/本地键在这份视图里没有独立的内存副本，
+        它们的"当前值"就是 pending 登记本身——按快照还原登记（没有就撤掉）之后，`get()`
+        读回的就是操作前那一份档案值，不另造第三份内存。
+        """
+        book = self._book_for(key)
+        if intent is not None and intent.pending:
+            book[key] = intent.pending_value
+        else:
+            book.pop(key, None)
+        if book is self._pending_main:
+            self._main.restore_without_intent(key, value, intent)
+
+    def _book_for(self, key) -> dict:
+        """某键的待写登记表：分流/本地键进 slot 那本，其余进主配置那本。"""
+        if key in SLOT_ROUTED_KEYS or key in SLOT_LOCAL_KEYS:
+            return self._pending_slot
+        return self._pending_main
 
     def set_chat_settings(self, settings) -> None:
         """chat 直写主配置并记 pending，确保路由 save 不跳过这份草稿。"""
@@ -265,14 +319,31 @@ class SlotRoutedConfig:
         self._pending_main["character_profiles"] = self._main.data.get("character_profiles")
         self._flush_main()
 
-    def reload(self):
-        """从磁盘重读两份配置（主配置 + 这只宠的档案快照）。
+    def reload(self) -> bool:
+        """从磁盘重读两份配置（主配置 + 这只宠的档案快照）；返回**有没有拿到可信授权**。
 
         主配置有草稿时保留编辑基线；Config.save 自行吸收最新磁盘。
+
+        **授权键例外（复审第二轮 P1-2）**：主配置那一路被草稿挡住时，撤权不能跟着一起
+        被挡住——外部入口已经把免确认关掉，而 broker 与徽标读的正是 `persisted_get`。
+        所以跳过主配置整份重读时，单独把授权键的已提交快照从磁盘刷新一次（只动授权快照，
+        不碰草稿、不碰编辑基线）。
+
+        返回值（复审三审 P0-1）：`False` = 授权快照**没有被成功刷新**（读盘撞锁/内容不
+        可信）。这不是"内部细节"——发布方以前把它扔掉了，于是"刷新失败"与"刷新成功"
+        在调用方看起来一模一样。刷新失败时主配置自己已经把运行态授权撤成 `confirm`
+        （见 `Config._withdraw_persisted_authorization`），调用方据此**不得**把这次发布
+        当成已生效。
         """
         if not self._pending_main:
-            self._main.reload()
+            ok = self._main.reload()
+        else:
+            refresh = getattr(self._main, "refresh_persisted_authorization", None)
+            ok = bool(refresh()) if callable(refresh) else True
         self._invalidate_slot_snapshot()
+        # 只有明确的 `False` 算"没拿到"：`Config.reload` 之外的重载实现可能没有返回值
+        # （测试替身/每宠快照视图没有这一档），那不构成失败证据，不许据此谎报失败。
+        return ok is not False
 
     def save(self) -> bool:
         """落盘：每宠键一批写档案，主配置按原编辑基线递归合并。
@@ -297,6 +368,10 @@ class SlotRoutedConfig:
                 failure, slot_written=wrote_slot and ok_slot,
                 global_written=wrote_main and ok_main)
         return bool(ok_main and ok_slot)
+
+    def save_global_changes(self) -> bool:
+        """提交待写的全局设置，不提交另一路的每宠草稿。"""
+        return self._flush_main()
 
     def discard_unsaved_drafts(self) -> tuple[bool, str]:
         """作废本视图两路待写草稿，并把只读视图与共享内存退回**可信落盘状态**。

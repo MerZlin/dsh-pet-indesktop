@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """语音报时（voice_chime）纯逻辑层契约测试。
 
-只覆盖 pet/voice_chime.py 的纯函数接缝（配置默认值 / 逐项清洗 /
+只覆盖 pet/voice/chime.py 的纯函数接缝（配置默认值 / 逐项清洗 /
 六种调度判定 / 距下一报时点秒数 / 槽位幂等 / 文本组装 / edge-tts 参数
 格式化 / 缓存键），零 Qt、零线程、零 edge_tts，全部同步断言，不依赖
 GUI 事件循环与固定 sleep（对齐 AGENTS.md「CI 优先纪律」）。
@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from pet.voice_chime import (
+from pet.voice.chime import (
     DEFAULT_PITCH,
     DEFAULT_RATE,
     DEFAULT_SHOW_BUBBLE,
@@ -47,7 +47,7 @@ from pet.voice_chime import (
     pick_quote,
     quote_day_order,
 )
-from pet.voice_chime_quotes import CHINESE_QUOTES, ENGLISH_QUOTES
+from pet.voice.chime_quotes import CHINESE_QUOTES, ENGLISH_QUOTES
 
 
 # ---------------------------------------------------------------- 配置默认值与清洗
@@ -77,6 +77,8 @@ def test_default_chime_config_has_all_flat_keys():
         "voice_chime_sapi_voice",
         "voice_chime_doubao_pitch",
         "voice_chime_doubao_speaker",
+        # W10：DeepSeek 语音的音色键（provider 的 fields 自动进这份镜像）
+        "voice_chime_deepseek_voice",
     }
     assert cfg["voice_chime_schedule"] in SCHEDULE_KEYS
     assert cfg["voice_chime_enabled"] is False  # 默认关闭：主动打扰型功能，用户显式开启

@@ -116,6 +116,7 @@ Android 原生悬浮桌宠已提供本地测试版构建入口，支持 Android 
 ### Linux（x86_64）
 
 1. **获取**：到 [Releases](https://github.com/MerZlin/dsh-pet-indesktop/releases) 页面，在对应版本的 Assets 里下载 `dsh-pet-standalone-webm-chat-linux-x86_64.zip`（或无 Chat 版 `dsh-pet-standalone-webm-linux-x86_64.zip`）。若你手上的版本没有附 Linux 产物，请到 [Issues](https://github.com/MerZlin/dsh-pet-indesktop/issues) 反馈——**不要自己去 Actions 页面点构建**，那是维护者发布流程的一部分。
+   - **系统基线**：发布包要求 glibc ≥ 2.35、libstdc++（GLIBCXX）≥ 3.4.30，即 **Ubuntu 22.04 及以上**可直跑（22.04 基线自 2026-11 issue #432 修复起生效；**此前所有已发布的 Linux 包**都在 Ubuntu 24.04 基线构建，22.04 上启动会报 `GLIBC_2.38 not found`，需等修复后的重新构建；更老的发行版如 Ubuntu 20.04 请从源码运行）。
 2. **解压**：得到 `dsh-pet-standalone-webm-chat/` 目录，运行其中的同名二进制：
    ```bash
    unzip dsh-pet-standalone-webm-chat-linux-x86_64.zip
@@ -183,7 +184,7 @@ config-slot-0.json               # 主宠的每宠设置（多宠时另有 confi
 config-slot-N.json               # 其它桌宠各自的设置
 config.json.pre-slot0-migration.bak   # 上述迁移前的 config.json 备份（只在做过迁移的目录里）
 sessions/<character_id>/<session_id>.json      # 主宠会话；其它桌宠为 sessions-slot-N/
-pet.log
+pet-<pid>.log                    # 运行日志（每个进程一份，按 PID 命名；1MB 滚动保留 2 份）
 ```
 
 配置格式当前为 **v4**（`config.json` 的 `version` 字段；每宠档案 `config-slot-N.json` 同版），并兼容历史平铺字段，例如 `chat_api_url`、`chat_api_key`、`chat_model`、`chat_system_prompt` 和 `chat_enabled`。
@@ -226,7 +227,7 @@ python scripts/cleanup_mei_cache.py --delete
 - 右键菜单提供 **DeepSeek Harness** 子菜单（启动并打开页面 / 重启服务 / 停止服务），托盘菜单是两个平铺启动项（启动 dsh web 界面 / 启动桌面端界面）：
   - **「启动 dsh web 界面」**：一键后台拉起 `dsh web` 并自动打开浏览器（默认端口 38080，可用环境变量 `DSH_PORT` 覆盖）。启动命令自动适配不同安装方式（PATH 上的 `dsh` → node 全局包 → 官方 `npx @deepseek-ai/dsh`），macOS 同样可用（需装有 Node.js）。若本机已有 dsh web 在运行（含官方默认端口），直接复用并打开现有实例，不再重复拉起。
   - 首次运行时 npx 拉取组件 + dsh 自举（可能出现 npm/pnpm 安装窗口）在网络较慢时需要几分钟属正常现象，桌宠会冒泡提示启动中；想跳过首次下载可提前手动 `npm install -g @deepseek-ai/dsh`。
-  - **「启动桌面端界面」**打开已安装的 **DeepSeek Harness 桌面端**（当前仅 Windows 支持）：常见安装位与注册表卸载项都会探测，已安装就直接打开，未安装会如实报错、不会悄悄改开网页；桌面端是你自己的应用，桌宠退出**不会**关掉它。
+  - **「启动桌面端界面」**打开已安装的 **DeepSeek Harness 桌面端**（当前仅 Windows 支持）：常见安装位与注册表卸载项都会探测，已安装就直接打开，未安装会如实报错、不会悄悄改开网页；已在运行时把它的窗口切到前台（不会开第二个实例），进程还在但找不到窗口时（正在启动 / 主窗口已关）会弹出恢复步骤，而不是一声不响；桌面端是你自己的应用，桌宠退出**不会**关掉它，也不会替你结束它的进程。
   - 设置中另有「随桌宠启动 dsh 服务」开关与「自启目标」（只影响自启这一路，菜单点哪项就起哪项）：开启后桌宠启动即按目标拉起——目标是 dsh web 时后台静默起服务（不开浏览器、不弹窗口），目标是桌面端界面时直接打开应用；**自启还要求同时开着 DSH 联动**（联动关着时 dsh web 没有消费者，不会拉起）；**关闭开关只是不再自动拉起**，已经在跑的 dsh web 要等桌宠退出或关闭 DSH 联动时才收口（唯一例外：在桌宠拉起探测期间关掉开关，那一次刚拉起的实例会被立刻收掉）；非 Windows 上「自启目标」里的桌面端项置灰并写明原因（暂不支持 ≠ 永远不支持）。
   - **「重启/停止服务」带确认框**（列出将终止的 PID 与端口）：`--no-open` 静默常驻之后没有可关闭的控制台窗口，这两个入口就是关掉它的正规方式——不必再去任务管理器杀进程。停止前会核验目标是 dsh web，端口被别的程序占用时**只报告、不终止**（避免误杀）；macOS 上暂不支持反查（会如实报告「读不到持有它的进程」）。退出桌宠**不会**顺带停止你自己起的 dsh 服务（桌宠自拉起的那份由退出收口负责收掉）。
 - 托盘菜单（鼠标穿透 / 开机自启）勾选状态与设置实时同步。
@@ -270,10 +271,11 @@ python scripts/cleanup_mei_cache.py --delete
 ### Agent 联动（默认关闭）
 
 - 内置 DSH 桥接插件（`integrations/dsh-pet-bridge`）与 Claude hooks 安装器：感知 AI Agent 状态并切换动作，支持开始干活、过程汇报、任务完成三种气泡反馈，右键 Agent 联动子菜单可独立开关。
+- **装桥插件不需要 Node / pnpm / 联网**：桥插件零运行时依赖、随桌宠一起打包，打开 DSH 联动的安装动作只是把它**本地复制**进 dsh 的 profile（`~/.dsh/profiles/<名字>/node_modules/@dsh-pet/bridge`）并校验文件摘要，离线机器与没装过 Node 的机器同样能装；装完会提示「重启 DSH 后才加载」（检测到 DSH 正在运行时会明说）。注意区分两件事：**DSH web 自己首次启动仍会拉取组件**（`npx @deepseek-ai/dsh` / dsh 自举，见下文「一键启动 dsh」），那是 dsh 自己的下载链，桌宠无法替它消除。
 - **DSH 富事件状态**：thinking（思考）/ working（干活，带工具名）/ attention（需确认）/ error / idle 多态呈现，多会话按 attention > error > working > thinking > idle 聚合，子代理不抢状态；审批与提问为**纯提示常驻气泡**（引导回 DSH 界面处理），同一 Agent 的并发审批/提问按 `interaction_id` 互不覆盖。
 - **开机即按配置装配**：重启后已开启的 Agent 联动与主动识屏直接生效，不再需要手动展开一次菜单或开关一次设置对话框。
 - **自定义联动 Agent**：在 `config.json` 的 `agent_link.custom_agents` 里声明任意 Agent（key / 显示名 / 事件文件路径），桌宠即对其 JSONL 事件文件做只读监听，联动行为与内置 Agent 一致——不改代码即可接入任何能写本地文件的 Agent，协议详见 [`docs/AGENT_LINK_PROTOCOL.md`](docs/AGENT_LINK_PROTOCOL.md)。
-- **一键启动 DSH**：本机已在跑 dsh web（含官方 3080）时直接复用，不再拉起第二个实例；Windows 上 node/pnpm 解析覆盖 nvm-windows/nvm/fnm/Volta/scoop 等布局，也可用 `pnpm_bin` 配置键手动指定 pnpm 入口。
+- **一键启动 DSH**：本机已在跑 dsh web（含官方 3080）时直接复用，不再拉起第二个实例；Windows 上 node 解析覆盖 nvm-windows/nvm/fnm/Volta/scoop 等布局。
 
 ### 看看屏幕（Chat 版）
 
@@ -498,6 +500,8 @@ characters/                          ← 外部角色根目录（见下方两个
 
 把新角色的 `videos` 放进去后，**右键桌宠重新打开菜单即可看到新角色**，选中即热加载——不需要重新打包或重启程序。透明 WebM 素材的制作方法见 [`docs/ASSET-PIPELINE.md`](docs/ASSET-PIPELINE.md)。
 
+**从设置页下载的角色包装在哪**：默认装到上表里「exe 同目录」那一列（桌宠装在 D 盘就落 D 盘）。那个位置真的写不进去（比如装在 `Program Files` 又没管理员权限）才自动改用用户数据目录，设置页会写明这次落在哪儿。以前装在用户数据目录里的角色包不会丢：它们仍会在设置页列出来（带「旧位置」标记）并正常播放，也能照常停用或安排删除。
+
 ## AI 对话使用教程（Chat 版）
 
 ### 零基础快速配置（小白照抄版）
@@ -652,7 +656,7 @@ assets/characters/<character_id>/manifest.json
 
 ## 反馈与求助
 
-- **报告问题 / 提建议**：[GitHub Issues](https://github.com/MerZlin/dsh-pet-indesktop/issues)。请附上版本号（「设置」侧栏底部与「设置 → 更新」都会显示当前版本）、系统与桌面环境、复现步骤；能附日志更好——日志是数据目录下的 `pet.log`（位置见 [数据目录](#数据目录)），提交前请扫一眼其中不含 API Key 等隐私内容（程序本身不会把 Key 写进日志）。
+- **报告问题 / 提建议**：[GitHub Issues](https://github.com/MerZlin/dsh-pet-indesktop/issues)。请附上版本号（「设置」侧栏底部与「设置 → 更新」都会显示当前版本）、系统与桌面环境、复现步骤；能附日志更好——日志是数据目录下的 `pet-<pid>.log`（每个进程一份，按 PID 命名；位置见 [数据目录](#数据目录)），提交前请扫一眼其中不含 API Key 等隐私内容（程序本身不会把 Key 写进日志）。
 - **备用下载渠道**：右键菜单 / 托盘菜单的「更新 / 帮助」下有「检查更新」「GitHub 项目页」「夸克网盘下载」（Windows 备用渠道）。
 - **先自查这三处**：[已知限制](#已知限制)、[AI 对话的常见错误码](#常见错误码说明)、[安装常见问题](#windows安装包setupexe)（找不到桌宠、自启不生效）。
 - **联网功能异常**（歌词取不到、语音不出声、更新检查失败）先看 [`docs/NETWORK-PROXY-AND-VPN-2026-09-22.md`](docs/NETWORK-PROXY-AND-VPN-2026-09-22.md)：系统代理 / VPN 对不同功能的影响不一样，文档里有 30 秒排查法。
@@ -710,6 +714,7 @@ DeepSeek 余额显示（气泡/小部件思路）参考了 [MeteorNOX/DeepSeek-B
 
 改代码前先读工程纪律与文档索引，不要只照本页行事：
 
+- [`docs/CURRENT.md`](docs/CURRENT.md)：当前代码、Harness、实测与发布状态的唯一进度入口；恢复工作先读它。
 - [`AGENTS.md`](AGENTS.md)：**工程纪律的权威出处**——项目结构、变更纪律、CI 成本纪律、架构红线、"Context pointers"（改哪块必须先读哪份文档）。
 - [`docs/INDEX.md`](docs/INDEX.md)：**全文档入口索引**，每份文档一句话 + 何时必读；找文档先查它，新文档必须在此登记并互链。
 - [`docs/DEV-HANDOVER.md`](docs/DEV-HANDOVER.md)：本地运行、改配置、加功能、跑测试、重新打包的流程，外加 §10 的 `pet/` 模块一览、Harness 启动器机制、性能与内存治理口径、坑位清单（自带基线日期，其中的行数/用例数按当时实测算，改动后以实际为准）。

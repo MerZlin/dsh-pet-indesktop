@@ -2,7 +2,6 @@
 """Frameless, stackable image windows for the playful menu entry."""
 from __future__ import annotations
 
-import os
 import random
 from pathlib import Path
 from typing import Callable
@@ -17,6 +16,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from . import platform_facts
 
 
 def oijingjing_image_path() -> Path:
@@ -53,7 +54,7 @@ def store_fun_asset(value, default: Path | str) -> str:
     path = Path(candidate).expanduser()
     if not path.is_absolute():
         # Windows 上统一正斜杠，避免配置里混入反斜杠（跨平台一致）
-        return candidate.replace("\\", "/") if os.name == "nt" else candidate
+        return candidate.replace("\\", "/") if platform_facts.is_windows() else candidate
     try:
         rel = path.resolve().relative_to(bundled_assets_root().resolve())
         # 统一正斜杠：配置值与 legacy 迁移比较、跨平台一致

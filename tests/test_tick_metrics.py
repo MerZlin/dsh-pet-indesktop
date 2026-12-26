@@ -161,7 +161,9 @@ def test_driver_emits_interval_report_every_60s(monkeypatch, caplog):
 
     assert "tick 间隔 p50=" in caplog.text
     assert "tier=T0" in caplog.text
-    assert "标称=6ms" in caplog.text          # 170Hz 屏的 V-6 间隔
+    # R3：T0 的标称间隔按来源分两档（用户交互=刷新率、自驱运动=16ms）。本用例的
+    # 假 overlay 没有速度/交互信号，落自驱口径，故标称是 SELF_MOTION_TICK_MS。
+    assert f"标称={tick_driver.SELF_MOTION_TICK_MS}ms" in caplog.text
 
 
 def test_metrics_switch_off_silences_everything(monkeypatch, caplog):

@@ -11,7 +11,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
-# 选区纵横比缺省值 = 经典聊天窗 430/780（legacy_widgets.py:262）；调用方按当前编辑
+# 选区纵横比缺省值 = 经典聊天窗 430/780（``legacy_widgets.py::ChatWindow.__init__``）；调用方按当前编辑
 # 风格传 view_aspect（见 themes.CHAT_UI_VIEW_ASPECT），窗口之后改尺寸时按 cover
 # 逻辑对齐选区中心，不变形。
 VIEW_ASPECT = 430.0 / 780.0

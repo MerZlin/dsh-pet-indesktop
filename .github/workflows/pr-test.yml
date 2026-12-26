@@ -61,6 +61,8 @@ jobs:
           # 才能过门」的语义；手动 dispatch 用 source_ref 指向同一棵树，供三端
           # 跨平台对齐。留空即回落 github.sha（= 事件默认检出的那个提交）。
           ref: ${{ github.event.inputs.source_ref || github.sha }}
+          # 版本基线/历史对象用例（如 v4.4.0 提交对象）需要完整历史与标签，不能浅克隆。
+          fetch-depth: 0
 
       # 三端各自记录「这次到底验的是哪棵树」：PR 事件下 checkout HEAD 是合并
       # 提交，与 PR 分支 tip 不是同一个 SHA——报告里要能对账，不能只靠印象。
@@ -131,6 +133,49 @@ jobs:
             echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Harness 源码三端同一份：默认检出上游仓库内 pin 的 4.5 源码提交到 `.harness-src`；
+      # 仓库变量 HARNESS_REPO / HARNESS_REF 可在同仓运行时覆盖。fork PR 的 pull_request
+      # 事件读不到仓库变量 vars，所以默认来源直接写在 workflow 里，不靠变量开启。
+      - name: Checkout harness source (optional)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.HARNESS_REPO || 'MerZlin/dsh-pet-indesktop' }}
+          ref: ${{ vars.HARNESS_REF || 'ae50c45283e2452d53a057c8099f7f6dda56fd3a' }}
+          path: .harness-src
+          token: ${{ secrets.HARNESS_TOKEN || github.token }}
+
+      # 检出源码后构建三端同一份引擎：Windows 分片身份预检与主套件真引擎用例都要求
+      # 真实二进制。源码与 target 在编译后移出 $GITHUB_WORKSPACE，避免产品仓库级扫描
+      # （引用守卫、同名文件歧义检查等）扫进 Harness 树的评测样本副本。
+      - name: Build harness engine (optional)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET_DIR="$RUNNER_TEMP/harness-target"
+          cargo build --release -p pet-harness --manifest-path .harness-src/Cargo.toml --target-dir "$TARGET_DIR"
+          SUFFIX="${{ runner.os == 'Windows' && '.exe' || '' }}"
+          BIN_DIR="$RUNNER_TEMP/harness-bin"
+          mkdir -p "$BIN_DIR"
+          cp "$TARGET_DIR/release/pet-harness${SUFFIX}" "$BIN_DIR/pet-harness${SUFFIX}"
+          # 测试期只跑这一个二进制：删掉编译中间产物，避免占满 runner 磁盘（上轮实测 ENOSPC）。
+          rm -rf "$TARGET_DIR"
+          SRC_DIR="$RUNNER_TEMP/harness-src"
+          rm -rf "$SRC_DIR"
+          mv .harness-src "$SRC_DIR"
+          echo "PET_HARNESS_BIN=$BIN_DIR/pet-harness${SUFFIX}" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SOURCE=$SRC_DIR" >> "$GITHUB_ENV"
+          echo "PET_HARNESS_SRC=$SRC_DIR" >> "$GITHUB_ENV"
+
+      # 三端同一条注册表路径（scripts/ci_harness_registry.py）：有源码树用源码导出，
+      # 否则用本平台 `pet-harness reason-codes`；两者都没有时读随仓库提交的机器生成
+      # 快照 tests/fixtures/harness_reason_codes.json——所以默认不需要任何仓库变量。
+      # 有活源时必须与快照一致，漂移判红（快照不会变成无人维护的第二真源）。
+      # JSON 经 PET_HARNESS_REASON_REGISTRY 交给产品测试；用二进制时同时钉
+      # PET_HARNESS_BIN，Windows 分片与用例查询的是同一份引擎。
+      - name: Harness reason-code registry
+        shell: bash
+        run: python scripts/ci_harness_registry.py --env-file "$GITHUB_ENV" --out "$RUNNER_TEMP/ci-pinned-reason-codes.json"
+
       - name: Ruff
         run: ruff check pet/ tests/
 
@@ -138,49 +183,32 @@ jobs:
       # 用户 profile，link 不装依赖、链接目标常是打包版 _internal 副本（无
       # node_modules）——任何外部 bare import 都会让用户开联动后整个 dsh
       # 插件树加载失败。此前这类回归无任何 CI 覆盖。
-      # 两层校验：node --test 跑全部 8 个 bridge 契约测试（原地 import 捕获
+      # 两层校验：node --test 跑全部 10 个 bridge 契约测试（原地 import 捕获
       # 静态外部依赖回归）；verify_import.mjs 做 hermetic 校验（拷进无
       # node_modules 的临时目录 import + 清单零依赖 + envelope 形状 + 动态
       # import/require 静态禁令 + 临时目录祖先链污染探测）。
       # 注意：新增 bridge 测试文件时必须同步下面的显式清单（Node 20 无 glob）。
       - name: Bridge plugin zero-dependency gate
         run: |
-          node --test tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js
+          node --test tests/test_bridge_exit_flush.js tests/test_bridge_hardfailure.js tests/test_bridge_instance_scope.js tests/test_bridge_interaction_dedup.js tests/test_bridge_manifest.js tests/test_bridge_question_callid.js tests/test_bridge_retry.js tests/test_bridge_root_control.js tests/test_bridge_user_action_guard.js tests/test_bridge_channel_isolation.js
           node integrations/dsh-pet-bridge/verify_import.mjs
 
-      # 捕获方式按 OS 分流（2026-10-12）：Linux 主套件加 --capture=tee-sys，
-      # Windows/macOS 保持默认 fd 捕获 + -q。默认 fd 捕获把 fd 1/2 重定向到临时文件，
-      # 于是**直接写 fd 的原生输出**（glibc 的 abort 文本、Qt 默认消息处理器、pytest
-      # faulthandler 插件在 pytest_configure 里 os.dup 的那份 fd 2 转储）全落进临时
-      # 文件；进程被原生信号杀死时那份临时文件从不进日志——这正是 Linux 连续两轮
-      # abort 日志里一行原生栈都没有的原因（取证见 .scratch/ci243/
-      # WIN-LINUX-NATIVE-CRASH-FINDINGS-2026-10-11.md §3.4/§7.2b）。
-      # tee-sys 只替换 sys.stdout/stderr（tee 把同一份写回真流）**不碰 fd**，原生输出
-      # 直接进 CI 日志；Python 层输出照旧被捕获，capsys/capsysbinary 夹具自己起
-      # SysCapture、语义不变（本仓无 capfd 用例，也没有进程内读 stdin 的用例：
-      # sys.stdin 只出现在子进程脚本里）。
-      # 只给 Linux 加这一口：按 OS 条件内联拼出**同一条命令**，不复制出第二个主套件
-      # 步骤——主套件单跑就是 13-15 分钟（round3 实测 mac 13:10 / Windows 15:18）。
+      # 三端主套件统一走 scripts/ci_shards.py：收集序切成 4 个独立 pytest 进程顺序执行，
+      # 故意崩族每节点单独进程。webm 生命周期与低优预热 4 个 IGNORES 文件由下方独立步骤
+      # 照跑（覆盖面不缩）。单进程整跑在当前规模下实测 90-110 分钟，且 macOS 两轮在 15%
+      # 同一点段错误（跨用例线程/状态累积）；并行 4 片实测又会打满 CPU 使微秒/毫秒预算
+      # 用例失败并引入跨进程干扰，故取顺序独立分片。Linux 子进程内加 --capture=tee-sys。
       # id 供下面那条诊断步骤按 `steps.main_suite.outcome` 判定「红的正是主套件」。
       - name: Pytest (main suite)
         id: main_suite
-        if: runner.os != 'Windows'
-        run: python -m pytest -q ${{ runner.os == 'Linux' && '--capture=tee-sys' || '' }} --ignore=tests/test_webm_reader_lifecycle.py --ignore=tests/test_webm_clip_lifecycle.py --ignore=tests/test_webm_first_frame_lock.py --ignore=tests/test_low_priority_warm_interaction_yield.py
-
-      # Windows 主套件走分片（scripts/ci_shards.py：收集序四等分、四个独立进程）：
-      # 2026-10-13 起 hosted runner（Python 3.11.9 toolcache + PySide6 6.12.0）单进程
-      # 整跑在 ~2/3 处反复 access violation（崩点漂移的堆腐蚀签名，mac/Linux/本机
-      # 6.11.2 均不复现；main 同样受累）。分片让每个进程的堆状态从头开始，腐蚀没有
-      # 积累窗口（诊断分支两轮零崩），且崩溃归因更准（崩在哪个分片日志直接点名）。
-      # 不掩盖失败：任一分片红 = 本步红 = job 红。取证链见
-      # .scratch/ci243/WIN-AV-HUNT-2026-10-13.md（注：.scratch 不入库，属本地档案）。
-      - name: Pytest (main suite, Windows shards)
-        if: runner.os == 'Windows'
         run: python scripts/ci_shards.py
 
       # Linux 主套件失败后的**受限前缀**重跑（诊断，不是覆盖）：只跑收集序前缀
-      # test_agent_cost → test_config_schema（44 个文件；本机 3.11 + offscreen 同口径
-      # 实测 948 passed / 7 skipped / 2:27 全绿）。第三轮那次 abort 就落在该前缀的最后
+      # test_action_sound → test_config_schema（47 个文件；48 文件时代本机 3.11 +
+      # offscreen 同口径实测 948 passed / 7 skipped / 2:27 全绿；新增的两个
+      # test_action_sound* 是纯单元用例、不进窗口。2026-12-11：`test_chat_safe_emit.py`
+      # 与 `pet/chat/agent_timeline_dialog.py` 一并删除，清单同步去掉该行 ⇒ 47）。
+      # 第三轮那次 abort 就落在该前缀的最后
       # 一个文件里（tests/test_config_schema.py::
       # test_reload_whitelist_snapshot_matches_current，面包屑只有 [call] 没有
       # [teardown]），-vv 会把崩溃点印成日志最后一行。
@@ -205,13 +233,17 @@ jobs:
           DSPET_TEST_DIAG_DIR: ${{ runner.temp }}/dspet-pytest-diag-linux-prefix
         run: >-
           python -m pytest --capture=tee-sys -vv
+          tests/test_action_sound.py
+          tests/test_action_sound_host_wiring.py
+          tests/test_agent_acceptance_runner.py
+          tests/test_agent_context_bridge.py
           tests/test_agent_cost.py
           tests/test_agent_event_protocol.py
           tests/test_agent_link.py
-          tests/test_agent_link_dep_specs.py
           tests/test_agent_link_subtraction.py
           tests/test_agent_link_threads.py
           tests/test_agent_settings_hot_reload.py
+          tests/test_agent_timeline.py
           tests/test_alert_queue.py
           tests/test_animation_icon_worker_lifecycle.py
           tests/test_animation_menu_close_and_group.py
@@ -229,7 +261,6 @@ jobs:
           tests/test_bundle_encoding_check.py
           tests/test_bundle_slim.py
           tests/test_chat_attachments.py
-          tests/test_chat_safe_emit.py
           tests/test_chat_service.py
           tests/test_chat_shared_behavior.py
           tests/test_chat_subsystem.py

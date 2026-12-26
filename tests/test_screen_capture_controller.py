@@ -17,6 +17,8 @@ bug 不是画错，而是：
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 pytest.importorskip("PySide6")
@@ -546,6 +548,6 @@ def test_one_frame_sleep_is_clamped_and_survives_a_bogus_refresh_rate(monkeypatc
 def test_dwm_flush_is_a_noop_off_windows(monkeypatch):
     from pet.screen_capture import controller as controller_mod
 
-    monkeypatch.setattr(controller_mod.sys, "platform", "linux")
+    monkeypatch.setattr(sys, "platform", "linux")
 
     assert controller_mod._flush_dwm() is False

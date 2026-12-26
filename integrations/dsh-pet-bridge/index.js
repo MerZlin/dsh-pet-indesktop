@@ -10,6 +10,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+// 可选外部后端通道（v2）：同一进程里另起一条回环 HTTP+SSE，让桌宠当 DSH 的
+// 另一个客户端。**默认不监听**——只有桌宠侧为这个 profile 写了启用文件才起
+// （见 channel.js 头部）。它不替换上面这条状态 JSONL，两者互不影响。
+import { applyChannel } from "./channel.js";
 
 // ===== 零依赖红线 =====
 // 本插件必须保持零外部依赖：profile 经 pnpm 的 link: 协议链接到本目录，
@@ -439,7 +443,7 @@ function consumeToolCall(callId) {
 
 // ===== v1 DSH state linkage =====
 // Forward real DSH session/event types as "simple events" so the pet side
-// (pet/dsh_state.py) can collapse them into thinking/working/
+// (pet/agent_link/dsh_state.py) can collapse them into thinking/working/
 // waiting_approval/success/error. Records carry only an event field and no
 // state field, so the legacy AgentStatus working/idle baseline is untouched
 // and the legacy DshMonitor (which ignores unknown event types) keeps working.
@@ -476,7 +480,7 @@ function stepOf(event) {
 }
 
 // 透传该事件所属**回合**的原始 turn 号（字面就是 event.data.turn；同一回合被多个写者
-// 各写一份时取值相同）：桌宠侧（pet/dsh_state.py::TurnCompletionTracker）用它把整封镜像
+// 各写一份时取值相同）：桌宠侧（pet/agent_link/dsh_state.py::TurnCompletionTracker）用它把整封镜像
 // 信封（两个写者各写一份 user/message + turn/start + turn/end）绑到同一个完成身份上，
 // 同一回合绝不提醒两次。只做透传：取不到就整字段不写（旧桥接 / 无 turn 的事件保持
 // 原行为）。
@@ -519,7 +523,7 @@ function writeStateEvent(type, step, sessionId, agentName = "", reasonKind = "",
 //     -> authoritative request signal; write question/requested with the payload
 //   tool/result { message.callId } matching the pending call
 //     -> resolved; write question/resolved
-// Records are consumed by pet/dsh_state.py (waiting_question state) and the
+// Records are consumed by pet/agent_link/dsh_state.py (waiting_question state) and the
 // legacy agent_link bubble path (permanent question popup).
 const QUESTION_TOOL = "ask_user_question";
 const pendingQuestionCallIds = new Set();
@@ -655,6 +659,22 @@ function writeRecord(extra) {
   }
 }
 
+// ===== 退出前收尾 =====
+// 合批定时器是 unref() 的（#362：绝不能把宿主吊住），代价是进程退出时队列里最后
+// ≤80ms 的事件会**整批丢掉**——实测 apply() 后立刻 process.exit(0)：连
+// bridge/diagnostic 都没落盘，桌宠据此把「插件已加载」读成「插件没装」；刚结束的
+// turn/end 丢掉则让「回合完成提醒」静默消失。
+// process.on("exit") 里只允许同步操作，appendFileSync 正好同步；这里不新增任何
+// 定时器/socket，宿主优雅退出的口径（#362）一分不变。队列为空时 flushPending
+// 立刻返回，所以只是被 import（冒烟/测试）也会零副作用。
+process.on("exit", () => {
+  try {
+    flushPending();
+  } catch {
+    // 退出路径上同样静默：桥接绝不能影响宿主退出
+  }
+});
+
 // ===== 问题写盘去重 =====
 // question/requested 由 assistant/message 的 tool-call 块与独立 tool/call 事件
 // 双通道产生：短窗口内同一条问题只落一条记录，杜绝重复气泡。
@@ -722,7 +742,7 @@ function writeRecordDedup(extra) {
 // 写 record 去重前的代理：需要按 callId 去重的交互记录（问题请求在 assistant/message
 // 与独立 tool/call 两处都会出现）走 writeRecordDedup，其余事件直接走 writeRecord。
 
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   // Make the resolved runtime destination observable for packaged builds.
   // This is intentionally emitted once per Bridge process and contains only
   // path metadata, never secrets or the full environment.
@@ -906,7 +926,7 @@ export function apply(ctx) {
       //    减法后桌宠侧不再有审批回写（mux 中继已删）：approval/asked 只经
       //    STATE_EVENT_TYPES 转发为状态/审计事件，不写 approval/request。桌宠收敛器
       //    也不拿它锁存 waiting_approval（普通工具调用同样带这个标记）——权威锁存源
-      //    是 cordis/request-run 与 approval/request，见 pet/dsh_state.py 的事件表。
+      //    是 cordis/request-run 与 approval/request，见 pet/agent_link/dsh_state.py 的事件表。
       if (type === "approval/decided") {
         const data = event.data || {};
         writeInteractionResolved("approval", sessionId, { rpcId: data.rpcId, approvalId: data.approvalId, callId: data.callId }, data.outcome || data.decision || "approved");
@@ -1057,10 +1077,10 @@ export function apply(ctx) {
       }
 
       // 3) 统一状态联动：转发 DSH 原始 session/event 类型为「简单事件」，
-      //    桌宠侧 dsh_state.py 据此收敛为 thinking/working/waiting_approval/
+      //    桌宠侧 agent_link/dsh_state.py 据此收敛为 thinking/working/waiting_approval/
       //    success/error（审批锁存由 cordis/request-run 与 approval/request 进入、
       //    approval/decided 解锁；裸 approval/asked 不参与收敛——普通工具调用也会
-      //    被宿主标上它，见 pet/dsh_state.py 的事件表）。
+      //    被宿主标上它，见 pet/agent_link/dsh_state.py 的事件表）。
       //    注意 assistant/message、tool/call、tool/result、llm/retry 已在上方
       //    显式处理，不在 STATE_EVENT_TYPES 中，不会重复写入。
       //    转发时携带 step（step/start、turn/start 等）：行为模式检测已删，step
@@ -1086,6 +1106,20 @@ export function apply(ctx) {
       }
     } catch {}
   });
+
+  // ===== 可选外部后端通道（v2）=====
+  // 通道失败只影响聊天，不拖垮上面那条状态事件写入链：异常就地吞掉并留一行
+  // 诊断（channel.js 自己也会写 status 文件）。`inject` 保持 []——通道用到的
+  // 服务是**惰性** `ctx.get()` 取的，缺服务时它只回 503，不让整个插件不加载。
+  try {
+    applyChannel(ctx, config);
+  } catch (err) {
+    try {
+      console.error("[dsh-pet-bridge] channel start failed", err);
+    } catch {
+      /* 诊断失败也不能影响宿主 */
+    }
+  }
 
 }
 

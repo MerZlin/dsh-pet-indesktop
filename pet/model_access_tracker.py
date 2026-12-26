@@ -6,9 +6,11 @@
 保证桌宠侧按 session 统计的连续计数兜底与桥端写出的 model_access 事件对齐。"""
 from __future__ import annotations
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import re
-from .agent_event_protocol import AgentEvent
+
+if TYPE_CHECKING:  # 仅为类型注解导入：运行期 import agent_link 会与本模块成环
+    from .agent_link.event_protocol import AgentEvent
 
 _MODEL_ACCESS_CODES = {"429", "RATE_LIMIT", "TOO_MANY_REQUESTS", "RESOURCE_EXHAUSTED"}
 

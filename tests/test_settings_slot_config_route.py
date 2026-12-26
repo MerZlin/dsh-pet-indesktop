@@ -284,16 +284,22 @@ def test_routed_save_reloads_main_before_writing(tmp_path):
 
 
 def test_child_save_does_not_roll_back_external_main_change(tmp_path, app):
-    """设置窗开着时主配置被外部改写 → 子宠页保存（整表写主配置）不得盖回该键。"""
+    """设置窗开着时主配置被外部改写 → 子宠页保存（整表写主配置）不得盖回该键。
+
+    用 ``music_sing_grace_seconds`` 当"设置窗**没有**这一行"的键：2026-10-25 起
+    ``mem_min_size_mb`` 已经有了设置行（issue #377），而 ``_write_config`` 对**已暴露**
+    的键是 last-writer-wins（函数 docstring 里写明的已知限制），拿它当"外部改动"的
+    样本会测成另一件事。
+    """
     main = Config(base=tmp_path)
-    main.set("mem_min_size_mb", 50.0)
+    main.set("music_sing_grace_seconds", 6.0)
     assert main.save() is True
     cfg = Config(base=tmp_path, instance_id="slot-1")
 
     dialog = _dialog(cfg)
     try:
         external = Config(base=tmp_path)
-        external.set("mem_min_size_mb", 123.0)
+        external.set("music_sing_grace_seconds", 123.0)
         assert external.save() is True
 
         dialog.pet_opacity_spin.setValue(30)
@@ -303,7 +309,7 @@ def test_child_save_does_not_roll_back_external_main_change(tmp_path, app):
 
     on_disk = _read_json(main.path)
     assert on_disk["pet_opacity"] == 30, "本次要改的键要落盘"
-    assert on_disk["mem_min_size_mb"] == 123.0, "外部并发改动被陈旧内存快照盖回去了"
+    assert on_disk["music_sing_grace_seconds"] == 123.0, "外部并发改动被陈旧内存快照盖回去了"
 
 
 # ------------------------------------------------------------ 5. 分流键的清洗口径

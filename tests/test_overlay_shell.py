@@ -334,7 +334,7 @@ def _warm_spy(monkeypatch, calls, shell=None):
 
 
 def test_start_warms_sound_before_overlay_visible(tmp_path, monkeypatch):
-    """overlay 首次可见前必须预热音效后端（口径 = legacy app.py:535-539）。
+    """overlay 首次可见前必须预热音效后端（口径 = legacy ``app.py`` 的启动预热段）。
 
     缺这段接线时 overlay 拓扑一次都不预热，本进程第一次发声要付 winmm
     ``waveOutOpen`` 冷启动（实测 159.6ms，落在 GUI 事件循环里：

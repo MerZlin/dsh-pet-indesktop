@@ -14,9 +14,9 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import tempfile
+import uuid
 
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QRect, QTime
 from PySide6.QtWidgets import QApplication
 
 import pet.island.dynamic_island as island_mod
@@ -79,7 +79,7 @@ def _sample(down, up, latency):
         latency_lost=False, sampled_at=float(_SEQ["n"]))
 
 
-def _island(monkeypatch, screen_width):
+def _island(monkeypatch, tmp_path, screen_width):
     made = []
 
     def net_factory(_self, interval):
@@ -89,9 +89,14 @@ def _island(monkeypatch, screen_width):
 
     monkeypatch.setattr(island_mod.DynamicIsland, "_make_net_monitor", net_factory)
     monkeypatch.setattr(island_mod.DynamicIsland, "_make_sys_monitor", net_factory)
+    # 冻结时钟：`info_mode=time` 下 primary 段把 `HH:mm` 写进行计划键，那是**合法**输入
+    # （时间变了本来就该重算）。不冻结的话，50 拍只要跨过分钟边界就会红——2026-11-24
+    # 四分片 shard 3 就是这么红的（键里的 11:41 → 11:42），与"采样值穿透宽度白名单"
+    # 毫无关系；把它当产品缺陷去改宽度逻辑，就是把测试的时间依赖错记成产品行为。
+    monkeypatch.setattr(QTime, "currentTime", staticmethod(lambda: QTime(11, 41)))
     screen = _FakeScreen(screen_width)
     monkeypatch.setattr(island_mod.DynamicIsland, "_current_screen", lambda self: screen)
-    cfg = Config(base=tempfile.mkdtemp())
+    cfg = Config(base=tmp_path / f"cfg-{uuid.uuid4().hex[:8]}")
     cfg.set("dynamic_island", {
         "enabled": True, "show_icon": True, "show_name": True, "show_info": True,
         "info_mode": "time", "custom_text": "", "show_status": True,
@@ -118,9 +123,9 @@ def _critical_width(island, screen):
     raise AssertionError("1500px 内找不到折叠边界（字体太窄？）")
 
 
-def test_beyond_envelope_readings_never_change_the_plan(monkeypatch):
+def test_beyond_envelope_readings_never_change_the_plan(monkeypatch, tmp_path):
     """包络外读数推进 50 拍：计划键/岛宽/折叠态/订阅全程不变（宽度不变量）。"""
-    island, _m, made, screen = _island(monkeypatch, 800)
+    island, _m, made, screen = _island(monkeypatch, tmp_path, 800)
     try:
         island.show()
         app.processEvents()
@@ -165,9 +170,9 @@ def test_beyond_envelope_readings_never_change_the_plan(monkeypatch):
         island.close()
 
 
-def test_plan_and_geometry_stay_consistent_across_ticks(monkeypatch):
+def test_plan_and_geometry_stay_consistent_across_ticks(monkeypatch, tmp_path):
     """临界预算下读数任意跳：窗口宽始终 == 当刻行计划宽（几何不会落后于计划）。"""
-    island, _m, made, screen = _island(monkeypatch, 800)
+    island, _m, made, screen = _island(monkeypatch, tmp_path, 800)
     try:
         island.show()
         app.processEvents()

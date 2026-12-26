@@ -1,0 +1,2856 @@
+{
+  "test_action_sound_preview_settings.py": [
+    "test_panel_has_no_always_on_audit_block",
+    "test_import_then_audition_still_work_without_the_audit_block",
+    "test_manifest_with_historical_pack_block_does_not_break_the_panel",
+    "test_empty_state_says_zero_segments_and_why",
+    "test_import_from_directory_then_lists_every_segment",
+    "test_import_rejection_is_shown_verbatim_to_the_user",
+    "test_import_bad_source_is_refused_readably",
+    "test_preview_plays_the_clicked_segment_through_the_single_exit",
+    "test_stop_button_stops_through_the_same_chain",
+    "test_preview_writes_no_config_key",
+    "test_preview_works_while_the_switch_is_off",
+    "test_preview_of_a_vanished_file_says_no_material"
+  ],
+  "test_agent_headless.py": [
+    "test_cli_is_qt_free_and_emits_json_lines",
+    "test_cli_returns_one_when_the_provider_fails",
+    "test_cli_returns_two_for_an_invalid_workspace",
+    "test_the_default_harness_engine_keeps_the_cli_qt_free",
+    "test_the_default_harness_engine_completes_when_the_artifacts_verify"
+  ],
+  "test_agent_headless_attachments.py": [
+    "test_a_declared_image_capability_puts_the_real_bytes_on_the_wire",
+    "test_an_undeclared_image_capability_keeps_every_image_byte_out"
+  ],
+  "test_agent_headless_cancel.py": [
+    "test_ctrl_break_during_the_provider_call_becomes_turn_cancel",
+    "test_ctrl_break_during_a_tool_call_becomes_turn_cancel",
+    "test_an_answer_without_any_signal_is_delivered_unverified"
+  ],
+  "test_ai_settings_endpoint_autodetect.py": [
+    "test_the_page_normalizes_the_address_and_adopts_the_detected_protocol",
+    "test_a_failed_auto_probe_points_at_the_protocol_row",
+    "test_probe_write_waits_for_real_probe_and_specific_ticket",
+    "test_auto_detected_protocol_and_models_commit_in_one_cas_patch"
+  ],
+  "test_ai_settings_panel.py": [
+    "test_the_panel_has_two_pages_and_a_custom_protocol_selector",
+    "test_the_execution_page_has_no_tier_controls",
+    "test_a_commit_says_when_it_takes_effect",
+    "test_the_connection_test_reports_a_real_result_and_refuses_to_fake_one",
+    "test_the_workspace_page_has_no_background_explanation_or_rebind_button",
+    "test_the_execution_page_has_only_scope_and_conditional_search_engine_combos",
+    "test_changing_the_chip_still_updates_the_saved_modes",
+    "test_the_workspace_page_still_reports_a_missing_connection",
+    "test_save_after_engine_restart_refreshes_client_and_preserves_draft",
+    "test_the_settings_page_never_writes_back_the_approval_mode"
+  ],
+  "test_ai_settings_readonly_row_layout.py": [
+    "test_the_read_only_rows_never_force_a_horizontal_scrollbar_at_150_percent_font",
+    "test_removed_mode_rows_do_not_return_at_any_width"
+  ],
+  "test_app_exit_order.py": [
+    "test_real_qt_exit_order"
+  ],
+  "test_assistant_ack_final_regressions.py": [
+    "test_prewrite_non_transport_failure_is_definite_unsent",
+    "test_postwrite_timeout_and_closed_remain_uncertain",
+    "test_steering_receipt_does_not_unlock_ordinary_pending"
+  ],
+  "test_assistant_activity_dock.py": [
+    "test_live_surfaces_share_one_dock_above_the_composer",
+    "test_a_slot_that_turns_visible_while_the_dock_is_collapsed_reopens_it",
+    "test_a_slot_shown_before_the_window_is_visible_still_opens_the_dock",
+    "test_hiding_one_slot_keeps_the_dock_and_removing_the_last_one_collapses_it",
+    "test_the_empty_state_shows_a_small_impression_mark"
+  ],
+  "test_assistant_activity_visual.py": [
+    "test_the_cards_carry_no_shadow_and_no_effect",
+    "test_the_card_and_the_composer_share_one_axis",
+    "test_the_narrow_window_holds_every_card_without_clipping",
+    "test_the_expanded_subtask_list_never_covers_its_bulk_action",
+    "test_the_todo_card_puts_its_title_on_top_with_the_real_count",
+    "test_the_todo_rows_carry_a_painted_glyph_instead_of_a_text_status",
+    "test_the_subtask_card_names_itself_once_and_offers_one_stop",
+    "test_the_subtask_detail_is_a_second_level_soft_surface",
+    "test_the_background_card_shows_the_command_exactly_once",
+    "test_no_glyph_character_survives_on_the_activity_card"
+  ],
+  "test_assistant_agent_pages.py": [
+    "test_the_window_takes_the_pages_from_the_seam",
+    "test_the_window_without_extra_pages_is_what_it_was"
+  ],
+  "test_assistant_ai_window_entry.py": [
+    "test_opening_settings_shows_every_category_in_the_panel_and_opens_no_window",
+    "test_the_five_categories_never_need_a_horizontal_scrollbar_in_the_panel_column",
+    "test_a_save_from_the_settings_page_changes_the_next_turn"
+  ],
+  "test_assistant_annex_a.py": [
+    "test_a_pending_engine_change_can_be_applied_without_losing_drafts",
+    "test_applying_is_refused_while_a_turn_is_running",
+    "test_the_fault_problem_row_can_jump_to_the_log"
+  ],
+  "test_assistant_ask_ui.py": [
+    "test_a_question_reaches_the_screen_and_the_chosen_option_goes_back",
+    "test_answering_in_the_composer_is_not_a_new_turn",
+    "test_a_real_turn_keeps_going_after_the_answer",
+    "test_the_waiting_state_does_not_pretend_to_be_working",
+    "test_the_composer_while_a_question_waits_says_typing_is_an_answer",
+    "test_a_question_still_waiting_when_the_turn_ends_leaves_no_answer_hint",
+    "test_waiting_is_one_deadline_timer_not_a_poll_loop",
+    "test_the_stop_button_interrupts_the_wait_without_hanging",
+    "test_slash_stop_is_not_swallowed_as_an_answer",
+    "test_the_user_can_give_up_one_question_without_stopping_the_turn",
+    "test_a_timeout_is_shown_as_no_answer_rather_than_silence",
+    "test_no_reason_code_reaches_the_conversation",
+    "test_without_a_presenter_it_still_refuses_and_no_card_appears",
+    "test_the_declared_slash_commands_are_untouched",
+    "test_a_pending_question_does_not_disturb_the_plan_card"
+  ],
+  "test_assistant_attachment_cleanup.py": [
+    "test_deleting_a_session_from_the_panel_frees_the_staged_copies",
+    "test_clearing_the_conversation_frees_the_staged_copies"
+  ],
+  "test_assistant_attachment_documents.py": [
+    "test_the_assistant_file_picker_uses_the_shared_filter"
+  ],
+  "test_assistant_attachment_ledger_wiring.py": [
+    "test_the_ledgered_turn_is_pinned_so_prune_cannot_collect_it",
+    "test_prune_is_told_which_turns_the_ledger_still_holds",
+    "test_a_pin_the_ledger_no_longer_holds_is_released",
+    "test_the_ledger_is_the_pins_declared_owner",
+    "test_prune_problems_reach_the_user_as_a_persistent_problem",
+    "test_a_prune_that_cleaned_everything_says_nothing"
+  ],
+  "test_assistant_attachment_prepare_timeout.py": [
+    "test_a_pure_text_send_is_not_touched_by_attachment_work",
+    "test_a_stalled_attachment_prepare_says_how_to_retry",
+    "test_progress_keeps_renewing_the_stall_window",
+    "test_a_normal_attachment_still_reaches_the_request"
+  ],
+  "test_assistant_attachment_provenance.py": [
+    "test_the_ledger_records_the_staged_copy_beside_the_source",
+    "test_a_legacy_ledger_record_reads_every_new_field_as_unknown"
+  ],
+  "test_assistant_attachment_retry.py": [
+    "test_a_turn_with_attachments_is_recorded_with_a_digest_and_a_source_path",
+    "test_a_clipboard_image_gets_a_snapshot_because_the_temp_file_is_reclaimed",
+    "test_retry_reuses_the_original_files_and_republishes_the_same_request",
+    "test_a_clipboard_image_retry_uses_the_snapshot_not_the_swept_temp_file",
+    "test_a_deleted_source_file_blocks_the_retry_and_names_it",
+    "test_a_changed_source_file_blocks_the_retry_and_never_sends_the_new_content",
+    "test_a_swept_snapshot_blocks_the_retry_of_a_pasted_image",
+    "test_a_legacy_record_without_a_digest_is_unverifiable_and_the_retry_is_refused",
+    "test_the_retry_button_on_a_failed_turn_reuses_the_original_files",
+    "test_a_plain_text_turn_retries_exactly_as_before_and_writes_no_ledger",
+    "test_a_ledger_write_failure_still_sends_the_turn_but_says_so",
+    "test_a_corrupt_ledger_is_reported_instead_of_silently_dropping_the_attachments",
+    "test_another_session_cannot_borrow_this_sessions_attachments",
+    "test_an_orphan_record_with_a_foreign_owner_is_ignored",
+    "test_the_retry_refuses_while_the_input_box_still_holds_attachments",
+    "test_the_retry_notice_is_cleared_when_the_user_switches_session",
+    "test_a_plain_notice_still_autohides_while_a_problem_notice_does_not"
+  ],
+  "test_assistant_attachments.py": [
+    "test_the_whole_panel_area_accepts_drops_not_only_the_input",
+    "test_a_drop_far_from_the_input_area_still_attaches_the_file",
+    "test_dropping_a_text_file_shows_a_chip_and_sends_its_content",
+    "test_an_attachments_only_message_can_be_sent",
+    "test_multiple_files_in_one_drop_all_attach_and_can_be_partly_removed",
+    "test_a_chip_carries_a_visible_delete_slot_and_a_human_meta_line",
+    "test_an_image_chip_says_it_is_an_image_not_a_suffix",
+    "test_dropping_a_file_onto_the_input_itself_also_attaches_it",
+    "test_dropping_a_binary_file_reports_the_reason_without_crashing",
+    "test_a_file_that_disappears_before_send_blocks_the_turn",
+    "test_pasting_a_clipboard_image_attaches_it_and_sends_a_vision_payload",
+    "test_pasting_plain_text_still_pastes_text",
+    "test_a_dropped_url_is_not_turned_into_a_fake_attachment",
+    "test_dropping_a_docx_reads_its_real_body",
+    "test_a_broken_docx_is_refused_with_a_visible_reason",
+    "test_a_failure_between_validation_and_reading_still_blocks_the_turn",
+    "test_the_attach_button_opens_a_real_file_picker",
+    "test_a_rejected_attachment_stays_visible_until_the_user_acts",
+    "test_removing_or_fixing_the_attachment_clears_its_own_problem_notice",
+    "test_a_missing_attachment_reason_is_not_a_five_second_flash",
+    "test_the_chat_and_assistant_entries_pass_the_same_always_show_remove"
+  ],
+  "test_assistant_background_stdio_e2e.py": [
+    "test_real_exec_start_is_visible_with_honest_keep_alive_flags",
+    "test_real_background_retain_survives_turn_end_and_page_reopen",
+    "test_the_row_appears_mid_turn_without_any_page_flip",
+    "test_real_background_row_does_not_claim_complete_log_from_preview",
+    "test_session_owned_service_does_not_outlive_the_harness_process"
+  ],
+  "test_assistant_background_view.py": [
+    "test_first_failed_refresh_reports_unknown_instead_of_an_empty_list",
+    "test_expanded_background_service_has_only_one_visible_command",
+    "test_background_output_shows_only_nonempty_content_and_no_lifetime_label",
+    "test_background_truncation_retains_both_byte_counts",
+    "test_background_uses_only_a_detail_rule_and_aligns_actions",
+    "test_a_frame_carrying_a_successful_exec_start_puts_the_row_on_the_page",
+    "test_the_same_exec_start_row_repeated_in_later_frames_reads_only_once",
+    "test_the_row_never_polls_there_is_no_timer_behind_it",
+    "test_returning_to_the_conversation_page_reads_once_on_both_branches",
+    "test_reopening_the_assistant_window_reads_the_list_once",
+    "test_background_disclosure_is_one_line_and_hides_pid_and_logs",
+    "test_no_pid_hides_the_entire_footer_even_with_a_known_child_count",
+    "test_background_diagnostics_stay_in_tooltips",
+    "test_expanded_background_log_is_bounded_but_keeps_earlier_lines"
+  ],
+  "test_assistant_budget_history_ack.py": [
+    "test_recovery_buttons_after_lost_topup_ack_do_not_create_dangling_busy_or_bubble"
+  ],
+  "test_assistant_budget_top_up.py": [
+    "test_the_click_submits_the_top_up_for_the_spent_turn_and_the_state_row_says_so",
+    "test_a_refused_top_up_is_explained_and_not_recorded_as_granted",
+    "test_budget_card_shows_a_chinese_reason_without_protocol_codes",
+    "test_the_card_is_inside_the_page_and_carries_the_action",
+    "test_the_real_harness_extends_the_spent_round_once"
+  ],
+  "test_assistant_cards_failure_state.py": [
+    "test_the_composer_and_the_empty_state_follow_the_same_refusal"
+  ],
+  "test_assistant_chat_broadcast.py": [
+    "test_assistant_completion_skips_global_broadcast_but_still_extracts",
+    "test_assistant_panel_turns_off_the_broadcast_explicitly",
+    "test_island_preview_keeps_the_ai_reply_when_the_assistant_finishes"
+  ],
+  "test_assistant_chat_prefs.py": [
+    "test_busy_enter_always_queues",
+    "test_ctrl_enter_always_steers",
+    "test_the_shortcut_never_bypasses_the_input_routing",
+    "test_the_composer_copy_is_fixed",
+    "test_the_keypad_enter_steers_like_the_main_enter",
+    "test_a_settings_save_leaves_the_busy_copy_alone"
+  ],
+  "test_assistant_close_confirm_prepare_barrier.py": [
+    "test_plain_text_send_cannot_overtake_in_flight_attachment_prepare",
+    "test_a_close_question_nobody_has_answered_yet_leaves_the_prepare_alone",
+    "test_an_escape_answer_also_lets_the_parse_through_exactly_once",
+    "test_a_confirmed_stop_and_close_drops_the_turn_and_keeps_the_draft"
+  ],
+  "test_assistant_close_identity_regressions.py": [
+    "test_f02_recall_preserves_unsent_input_and_attachment_under_current_owner",
+    "test_f02_blob_failure_never_clears_input_or_reports_success",
+    "test_f02_missing_original_preserves_editor_and_both_drafts",
+    "test_f02_cannot_save_current_draft_keeps_editor",
+    "test_f04_fault_with_pending_approved_plan_never_auto_dispatches_or_clears_fault",
+    "test_f04_fault_holds_queue_and_keeps_fault_notice",
+    "test_f05_refresh_submit_uncertain_uses_local_identity_without_gui_query",
+    "test_f05_submit_blocked_keeps_owner_and_never_queries_gui_or_blocks_other_owner",
+    "test_projection_contract_is_tuple_and_current_lineage_paths_run",
+    "test_pending_owner_ignores_foreign_receipt_and_old_connection",
+    "test_f06_delete_background_identity_is_local_or_worker_and_targets_exact_owner",
+    "test_f06_harness_digest_invalidate_off_gui_and_uses_target_owner",
+    "test_f06_confirm_reconcile_moves_identity_and_rpc_off_gui_with_target_owner",
+    "test_f06_reconcile_historical_main_uses_one_view_owner_through_refresh",
+    "test_f06_reconcile_card_cannot_write_to_replacement_context",
+    "test_f06_reconcile_late_failure_keeps_replacement_view_and_state",
+    "test_f06_historical_task_tree_identity_uses_view_owner_without_gui_query",
+    "test_f06_rewind_for_uses_local_current_owner_without_gui_query",
+    "test_f08_fork_cursor_precedes_main_and_ignores_bare_session",
+    "test_f08_cursor_reads_branch_draft_by_composer_owner_draft_key",
+    "test_f03_perform_runs_recall_off_gui_thread_and_stays_responsive"
+  ],
+  "test_assistant_close_remaining_regressions.py": [
+    "test_c07_late_a_action_identity_failure_does_not_drop_b_background",
+    "test_c10_second_submit_blocked_restores_ui_without_rpc",
+    "test_c10_refusal_cleanup_does_not_clear_newer_turn",
+    "test_c08_terminal_usage_never_blocks_gui_or_keeps_busy",
+    "test_c08_late_usage_does_not_rewrite_retired_terminal"
+  ],
+  "test_assistant_command_audit_fixes.py": [
+    "test_stop_command_cancels_a_background_undo_job",
+    "test_runtime_busy_includes_undo_for_commands_new_select_and_clear",
+    "test_late_undo_receipt_never_writes_into_a_switched_session",
+    "test_remember_during_a_turn_does_not_touch_memory_session_or_attachments",
+    "test_old_engine_retry_and_model_history_skip_local_command_messages",
+    "test_help_persists_original_command_with_origin_and_never_reaches_model",
+    "test_workspace_command_uses_workspace_facts_not_legacy_key_or_dead_settings",
+    "test_failed_undo_precheck_clears_pending_card_turn_for_later_manual_undo",
+    "test_new_command_reports_draft_save_failure_instead_of_success"
+  ],
+  "test_assistant_compaction_status.py": [
+    "test_the_panel_shows_the_compaction_starting_and_finishing",
+    "test_the_panel_shows_a_compaction_failure_instead_of_staying_silent",
+    "test_another_sessions_compaction_is_never_shown_in_the_assistant_panel",
+    "test_no_compaction_yet_leaves_the_label_empty",
+    "test_the_inflight_state_already_shows_the_known_omitted_amount",
+    "test_switching_sessions_mid_compaction_resumes_the_poll",
+    "test_a_rebuilt_panel_picks_the_running_compaction_back_up",
+    "test_a_compaction_that_did_not_land_never_shows_as_compressed_in_the_panel"
+  ],
+  "test_assistant_connection_probe.py": [
+    "test_probe_keeps_gui_events_alive_and_button_busy",
+    "test_close_cancels_inflight_probe_and_joins_thread",
+    "test_window_inference_switch_is_live",
+    "test_entry_close_waits_for_probe_before_deleting_window"
+  ],
+  "test_assistant_context_ring.py": [
+    "test_the_model_switcher_mounts_the_ring_and_mounting_twice_is_a_no_op",
+    "test_the_ring_sits_in_the_model_band_immediately_left_of_the_model_pill",
+    "test_the_ring_never_gets_squeezed_and_the_top_bar_never_overlaps",
+    "test_the_sheet_is_268_wide_anchored_right_and_inside_the_window",
+    "test_the_sheet_carries_no_button_and_no_tab_stop",
+    "test_the_sheet_says_the_same_thing_the_reading_does",
+    "test_the_keyboard_chain_lands_between_the_workspace_and_the_model",
+    "test_space_opens_the_sheet_and_escape_gives_the_focus_back",
+    "test_the_role_rows_are_main_plus_every_role_this_session_really_ran",
+    "test_down_and_enter_switch_the_ring_to_that_role",
+    "test_a_selected_role_that_has_no_reading_keeps_naming_itself",
+    "test_switching_the_conversation_returns_the_ring_to_the_main_brain",
+    "test_a_reopened_panel_starts_on_the_main_brain",
+    "test_the_ring_refreshes_in_the_same_beat_as_the_usage_line",
+    "test_the_legacy_engine_has_no_reading_and_says_why",
+    "test_neither_account_mentions_the_other_ones_words",
+    "test_typing_a_draft_leaves_the_ring_reading_byte_identical",
+    "test_the_school_caption_only_appears_when_roles_really_ran",
+    "test_the_view_fills_the_role_of_every_assembly",
+    "test_switching_the_branch_of_the_same_session_returns_to_the_main_brain",
+    "test_an_unreadable_branch_does_not_carry_a_cross_branch_selection",
+    "test_the_sheet_states_the_percentage_once_and_the_tooltip_keeps_it",
+    "test_the_sheet_right_column_shares_one_right_edge",
+    "test_a_long_role_name_is_elided_in_the_title_and_fully_kept_in_the_tooltip"
+  ],
+  "test_assistant_context_ring_real_harness.py": [
+    "test_a_real_branch_switch_resets_the_role_through_the_product_sync",
+    "test_an_unknown_branch_resets_the_role_too"
+  ],
+  "test_assistant_conversation_usage.py": [
+    "test_the_light_cell_shows_the_conversation_line_on_harness_and_hides_when_empty",
+    "test_the_usage_cell_sits_below_the_composer_and_takes_no_space_without_data",
+    "test_the_legacy_engine_path_keeps_its_own_sidecar_numbers"
+  ],
+  "test_assistant_conversation_usage_offthread.py": [
+    "test_cold_child_refresh_never_blocks_the_calling_thread",
+    "test_cold_child_read_and_usage_do_not_block_the_calling_thread",
+    "test_a_late_result_from_a_reset_cache_is_dropped"
+  ],
+  "test_assistant_conversation_usage_switch.py": [
+    "test_sidebar_switch_usage_uses_cached_identity_without_blocking",
+    "test_unknown_cached_identity_skips_and_clears_old_usage",
+    "test_cached_branch_identity_drives_usage_without_online_query",
+    "test_child_list_is_offthread_and_usage_refreshes_without_blocking"
+  ],
+  "test_assistant_decision_priority.py": [
+    "test_only_the_highest_priority_live_card_is_expanded",
+    "test_switching_only_changes_the_local_display",
+    "test_dropping_the_expanded_card_promotes_the_next_one",
+    "test_a_concluded_card_neither_counts_nor_takes_the_slot",
+    "test_the_evidence_cards_show_again_once_nothing_is_live",
+    "test_removing_everything_leaves_an_empty_dock",
+    "test_a_folded_card_keeps_its_real_pending_capability",
+    "test_an_empty_dock_has_no_switcher_and_no_scroll"
+  ],
+  "test_assistant_decision_surfaces.py": [
+    "test_the_dock_is_the_one_host_above_the_composer",
+    "test_the_harness_question_lives_in_the_dock_not_in_the_message_flow",
+    "test_the_old_ask_card_lives_in_the_dock_not_in_the_message_flow",
+    "test_the_write_confirm_lives_in_the_dock_not_in_the_message_flow",
+    "test_cards_keep_a_stable_order_and_one_removal_never_hides_the_others",
+    "test_the_approval_still_uses_its_own_reply_path",
+    "test_the_decision_cards_share_one_skeleton",
+    "test_the_actions_sit_at_the_right_end_secondary_first",
+    "test_three_decisions_fit_the_narrow_window",
+    "test_an_answered_question_stays_as_a_concluded_card",
+    "test_the_approval_summary_block_sits_on_the_question_column",
+    "test_the_approval_scope_note_lines_up_with_the_question",
+    "test_the_three_decision_card_kickers_share_one_column",
+    "test_the_four_decision_cards_share_one_geometry_axis",
+    "test_the_approval_buttons_obey_the_shared_action_language",
+    "test_the_dock_scrolls_instead_of_squeezing_the_cards",
+    "test_a_single_card_never_grows_a_scrollbar",
+    "test_the_approval_labels_take_their_type_from_the_sheet_only",
+    "test_the_four_decision_surfaces_share_one_skeleton",
+    "test_nothing_draws_a_second_border_or_a_white_band_around_the_card",
+    "test_the_switcher_is_one_light_text_line_not_another_card"
+  ],
+  "test_assistant_delivery_final2_lane_regressions.py": [
+    "test_stop_before_submit_write_invalidates_dispatch",
+    "test_stop_during_pending_submit_ack_tracks_terminal_until_settled",
+    "test_close_handoff_cancels_or_closes_late_dispatch_without_touching_panel",
+    "test_history_open_ticket_blocks_switch_when_editor_changed",
+    "test_history_open_ticket_blocks_switch_when_new_turn_started",
+    "test_history_open_error_after_context_change_is_not_reported",
+    "test_history_auth_failure_is_ticketed_before_on_failure",
+    "test_terminal_session_list_is_async_ticketed_and_cannot_write_new_session",
+    "test_terminal_list_late_result_does_not_overwrite_sent_b_session",
+    "test_history_notice_identity_filtered_and_clear_boundary_not_lost",
+    "test_rewind_read_rechecks_close_and_context_after_wait"
+  ],
+  "test_assistant_delivery_final3_lane_regressions.py": [
+    "test_explicit_turn_id_mismatch_with_ticket_is_rejected",
+    "test_recovery_entries_use_one_turn_id_and_stop_settles_before_resend",
+    "test_cancel_failure_not_requested_and_disconnect_are_not_reported_stopped",
+    "test_close_during_history_prep_releases_dispatch_resources",
+    "test_close_during_discard_written_turn_cancel_releases_resources",
+    "test_navigation_cancel_restores_sidebar_selection_and_allows_clicking_b_again"
+  ],
+  "test_assistant_delivery_lane_regressions.py": [
+    "test_d1_online_a_recall_receipt_does_not_overwrite_online_b_editor_or_draft",
+    "test_d1_online_a_recall_receipt_does_not_overwrite_reopened_same_owner_epoch",
+    "test_d3_card_option_does_not_clear_independent_same_text_draft",
+    "test_d3_input_answer_keeps_text_edited_while_revision_changed",
+    "test_d3_input_answer_clears_unchanged_submission",
+    "test_d4_child_live_filters_other_branch_and_parent_output",
+    "test_d4_cancelled_and_reopened_child_ignores_old_subscription_delivery",
+    "test_p1_01_new_session_retires_old_task_reads_rows_and_live_subscription",
+    "test_p1_01_sidebar_switch_drops_old_task_ack_without_a_b_frame",
+    "test_p1_03_sidebar_refresh_runs_online_list_off_gui_with_heartbeat",
+    "test_p1_02_blank_borrowed_b_retry_never_reuses_local_p_text_or_submits",
+    "test_p1_02_blank_borrowed_b_undo_never_falls_back_to_local_p_snapshot",
+    "test_p2_01_sidebar_visible_row_switches_p_b_p_and_retargets_composer",
+    "test_p2_02_leaving_turn_context_clears_memory_audit_and_checks_visible_owner",
+    "test_p1_03_send_authority_attach_and_submit_run_off_gui_with_heartbeat",
+    "test_p1_03_history_first_open_runs_discover_and_transcript_off_gui_with_heartbeat",
+    "test_p1_03_goal_continue_runs_resume_rpc_off_gui_with_heartbeat",
+    "test_p1_03_undo_precheck_runs_rewind_read_off_gui_with_heartbeat"
+  ],
+  "test_assistant_delivery_notify.py": [
+    "test_a_write_that_never_confirms_does_not_notify",
+    "test_a_failed_flush_does_not_notify",
+    "test_a_failed_delivery_commit_does_not_notify",
+    "test_a_foreground_completion_does_not_notify",
+    "test_a_hidden_completion_notifies_once",
+    "test_a_minimized_completion_notifies_once",
+    "test_closing_while_busy_still_notifies_when_the_turn_lands",
+    "test_disabled_system_notifications_do_not_notify",
+    "test_quiet_mode_suppresses_the_notice",
+    "test_the_same_turn_never_notifies_twice",
+    "test_the_notice_is_sent_only_after_the_reply_is_on_disk",
+    "test_the_notice_payload_carries_the_four_identifiers",
+    "test_a_panel_without_a_notifier_degrades_quietly",
+    "test_clicking_the_notice_reopens_the_panel_and_switches_to_that_session",
+    "test_clicking_while_the_panel_is_busy_does_not_crash_or_claim_a_switch",
+    "test_clicking_a_notice_for_a_missing_session_does_not_crash",
+    "test_two_instances_on_one_shell_each_notify_their_own_session",
+    "test_one_instances_notice_never_lands_on_another_instance",
+    "test_an_unresolved_tool_failure_is_not_settled_as_done",
+    "test_the_job_waits_for_the_write_barrier_before_it_is_done",
+    "test_a_delivery_that_never_confirms_ends_the_job_as_failed_not_done",
+    "test_a_turn_without_a_journal_never_leaves_a_running_job",
+    "test_a_truncated_answer_is_not_settled_as_done",
+    "test_a_recovered_answer_still_counts_as_done",
+    "test_a_turn_without_a_journal_is_not_settled_as_done",
+    "test_a_delivery_that_resolves_failed_is_not_settled_as_done",
+    "test_a_hidden_truncated_turn_never_notifies_done",
+    "test_a_hidden_tool_failure_notice_names_the_failure",
+    "test_a_recovered_operation_is_a_success_while_the_audit_count_stays",
+    "test_gui_and_headless_agree_on_unresolved_tool_failures",
+    "test_a_late_completion_after_a_stop_is_done_on_both_surfaces",
+    "test_a_failed_delivery_verdict_also_fixes_the_state_line",
+    "test_an_async_verdict_rewrites_the_master_sentence_and_keeps_the_facts",
+    "test_a_rejected_sent_supplement_keeps_its_ledger_and_copy",
+    "test_the_supplement_copy_is_removed_only_after_the_write_barrier",
+    "test_a_failure_consumed_by_another_flush_still_fails_its_own_turn",
+    "test_a_pending_write_never_says_done"
+  ],
+  "test_assistant_empty_state_capability.py": [
+    "test_panel_suggestions_follow_the_model_not_the_switches",
+    "test_panel_shows_real_work_suggestions_with_capabilities_on",
+    "test_a_suggestion_click_only_fills_the_input_and_never_sends",
+    "test_agent_entries_are_first_and_only_fill_the_composer"
+  ],
+  "test_assistant_empty_state_padding.py": [
+    "test_the_welcome_block_is_centered_in_both_viewports",
+    "test_the_welcome_block_is_not_clipped_at_either_viewport",
+    "test_wide_empty_state_uses_a_work_row_and_narrow_stacks",
+    "test_the_hint_reads_on_one_line_at_the_wide_tiers"
+  ],
+  "test_assistant_fail_closed_dispatch.py": [
+    "test_a_broken_lane_aborts_the_send_and_says_so",
+    "test_lane_for_keeps_its_tolerant_contract_while_send_lane_reports_why",
+    "test_the_old_engine_is_only_used_when_it_is_explicitly_selected",
+    "test_an_approved_plan_dispatches_exactly_once",
+    "test_an_approved_plan_is_not_dispatched_at_all_when_the_lane_cannot_be_built",
+    "test_an_unreadable_plan_is_still_declared_readonly_to_the_engine",
+    "test_slash_plan_repairs_an_unreadable_artifact"
+  ],
+  "test_assistant_final2_attest_gui_query.py": [
+    "test_known_identity_signs_without_gui_history_query",
+    "test_offline_branch_cache_signs_without_online_authority",
+    "test_unconfirmed_identity_is_visible_and_never_signs_main",
+    "test_session_switch_signs_each_conversation_with_its_own_identity",
+    "test_unknown_b_never_shows_or_signs_with_a_identity"
+  ],
+  "test_assistant_final2_background_gui_query.py": [
+    "test_switch_restores_draft_without_gui_identity_query",
+    "test_unknown_b_never_shows_or_operates_a",
+    "test_delayed_switch_keeps_b_rows_and_ownership_off_gui",
+    "test_background_action_keeps_owner_and_identity_work_off_gui"
+  ],
+  "test_assistant_final2_editor_release.py": [
+    "test_close_merges_by_loaded_owner"
+  ],
+  "test_assistant_final2_identity_regressions.py": [
+    "test_f01_dual_field_turn_recall_and_running_mark_use_wire_turn",
+    "test_c09_hover_local_and_click_rechecks_head",
+    "test_f01_without_wire_turn_id_recall_is_unavailable_not_product_uuid",
+    "test_f02_cancel_child_uses_wire_turn_and_emits_rpc",
+    "test_f02_resume_verdict_and_rpc_use_wire_turn",
+    "test_f02_child_read_without_parent_map_uses_wire_turn",
+    "test_f02_task_list_fallback_without_view_turn_uses_wire_turn",
+    "test_f02_without_wire_turn_id_child_calls_are_unavailable_not_product_uuid",
+    "test_f03_recall_writes_draft_to_forked_branch_while_turn_stays_old_branch",
+    "test_f03_recall_attachment_is_written_to_forked_draft",
+    "test_c05_attachment_recall_uses_original_words",
+    "test_c05_history_binding_keeps_original_ref_outside_projection",
+    "test_f03_draft_store_cache_matches_branch_change",
+    "test_f03_recalled_draft_survives_switch_and_close_reopen",
+    "test_f04_pending_question_input_routes_to_question_respond",
+    "test_f04_control_normal_busy_send_still_queues_or_steers",
+    "test_f04_failed_question_answer_keeps_input_and_status",
+    "test_f04_control_old_ask_answer_still_routes_to_ticket"
+  ],
+  "test_assistant_first_connect.py": [
+    "test_empty_state_opens_complete_connection_form",
+    "test_save_keeps_secret_only_in_keychain",
+    "test_visible_model_and_switch_preserves_connection_catalog",
+    "test_form_preserves_all_models_and_facts_when_saving",
+    "test_unavailable_keychain_refuses_to_write_without_plaintext_fallback",
+    "test_real_loopback_probe_sends_key_and_model_switch_rejects_unknown",
+    "test_probe_result_ignores_connection_switch",
+    "test_probe_receipt_cannot_backfill_a_url_into_switched_b",
+    "test_probe_result_without_binding_is_rejected",
+    "test_probe_result_after_reload_is_rejected_and_keeps_saved_endpoint",
+    "test_probe_result_is_ignored_when_endpoint_changes_while_probe_is_in_flight"
+  ],
+  "test_assistant_fish_expansion.py": [
+    "test_the_expanded_fish_list_shows_all_members_in_a_large_window",
+    "test_the_expanded_fish_list_stays_above_the_composer_in_a_small_window"
+  ],
+  "test_assistant_fish_runtime.py": [
+    "test_a_terminal_tree_marks_the_detached_row_as_background_on_the_row",
+    "test_an_all_queued_batch_never_reads_as_finished",
+    "test_the_title_counts_running_and_queued_side_by_side",
+    "test_a_fully_delivered_batch_reports_the_done_count_not_a_verdict",
+    "test_a_child_that_never_reported_a_step_writes_no_last_step_line",
+    "test_an_expanded_fish_row_shows_role_model_and_last_step",
+    "test_a_missing_execution_model_is_stated_as_unrecorded_not_guessed",
+    "test_a_plain_child_keeps_the_subtask_title_and_has_no_role_line",
+    "test_a_fish_child_is_titled_as_the_school_and_shows_the_role_name",
+    "test_history_keeps_the_role_name_it_was_spawned_with",
+    "test_a_role_or_progress_change_redraws_without_asking_the_child_again",
+    "test_stop_all_cancels_every_stoppable_row_once_and_summarizes_the_batch",
+    "test_stop_all_says_partially_when_some_rows_did_not_settle"
+  ],
+  "test_assistant_goal_action_history.py": [
+    "test_sidebar_switch_keeps_drafts_without_online_authority",
+    "test_history_page_supplies_missing_authority",
+    "test_publication_without_authority_fails_closed",
+    "test_offline_branch_registry_restores_only_matching_receipts",
+    "test_unreadable_receipt_does_not_interrupt_draft_restore"
+  ],
+  "test_assistant_goal_autocontinue_worker_payload.py": [
+    "test_the_goal_read_hands_the_worker_a_token_not_the_controller"
+  ],
+  "test_assistant_goal_continue_dispatch.py": [
+    "test_dispatch_outcome",
+    "test_waiting_goal_only_drains_in_its_original_conversation",
+    "test_automatic_body_requires_matching_history_and_wire_owner",
+    "test_late_discovery_cannot_stop_another_sessions_waiting_goal"
+  ],
+  "test_assistant_goal_continue_e2e.py": [
+    "test_goal_gestures_remain_in_conversation_after_reopen"
+  ],
+  "test_assistant_goal_conversation.py": [
+    "test_real_panel_refreshes_on_open_session_switch_and_turn_end"
+  ],
+  "test_assistant_goal_rubric_write.py": [
+    "test_the_real_engine_lands_the_rule_text_and_answers_with_its_address",
+    "test_a_different_rule_is_a_different_address",
+    "test_the_engine_refuses_a_blank_rule_with_its_own_word"
+  ],
+  "test_assistant_harness_approval.py": [
+    "test_origin_can_override_info_text",
+    "test_full_diff_display",
+    "test_input_focus_esc_denies",
+    "test_continuous_pending_carts_cleanup",
+    "test_the_approval_card_allows_the_tool_from_the_ui",
+    "test_a_failed_turn_offers_continue_and_dispatches_on_the_same_session",
+    "test_an_answered_approval_keeps_its_receipt_on_the_card"
+  ],
+  "test_assistant_harness_artifacts_e2e.py": [
+    "test_the_declared_artifacts_tier_completes_and_says_what_was_checked",
+    "test_the_real_turn_leaves_a_clickable_artifact_that_opens_that_file",
+    "test_the_declared_artifacts_tier_does_not_claim_completion_without_artifacts"
+  ],
+  "test_assistant_harness_attachments.py": [
+    "test_next_turn_uses_the_new_panel_session_on_the_same_lane",
+    "test_accepted_turn_is_cancelled_before_close_if_consumer_fails",
+    "test_the_turn_copies_the_attachment_into_the_workspace_with_identical_bytes",
+    "test_two_attachments_with_the_same_name_get_distinct_workspace_paths",
+    "test_a_copy_failure_is_visible_and_no_turn_is_submitted",
+    "test_the_harness_branch_records_the_ledger_and_clears_the_tray",
+    "test_retry_re_stages_the_same_original_attachment_from_the_ledger",
+    "test_retrying_a_pasted_image_keeps_the_snapshot_identity_and_clears_the_tray",
+    "test_retry_refuses_instead_of_silently_swapping_the_attachment",
+    "test_the_default_verification_declares_no_spec",
+    "test_an_explicit_command_is_submitted_as_a_command_spec",
+    "test_only_an_explicit_off_submits_no_spec",
+    "test_the_terminal_state_of_an_artifacts_turn_states_its_scope",
+    "test_a_command_turn_conclusion_does_not_claim_the_artifacts_scope"
+  ],
+  "test_assistant_harness_body_search.py": [
+    "test_search_reads_body_from_a_real_store_copy"
+  ],
+  "test_assistant_harness_child_env_e2e.py": [
+    "test_the_real_child_never_receives_the_parents_declarations",
+    "test_the_real_child_gets_the_products_own_declaration_not_the_parents",
+    "test_the_real_child_gets_the_products_role_key_and_not_the_forged_parent_one"
+  ],
+  "test_assistant_harness_config_wire.py": [
+    "test_a_real_serve_remembers_the_tier_per_workspace_across_a_restart",
+    "test_two_writers_on_one_serve_one_commits_and_the_other_keeps_its_draft",
+    "test_the_chip_reaches_a_real_serve_through_the_panels_existing_lane"
+  ],
+  "test_assistant_harness_cross_session_recovery.py": [
+    "test_old_turn_cards_cannot_submit_after_context_switch"
+  ],
+  "test_assistant_harness_delivery_notify.py": [
+    "test_harness_terminal_notifies_only_in_the_background",
+    "test_late_harness_terminal_after_destruction"
+  ],
+  "test_assistant_harness_e_ui_w9.py": [
+    "test_eq_1_a_busy_send_is_queued_instead_of_interrupting_the_turn",
+    "test_eq_2_the_queue_is_dispatched_one_turn_at_a_time_in_order",
+    "test_eq_3_stop_wins_and_keeps_the_queue_without_auto_dispatch",
+    "test_eq_4_a_full_queue_rejects_the_new_one_and_keeps_the_input",
+    "test_eq_5_undo_only_touches_the_queue",
+    "test_eq_6_explicit_steering_still_injects_into_the_running_turn",
+    "test_eui_02_an_approval_shows_the_bar_and_never_yanks_the_reader",
+    "test_eui_05_cancel_says_stopping_not_stopped_and_holds_the_queue",
+    "test_eui_09_a_link_fault_never_keeps_the_panel_fake_busy",
+    "test_eui_12b_a_small_window_keeps_stop_send_and_queue_reachable",
+    "test_eq_7_a_queue_from_another_session_is_never_auto_sent",
+    "test_eq_8_closing_the_window_moves_the_queue_back_into_the_input",
+    "test_p13_the_running_action_reaches_the_panel_state_row",
+    "test_p13c_the_question_owns_the_state_row_until_it_is_answered",
+    "test_p13e_a_question_past_its_deadline_stops_claiming_we_are_waiting",
+    "test_p13f_a_question_without_a_deadline_does_not_invent_seconds",
+    "test_p13g_the_activity_note_takes_over_once_the_question_is_answered"
+  ],
+  "test_assistant_harness_exec_tier.py": [
+    "test_the_drawer_shows_the_effective_tier_and_offers_no_way_to_change_it",
+    "test_the_read_only_row_shows_both_tiers_when_startup_disagrees_with_the_document",
+    "test_only_the_host_auto_tier_reaches_outside_the_workspace",
+    "test_a_read_only_turn_really_starts_nothing_and_a_workspace_turn_really_runs"
+  ],
+  "test_assistant_harness_execution_rewind.py": [
+    "test_undo_uses_execution_versions_and_preserves_external_edits",
+    "test_a_restore_denial_leaves_the_tool_version_and_says_so",
+    "test_the_page_stop_cancels_a_restore_waiting_for_approval",
+    "test_reopening_the_harness_session_restores_the_same_historical_turn"
+  ],
+  "test_assistant_harness_history_window.py": [
+    "test_open_reads_only_a_recent_window_and_pages_back_to_the_first_message",
+    "test_recall_preserves_prefix_and_resends_only_on_the_new_head",
+    "test_recall_long_prefix_pages_in_lineage_coordinates"
+  ],
+  "test_assistant_harness_kept_session.py": [
+    "test_reopening_after_keep_reuses_the_same_connection",
+    "test_a_dead_kept_connection_is_dropped_with_an_inline_notice",
+    "test_without_a_registration_the_panel_opens_a_new_connection",
+    "test_the_probe_never_opens_a_connection",
+    "test_the_registry_caps_itself_and_closes_the_oldest",
+    "test_a_real_reopened_panel_takes_over_the_running_turn"
+  ],
+  "test_assistant_harness_lifecycle_close.py": [
+    "test_a_late_terminal_after_close_opens_no_new_connection",
+    "test_a_late_view_after_close_reads_no_background_services",
+    "test_reopening_the_assistant_page_after_close_still_connects",
+    "test_a_late_frame_without_close_still_refreshes"
+  ],
+  "test_assistant_harness_panel.py": [
+    "test_the_panel_submits_the_turn_through_the_harness_lane",
+    "test_a_slash_command_still_belongs_to_the_panel_and_never_reaches_the_harness",
+    "test_thinking_expansion_is_local_to_the_bubble"
+  ],
+  "test_assistant_harness_plan_card.py": [
+    "test_the_harness_plan_becomes_the_plan_card",
+    "test_it_updates_drafts_but_never_overwrites_an_approved_plan",
+    "test_an_empty_or_unreadable_harness_plan_adopts_nothing",
+    "test_a_terminal_that_arrives_before_the_turns_plan_is_reread_once",
+    "test_a_plan_that_never_belongs_to_the_turn_is_named_not_dropped_silently",
+    "test_the_turns_own_plan_is_adopted_without_a_reread",
+    "test_a_turn_without_a_plan_update_is_silent",
+    "test_a_plan_the_projection_never_claimed_is_still_named",
+    "test_a_reread_queued_before_close_does_nothing",
+    "test_adoption_never_raises_even_when_the_panel_cannot_answer",
+    "test_the_terminal_tail_still_runs_when_adoption_cannot_read_state",
+    "test_the_terminal_hands_the_plan_fact_to_adoption",
+    "test_a_turn_without_a_plan_update_clears_the_problem_left_by_an_earlier_turn",
+    "test_a_plan_that_is_still_missing_is_not_cleared_by_that_cleanup"
+  ],
+  "test_assistant_harness_plan_mode.py": [
+    "test_the_payload_declares_plan_mode_in_the_two_read_only_states",
+    "test_the_payload_says_nothing_outside_those_two_states",
+    "test_the_extra_really_lands_in_the_submitted_payload",
+    "test_the_budget_top_up_still_rides_the_same_extra"
+  ],
+  "test_assistant_harness_plan_mode_e2e.py": [
+    "test_a_plan_mode_turn_does_not_write",
+    "test_the_same_turn_without_plan_mode_still_writes",
+    "test_a_malformed_plan_flag_is_refused_rather_than_guessed"
+  ],
+  "test_assistant_harness_process_ownership.py": [
+    "test_replacing_the_lanes_double_does_not_leave_the_panels_service_running"
+  ],
+  "test_assistant_harness_queue_identity.py": [
+    "test_fault_switch_reconnect_then_late_terminal",
+    "test_auto_dispatch_rechecks_at_qt_delivery",
+    "test_foreign_queue_survives_until_back_in_a",
+    "test_close_recovers_mixed_queue_in_each_owner_draft",
+    "test_fork_cannot_inherit_queued_input",
+    "test_rejected_queue_switches_editor_with_head",
+    "test_history_head_wins_over_stale_local_branch"
+  ],
+  "test_assistant_harness_reconcile_e2e.py": [
+    "test_a_killed_unknown_operation_is_reconciled_from_the_panel"
+  ],
+  "test_assistant_harness_rewind_undo.py": [
+    "test_undo_restores_a_harness_write_without_asking_the_model",
+    "test_the_confirmation_card_comes_before_any_restore"
+  ],
+  "test_assistant_harness_schedule_production.py": [
+    "test_stalled_stdio_schedule_writer_has_a_deadline_and_is_reaped"
+  ],
+  "test_assistant_harness_sessions.py": [
+    "test_a_harness_turn_shows_up_in_the_sidebar_and_opens_read_only",
+    "test_closing_stops_by_default_and_only_detaches_when_the_user_enabled_it",
+    "test_busy_close_explains_the_selected_strategy_before_confirmation",
+    "test_sessions_are_discovered_even_after_the_local_index_is_deleted",
+    "test_history_user_text_is_restored_verbatim_and_used_as_the_title",
+    "test_a_client_with_another_profile_is_refused_not_silently_empty"
+  ],
+  "test_assistant_harness_source_kind.py": [
+    "test_the_panel_declares_itself_as_the_ui_transport",
+    "test_each_mapped_source_lands_on_the_harness_word_for_it",
+    "test_an_unmapped_source_declares_nothing_instead_of_guessing",
+    "test_the_declared_transport_really_lands_in_the_submitted_payload",
+    "test_the_transport_and_plan_mode_ride_the_same_extra_without_eating_each_other"
+  ],
+  "test_assistant_harness_task_children_config.py": [
+    "test_the_execution_schema_publishes_task_children",
+    "test_a_legal_task_children_is_stored_and_a_bad_one_is_refused_and_not_stored",
+    "test_a_refused_task_children_leaves_the_open_document_alone",
+    "test_task_children_survives_a_restart"
+  ],
+  "test_assistant_harness_task_resume_e2e.py": [
+    "test_a_real_shards_batch_becomes_three_children_with_their_own_share_text",
+    "test_a_two_item_batch_reaches_the_real_entry_point",
+    "test_a_batch_that_expands_past_four_is_refused_and_creates_nothing",
+    "test_a_real_settled_child_resumes_on_its_own_session_and_branch",
+    "test_a_child_without_a_role_is_refused_and_translated"
+  ],
+  "test_assistant_harness_verification_inconclusive.py": [
+    "test_the_panel_shows_the_unjudged_terminal",
+    "test_a_new_turn_clears_the_stale_pending_line"
+  ],
+  "test_assistant_harness_w2_ui2a.py": [
+    "test_the_lane_does_not_claim_sent_when_the_declaration_is_false",
+    "test_the_lane_says_planned_first_and_actual_after_submit",
+    "test_the_real_panel_notice_never_claims_sent_for_a_false_declaration",
+    "test_the_panel_shows_the_unconfirmed_fault_instead_of_staying_busy",
+    "test_the_card_only_says_allowed_after_the_server_confirms",
+    "test_consecutive_approval_answers_keep_the_receipt_and_retire_the_old_card",
+    "test_an_approval_does_not_yank_the_reader_to_the_bottom",
+    "test_recovery_still_has_the_confirmation_jump",
+    "test_every_partial_terminal_shows_its_pending_items",
+    "test_a_completed_turn_clears_the_pending_notice",
+    "test_the_real_panel_shows_tool_cards_from_the_real_harness"
+  ],
+  "test_assistant_harness_w5b.py": [
+    "test_a_plan_that_cannot_be_read_becomes_a_visible_problem",
+    "test_a_plan_snapshot_that_raises_is_also_visible",
+    "test_no_plan_at_all_is_not_a_problem_row",
+    "test_a_readable_plan_clears_the_earlier_problem"
+  ],
+  "test_assistant_harness_wiring.py": [
+    "test_default_panel_uses_named_pipe_end_to_end"
+  ],
+  "test_assistant_hidpi_small_screen.py": [
+    "test_the_panel_takes_its_minimum_from_the_workspace",
+    "test_the_default_screen_keeps_the_580_floor",
+    "test_the_composer_is_fully_visible_in_a_512_logical_workspace",
+    "test_the_settings_page_scrolls_instead_of_growing_the_window",
+    "test_the_task_log_page_scrolls_in_a_512_logical_workspace",
+    "test_the_compressible_path_does_not_shrink_any_row_or_font",
+    "test_the_mode_chip_is_on_screen_and_clickable_in_a_512_logical_workspace"
+  ],
+  "test_assistant_history_conclusion_source.py": [
+    "test_a_ceiling_that_already_delivered_is_not_told_as_a_failure",
+    "test_the_three_ceilings_keep_three_different_sentences",
+    "test_a_real_verification_failure_still_reads_as_a_failure",
+    "test_reverting_the_conclusion_line_to_the_fallback_turns_the_guard_red"
+  ],
+  "test_assistant_hop_lifetime.py": [
+    "test_the_hop_wrapper_is_freed_on_the_gui_side_while_the_worker_still_runs",
+    "test_the_bound_goal_action_does_not_keep_the_panel_alive"
+  ],
+  "test_assistant_image_ocr_fallback.py": [
+    "test_native_images_never_run_ocr_and_keep_the_plain_wording",
+    "test_unsent_images_arrive_as_ocr_text_and_never_as_native_vision",
+    "test_an_ocr_engine_failure_says_no_text_instead_of_pretending",
+    "test_a_candidate_without_a_usable_reference_is_counted_as_not_sent",
+    "test_the_context_overflow_terminal_rewrites_the_image_notice",
+    "test_a_failed_submit_says_the_images_never_went"
+  ],
+  "test_assistant_image_pick_gate.py": [
+    "test_panel_picker_hides_images_when_unsupported",
+    "test_panel_picker_keeps_images_when_unknown",
+    "test_panel_picker_unchanged_when_supported",
+    "test_panel_add_attachments_refuses_images_when_unsupported"
+  ],
+  "test_assistant_impression.py": [
+    "test_the_canvas_is_warm_and_the_empty_state_offers_real_actions"
+  ],
+  "test_assistant_inline_batch2.py": [
+    "test_subtask_summary_displays_the_budget_not_elapsed_time",
+    "test_empty_content_is_centered_without_clipping",
+    "test_approval_scope_is_available_without_disclosure",
+    "test_approval_is_one_line_until_the_scope_is_opened",
+    "test_question_contains_its_relative_deadline_not_an_iso_stamp",
+    "test_question_option_is_clickable_without_an_extra_hint_line",
+    "test_approval_esc_denies",
+    "test_approval_resolve_idempotent_and_no_broken_refs",
+    "test_approval_origin_preserved_in_info_label",
+    "test_approval_diff_is_in_card_layout_below_question_without_covering_shield",
+    "test_approval_diff_selection_copies_the_original_patch",
+    "test_a_summary_approval_never_inherits_the_previous_diff_mode",
+    "test_projected_approval_carries_raw_and_shows_honest_summary_when_no_diff"
+  ],
+  "test_assistant_jobs_ui.py": [
+    "test_the_turn_is_registered_before_it_is_really_dispatched",
+    "test_activity_updates_the_note_and_the_finish_settles_exactly_once",
+    "test_a_failed_turn_settles_as_failed_with_the_reason",
+    "test_stopping_the_turn_shows_stopping_then_settles_as_cancelled",
+    "test_a_dispatch_that_explodes_leaves_no_running_job_behind",
+    "test_the_task_log_page_shows_the_running_turn_and_hides_when_idle",
+    "test_the_active_block_disappears_and_the_history_refreshes_on_the_terminal_event",
+    "test_the_stop_button_goes_through_the_one_existing_stop_entry",
+    "test_the_stop_button_asks_for_a_second_click_like_the_other_stop_controls",
+    "test_a_progress_refresh_keeps_the_armed_stop_confirm",
+    "test_a_job_of_another_session_or_owner_is_neither_shown_nor_stoppable",
+    "test_a_hidden_turn_keeps_running_and_the_record_survives_a_reopen",
+    "test_an_orphaned_running_record_reads_back_as_interrupted_not_spinning",
+    "test_the_completion_is_announced_exactly_once_across_both_paths",
+    "test_an_automatic_followup_does_not_take_over_the_previous_turn_job"
+  ],
+  "test_assistant_journey_45.py": [
+    "test_clicking_a_search_hit_really_reveals_the_matching_message",
+    "test_the_panel_entry_point_moves_the_viewport_off_the_bottom",
+    "test_an_out_of_range_hit_index_is_clamped_instead_of_raising"
+  ],
+  "test_assistant_k32_model_capabilities.py": [
+    "test_k32_model_menu_uses_production_populate_and_pill_shows_effort",
+    "test_k32_effort_command_list_switch_save_and_undeclared_via_real_bridge",
+    "test_k32_menu_switch_model_reuses_cas_core_without_fact_cross_bleed",
+    "test_k32_settings_effort_changed_refreshes_pill_without_double_config_write",
+    "test_k32_attachment_picker_gate_follows_image_fact_tristate",
+    "test_k32_image_only_send_sends_minimal_prompt_and_clears_chips",
+    "test_k32_stage_failure_restores_both_typed_text_and_attachment_chips",
+    "test_k32_non_openai_protocol_pill_hides_effort_and_menu_keeps_notice",
+    "test_k32_model_menu_effort_section_header_renders_text_not_invisible_separator",
+    "test_k32_settings_models_page_builds_via_recovery_client_when_engine_not_ready",
+    "test_k32_config_client_recovery_script_spec_reuse_and_release",
+    "test_k32_ensure_ready_releases_recovery_then_starts_fresh_main",
+    "test_k32_close_backend_releases_recovery_service",
+    "test_k32_failed_model_save_conflict_keeps_draft_and_never_reconnects",
+    "test_k32_one_click_send_while_not_ready_auto_sends_once_on_ready"
+  ],
+  "test_assistant_k32_recovered.py": [
+    "test_side_result_from_mapping_dedupes_by_question_and_error_humanized",
+    "test_library_close_focus_restore_and_prewarm_guard_without_engine",
+    "test_permission_widening_from_header_asks_inline_confirm_safe_cancel_and_confirm",
+    "test_panel_missing_model_ready_failure_and_send_show_friendly_guidance",
+    "test_turn_started_does_not_yank_user_who_scrolled_up_while_preparing",
+    "test_turn_fault_finishes_running_block_and_shows_chinese_notice",
+    "test_esc_hint_reflects_approval_deny_instead_of_stop_when_approval_active",
+    "test_sidebar_meta_does_not_label_event_count_as_conversation_rounds",
+    "test_deferred_focus_recovers_after_timer_fires_before_target_visible",
+    "test_deferred_focus_window_activate_and_dpr_recheck_only_while_pending",
+    "test_deferred_focus_cancelled_on_page_defer_and_dismiss_keeps_composer",
+    "test_approval_focus_recovery_preserves_esc_deny",
+    "test_panel_consecutive_approvals_restore_safe_focus_and_block_duplicate_submit",
+    "test_round2_panel_banner_settings_opens_models_and_side_result_clears_notice",
+    "test_round2_composer_hint_compact_and_nonwarn_state_notice_auto_clears",
+    "test_usability_ctrl_enter_steers_busy_turn_and_preserves_draft_on_failure",
+    "test_usability_ctrl_enter_command_routes_and_never_queues",
+    "test_usability_stop_turn_restores_queued_messages_instead_of_auto_sending",
+    "test_usability_composer_tab_moves_focus_out_of_input",
+    "test_rework_stop_queue_restores_files_and_preserves_user_new_attachments",
+    "test_rework_approval_receipt_remains_visible_after_turn_end"
+  ],
+  "test_assistant_local_auth_none.py": [
+    "test_the_page_records_no_auth_only_when_the_user_says_so",
+    "test_saving_an_old_connection_does_not_grow_an_auth_field",
+    "test_a_connection_that_already_says_none_reads_back_as_none",
+    "test_the_row_offers_both_ways_with_the_copy_from_one_place"
+  ],
+  "test_assistant_memory_extract.py": [
+    "test_panel_hooks_extraction_to_its_own_memory",
+    "test_panel_extraction_runs_only_after_a_real_reply",
+    "test_panel_extraction_skipped_on_error",
+    "test_panel_extraction_off_switch"
+  ],
+  "test_assistant_memory_list.py": [
+    "test_the_memory_list_is_finished_on_the_first_frame"
+  ],
+  "test_assistant_memory_turn_wiring.py": [
+    "test_sending_really_notes_the_receipt_turn_id",
+    "test_a_receipt_without_a_turn_id_notes_no_turn_instead_of_guessing",
+    "test_opening_a_history_session_selects_its_last_real_turn",
+    "test_opening_a_session_without_turns_clears_the_previous_turn",
+    "test_a_submit_costs_no_store_read_when_the_memory_page_is_closed",
+    "test_the_terminal_only_finishes_its_own_turn_and_reads_no_store",
+    "test_the_terminal_notification_refreshes_a_visible_page_once"
+  ],
+  "test_assistant_message_recall.py": [
+    "test_a_finished_turn_is_taken_back_through_turn_recall_and_refilled",
+    "test_the_anchor_without_a_blob_falls_back_to_the_record_itself",
+    "test_f02_a_failed_blob_never_substitutes_a_possibly_truncated_preview",
+    "test_c05_missing_original_ref_uses_bound_ledger_words",
+    "test_c05_unreadable_original_never_falls_back_to_request",
+    "test_a_missing_anchor_is_refused_before_any_recall_request",
+    "test_a_refusal_is_reported_truthfully_and_the_input_is_untouched",
+    "test_a_not_quiescent_refusal_says_the_turn_is_still_running",
+    "test_the_original_turns_attachments_come_back_and_unverifiable_ones_are_itemized",
+    "test_a_clipboard_attachment_is_not_deleted_by_the_recall",
+    "test_a_foreign_anchor_never_matches_the_wire_id_as_a_product_key",
+    "test_a_confirmed_empty_turn_keeps_the_text_quietly",
+    "test_a_late_view_from_the_old_branch_never_reaches_the_new_one",
+    "test_a_late_view_from_another_session_never_reaches_this_one",
+    "test_a_late_view_without_a_session_is_dropped_not_guessed",
+    "test_a_second_click_is_single_flight_and_does_not_fork_twice",
+    "test_the_same_turn_twice_after_success_names_the_same_branch",
+    "test_a_foreign_identity_never_lands_in_the_current_input",
+    "test_file_changes_are_reported_as_a_separate_fact_and_never_rewound",
+    "test_a_consumed_steering_is_stated_not_erased",
+    "test_the_recalled_text_is_the_draft_that_survives_a_session_round_trip",
+    "test_the_cursor_comes_from_the_draft_when_that_same_text_was_saved",
+    "test_recalling_the_second_of_three_turns_targets_that_turn_and_its_anchor",
+    "test_the_bundled_engine_exposes_turn_recall_or_says_it_is_too_old",
+    "test_a_failed_branch_record_is_never_reported_as_full_success",
+    "test_the_identity_never_falls_back_to_the_old_branch_after_a_failed_write",
+    "test_a_retry_writes_the_pending_record_and_the_next_attempt_is_full_success",
+    "test_a_restart_after_a_failed_write_says_the_record_is_missing",
+    "test_the_normal_path_still_reports_full_success",
+    "test_switched_session_branch_record_failure_is_never_reported_as_recorded",
+    "test_switched_session_draft_failure_never_promises_visible_draft",
+    "test_switched_session_both_failures_state_fork_and_keep_current_input",
+    "test_switched_session_success_still_reports_target_draft_when_healthy",
+    "test_unswitched_draft_failure_is_not_reported_as_full_success"
+  ],
+  "test_assistant_migration_ui.py": [
+    "test_the_settings_page_carries_the_migration_entry_that_opens_a_whole_page"
+  ],
+  "test_assistant_mirror_wiring.py": [
+    "test_a_full_turn_publishes_working_before_dispatch_and_done_at_the_end",
+    "test_a_failed_turn_publishes_failed",
+    "test_a_stopped_turn_publishes_stopped",
+    "test_a_busy_interjection_is_not_a_new_turn_and_publishes_nothing",
+    "test_awaiting_plan_is_published_only_when_the_state_changes",
+    "test_a_turn_that_ends_with_a_plan_waiting_ends_on_awaiting_plan",
+    "test_a_question_on_screen_publishes_awaiting_answer",
+    "test_a_missing_manager_degrades_silently",
+    "test_the_overlay_host_shape_reaches_the_manager_through_its_shell",
+    "test_a_manager_that_raises_does_not_break_the_turn",
+    "test_the_turn_does_not_wait_for_a_slow_pet",
+    "test_the_real_manager_turns_the_six_states_into_link_actions",
+    "test_an_old_turns_barrier_never_overrides_a_new_turns_working"
+  ],
+  "test_assistant_model_adapter_facts.py": [
+    "test_menu_shows_builtin_efforts_for_1214_without_any_declared_facts",
+    "test_settings_shows_efforts_for_1214_and_writes_image_into_capabilities"
+  ],
+  "test_assistant_model_caps_editor.py": [
+    "test_settings_page_persists_tristate_window_and_efforts_via_cas"
+  ],
+  "test_assistant_model_catalog.py": [
+    "test_switching_connections_preserves_each_form_and_model_list",
+    "test_add_connection_and_discovery_write_the_whole_catalog_right_away",
+    "test_unsaved_key_cannot_leak_into_another_connection",
+    "test_deleting_in_one_connection_never_touches_the_other_connections_same_name"
+  ],
+  "test_assistant_model_facts_auto.py": [
+    "test_user_config_facts_echo_and_survive_catalog_save_and_discovery",
+    "test_the_model_page_keeps_max_output_auto_and_offers_tristate_capabilities",
+    "test_the_window_override_is_available_even_when_the_auto_chain_knows_it",
+    "test_a_model_the_catalog_knows_fills_window_automatically_but_allows_override",
+    "test_a_window_completion_saves_and_stays_editable",
+    "test_a_user_value_survives_the_catalog_and_the_endpoint",
+    "test_a_probe_reports_facts_and_the_page_merges_them_without_touching_user_values",
+    "test_the_protocol_hides_behind_the_preset_and_stays_for_private_endpoints",
+    "test_user_goals_permissions_and_the_key_row_are_still_there"
+  ],
+  "test_assistant_model_input_declaration.py": [
+    "test_existing_declarations_are_hidden_but_still_reach_the_request",
+    "test_a_new_model_left_undeclared_declares_nothing",
+    "test_an_untouched_existing_model_keeps_its_facts_verbatim",
+    "test_an_untouched_model_gains_no_video_fact_and_the_page_says_what_it_can_do",
+    "test_deleting_a_model_names_it_and_says_it_cannot_be_restored",
+    "test_the_model_in_use_cannot_be_deleted",
+    "test_confirming_the_deletion_is_what_removes_the_model",
+    "test_cancelling_the_deletion_changes_nothing",
+    "test_a_model_change_is_written_right_away_and_leaves_no_unsaved_mark",
+    "test_saving_a_model_says_it_takes_effect_next_turn",
+    "test_the_models_page_fits_the_assistant_panel_widths",
+    "test_the_model_page_combos_do_not_size_the_column_from_their_longest_item",
+    "test_the_models_page_is_the_first_page_and_lists_the_new_rows",
+    "test_the_real_service_accepts_and_reports_the_declaration",
+    "test_adding_another_model_keeps_existing_declaration",
+    "test_opening_models_does_not_draft_or_save_a_video_fact",
+    "test_model_controls_persist_protocol_and_individual_facts",
+    "test_only_the_optional_window_is_left_for_the_user_to_fill",
+    "test_filling_the_window_saves_it_with_source_user",
+    "test_an_untouched_catalog_number_keeps_its_source",
+    "test_clearing_a_number_returns_it_to_unknown",
+    "test_an_invalid_number_is_shown_and_never_saved",
+    "test_a_new_model_does_not_inherit_the_previous_numbers",
+    "test_the_numbers_reach_the_launch_and_the_role_catalog_the_same_way",
+    "test_a_contradiction_is_kept_verbatim_and_refused_where_it_always_was",
+    "test_a_draft_survives_a_list_change_and_stays_on_its_connection",
+    "test_saving_one_connection_never_writes_the_other_connections_model"
+  ],
+  "test_assistant_model_limit_visible.py": [
+    "test_a_clipped_explicit_preference_is_visible_on_the_state_row_and_in_the_diagnostics",
+    "test_a_derived_ceiling_is_explained_once_and_never_on_the_state_row",
+    "test_nothing_is_said_when_no_limit_was_filled_or_clipped",
+    "test_a_provider_that_declares_nothing_keeps_both_surfaces_word_for_word"
+  ],
+  "test_assistant_model_list.py": [
+    "test_two_connections_list_each_own_models_and_mark_exactly_one_in_use",
+    "test_the_in_use_row_offers_no_delete_and_says_why",
+    "test_deleting_a_row_writes_it_out_right_away",
+    "test_cancelling_or_escaping_the_delete_changes_nothing",
+    "test_an_empty_catalog_says_one_line_and_typing_a_model_lands_in_the_document",
+    "test_discovery_only_adds_and_never_overwrites_saved_facts",
+    "test_the_page_discovers_once_on_entry_without_requiring_a_model_name",
+    "test_without_a_probe_entry_the_page_neither_fetches_nor_raises",
+    "test_the_model_page_has_no_save_button_until_a_key_is_typed",
+    "test_a_cas_conflict_offers_the_rebase_button_and_retries_with_a_fresh_identity",
+    "test_two_quick_changes_are_written_one_after_the_other_and_land_on_the_last_value",
+    "test_hiding_the_protocol_row_gives_the_connection_group_height_back",
+    "test_the_status_line_grows_the_scrolling_page_not_the_action_footer",
+    "test_the_unsaved_mark_controls_the_action_footer_visibility",
+    "test_discovery_persists_existing_model_facts_even_with_no_new_ids",
+    "test_probe_reports_facts_update_and_then_no_change_without_writing_again",
+    "test_probe_with_no_fact_change_does_not_write_or_claim_an_update",
+    "test_probe_facts_conflict_keeps_merged_input_and_read_receipt",
+    "test_probe_facts_write_failure_keeps_input_and_does_not_report_success",
+    "test_probe_retries_the_drifted_facts_write_after_a_failure_with_accurate_receipt",
+    "test_capabilities_group_is_named_visible_and_on_first_screen_without_folding",
+    "test_edit_model_b_decouples_from_default_and_never_triggers_cas",
+    "test_editor_echoes_effective_facts_with_sources_same_as_list_rows",
+    "test_switching_edit_target_keeps_unsaved_drafts_and_save_reload_do_not_cross",
+    "test_edit_buttons_reach_by_tab_and_keyboard_in_row_order",
+    "test_saved_clear_window_draft_does_not_replay_and_delete_fetched_window",
+    "test_clear_commits_on_receipt_clears_committed_but_keeps_draft_made_during_save",
+    "test_round2_facts_source_label_groups_sources_without_repeating_unknown"
+  ],
+  "test_assistant_model_menu_grouping.py": [
+    "test_each_connection_is_a_group_and_every_row_carries_its_source",
+    "test_choosing_the_same_model_id_on_another_connection_switches_that_connection",
+    "test_a_conflict_is_healed_in_one_go_instead_of_asking_the_user_to_reopen"
+  ],
+  "test_assistant_model_switch_shared.py": [
+    "test_slash_model_retries_a_concurrent_change_instead_of_giving_up",
+    "test_slash_model_strips_quotes_around_a_model_id_with_spaces",
+    "test_slash_model_resolves_a_unique_model_on_another_connection",
+    "test_slash_model_reports_ambiguous_model_instead_of_guessing_connection",
+    "test_slash_model_rejects_unknown_model_without_writing",
+    "test_slash_model_uses_the_real_committed_document_for_mirroring",
+    "test_slash_model_save_failure_is_visible_and_clears_the_busy_gate",
+    "test_slash_model_persistent_conflict_reports_failure_after_bounded_retries",
+    "test_slash_model_busy_gate_still_blocks_before_any_rpc",
+    "test_slash_model_inflight_gate_rejects_a_second_switch",
+    "test_topbar_switch_and_slash_share_conflict_retry_and_result",
+    "test_menu_shows_auto_instead_of_forcing_high_when_no_level_is_saved",
+    "test_menu_reads_an_unsupported_cross_model_residue_as_auto",
+    "test_menu_keeps_an_explicit_legal_level_checked",
+    "test_choosing_auto_and_an_explicit_level_keeps_checks_and_argv_in_step",
+    "test_switch_reasoning_effort_rolls_back_memory_and_write_intent_on_false_save",
+    "test_switch_reasoning_effort_rolls_back_on_save_exception",
+    "test_failed_menu_choice_restores_the_previous_checkmark",
+    "test_failed_switch_toggle_restores_the_checkmark",
+    "test_effort_command_lists_auto_and_saves_explicit_auto_as_empty",
+    "test_effort_command_supports_switch_mode_query_and_none",
+    "test_effort_command_reports_no_declared_levels_instead_of_unsupported",
+    "test_thinking_unsupported_model_hides_menu_and_refuses_changes",
+    "test_menu_hides_effort_options_for_non_sending_protocols",
+    "test_populate_passes_real_connection_protocol_to_effort_menu",
+    "test_menu_treats_unknown_protocol_conservatively_without_false_claim",
+    "test_menu_keeps_effort_options_for_supported_openai_protocols",
+    "test_effort_command_rejects_non_sending_protocol_without_writing",
+    "test_effort_command_rejects_unknown_protocol_conservatively",
+    "test_effort_command_keeps_openai_protocols_working",
+    "test_current_model_protocol_reads_fallback_provider_short_name",
+    "test_effort_command_uses_fallback_provider_protocol",
+    "test_effort_command_accepts_fallback_openai_short_names",
+    "test_switch_reasoning_effort_refuses_unsupported_protocol_without_saving"
+  ],
+  "test_assistant_motion.py": [
+    "test_the_spin_stops_and_parks_when_the_system_says_no",
+    "test_the_spin_runs_and_advances_when_the_system_allows_it",
+    "test_a_helper_page_pauses_the_spin_and_returning_resumes",
+    "test_only_the_just_sent_user_bubble_fades_in",
+    "test_a_reopened_session_never_fades_in",
+    "test_delivery_and_side_question_fade_only_on_their_first_reveal"
+  ],
+  "test_assistant_offthread_imports.py": [
+    "test_the_session_search_warm_builds_the_searcher_on_the_gui_thread"
+  ],
+  "test_assistant_overhaul_a1.py": [
+    "test_background_counts_running_failed_stopped_and_done_separately",
+    "test_fish_queue_and_partial_failure_counts_are_real_and_not_inferred",
+    "test_stopped_subtasks_are_counted_not_silently_dropped",
+    "test_collapsed_progress_background_and_fish_all_keep_visible_current_item",
+    "test_collapsed_background_and_subtask_rows_keep_current_action",
+    "test_background_refresh_and_expanded_log_keep_the_same_row_widget",
+    "test_subtask_refresh_keeps_expanded_row_and_detail_without_rebuild",
+    "test_panels_drop_stale_rows_when_the_batch_or_session_changes",
+    "test_stop_buttons_name_their_target_and_keep_the_background_ticket",
+    "test_single_and_batch_subtask_stops_name_the_objects",
+    "test_three_sizes_keep_dock_cards_inside_the_panel"
+  ],
+  "test_assistant_overhaul_a2.py": [
+    "test_long_review_reaches_note_without_losing_messages"
+  ],
+  "test_assistant_overhaul_activity.py": [
+    "test_background_row_paints_a_caret_and_follows_expand_state",
+    "test_subtask_row_paints_a_caret_and_follows_expand_state",
+    "test_rows_with_and_without_actions_keep_the_same_disclosure_column",
+    "test_no_caret_character_is_written_into_row_labels",
+    "test_batch_stop_scope_names_targets_visibly_and_yields_to_the_summary",
+    "test_dock_empty_on_a_real_panel_takes_zero_pixels"
+  ],
+  "test_assistant_overhaul_c1.py": [
+    "test_same_prefix_rows_show_distinguishing_tails_and_keep_full_title",
+    "test_session_list_paints_a_focus_ring_distinct_from_hover",
+    "test_session_row_actions_are_separate_24px_targets_and_confirm_before_delete",
+    "test_search_hit_in_an_early_message_opens_and_stays_in_viewport",
+    "test_deleted_search_target_shows_recovery_and_never_opens_a_near_title",
+    "test_renamed_session_keeps_identity_for_sidebar_and_old_search_hit"
+  ],
+  "test_assistant_overhaul_c2.py": [
+    "test_model_directory_failure_differs_from_empty",
+    "test_same_named_connections_remain_distinguishable_and_one_is_checked"
+  ],
+  "test_assistant_overhaul_c3.py": [
+    "test_short_trace_anchors_the_full_width_hit_target",
+    "test_empty_one_question_and_live_capability_width",
+    "test_stream_preserves_selection_and_local_code_scroll",
+    "test_long_parameter_wraps_in_place_and_keeps_tail",
+    "test_selected_code_survives_more_lines"
+  ],
+  "test_assistant_overhaul_c4.py": [
+    "test_queue_strip_does_not_repeat_the_composer_explanation",
+    "test_queue_held_and_foreign_summaries_state_their_own_reason",
+    "test_two_attachments_one_rejected_reports_the_reason_once",
+    "test_rejected_attachment_reason_stays_once_for_a_simple_bad_file",
+    "test_ime_preedit_enter_does_not_send_or_close_the_slash_palette",
+    "test_escape_closes_the_slash_palette_without_touching_the_input",
+    "test_attachment_only_queue_keeps_its_empty_body_and_recall",
+    "test_explicit_steer_still_targets_the_running_turn",
+    "test_queue_strip_and_notice_stay_above_the_composer_at_all_sizes"
+  ],
+  "test_assistant_overhaul_conversation.py": [
+    "test_sidebar_paints_one_more_icon_and_reveals_delete_on_hover",
+    "test_running_row_replaces_delete_with_the_activity_marker",
+    "test_shift_f10_opens_the_session_menu_esc_restores_focus_and_delete_confirms",
+    "test_session_list_arrow_and_enter_keyboard_path_keeps_selection_identity",
+    "test_step_summary_names_action_object_count_with_adjacent_arrow_and_whole_row_hit",
+    "test_header_model_pill_fits_content_and_controls_stay_stable",
+    "test_chinese_ime_preedit_enter_does_not_send_and_committed_enter_sends"
+  ],
+  "test_assistant_overhaul_integration.py": [
+    "test_wrapped_draft_at_860_grows_to_show_every_line_without_clipping",
+    "test_long_draft_caps_at_max_and_scrolls_inside_while_messages_stay",
+    "test_resize_round_trip_keeps_draft_height_and_focus_without_jump",
+    "test_settings_round_trip_returns_same_draft_and_no_layout_jump",
+    "test_decision_card_with_long_draft_keeps_messages_and_real_receipt",
+    "test_long_draft_keeps_full_last_line_when_approval_mounts_at_860",
+    "test_refresh_sessions_does_not_guess_near_title_among_multiple"
+  ],
+  "test_assistant_overhaul_l1.py": [
+    "test_the_panel_owns_exactly_one_task_log_drawer_and_reuses_it",
+    "test_a_destroyed_panel_takes_no_late_notice_and_logs_no_ui_error",
+    "test_notice_click_uses_the_saved_identity_and_checks_the_selection_receipt",
+    "test_a_notice_click_survives_the_original_panel_and_reopens_its_saved_session"
+  ],
+  "test_assistant_overhaul_l2.py": [
+    "test_long_directories_wrap_and_actions_stay_before_details_at_three_sizes",
+    "test_failure_recheck_back_and_return_keep_the_same_surface_and_state"
+  ],
+  "test_assistant_overhaul_memory_fish.py": [
+    "test_memory_delete_and_restore_focus_is_scrolled_into_viewport"
+  ],
+  "test_assistant_overhaul_p.py": [
+    "test_docks_share_header_axis_and_leave_visible_text",
+    "test_cancel_delete_restores_focus",
+    "test_page_returns_to_original_control_without_replacing_a_newer_draft",
+    "test_close_click_and_repeat_close_return_focus_without_settling"
+  ],
+  "test_assistant_overhaul_s1.py": [
+    "test_latest_write_replaces_header_receipt_and_retry_restores_it"
+  ],
+  "test_assistant_overhaul_s2.py": [
+    "test_busy_close_default_asks_before_stopping_and_copy_matches"
+  ],
+  "test_assistant_overhaul_s5.py": [
+    "test_switch_group_and_pinned_save",
+    "test_switch_updates_state_without_touching_saved_or_task_role",
+    "test_failed_school_save_rolls_back_the_switch_on_reopen",
+    "test_receipt_success_edit_failure_retry_and_expiry",
+    "test_model_page_success_receipt_survives_returning_to_a_clean_fish_page",
+    "test_receipt_failure_clears_previous_notice"
+  ],
+  "test_assistant_overhaul_s6.py": [
+    "test_engine_switch_reopen_keeps_migration_entry_available",
+    "test_long_extra_read_dirs_wrap_without_horizontal_scroll"
+  ],
+  "test_assistant_overhaul_settings.py": [
+    "test_nav_arrows_stay_inside_the_bar_and_move_selection",
+    "test_nav_enter_and_space_activate_without_leaving_the_bar",
+    "test_tab_and_shift_tab_cycle_only_visible_enabled_controls",
+    "test_tab_skips_disabled_preferences_controls",
+    "test_advanced_leads_with_engine_impact_and_collapses_diagnostics",
+    "test_migration_returns_to_advanced_with_focus_and_state",
+    "test_persona_ime_preedit_does_not_commit_until_candidate_is_chosen",
+    "test_all_involved_pages_fit_without_horizontal_scroll_or_clipping"
+  ],
+  "test_assistant_p0_attachment_async.py": [
+    "test_a_slow_attachment_parse_does_not_block_the_gui_thread",
+    "test_a_second_send_while_preparing_starts_nothing_extra",
+    "test_stopping_while_preparing_drops_the_turn_and_keeps_the_input",
+    "test_closing_the_window_while_preparing_drops_the_turn",
+    "test_a_deleted_attachment_blocks_the_turn_and_keeps_everything",
+    "test_a_real_broken_docx_is_reported_by_the_worker_path",
+    "test_a_send_adds_no_resident_thread_or_preference",
+    "test_waiting_for_a_slow_parse_does_not_burn_cpu"
+  ],
+  "test_assistant_p0_memory_privacy.py": [
+    "test_attachment_body_never_reaches_memory_extraction",
+    "test_an_attachments_only_turn_extracts_nothing",
+    "test_image_base64_never_reaches_memory_extraction",
+    "test_plain_user_words_are_still_extracted"
+  ],
+  "test_assistant_p0_plan_execute.py": [
+    "test_approving_the_plan_dispatches_a_real_execution_turn",
+    "test_a_legacy_card_cannot_approve_a_revision_it_has_not_rendered",
+    "test_approving_twice_only_runs_one_turn",
+    "test_a_duplicate_approval_signal_for_the_same_plan_dispatches_once",
+    "test_approving_without_a_plan_dispatches_nothing",
+    "test_a_revised_plan_is_not_executed",
+    "test_a_voided_plan_is_not_executed",
+    "test_approving_while_a_turn_runs_executes_as_soon_as_it_ends"
+  ],
+  "test_assistant_panel.py": [
+    "test_panel_is_constructible_offscreen_and_uses_its_own_object_name",
+    "test_the_header_hands_the_workspace_to_more_and_keeps_the_model_in_the_tooltip",
+    "test_header_follows_permission_changes",
+    "test_default_header_carries_no_safety_wall",
+    "test_trust_badge_shows_free_execution_when_authorized",
+    "test_trust_badge_opens_mode_menu",
+    "test_send_message_persists_the_user_turn_in_the_assistant_namespace",
+    "test_streaming_delta_grows_the_bubble",
+    "test_reasoning_is_folded_with_neutral_titles",
+    "test_credential_in_reasoning_is_redacted_on_screen",
+    "test_tool_status_lines_are_visible",
+    "test_finished_persists_the_reply_and_leaves_a_done_state",
+    "test_reasoning_is_persisted_with_the_reply",
+    "test_error_state_is_shown_plainly_without_joking",
+    "test_stopped_state_is_shown",
+    "test_failed_turn_is_persisted_and_still_visible_after_reopening",
+    "test_stopped_turn_is_persisted_and_still_visible_after_reopening",
+    "test_new_session_button_switches_to_a_fresh_session",
+    "test_session_list_only_lists_the_assistant_namespace",
+    "test_close_while_busy_defers_destruction_until_the_worker_ends",
+    "test_close_when_idle_destroys_immediately",
+    "test_settings_page_is_lazy_and_carries_the_permission_rows",
+    "test_settings_page_scrolls_instead_of_squeezing_its_rows",
+    "test_settings_page_toggles_back_on_second_open",
+    "test_task_log_page_switches_and_refreshes",
+    "test_a5_the_task_log_page_survives_losing_its_second_row_entry",
+    "test_failed_settings_write_note_survives_leaving_and_reopening_the_page",
+    "test_task_log_has_no_second_timeline_surface",
+    "test_credential_shaped_failure_reason_is_gated_before_persisting",
+    "test_an_immediate_write_refreshes_the_header",
+    "test_empty_state_is_an_impression_workbench_home",
+    "test_an_injected_suggestion_row_keeps_its_light_contract",
+    "test_suggestion_row_fills_the_input_without_sending",
+    "test_suggestion_row_answers_a_real_mouse_click",
+    "test_empty_state_yields_to_the_conversation_once_a_turn_starts",
+    "test_user_bubble_is_right_aligned_and_the_assistant_stays_left",
+    "test_steps_are_a_lightweight_list_not_one_gray_block",
+    "test_header_and_pages_keep_their_names_for_visual_contract",
+    "test_composer_grows_with_multiline_input_within_a_hard_cap",
+    "test_send_button_is_disabled_while_the_input_is_empty",
+    "test_busy_turn_shows_stop_and_keeps_the_send_as_the_steering_entry",
+    "test_window_drag_zone_is_the_header",
+    "test_close_button_releases_the_window_through_close_event",
+    "test_pages_take_the_main_area_without_resizing_it",
+    "test_page_back_button_is_reachable_on_every_page",
+    "test_stylesheet_tokens_are_all_substituted",
+    "test_status_dot_follows_the_turn_state",
+    "test_the_status_marker_has_four_different_shapes",
+    "test_the_failed_bar_retry_is_a_real_button_and_really_resends",
+    "test_the_stopped_state_offers_the_same_retry_entry",
+    "test_a_finished_turn_leaves_no_retry_button_behind",
+    "test_session_title_in_the_header_follows_the_conversation",
+    "test_the_empty_header_title_does_not_repeat_the_new_session_button",
+    "test_the_header_widgets_do_not_move_when_the_title_appears",
+    "test_suggestion_row_has_a_visible_hover_state",
+    "test_a_page_never_squeezes_the_main_area_and_is_not_an_overlay",
+    "test_aux_pages_are_left_by_escape_and_return_button_only",
+    "test_steps_merge_one_row_per_step_and_collapse_after_the_turn",
+    "test_failed_tool_result_replaces_its_running_row",
+    "test_failed_turn_uses_a_compact_action_row_and_collapses_raw_error",
+    "test_retry_resends_the_same_user_message",
+    "test_empty_state_has_no_arc_or_watermark_decoration",
+    "test_brand_avatars_reuse_the_application_icon",
+    "test_icon_loading_failure_falls_back_to_a_placeholder",
+    "test_suggestions_are_one_vertical_list_at_both_widths",
+    "test_connection_probe_result_uses_semantic_color_tokens",
+    "test_settings_save_feedback_is_in_the_page_header_and_the_footer_stays_put",
+    "test_assistant_body_is_system_sans_only",
+    "test_fenced_code_renders_as_one_block_not_per_line_strips",
+    "test_code_block_keeps_long_lines_inside_the_bubble",
+    "test_streaming_code_only_reply_keeps_the_visible_code_block_in_sync",
+    "test_streaming_consecutive_code_blocks_keep_their_own_content",
+    "test_streaming_code_first_then_plain_text_keeps_segments_aligned",
+    "test_streaming_plain_text_then_code_grows_both_segments",
+    "test_streaming_unclosed_fence_then_close_keeps_segments_aligned",
+    "test_suggestion_titles_are_not_eaten_by_the_arrow_at_860",
+    "test_the_composer_line_has_three_states_and_never_changes_width",
+    "test_composer_focus_is_visible_and_suggestions_have_their_own_focus_ring",
+    "test_retired_engine_parameters_are_not_controls_and_survive_unrelated_saves",
+    "test_running_turn_shows_the_stop_button_next_to_the_send_button",
+    "test_fillet_and_border_scale_is_one_source_of_truth",
+    "test_a_page_fills_the_whole_main_area_at_both_widths",
+    "test_p0_4_stopping_cancels_the_running_execution",
+    "test_p0_4_stopping_does_not_touch_another_origin",
+    "test_p0_4_stop_also_revokes_the_turn_so_late_submits_are_refused",
+    "test_p0_b_a_request_that_slips_into_running_during_the_stop_is_still_stopped",
+    "test_p0_b_stopping_one_window_spares_another_windows_running_turn",
+    "test_p0_b_stopping_one_window_leaves_another_windows_pending_confirm_alone",
+    "test_p1_2_an_external_publish_refreshes_the_badge_without_touching_the_page",
+    "test_p1_2b_a_revocation_is_not_blocked_by_an_unsaved_draft",
+    "test_a_settings_change_is_on_disk_before_the_user_leaves_the_page",
+    "test_session_rename_commits_in_place_and_survives_a_restart",
+    "test_session_rename_escape_keeps_the_stored_title",
+    "test_session_rename_with_a_blank_title_falls_back_to_the_default",
+    "test_session_delete_confirm_defaults_to_cancel_and_cancel_keeps_the_file",
+    "test_session_delete_asks_in_page_and_deletes_only_after_the_in_page_yes",
+    "test_session_delete_removes_the_file_and_moves_to_the_next_row",
+    "test_deleting_the_only_session_falls_back_to_the_empty_state",
+    "test_a_running_session_cannot_be_deleted",
+    "test_session_search_matches_title_and_first_message_ignoring_case",
+    "test_session_search_empty_state_and_clearing_restores",
+    "test_session_menu_copies_the_path_only_for_sessions_on_disk",
+    "test_history_row_actions_and_title_elision_at_860",
+    "test_the_rail_hover_row_tracks_the_pointer_while_buttons_stay_visible",
+    "test_row_delete_button_deletes_that_row_without_changing_the_selected_one",
+    "test_double_click_on_a_row_starts_the_inline_rename",
+    "test_b5_the_rail_groups_today_and_earlier",
+    "test_b5_a_single_group_keeps_a_lightweight_header",
+    "test_b5_search_shows_the_hit_count_instead_of_group_headers",
+    "test_b8_the_empty_state_hugs_the_content_axis_and_is_centered",
+    "test_b8_suggestions_stay_compact_at_both_widths",
+    "test_reopening_a_session_rebuilds_the_steps_and_the_summary",
+    "test_reopening_a_session_restores_the_persisted_thinking_text",
+    "test_reopening_a_failed_session_restores_the_reason_line",
+    "test_reopening_a_session_that_persisted_no_steps_says_nothing_it_cannot_know",
+    "test_streaming_delta_does_not_yank_the_viewport_back_down",
+    "test_streaming_keeps_following_while_the_user_stays_at_the_bottom",
+    "test_sending_a_message_still_jumps_to_the_bottom_from_anywhere",
+    "test_programmatic_scrolling_does_not_count_as_user_intent",
+    "test_wheel_scroll_up_detaches_follow_before_the_next_delta",
+    "test_k3_deleting_a_session_also_removes_its_task_ledger",
+    "test_k3_ledger_update_uses_the_existing_activity_area",
+    "test_b2_exhausted_rounds_never_shows_a_bare_completion",
+    "test_b2_a_time_limit_and_a_user_stop_are_two_different_sentences",
+    "test_b2_a_truncated_reply_is_announced_on_the_card_and_the_state_line",
+    "test_b2_a_planner_degrade_is_named_instead_of_completed",
+    "test_b2_partial_work_says_what_was_written_and_what_was_not",
+    "test_b2_an_old_journal_without_codes_still_shows_the_plain_completion",
+    "test_b2_each_degraded_terminal_keeps_its_own_wording",
+    "test_b2_the_header_shows_the_executor_root_and_the_restart_note",
+    "test_the_body_has_the_standing_rail_and_no_header_entries",
+    "test_a1_history_settings_and_task_log_are_whole_pages_of_the_main_area",
+    "test_a1_aux_pages_build_no_second_close_control_and_no_drop_shadow",
+    "test_a1_hidden_pages_are_never_disabled_and_cannot_take_focus",
+    "test_a1_entering_a_page_keeps_scroll_text_and_cursor_and_returns_them",
+    "test_a1_the_settings_page_is_the_only_carrier_of_its_state",
+    "test_a1_busy_can_open_a_page_and_stop_stays_reachable",
+    "test_a1_open_settings_and_open_task_log_have_no_disabled_semantics",
+    "test_a1_rail_visible_is_a_real_query_of_the_current_page",
+    "test_a1_the_header_drops_the_workspace_and_more_carries_a_copyable_path",
+    "test_a1_a_long_title_elides_and_never_squeezes_the_close_button",
+    "test_a1_new_session_is_a_plain_text_button_and_explains_why_it_is_off",
+    "test_a1_thirty_page_round_trips_do_not_grow_the_widget_count",
+    "test_a1_the_content_column_is_min_of_760_and_available_minus_48",
+    "test_a1_the_conversation_goes_back_to_the_layout_manager",
+    "test_a1_no_visual_timer_keeps_running_while_a_page_is_shown",
+    "test_the_same_composer_stays_at_the_bottom_in_every_state",
+    "test_an_idle_panel_does_not_keep_a_ready_row_sitting_there",
+    "test_an_attachment_alone_is_enough_to_send",
+    "test_an_860_window_with_a_long_draft_keeps_send_and_stop_reachable",
+    "test_an_input_method_preedit_never_sends_on_enter",
+    "test_a3_a_user_message_is_a_right_aligned_soft_bubble",
+    "test_workspace_pill_reserves_text_rasterization_slack",
+    "test_a3_a_manually_expanded_thinking_panel_is_not_folded_by_the_next_delta",
+    "test_a3_a_pending_confirmation_on_the_exec_bus_holds_the_steps_open",
+    "test_a3_a_fine_grained_wheel_detaches_follow_before_the_next_delta",
+    "test_a3_a_pixel_delta_wheel_still_scrolls_the_conversation",
+    "test_a6_a_save_failure_is_not_swallowed_by_the_next_turns_completion",
+    "test_a6_the_save_failure_sentence_comes_from_the_one_table",
+    "test_a6_a_retained_supplement_says_one_sentence_everywhere",
+    "test_a6_a_failed_turn_uses_the_same_supplement_sentence",
+    "test_a6_a_compaction_poll_that_gives_up_stops_claiming_it_is_compressing",
+    "test_a6_a_compaction_anomaly_survives_a_normal_turn_and_a_session_switch",
+    "test_a6_a_busy_scan_does_not_lose_the_recovery_entry",
+    "test_a6_a_recovery_scan_that_cannot_run_is_not_silent",
+    "test_a6_the_recovery_card_is_the_landing_for_continue_and_for_blocked",
+    "test_a6_a_draft_failure_is_not_swallowed_by_a_later_state_line",
+    "test_a_long_header_title_keeps_the_whole_title_instead_of_a_hard_28_char_cut",
+    "test_auxiliary_pages_do_not_borrow_the_conversation_title",
+    "test_the_header_workspace_cell_uses_the_chinese_short_name_and_the_popup_does_not_repeat_it",
+    "test_closing_while_busy_asks_in_the_page_before_stopping_the_turn",
+    "test_the_close_confirm_is_reachable_from_every_page",
+    "test_the_close_confirm_uses_the_same_strip_shape_and_keyboard_semantics",
+    "test_a_hidden_panel_that_is_closed_keeps_the_old_idle_path",
+    "test_session_row_shows_only_menu_without_hover_and_reveals_delete_on_hover",
+    "test_a_row_action_click_works_without_hovering_first",
+    "test_the_suggestion_row_ends_with_a_light_chevron",
+    "test_esc_while_busy_puts_the_panel_away_without_stopping_the_turn"
+  ],
+  "test_assistant_panel_lifecycle.py": [
+    "test_warm_send_tracks_content_version",
+    "test_clear_unrelated_online_preserves_local_bytes",
+    "test_missing_engine_receipt_is_visible",
+    "test_delete_then_close_never_revives_queued_owner",
+    "test_delete_waits_for_in_flight_queue_restore",
+    "test_delete_requires_background_stop_even_after_opening_confirmation",
+    "test_delete_checks_target_background_even_when_viewing_another_session",
+    "test_delete_settles_queue_before_attachment_cleanup_can_pump_events",
+    "test_branch_registry_update_cannot_relabel_visible_draft",
+    "test_unknown_branch_never_writes_or_queues_as_main",
+    "test_delete_borrowed_local_keeps_online_editor",
+    "test_running_online_delete_guard"
+  ],
+  "test_assistant_pet_voice.py": [
+    "test_a_chat_round_and_a_file_round_end_with_the_same_line",
+    "test_a_hidden_panel_makes_the_pet_say_one_short_line",
+    "test_a_visible_panel_keeps_the_pet_quiet",
+    "test_quiet_or_switched_off_notifications_keep_the_pet_quiet",
+    "test_an_unconfirmed_write_keeps_the_pet_silent",
+    "test_clicking_the_pet_bubble_returns_to_that_turn",
+    "test_a_pending_write_approval_speaks_on_the_pet",
+    "test_quiet_or_switched_off_notifications_also_silence_the_approval_line",
+    "test_clicking_the_approval_bubble_opens_the_panel_and_keeps_the_turn",
+    "test_a_visible_panel_does_not_speak_for_a_pending_approval",
+    "test_each_pet_speaks_only_its_own_turn",
+    "test_a_pet_that_is_gone_says_nothing",
+    "test_a_card_whose_python_id_was_recycled_still_speaks",
+    "test_the_exec_approval_card_has_no_seam_into_the_pet",
+    "test_the_guard_goes_quiet_after_the_panel_it_watches_is_destroyed"
+  ],
+  "test_assistant_plan_context_owner.py": [
+    "test_approval_binding_persists_owner_version_and_checks_projection",
+    "test_b_ordinary_send_on_shared_p_never_claims_execution",
+    "test_fork_ordinary_send_never_inherits_executing",
+    "test_same_owner_approved_execution_is_preserved",
+    "test_b_awaiting_or_off_projection_has_no_execution_instruction",
+    "test_send_retry_and_goal_continuation_read_same_branch_version"
+  ],
+  "test_assistant_plan_limits.py": [
+    "test_the_bridge_carries_the_engines_declaration_into_the_plan_store",
+    "test_the_engines_own_answer_carries_the_bounds_it_enforced"
+  ],
+  "test_assistant_plan_pending_owner.py": [
+    "test_switching_online_session_while_pending_never_submits_to_b",
+    "test_same_session_fork_while_pending_never_submits",
+    "test_context_generation_change_with_same_owner_never_submits",
+    "test_stopped_or_reentered_old_callback_never_submits",
+    "test_same_owner_same_version_starts_once_and_carries_owner",
+    "test_send_boundary_rechecks_turn_identity"
+  ],
+  "test_assistant_plan_pending_stop.py": [
+    "test_stopping_the_turn_drops_the_pending_approved_plan_start",
+    "test_the_stop_signal_alone_drops_the_pending_plan_start",
+    "test_lane_cancel_drops_the_pending_plan_start_only_after_it_is_sent",
+    "test_an_approved_plan_still_starts_when_the_turn_settles_normally"
+  ],
+  "test_assistant_plan_ui.py": [
+    "test_slash_plan_enters_and_leaves_and_the_gate_follows",
+    "test_plan_command_refuses_while_a_turn_is_running",
+    "test_the_badge_shows_one_state_at_a_time_and_nothing_when_off",
+    "test_the_badge_click_toggles_the_mode",
+    "test_the_card_lists_every_step_and_offers_three_actions",
+    "test_starting_execution_only_happens_when_the_button_is_clicked",
+    "test_revise_sends_the_plan_back_to_the_composer_and_locks_again",
+    "test_void_makes_the_plan_impossible_to_execute",
+    "test_a_denied_write_says_why_in_the_conversation",
+    "test_the_rewritten_denial_line_is_still_read_back_as_a_step",
+    "test_the_awaiting_plan_card_reappears_after_a_reopen"
+  ],
+  "test_assistant_plan_view.py": [
+    "test_the_panel_lists_three_ledger_items_with_their_status",
+    "test_a_real_todo_write_makes_the_view_follow_the_ledger",
+    "test_an_empty_ledger_stays_quiet",
+    "test_a_broken_ledger_never_raises_and_stays_quiet",
+    "test_malformed_rows_are_skipped_instead_of_crashing_the_view",
+    "test_expanding_does_not_touch_the_state_line_or_the_problem_row",
+    "test_a_long_ledger_says_how_many_rows_are_not_shown",
+    "test_a_hand_edited_over_long_ledger_is_capped_by_the_reader"
+  ],
+  "test_assistant_prepare_session_binding.py": [
+    "test_switching_session_while_preparing_never_sends_a_into_b",
+    "test_new_session_while_preparing_cancels_the_turn_and_keeps_both_sides",
+    "test_a_sidebar_row_click_while_preparing_switches_without_carrying_the_turn",
+    "test_pressing_send_again_while_preparing_does_not_double_send_or_lose_the_snapshot",
+    "test_closing_the_window_while_preparing_keeps_the_input_as_the_draft",
+    "test_the_attachment_ledger_records_the_snapshot_not_the_live_tray"
+  ],
+  "test_assistant_product_reset.py": [
+    "test_permission_has_one_top_bar_home_and_the_composer_has_no_duplicate",
+    "test_model_tooltip_is_not_a_workspace_diagnostic_dump",
+    "test_workspace_menu_is_one_editable_field_plus_one_browse",
+    "test_attachment_and_send_share_a_vertical_centerline",
+    "test_settings_are_grouped_by_user_goals_not_engine_parameters",
+    "test_model_discovery_merges_candidates_without_losing_saved_models",
+    "test_preferences_do_not_duplicate_workspace_or_permission_controls",
+    "test_memory_explains_sharing_and_hides_secondary_choices_until_needed",
+    "test_memory_hides_internal_scope_ids_and_empty_recycle_bin",
+    "test_model_page_does_not_show_an_unusable_default_delete_action",
+    "test_legacy_engine_permission_uses_the_legacy_authorization_keys",
+    "test_approval_card_has_shield_and_label"
+  ],
+  "test_assistant_question_subscription.py": [
+    "test_question_before_gui_watch",
+    "test_late_question_after_terminal",
+    "test_reconnect_reinstalls_watch_before_attach",
+    "test_new_connection_rejects_previous_turn"
+  ],
+  "test_assistant_queue_attachment_only.py": [
+    "test_empty_message_without_attachments_is_still_rejected",
+    "test_attachment_only_queue_auto_dispatches_once_without_duplicate_block",
+    "test_attachment_only_queue_manual_dispatch_once_without_duplicate_block",
+    "test_attachment_only_queue_dispatches_on_harness_with_single_fallback",
+    "test_recalling_attachment_only_entry_restores_attachment_without_block"
+  ],
+  "test_assistant_queue_recall.py": [
+    "test_recalling_one_queued_message_brings_back_text_and_cursor_and_keeps_order",
+    "test_closing_restores_queued_text_and_attachments_to_the_draft",
+    "test_recalling_a_queued_message_puts_its_attachments_back",
+    "test_a_recalled_attachment_that_changed_is_reported_item_by_item",
+    "test_a_recalled_attachment_that_vanished_is_reported_not_attached",
+    "test_a_pasted_image_recalled_from_the_queue_is_never_deleted",
+    "test_recalling_the_same_message_twice_changes_nothing_the_second_time",
+    "test_a_recalled_message_survives_closing_and_reopening_the_window",
+    "test_a_long_chinese_text_with_several_attachments_is_recalled_whole",
+    "test_a_recall_never_clobbers_what_the_user_is_typing_right_now",
+    "test_the_recalled_draft_can_be_sent_again_with_its_attachments",
+    "test_a_queued_message_from_another_session_is_not_recalled_into_this_one",
+    "test_a_recall_restores_leading_trailing_whitespace_and_the_cursor_verbatim",
+    "test_recalling_while_the_dispatch_is_still_reading_attachments_cancels_it",
+    "test_the_queue_words_are_one_set_and_all_say_cancel"
+  ],
+  "test_assistant_queue_rejection_retry.py": [
+    "test_explicit_rejection_retries_head_once_and_holds_until_release",
+    "test_uncertain_ack_keeps_hold_and_never_resubmits"
+  ],
+  "test_assistant_reasoning_effort.py": [
+    "test_the_menu_uses_only_the_selected_model_declared_levels_and_a_real_default",
+    "test_the_menu_hides_efforts_for_a_model_without_a_declaration",
+    "test_declared_provider_levels_drive_the_menu_not_the_model_name",
+    "test_thinking_only_model_gets_an_on_off_switch",
+    "test_declared_model_levels_replace_invalid_or_unsupported_saved_values",
+    "test_choosing_a_level_writes_the_config_and_says_next_round",
+    "test_a_failed_save_never_claims_the_level_was_set"
+  ],
+  "test_assistant_recall_action.py": [
+    "test_a_running_turn_offers_stop_and_edit_and_really_stops_first",
+    "test_a_finished_turn_offers_edit_and_resend_without_stopping",
+    "test_the_harness_engine_calls_the_harness_entry_with_its_turn_id",
+    "test_the_old_engine_calls_the_old_engine_entry_with_the_message_id",
+    "test_the_action_is_keyboard_reachable_and_enter_activates_it",
+    "test_the_action_does_not_steal_the_composer_shortcuts",
+    "test_only_the_last_turn_is_running_for_the_old_engine",
+    "test_a_second_click_while_the_first_is_running_is_busy",
+    "test_each_refusal_state_is_shown_in_plain_words",
+    "test_missing_attachments_are_listed_in_plain_words",
+    "test_the_branch_unsaved_state_is_honest",
+    "test_recall_from_the_bubble_never_rewinds_files",
+    "test_the_action_does_not_squeeze_the_body_in_a_narrow_window",
+    "test_the_assistant_bubble_has_no_recall_entry"
+  ],
+  "test_assistant_recall_b1b2.py": [
+    "test_a_late_answer_of_the_old_run_stays_on_the_old_branch",
+    "test_the_next_real_request_carries_only_the_canonical_history",
+    "test_the_request_body_history_is_exactly_the_visible_messages",
+    "test_the_panel_shows_only_the_canonical_history",
+    "test_an_old_session_without_a_branch_record_is_byte_identical",
+    "test_an_unstamped_message_belongs_to_the_default_branch",
+    "test_a_turn_after_the_fork_writes_on_the_new_branch",
+    "test_a_run_bound_to_the_old_branch_does_not_follow_the_new_one",
+    "test_the_summary_reads_the_same_canonical_history"
+  ],
+  "test_assistant_recall_b3b4b5.py": [
+    "test_a_running_turn_is_never_forked_before_it_really_stops",
+    "test_the_recall_waits_for_the_real_terminal_state_then_forks",
+    "test_a_completed_turn_is_recalled_without_asking_for_a_stop",
+    "test_the_recalled_turn_comes_back_with_text_attachments_and_draft",
+    "test_a_second_recall_while_the_first_is_waiting_is_refused",
+    "test_a_message_from_another_session_is_refused",
+    "test_an_assistant_answer_cannot_be_recalled",
+    "test_the_recall_never_rewinds_files_but_says_so",
+    "test_a_failed_branch_save_still_switches_the_next_turn_to_the_new_branch",
+    "test_the_search_index_follows_an_unsaved_branch_switch",
+    "test_a_pending_branch_record_is_flushed_on_the_next_turn",
+    "test_the_list_preview_follows_an_unsaved_branch_switch",
+    "test_a_pending_branch_record_is_flushed_when_the_list_refreshes",
+    "test_after_a_restart_an_unsaved_recall_is_honestly_absent",
+    "test_a_nested_recall_after_a_failed_save_flushes_both_records",
+    "test_the_search_index_skips_recalled_messages_and_follows_the_branch",
+    "test_the_session_list_preview_skips_recalled_messages",
+    "test_an_old_session_is_indexed_and_cached_exactly_as_before",
+    "test_an_old_session_keeps_its_stored_preview",
+    "test_a_new_turn_after_a_restart_writes_on_the_surviving_branch"
+  ],
+  "test_assistant_recall_durable_event.py": [
+    "test_recall_message_without_explicit_anchor_reads_envelope_event_id"
+  ],
+  "test_assistant_recall_history.py": [
+    "test_each_visible_harness_turn_binds_its_own_turn_and_anchor",
+    "test_the_running_label_follows_the_target_turn_not_the_latest",
+    "test_a_bubble_whose_text_does_not_match_the_projection_is_not_bound",
+    "test_a_history_turn_keeps_its_own_session_branch_and_anchor",
+    "test_a_history_turn_without_a_matching_anchor_is_hidden_with_a_reason",
+    "test_a_steering_bubble_has_no_entry_and_does_not_shift_the_binding",
+    "test_a_steering_bubble_with_the_same_text_does_not_steal_the_binding",
+    "test_the_lane_marks_its_own_steering_bubble_non_canonical",
+    "test_a_truncated_preview_still_binds_by_its_prefix",
+    "test_a_message_without_a_preview_binds_by_its_recorded_turn_identity",
+    "test_an_empty_text_on_both_sides_is_never_guessed",
+    "test_a_long_bubble_registered_in_another_session_is_not_bound",
+    "test_a_long_bubble_registered_on_the_old_branch_is_not_bound",
+    "test_the_same_turn_id_in_another_session_never_crosses",
+    "test_a_long_bubble_of_the_current_session_and_branch_still_binds",
+    "test_a_long_bubble_is_not_bound_when_the_current_session_is_unknown",
+    "test_a_registration_without_a_session_is_not_a_valid_identity",
+    "test_the_old_engine_still_uses_the_message_id_and_no_anchor"
+  ],
+  "test_assistant_recall_live_branch.py": [
+    "test_stale_local_branch_hint_cannot_veto_the_accepted_head"
+  ],
+  "test_assistant_reconcile_card.py": [
+    "test_the_lane_shows_the_card_and_unfreezes_after_the_user_confirms",
+    "test_a_reconcile_that_says_unknown_keeps_the_fact_visible",
+    "test_a_refused_reconcile_is_reported_and_does_not_unfreeze",
+    "test_opening_a_restarted_session_surfaces_the_reconcile_card"
+  ],
+  "test_assistant_reconnect_identity.py": [
+    "test_reconnect_after_other_turn",
+    "test_reconnect_running_cancel"
+  ],
+  "test_assistant_recovery_panel.py": [
+    "test_reopening_a_crashed_session_shows_a_card_with_the_real_counts",
+    "test_a_completed_turn_shows_no_recovery_card",
+    "test_a_turn_that_never_closed_but_had_no_tools_still_shows_the_card",
+    "test_recovery_reads_only_its_own_character_and_instance",
+    "test_abandon_sends_no_request_and_writes_no_workspace_file",
+    "test_abandon_is_idempotent_and_does_not_come_back_after_reopen",
+    "test_retry_starts_exactly_one_new_turn_from_the_original_input",
+    "test_double_clicking_retry_starts_only_one_turn",
+    "test_continue_injects_the_unknown_calls_and_asks_to_verify_first",
+    "test_double_clicking_continue_starts_only_one_turn",
+    "test_continue_carries_the_old_work_record_and_the_open_todo",
+    "test_a_failed_continue_puts_the_card_back",
+    "test_continue_is_refused_while_a_turn_is_running",
+    "test_uninjected_supplements_are_reported_but_never_reapplied",
+    "test_an_injected_supplement_is_a_kept_fact_after_recovery",
+    "test_an_offered_supplement_is_recorded_in_the_journal_while_busy",
+    "test_stop_records_the_cancel_fact",
+    "test_turn_started_lands_before_the_first_provider_request",
+    "test_recovery_actions_leave_the_audit_file_and_workspace_untouched",
+    "test_retry_is_disabled_when_the_bound_user_message_is_gone",
+    "test_retry_uses_the_bound_older_turn_not_the_latest_user_message",
+    "test_a_failed_dispatch_keeps_the_card_and_does_not_consume_it",
+    "test_retry_returns_false_when_dispatch_failed",
+    "test_abandon_write_failure_keeps_the_card_and_does_not_claim_success",
+    "test_offer_persists_supplement_before_clearing_the_input",
+    "test_retrieving_saved_supplements_does_not_send_a_request",
+    "test_generation_done_without_delivery_shows_delivery_unconfirmed",
+    "test_a_corrupt_journal_shows_unknown_and_abandon_preserves_the_evidence",
+    "test_dispatch_intent_is_written_before_the_worker_starts",
+    "test_real_provider_continue_makes_one_planner_one_answer_and_runs_no_tool",
+    "test_real_provider_retry_sends_the_original_text_once"
+  ],
+  "test_assistant_release_candidate_regressions.py": [
+    "test_p1_1_harness_queued_attachment_dispatches_once_without_duplicate_block",
+    "test_p1_1_control_plain_queued_message_still_dispatches_once",
+    "test_p2_2_inflight_a_refresh_does_not_paint_on_b_and_b_refreshes",
+    "test_p2_2_background_action_never_pairs_stale_row_with_current_identity",
+    "test_p2_2_control_same_session_refresh_and_action_stay_on_owner",
+    "test_p3_1_terminal_question_card_is_unmounted_when_switching_to_b",
+    "test_p3_1_control_active_question_card_stays_in_its_own_session"
+  ],
+  "test_assistant_rewind_availability_ui.py": [
+    "test_a_write_that_changed_nothing_tells_the_user_not_to_bother",
+    "test_an_interrupted_write_does_not_claim_the_file_is_untouched",
+    "test_the_two_verdicts_are_different_sentences_on_screen",
+    "test_a_restorable_turn_still_returns_nothing_so_the_card_can_show"
+  ],
+  "test_assistant_rewind_offthread.py": [
+    "test_the_gui_thread_keeps_pumping_while_a_slow_undo_runs",
+    "test_a_second_undo_while_the_first_is_running_does_not_open_a_card",
+    "test_a_directory_undo_counts_places_not_files",
+    "test_a_five_hundred_file_directory_undo_does_not_block_the_gui",
+    "test_hiding_the_panel_drops_a_late_undo_report",
+    "test_a_turn_finishing_during_an_undo_is_owed_and_is_settled_afterwards",
+    "test_stopping_while_an_undo_runs_does_not_abandon_it",
+    "test_undo_turn_reports_the_in_flight_job_and_does_not_restore"
+  ],
+  "test_assistant_rewind_ui.py": [
+    "test_slash_undo_asks_through_the_exec_confirm_card_and_restores_the_files",
+    "test_slash_undo_says_there_is_nothing_to_undo_and_does_not_ask",
+    "test_slash_undo_cancelled_changes_nothing",
+    "test_slash_undo_explains_an_external_change_instead_of_claiming_success",
+    "test_slash_undo_refuses_an_unsettled_turn_without_asking",
+    "test_slash_undo_reports_an_evicted_snapshot_instead_of_crashing",
+    "test_slash_undo_waits_while_a_turn_is_running",
+    "test_the_turn_card_entry_runs_the_same_undo",
+    "test_undo_is_bound_to_the_panel_command_surface",
+    "test_a_finished_turn_settles_its_snapshot_so_the_entry_is_usable",
+    "test_a_roleplay_session_has_no_rewind_at_all"
+  ],
+  "test_assistant_s6.py": [
+    "test_remember_command_writes_the_assistant_memory",
+    "test_pin_writes_the_reply_text_into_the_assistant_memory",
+    "test_busy_close_preserves_execution_but_explicit_stop_supersedes_it",
+    "test_close_keeps_the_already_persisted_user_message",
+    "test_compaction_is_scheduled_without_roleplay",
+    "test_compaction_failure_does_not_break_the_turn",
+    "test_compaction_result_refreshes_the_in_memory_snapshot",
+    "test_a5tail2_the_first_open_build_stays_under_the_build_budget",
+    "test_a5tail2_the_first_open_display_stays_under_the_platform_budget",
+    "test_a5tail2_the_rows_in_the_viewport_are_built_before_the_first_paint"
+  ],
+  "test_assistant_search_enable_notice.py": [
+    "test_first_search_offers_one_click_and_sends_the_same_turn",
+    "test_failed_enable_preserves_disk_draft_and_disabled_state",
+    "test_search_notice_does_not_intercept_non_requests",
+    "test_slot_panel_enable_is_committed_to_shared_chat_without_saving_slot_drafts",
+    "test_enabling_does_not_send_an_edited_unsent_draft"
+  ],
+  "test_assistant_search_paging.py": [
+    "test_enter_records_a_user_action_without_counting_as_a_tool_call",
+    "test_no_hit_receipt_says_there_was_no_match",
+    "test_the_panel_continues_the_same_query_from_the_result_area"
+  ],
+  "test_assistant_search_wiring.py": [
+    "test_harness_search_opens_the_exact_older_message_without_a_legacy_duplicate",
+    "test_harness_search_rejects_stale_hits_with_a_visible_reason",
+    "test_a_query_that_only_lives_in_message_bodies_is_found",
+    "test_chinese_and_case_insensitive_queries_both_work",
+    "test_the_hit_row_carries_title_time_role_and_snippet_in_that_order",
+    "test_clicking_a_hit_really_opens_that_session",
+    "test_a_hit_on_a_missing_session_does_not_break_the_panel",
+    "test_the_search_runs_off_the_gui_thread_and_the_event_loop_keeps_ticking",
+    "test_typing_again_cancels_the_older_query_and_drops_its_late_result",
+    "test_a_worker_that_ignores_the_cancel_flag_is_still_dropped_by_token",
+    "test_a_cancel_never_publishes_a_half_result_table",
+    "test_an_empty_query_never_starts_a_search_and_hides_the_result_area",
+    "test_punctuation_only_and_overlong_queries_have_visible_behaviour",
+    "test_the_result_cap_and_the_scan_cap_are_both_said_out_loud",
+    "test_a_broken_search_shows_one_readable_line_and_the_panel_survives",
+    "test_without_a_query_the_session_list_is_exactly_as_before",
+    "test_no_search_worker_survives_a_settled_query",
+    "test_harness_search_scrolls_to_an_old_hit_across_multiple_screens",
+    "test_an_expired_hit_opens_the_session_without_the_dead_anchor",
+    "test_researching_the_same_keyword_starts_a_fresh_query"
+  ],
+  "test_assistant_self_drawn_final.py": [
+    "test_panel_permission_refresh_writes_badge_icon_once"
+  ],
+  "test_assistant_self_drawn_theme.py": [
+    "test_hot_reload_refreshes_icons_paints_and_status_dot",
+    "test_rail_active_entry_keeps_readable_contrast_in_default_and_dark"
+  ],
+  "test_assistant_session_auto_restore.py": [
+    "test_new_panel_auto_restores_the_most_recent_session",
+    "test_async_rail_publish_auto_restores_the_most_recent_session",
+    "test_explicit_new_session_is_not_overwritten_by_rail_refresh",
+    "test_a_draft_in_progress_is_not_overwritten_by_restore",
+    "test_pending_or_bound_identity_is_not_overwritten_by_restore"
+  ],
+  "test_assistant_session_draft.py": [
+    "test_a_half_written_draft_comes_back_with_its_cursor_after_a_round_trip",
+    "test_two_sessions_keep_their_own_text_and_never_borrow_each_other",
+    "test_switching_to_a_session_without_a_draft_gives_an_empty_composer",
+    "test_a_deleted_attachment_is_dropped_on_restore_and_the_text_still_comes_back",
+    "test_a_changed_attachment_is_dropped_on_restore_and_the_new_content_is_never_used",
+    "test_a_still_matching_attachment_comes_back_attached",
+    "test_a_failed_send_keeps_the_draft",
+    "test_a_successful_send_clears_the_draft_of_that_session",
+    "test_a_draft_write_failure_does_not_block_typing_or_sending",
+    "test_a_corrupt_draft_is_reported_and_the_panel_keeps_working",
+    "test_a_truncated_draft_says_so_when_it_comes_back",
+    "test_an_unsent_draft_never_reaches_the_session_or_the_memory_extraction",
+    "test_closing_and_reopening_the_window_restores_the_draft",
+    "test_the_first_unsent_draft_reopens_the_same_session",
+    "test_first_unsent_draft_read_through_pending_without_flush",
+    "test_hiding_a_busy_panel_keeps_the_draft_on_disk",
+    "test_new_session_takes_the_previous_composer_away",
+    "test_typing_and_moving_the_cursor_never_touches_the_disk",
+    "test_a_pasted_image_draft_survives_a_session_switch",
+    "test_a_failed_draft_write_states_the_reason_once",
+    "test_a_disabled_draft_channel_states_the_reason_once",
+    "test_a_leftover_draft_failure_is_stated_once_after_a_reload",
+    "test_utf16_cursor_restore_and_real_typing_never_split_a_surrogate",
+    "test_empty_composer_restores_empty_and_types_the_first_char",
+    "test_folded_paste_draft_keeps_the_full_text_cursor_for_restore"
+  ],
+  "test_assistant_session_library.py": [
+    "test_session_library_reuses_existing_widgets_and_restores_focus",
+    "test_settings_keep_the_brand_rail_and_use_horizontal_categories"
+  ],
+  "test_assistant_session_rows_rebuild.py": [
+    "test_rows_taken_out_by_rebuild_stay_owned_by_their_wrappers",
+    "test_rebuild_leaves_no_stale_rows_and_preserves_selection",
+    "test_repeated_select_session_round_trip_keeps_list_consistent",
+    "test_group_headers_and_busy_flag_survive_the_new_clear_path",
+    "test_empty_list_rebuild_is_a_no_op"
+  ],
+  "test_assistant_session_workspace_rail.py": [
+    "test_panel_new_session_and_rail_render_workspace_groups",
+    "test_a_single_workspace_group_keeps_a_visible_header"
+  ],
+  "test_assistant_settings.py": [
+    "test_a_closed_panel_keeps_the_value_it_already_wrote",
+    "test_keep_running_choice_is_written_immediately_and_survives_page_switches"
+  ],
+  "test_assistant_settings_advanced.py": [
+    "test_a_stored_rounds_value_is_never_rewritten_by_any_settings_write",
+    "test_each_control_writes_its_key_to_disk_immediately",
+    "test_a_failed_write_stays_visible_across_page_switches",
+    "test_a_written_value_survives_closing_and_reopening_the_panel",
+    "test_the_two_tool_entries_carry_their_counts_and_signals",
+    "test_the_rendered_page_shows_no_engine_internals",
+    "test_the_advanced_page_fits_both_window_tiers_without_a_horizontal_scroll",
+    "test_the_write_root_restart_note_gives_the_row_height_back",
+    "test_the_tool_timeout_reads_as_whole_seconds_and_keeps_its_precision"
+  ],
+  "test_assistant_settings_config_async.py": [
+    "test_close_and_reopen_host_drains_both_queued_model_writes",
+    "test_model_command_is_offthread_and_reports_pending_then_result",
+    "test_panel_close_real_lane_drains_model_writes_and_releases_connection",
+    "test_initial_load_submission_survives_panel_close_and_releases_connection",
+    "test_cached_settings_window_follows_connection_generation_on_save",
+    "test_fish_page_self_heals_after_connection_generation",
+    "test_reopening_host_before_drain_waits_for_queued_writes_and_loads_final"
+  ],
+  "test_assistant_settings_draft_lifecycle.py": [
+    "test_category_round_trip_keeps_the_committed_fish_value",
+    "test_a_clean_fish_page_still_reloads_from_the_committed_document",
+    "test_discard_on_a_clean_fish_page_writes_nothing",
+    "test_switching_conversation_keeps_the_committed_fish_value",
+    "test_saving_after_round_trips_does_not_write_the_same_value_twice"
+  ],
+  "test_assistant_settings_engine.py": [
+    "test_the_saved_settings_reach_the_real_harness_process"
+  ],
+  "test_assistant_settings_rows.py": [
+    "test_the_preferences_page_is_three_groups_in_the_spec_order",
+    "test_the_preferences_page_has_no_save_button_and_reports_each_write_once"
+  ],
+  "test_assistant_settings_simplified.py": [
+    "test_rendered_settings_do_not_show_internal_terms",
+    "test_model_rows_and_redundant_navigation_do_not_exist",
+    "test_saving_an_unrelated_field_ignores_removed_controls_and_old_drafts",
+    "test_five_settings_categories_are_reachable",
+    "test_custom_protocol_is_visible_only_for_custom_provider",
+    "test_model_capabilities_are_named_and_visible_without_group_fold",
+    "test_diagnostics_switches_write_to_disk",
+    "test_scope_switches_both_keys_on_disk",
+    "test_tools_share_a_row_layout_and_save_mcp_timeout"
+  ],
+  "test_assistant_settings_unify.py": [
+    "test_settings_and_chat_columns_are_independently_centered",
+    "test_the_window_prefix_really_matches_the_in_page_pages"
+  ],
+  "test_assistant_settings_visual_spec.py": [
+    "test_settings_keep_the_brand_rail_without_losing_the_content_axis",
+    "test_every_settings_page_header_sits_exactly_on_its_group_faces",
+    "test_the_settings_header_does_not_move_when_switching_between_the_four_pages",
+    "test_horizontal_nav_and_content_column_share_a_centred_axis",
+    "test_the_pinned_save_footer_keeps_the_page_outer_edges_after_centring",
+    "test_the_memory_scope_note_lives_in_the_scope_row_instead_of_the_page_top",
+    "test_the_pinned_footer_has_a_solid_page_floor_and_a_visible_rule"
+  ],
+  "test_assistant_side_question_followup.py": [
+    "test_wire_and_view_keep_the_full_side_conversation"
+  ],
+  "test_assistant_side_question_reading.py": [
+    "test_wide_narrow_wide_keeps_logical_reading_anchor_without_new_result",
+    "test_replaying_same_result_keeps_document_object_scroll_and_selection",
+    "test_new_result_above_bottom_keeps_anchor_and_shows_jump_hint",
+    "test_new_result_at_bottom_follows_and_last_line_is_fully_visible",
+    "test_narrow_reading_height_is_usable_without_starving_main_message_area",
+    "test_keyboard_page_and_native_wheel_scroll_survive_same_result_replay",
+    "test_multi_turn_separation_is_clear_in_one_native_document",
+    "test_collapse_reopens_from_nonpermanent_entry_and_slash_btw_without_model_calls",
+    "test_empty_btw_without_history_keeps_original_usage_text",
+    "test_background_answer_finishing_while_collapsed_stays_quiet_and_restores",
+    "test_followup_result_without_history_keeps_prior_turns_and_no_duplicates",
+    "test_collapsed_resize_wide_then_restore_keeps_reading_and_parent"
+  ],
+  "test_assistant_side_question_ui.py": [
+    "test_result_is_read_only_and_keeps_question_answer_and_snapshot_attribution",
+    "test_rich_history_never_clips_text_at_the_wide_width",
+    "test_narrow_placement_is_above_the_composer_and_errors_are_not_fabricated",
+    "test_long_answer_and_multiline_draft_scroll_independently",
+    "test_pending_and_invalid_results_never_invent_an_answer",
+    "test_side_question_survives_wide_narrow_wide_reparenting",
+    "test_panel_btw_uses_the_current_harness_assistant_and_shows_the_result",
+    "test_panel_btw_never_routes_through_the_unconnected_default_service",
+    "test_panel_btw_failure_stays_in_the_side_panel_and_leaves_the_main_task_alone",
+    "test_cancelling_a_pending_btw_only_updates_the_side_panel",
+    "test_a_cancelled_side_question_result_is_shown_honestly",
+    "test_cancel_rpc_failure_is_shown_and_late_result_is_discarded",
+    "test_cancel_already_finished_waits_for_the_real_completed_result",
+    "test_shutdown_calls_the_real_cancel_and_discards_late_result",
+    "test_k32_follow_row_responsive_busy_and_esc_keeps_draft"
+  ],
+  "test_assistant_sidebar_current_page.py": [
+    "test_a_real_click_on_new_chat_returns_the_keyboard_to_the_input",
+    "test_the_new_chat_focus_ring_does_not_borrow_the_selected_fill",
+    "test_hover_is_not_the_selected_fill_for_actions_or_routes",
+    "test_the_bottom_entry_of_the_current_page_is_the_only_one_that_is_lit"
+  ],
+  "test_assistant_six_page_style.py": [
+    "test_the_in_page_nav_marks_the_current_category_and_it_is_readable",
+    "test_the_selected_row_is_readable_on_screen_in_the_real_panel"
+  ],
+  "test_assistant_slash_new_services.py": [
+    "test_fork_checkpoint_id_is_explicitly_unavailable_and_does_no_call",
+    "test_fork_latest_uses_branch_recall_and_distinguishes_from_checkpoint",
+    "test_rewind_status_is_read_only_and_never_calls_undo",
+    "test_rewind_checkpoint_id_is_explicitly_unavailable"
+  ],
+  "test_assistant_slash_new_ui.py": [
+    "test_locale_is_local_and_never_writes_config_or_calls_model",
+    "test_expert_and_workflow_are_disabled_in_palette_help_and_handler",
+    "test_effort_lists_switches_through_model_switcher_and_rejects_bad_level",
+    "test_mode_uses_the_same_mode_chip_implementation_without_a_new_table",
+    "test_resume_restores_recent_current_workspace_or_exact_and_fails_honestly",
+    "test_resume_is_unavailable_while_busy_and_reports_the_same_reason",
+    "test_compact_runs_off_gui_handles_every_status_and_never_calls_model",
+    "test_compact_busy_error_and_busy_state_do_not_queue",
+    "test_fork_latest_uses_branch_recall_and_refuses_checkpoint_ids",
+    "test_rewind_reads_latest_record_without_restoring_and_refuses_checkpoint_ids",
+    "test_goal_command_goes_through_goal_service_and_refreshes_projection"
+  ],
+  "test_assistant_slash_ui.py": [
+    "test_ordinary_text_never_opens_the_palette_and_never_filters",
+    "test_a_bare_slash_opens_every_command_from_the_declaration",
+    "test_typing_narrows_the_candidates_and_the_argument_phase_closes_them",
+    "test_a_row_carries_name_title_summary_danger_and_argument_hint",
+    "test_a_chinese_alias_hit_shows_the_alias_the_user_typed",
+    "test_arrow_keys_move_the_selection_and_enter_runs_the_selected_command",
+    "test_up_wraps_to_the_last_candidate",
+    "test_tab_completes_without_running_and_keeps_the_palette_out_of_the_way",
+    "test_tab_leaves_a_separator_for_commands_that_take_arguments",
+    "test_escape_closes_the_palette_and_keeps_what_was_typed",
+    "test_a_click_on_a_row_runs_that_command",
+    "test_ime_composition_keeps_every_key_including_enter_and_arrows",
+    "test_the_palette_never_takes_focus_from_the_input",
+    "test_show_and_hide_do_not_touch_the_input_document",
+    "test_every_declared_command_has_a_handler",
+    "test_the_three_navigation_commands_really_navigate",
+    "test_slash_new_starts_a_session_and_says_why_when_busy",
+    "test_slash_stop_and_retry_report_the_real_state",
+    "test_slash_help_lists_every_command_from_the_declaration_table",
+    "test_slash_model_degrades_honestly_and_writes_nothing",
+    "test_slash_attach_goes_through_the_attachment_tray_rules",
+    "test_slash_attach_without_a_path_opens_the_picker",
+    "test_slash_clear_asks_through_the_exec_confirm_card_and_a_cancel_changes_nothing",
+    "test_slash_clear_really_empties_after_the_card_is_allowed",
+    "test_slash_clear_does_not_ask_when_there_is_nothing_to_clear",
+    "test_slash_clear_waits_while_a_turn_is_running",
+    "test_an_unknown_command_is_not_run_and_the_original_text_stays",
+    "test_a_path_in_the_middle_of_a_message_is_still_just_text",
+    "test_a_bare_slash_on_enter_does_not_send_anything",
+    "test_retry_never_reparses_commands",
+    "test_the_palette_sits_above_the_input_and_shares_its_width",
+    "test_the_palette_has_no_shadow_and_is_styled_by_the_sheet",
+    "test_the_palette_height_follows_the_row_count_and_is_capped",
+    "test_slash_remember_writes_the_same_memory_as_the_text_prefix",
+    "test_remember_rejected_when_bound_store_is_unavailable",
+    "test_remember_duplicate_reports_already_known_neutrally",
+    "test_slash_remember_without_a_body_writes_nothing",
+    "test_slash_workspace_reports_the_write_root_and_writes_nothing",
+    "test_slash_workspace_says_so_when_write_is_disabled",
+    "test_an_unavailable_command_greys_out_and_enter_explains_instead_of_running",
+    "test_the_dispatch_hands_the_command_state_to_the_kernel",
+    "test_a_chinese_ime_comma_commit_still_opens_the_palette",
+    "test_the_slash_key_is_claimed_while_the_ime_would_map_it_to_a_comma",
+    "test_a_fullwidth_slash_also_opens_the_palette",
+    "test_a_comma_or_a_slash_inside_the_text_is_still_just_text",
+    "test_an_ime_comma_with_an_argument_becomes_a_halfwidth_command",
+    "test_an_ime_comma_query_narrows_the_candidates_like_a_slash",
+    "test_an_ime_comma_sentence_is_kept_verbatim_and_sent_as_text",
+    "test_enter_on_a_required_argument_command_only_completes",
+    "test_needs_argument_preserves_original_input_and_reports_local_usage",
+    "test_busy_change_refreshes_an_open_palette_without_another_keypress"
+  ],
+  "test_assistant_standing_sidebar.py": [
+    "test_the_brand_rail_keeps_its_width_and_the_main_area_starts_at_its_edge",
+    "test_the_sidebar_paints_page_surface_and_the_main_area_stays_white",
+    "test_the_sidebar_carries_brand_actions_and_two_bottom_entries",
+    "test_the_header_no_longer_carries_new_chat_history_or_more",
+    "test_the_search_entry_stays_alive_without_a_whole_page",
+    "test_a_row_click_switches_the_conversation_while_the_sidebar_stands",
+    "test_the_two_bottom_entries_open_pages_and_never_go_grey_while_busy",
+    "test_the_settings_entry_reports_an_unsaved_draft",
+    "test_the_composer_sits_at_the_bottom_in_both_states",
+    "test_user_goal_brief_spans_the_reading_axis",
+    "test_the_new_session_button_shows_its_keyboard_focus",
+    "test_the_session_search_does_not_double_pad_its_left_side",
+    "test_the_new_session_fill_and_the_selected_row_fill_are_different"
+  ],
+  "test_assistant_static_visual.py": [
+    "test_the_welcome_block_is_centred_inside_the_content_column",
+    "test_suggestion_rows_drop_the_repeated_try_label_and_carry_a_chevron",
+    "test_the_new_session_button_is_light_but_reachable",
+    "test_the_rail_rows_share_one_type_scale_and_hover_layer",
+    "test_the_top_bar_cluster_never_overlaps",
+    "test_the_composer_model_name_uses_the_auxiliary_type_scale",
+    "test_the_queue_remove_key_has_a_24px_hit_target",
+    "test_the_empty_state_keeps_work_and_command_entries_on_one_reading_axis"
+  ],
+  "test_assistant_steer_plan.py": [
+    "test_steering_rewrites_the_plan_and_the_notice_names_the_replaced_steps",
+    "test_a_steering_that_never_touches_the_plan_leaves_a_visible_problem",
+    "test_old_steps_kept_verbatim_with_new_ones_appended_is_not_a_rewrite",
+    "test_a_steering_in_a_turn_that_never_wrote_a_plan_is_said_out_loud",
+    "test_the_problem_clears_itself_on_the_next_turn_that_was_not_steered",
+    "test_queueing_while_busy_is_not_a_steer_and_invalidates_nothing",
+    "test_a_steering_the_engine_refused_is_not_accused_of_anything",
+    "test_the_second_steer_in_a_turn_keeps_the_first_turn_baseline",
+    "test_a_receipt_without_delivery_status_keeps_the_old_semantics",
+    "test_a_delivered_steer_says_so_on_the_receipt_row",
+    "test_a_deferred_steer_says_it_is_still_queued",
+    "test_an_undelivered_steer_is_invalid_and_leaves_a_visible_trace",
+    "test_an_unreadable_delivery_status_is_not_reported_as_success",
+    "test_a_queued_steer_is_settled_at_terminal_and_never_left_saying_queued",
+    "test_a_leftover_queued_steer_is_settled_even_without_a_terminal",
+    "test_the_delivery_receipt_rows_go_away_with_the_conversation",
+    "test_the_real_turn_and_client_carry_the_receipt_into_the_steering_decision",
+    "test_a_new_session_never_inherits_the_previous_plan_revision",
+    "test_plan_revision_moves_forward_and_is_shown_in_the_progress_panel"
+  ],
+  "test_assistant_steer_turn_identity.py": [
+    "test_ended_turn_never_opens_a_new_turn_from_the_qt_window"
+  ],
+  "test_assistant_steering_panel.py": [
+    "test_a_busy_turn_keeps_the_input_send_and_stop_all_usable",
+    "test_an_offered_supplement_shows_immediately_without_a_second_answer_bubble",
+    "test_a_rejected_supplement_keeps_the_input_and_shows_the_reason",
+    "test_an_over_long_supplement_is_rejected_without_clearing_the_input",
+    "test_an_injected_supplement_is_persisted_before_the_answer",
+    "test_a_steering_event_for_another_request_is_ignored",
+    "test_a_repeated_steering_event_persists_the_message_only_once",
+    "test_a_late_supplement_becomes_one_followup_turn_after_the_answer",
+    "test_multiple_late_supplements_merge_into_exactly_one_followup_turn",
+    "test_a_followup_turn_can_itself_receive_a_supplement",
+    "test_stop_with_a_pending_supplement_keeps_it_but_starts_no_followup",
+    "test_a_rejected_reply_write_never_starts_a_followup_turn",
+    "test_a_supplement_already_injected_survives_a_stop",
+    "test_stop_before_any_claim_leaves_the_queue_uninjectable",
+    "test_failure_with_a_pending_supplement_retains_it_and_never_retries",
+    "test_a_duplicate_terminal_signal_does_not_duplicate_the_answer",
+    "test_a_supplement_with_an_attachment_keeps_display_and_model_text_apart",
+    "test_two_panels_never_share_a_steering_queue",
+    "test_real_qthread_hands_the_supplement_to_the_planner_and_to_the_answer",
+    "test_real_qthread_stop_during_the_answer_starts_no_followup_turn",
+    "test_h1_terminal_arriving_before_the_steering_event_still_persists_once",
+    "test_h2_streaming_text_lands_in_the_answer_bubble_with_eight_supplements",
+    "test_h3_stale_finished_after_a_new_turn_starts_no_followup",
+    "test_h4_a_followup_turn_keeps_draining_its_own_queue",
+    "test_h5_an_attachment_failure_in_a_supplement_never_enqueues_or_clears",
+    "test_a_closed_store_writer_keeps_the_existing_observable_semantics",
+    "test_a_late_error_cannot_write_to_a_session_that_lost_its_turn",
+    "test_a_late_error_keeps_messages_from_another_store",
+    "test_a_closed_writer_does_not_publish_a_completed_reply",
+    "test_fix_completed_queued_then_stop_still_keeps_the_supplement",
+    "test_a_rejected_followup_message_does_not_dispatch_the_turn",
+    "test_fix_memory_extraction_gets_the_right_pair_for_each_turn",
+    "test_fix_followup_compaction_sees_the_late_messages_while_the_request_has_them_once",
+    "test_fix_a_failed_followup_start_keeps_the_supplement_and_says_so",
+    "test_fix_the_live_status_does_not_claim_the_model_has_already_read_it",
+    "test_fix_a_stop_landing_at_the_arbitration_point_sends_no_request",
+    "test_w2_a_lost_event_still_persists_before_the_answer",
+    "test_w5_three_turns_extract_memory_pairs_in_order",
+    "test_a_harness_supplement_never_becomes_the_turns_terminal_target",
+    "test_a2_a_busy_send_queues_and_a_busy_steer_still_steers"
+  ],
+  "test_assistant_steering_uncertain.py": [
+    "test_lost_ack_steering_is_uncertain_and_blocks_duplicate_until_reconciled",
+    "test_pre_write_failure_is_definite_and_can_steer_again",
+    "test_explicit_rpc_rejection_is_definite_and_can_steer_again",
+    "test_closed_turn_local_refusal_is_definite",
+    "test_explicit_undelivered_receipt_keeps_existing_steering_path",
+    "test_accepted_steering_still_sends_one_steering_submission"
+  ],
+  "test_assistant_stream_coalesce.py": [
+    "test_the_legacy_delta_path_goes_through_the_merged_paint",
+    "test_the_stream_beat_is_one_number"
+  ],
+  "test_assistant_submit_uncertain.py": [
+    "test_definite_failure_can_send_again",
+    "test_lost_ack_only_matching_durable_intent_unlocks",
+    "test_unrelated_session_can_send",
+    "test_budget_timeout_is_uncertain"
+  ],
+  "test_assistant_subtask_controls.py": [
+    "test_cancel_child_names_the_parent_turn_and_one_task_id",
+    "test_a_cancel_without_a_parent_turn_is_refused_before_it_is_sent",
+    "test_read_child_carries_the_parent_turn_too",
+    "test_expanding_shows_the_childs_own_tool_lines_without_arguments",
+    "test_without_a_reader_the_row_says_it_cannot_see_the_tool_lines",
+    "test_a_child_from_an_earlier_process_says_unknown_not_empty",
+    "test_a_reader_that_raises_is_reported_not_swallowed"
+  ],
+  "test_assistant_task_records_harness.py": [
+    "test_real_write_reaches_the_existing_drawer_without_a_record_copy",
+    "test_selector_and_older_pages_follow_a_real_recalled_branch",
+    "test_long_turn_is_one_row_and_expands_without_losing_its_terminal",
+    "test_same_drawer_switches_truth_off_to_harness_and_back",
+    "test_other_connection_revokes_selected_rows_without_touching_live",
+    "test_late_attach_receipt_releases_only_itself_and_not_live",
+    "test_records_watch_keeps_authority_without_consuming_live_queue"
+  ],
+  "test_assistant_task_records_performance.py": [
+    "test_cold_task_records_reuses_kept_connection_without_blocking_heartbeat"
+  ],
+  "test_assistant_task_resume.py": [
+    "test_resume_child_writes_task_resume_with_the_parent_turn_and_the_prompt",
+    "test_a_resume_without_a_parent_turn_or_prompt_is_refused_before_it_is_sent",
+    "test_a_queued_receipt_is_not_running",
+    "test_an_answer_of_the_wrong_kind_is_not_read_as_started",
+    "test_the_lane_resume_hook_reaches_the_client_with_the_live_turn",
+    "test_a_refused_resume_keeps_the_envelope_intact_for_the_caller",
+    "test_the_lane_does_not_resume_one_child_twice_at_once",
+    "test_the_lane_refuses_a_child_whose_parent_turn_already_ended",
+    "test_the_tree_wiring_binds_the_resume_channel"
+  ],
+  "test_assistant_task_tree.py": [
+    "test_fish_tokens_in_activity_row_and_details",
+    "test_the_panel_lists_one_row_per_child_and_carries_the_tree_line",
+    "test_a_modal_is_never_opened_by_the_view",
+    "test_expanding_shows_artifacts_only_after_the_result_body_is_read",
+    "test_a_wrapped_detail_value_stays_in_the_value_column",
+    "test_a_child_that_has_not_reported_says_so_instead_of_showing_no_artifacts",
+    "test_expand_without_a_reader_says_the_reader_is_missing",
+    "test_only_a_live_child_offers_a_cancel_and_it_is_labelled_single_child",
+    "test_pressing_cancel_reports_the_outcome_on_that_row",
+    "test_a_refused_cancel_leaves_its_reason_on_the_row",
+    "test_the_same_rows_twice_do_not_rebuild_the_widgets",
+    "test_the_unreported_line_survives_a_terminal_parent"
+  ],
+  "test_assistant_task_tree_live.py": [
+    "test_a_row_subscribes_to_its_child_stream_only_when_expanded",
+    "test_the_subscription_carries_the_child_view_not_the_parent_turn",
+    "test_collapsing_the_row_unsubscribes",
+    "test_releasing_the_panel_unsubscribes_every_row",
+    "test_a_row_removed_by_the_panel_unsubscribes",
+    "test_live_text_reaches_the_detail_and_clears_on_collapse",
+    "test_a_late_text_after_collapse_does_not_reach_the_row",
+    "test_a_view_without_child_identity_never_subscribes",
+    "test_no_subscription_port_means_no_live_line"
+  ],
+  "test_assistant_task_tree_row_lifetime.py": [
+    "test_a_resume_that_lands_after_its_row_was_dropped_is_discarded_not_drawn",
+    "test_a_stop_that_lands_after_its_row_was_dropped_is_discarded_not_drawn",
+    "test_a_read_that_lands_after_its_row_was_dropped_is_discarded_not_drawn",
+    "test_a_result_for_a_row_that_is_still_listed_still_lands_on_it",
+    "test_a_live_tick_from_the_subscription_thread_never_reaches_a_dropped_row"
+  ],
+  "test_assistant_task_tree_view_async.py": [
+    "test_the_child_read_runs_off_the_gui_thread",
+    "test_the_detail_says_it_is_reading_while_the_answer_is_in_flight",
+    "test_a_read_that_failed_is_asked_again_when_the_row_is_reopened",
+    "test_a_read_that_already_succeeded_is_not_asked_again",
+    "test_a_read_in_flight_is_not_duplicated_by_repeated_expand_and_collapse",
+    "test_a_failure_that_lands_after_another_expand_is_retried_once",
+    "test_a_superseded_answer_never_reaches_the_row",
+    "test_an_answer_that_lands_while_collapsed_is_cached_not_drawn",
+    "test_a_late_answer_for_a_removed_row_does_not_touch_it",
+    "test_an_expanded_row_keeps_its_detail_across_a_fact_update",
+    "test_a_fact_update_that_changes_nothing_does_not_read_again"
+  ],
+  "test_assistant_terminal_budget_shapes.py": [
+    "test_each_ceiling_says_its_own_reason_on_all_three_surfaces",
+    "test_the_ceilings_never_share_one_sentence_with_each_other",
+    "test_an_inconclusive_verification_is_still_neutral_on_all_three_surfaces",
+    "test_a_real_verification_failure_is_still_a_failure_on_all_three_surfaces"
+  ],
+  "test_assistant_terminal_three_surfaces.py": [
+    "test_budget_summary_claims_an_answer_only_when_delivered_on_all_three_surfaces",
+    "test_empty_delivery_overrides_prior_model_text_on_all_three_surfaces",
+    "test_parent_pool_refusal_explains_all_three_surfaces",
+    "test_parent_pool_refusal_is_visible_without_answer_or_tools",
+    "test_legacy_parent_pool_refusal_explains_all_three_surfaces",
+    "test_legacy_parent_pool_rule_does_not_reclassify_other_failures",
+    "test_an_inconclusive_turn_is_told_the_same_way_on_all_three_surfaces",
+    "test_the_fifth_state_and_the_inconclusive_tier_share_one_rendering",
+    "test_a_real_verification_failure_is_a_failure_on_all_three_surfaces",
+    "test_a_recognised_network_code_keeps_its_own_sentence",
+    "test_a_user_stop_is_still_told_as_the_users_own_stop",
+    "test_an_unrecognised_code_never_pretends_the_turn_worked_out"
+  ],
+  "test_assistant_terminal_truth.py": [
+    "test_watchdog_publishes_the_confirmed_terminal_without_reconnect",
+    "test_watchdog_keeps_the_delivered_answer_that_wins_the_cancel_race",
+    "test_budget_card_matches_the_real_engine"
+  ],
+  "test_assistant_turn.py": [
+    "test_save_workspace_and_refresh_status_use_existing_harness_assistant_workspace"
+  ],
+  "test_assistant_turn_budget.py": [
+    "test_a_forty_step_turn_runs_on_the_product_budget",
+    "test_the_same_script_stops_at_the_old_engine_default"
+  ],
+  "test_assistant_turn_liveness.py": [
+    "test_a_heartbeat_timeout_marks_the_connection_failed_without_reading_model_output"
+  ],
+  "test_assistant_ui_batchb.py": [
+    "test_the_state_row_follows_the_current_step",
+    "test_a_long_step_is_clipped_in_the_state_row_and_kept_in_the_tooltip",
+    "test_the_state_row_keeps_updating_after_the_user_scrolls_up",
+    "test_the_inconclusive_terminal_in_the_panel_writes_the_conclusion_once",
+    "test_the_cancelled_turn_still_lands_on_disk_as_stopped",
+    "test_the_empty_state_is_centered_below_the_header",
+    "test_the_retry_button_trails_the_state_text_instead_of_the_row_edge",
+    "test_a_long_failure_reason_still_wraps_across_the_whole_row"
+  ],
+  "test_assistant_ui_final_decisions_async.py": [
+    "test_f01_question_answer_off_gui_pending_no_double_send_and_receipt",
+    "test_f01_question_input_answer_off_gui_and_clears_only_after_receipt",
+    "test_f01_question_late_timeout_and_failure_are_visible",
+    "test_f01_question_receipts_are_attributed_to_each_question",
+    "test_f01_approval_off_gui_pending_no_double_click_and_receipt",
+    "test_f01_approval_receipts_distinguish_failure_late_and_expired",
+    "test_f01_stale_approval_receipt_does_not_touch_new_request_card",
+    "test_f02_stop_cancel_off_gui_pending_visible_no_double_send",
+    "test_f02_stop_failure_is_visible_and_resets_harness_turn_cancelling",
+    "test_f02_close_cancel_off_gui_defers_assistant_destroy_until_receipt",
+    "test_f02_question_disconnect_after_slow_send_is_off_gui",
+    "test_f02_close_with_real_harness_turn_defers_client_close_until_cancel_ack",
+    "test_f02_late_final_frame_after_close_still_reclaimed_while_cancel_pending",
+    "test_f01_question_rpc_expired_is_shown_as_expired_not_disconnect",
+    "test_f02_panel_close_confirm_with_slow_cancel_does_not_block_gui"
+  ],
+  "test_assistant_ui_final_f123.py": [
+    "test_f1_ctrl_enter_is_scoped_to_visible_conversation_editor",
+    "test_f1_aux_shortcut_does_not_dispatch_command_or_question",
+    "test_f2_failed_write_blocks_new_session_and_keeps_owner_content",
+    "test_f2_failed_write_blocks_local_online_and_notice_switch",
+    "test_f2_failed_write_can_retry_after_storage_recovers",
+    "test_f3_aux_page_escape_does_not_deny_hidden_approval",
+    "test_f3_inline_confirm_strip_escape_cancels_only_the_strip",
+    "test_f3_folded_approval_does_not_take_escape",
+    "test_f3_ime_preedit_escape_does_not_deny_approval",
+    "test_f3_popup_escape_closes_popup_not_approval",
+    "test_f3_escape_on_visible_active_card_denies_once_after_focus_loss"
+  ],
+  "test_assistant_ui_final_f489.py": [
+    "test_f4_joint_busy_compresses_activity_before_decision",
+    "test_f4_narrow_first_mount_keeps_question_and_essentials_visible",
+    "test_f4_continuous_resize_keeps_constraints",
+    "test_f8_worker_only_busy_counts_as_live_work",
+    "test_f8_visible_close_asks_and_release_rechecks_worker",
+    "test_f9_panel_stop_icon_is_neutral_and_hot_theme_synced"
+  ],
+  "test_assistant_ui_final_lane_async.py": [
+    "test_f06_background_local_identity_checks_selected_branch_and_uses_shared_helper",
+    "test_f06_background_refresh_does_not_send_selected_mismatch_old_branch",
+    "test_f06_background_delayed_timeout_never_reuses_old_branch_identity",
+    "test_f07_child_expand_collapse_do_not_block_gui_or_lazy_connect",
+    "test_f07_collapse_before_attach_completes_tears_down_by_generation",
+    "test_f07_attach_timeout_does_not_block_gui_or_keep_subscription",
+    "test_f09_same_session_fork_branch_switch_resets_task_state_and_actions",
+    "test_f09_branch_switch_drops_old_branch_detached_child_reads",
+    "test_f09_detached_child_still_persists_across_turns_within_same_branch",
+    "test_f1_task_client_stub_enforces_parent_turn_and_branch_ownership",
+    "test_f1_cancel_after_parent_turn_ended_uses_original_parent",
+    "test_f1_cancel_in_next_turn_same_branch_uses_original_parent",
+    "test_f1_cancel_after_live_turn_moves_to_other_branch_uses_original_parent",
+    "test_f1_read_cancel_resume_plans_share_original_parent_basis",
+    "test_f1_batch_stop_after_parent_turn_ended_uses_original_parent"
+  ],
+  "test_assistant_ui_final_settings_theme.py": [
+    "test_open_settings_host_uses_its_config_root_on_first_mount",
+    "test_atomic_theme_replace_hot_updates_open_settings_outer_and_local_qss",
+    "test_two_mounted_settings_panels_keep_their_theme_roots_isolated",
+    "test_memory_list_body_meta_and_readonly_follow_theme_with_dark_contrast",
+    "test_model_list_dynamic_theme_contrast_and_default_appearance"
+  ],
+  "test_assistant_ui_ops55.py": [
+    "test_an_older_turn_reveals_its_actions_on_hover",
+    "test_the_connect_row_opens_the_connection_form_and_never_fills_the_composer",
+    "test_no_model_makes_the_greeting_and_the_composer_tell_the_truth",
+    "test_the_short_suggestions_stay_compact",
+    "test_a_busy_composer_says_where_the_next_sentence_goes"
+  ],
+  "test_assistant_unified_ui.py": [
+    "test_diagnostics_has_no_verification_switch"
+  ],
+  "test_assistant_usage.py": [
+    "test_panel_stays_quiet_when_the_provider_gives_no_usage",
+    "test_panel_shows_the_turn_and_cumulative_numbers",
+    "test_panel_shows_the_recorded_cumulative_right_after_open",
+    "test_panel_usage_text_survives_a_turn_that_never_reached_the_model",
+    "test_deleting_a_session_removes_only_its_usage_sidecar",
+    "test_the_ui_shows_unsaved_tokens_instead_of_hiding_a_failed_write",
+    "test_a_new_round_starts_without_a_stale_turn_reading",
+    "test_an_unflushed_delta_is_handed_to_the_next_turn_and_booked_once"
+  ],
+  "test_assistant_user_theme.py": [
+    "test_attach_is_idempotent_and_needs_a_real_apply"
+  ],
+  "test_assistant_video_input_gate.py": [
+    "test_saved_video_support_is_preserved_and_never_sent_as_a_flag"
+  ],
+  "test_assistant_video_transport_matrix.py": [
+    "test_no_wire_video_for_any_model_declaration"
+  ],
+  "test_assistant_visual_tokens.py": [
+    "test_pills_never_write_999_because_qt_does_not_round_it",
+    "test_the_content_axis_is_the_same_edge_for_title_body_and_input",
+    "test_the_running_step_offers_no_second_stop_entry",
+    "test_the_turn_header_is_only_steps_and_menu",
+    "test_b4_the_card_menu_only_lists_entries_with_a_real_backend",
+    "test_b4_the_trust_badge_is_a_shield_on_a_28px_pill",
+    "test_a4_the_shared_thinking_panel_still_reports_length_by_default",
+    "test_ui3_every_group_title_starts_on_the_same_left_axis"
+  ],
+  "test_c4_cache_authority.py": [
+    "test_cold_key_beyond_head_uses_authorized_original",
+    "test_current_attachment_suffix_is_not_original",
+    "test_cache_damage_never_reaches_assembled_payload",
+    "test_dense_day_updates_preserve_seen_older_scales_and_finish_scan",
+    "test_selected_beyond_head_checks_original_bytes_even_with_valid_cache",
+    "test_a_mixed_round_writes_the_retained_candidate_and_the_new_original",
+    "test_a_failed_local_check_keeps_the_cache_and_still_sends_the_healthy_row",
+    "test_a_foreign_proof_on_a_retained_row_never_reaches_the_provider",
+    "test_a_retained_excerpt_without_a_proof_is_not_re_signed_or_proposed",
+    "test_an_old_cache_original_without_a_proof_is_upgraded_from_the_head_page",
+    "test_an_old_cache_original_without_a_proof_is_upgraded_from_a_point_lookup",
+    "test_an_upgrade_that_grows_the_block_keeps_the_rows_that_still_fit",
+    "test_a_retained_candidate_and_a_continuation_page_excerpt_share_one_round",
+    "test_the_sent_block_only_carries_complete_signed_rows",
+    "test_a_resigned_block_drops_whole_rows_and_never_clips_text",
+    "test_a_permanently_refused_source_leaves_the_cache_and_is_not_point_checked_again",
+    "test_a_temporarily_unreadable_source_keeps_its_candidate_and_recovers"
+  ],
+  "test_c4_cache_publication.py": [
+    "test_cache_write_failure_does_not_veto_authoritatively_reviewed_excerpt"
+  ],
+  "test_c4_compaction_legacy_summary.py": [
+    "test_forced_mechanical_compaction_keeps_the_task_and_drops_the_legacy_copy",
+    "test_an_undeclared_copy_in_the_current_history_is_not_sent"
+  ],
+  "test_c4_disconnect_and_admission.py": [
+    "test_static_second_window_retires_on_bare_eof_and_reopens",
+    "test_rejected_first_page_rereads_without_consuming_view",
+    "test_anchor_retry_through_two_rejected_pages",
+    "test_late_subscribe_eof_and_notice_share_one_worker",
+    "test_malformed_boundary_reopens_static_page",
+    "test_malformed_fact_refresh_leaves_static_bubbles"
+  ],
+  "test_c4_history_authority_wire.py": [
+    "test_invalidation_commit_coordinate_is_recoverable_from_attach_and_fetch",
+    "test_fact_notice_contains_committed_revision_and_scope"
+  ],
+  "test_c4_history_consumer.py": [
+    "test_history_malformed_frame_reaches_protocol_diagnostics",
+    "test_repeated_attach_retires_old_subscription",
+    "test_notice_arriving_before_attach_caller_wakes_is_not_lost",
+    "test_local_queue_overflow_requires_fresh_connection"
+  ],
+  "test_c4_history_coordinates.py": [
+    "test_wire_coordinates_restore_without_a_notice_and_bind_ack",
+    "test_fact_notice_deduplicates_by_committed_revision_without_moving_transcript",
+    "test_unversioned_fact_notice_requests_only_fact_reread"
+  ],
+  "test_c4_history_notice_combinations.py": [
+    "test_empty_recall_child_keeps_its_first_submission_after_a_late_notice",
+    "test_second_client_notices_fact_or_recall_without_erasing_unrelated_session"
+  ],
+  "test_c4_history_notices.py": [
+    "test_second_subscribed_client_applies_authoritative_history_boundary"
+  ],
+  "test_c4_history_panels.py": [
+    "test_mutation_retires_hidden_second_panels_page_and_late_fetch",
+    "test_real_recall_rebinds_only_current_panel_scope"
+  ],
+  "test_c4_history_transcript_redaction.py": [
+    "test_model_history_does_not_replay_a_previous_requests_c4_copy"
+  ],
+  "test_c4_legacy_history_frames.py": [
+    "test_legacy_c4_copy_is_removed_without_losing_current_user_material"
+  ],
+  "test_c4_memory_refresh_thread.py": [
+    "test_fact_notice_reads_authority_off_gui_thread"
+  ],
+  "test_c4_panel_approval_retirement.py": [
+    "test_clear_after_real_approval_preserves_terminal_and_rejects_retired_frames"
+  ],
+  "test_c4_panel_cross_period.py": [
+    "test_c4_actual_panel_frames_use_bounded_cross_period_background"
+  ],
+  "test_c4_recall_authority.py": [
+    "test_committed_recall_refuses_ordinary_reads_and_submits_on_the_old_head"
+  ],
+  "test_c4_recall_rpc_order.py": [
+    "test_invalidation_and_recall_obey_the_committed_rpc_order"
+  ],
+  "test_c4_tier_store.py": [
+    "test_native_fixture_selects_today_week_and_month"
+  ],
+  "test_chat_activity_view.py": [
+    "test_thinking_panel_stays_hidden_until_it_gets_a_line",
+    "test_thinking_panel_shows_summarises_and_collapses",
+    "test_live_preview_window_keeps_only_the_tail_while_streaming",
+    "test_thinking_panel_restore_starts_collapsed"
+  ],
+  "test_chat_attachment_tray_reject_row.py": [
+    "test_a_batch_with_a_rejected_item_keeps_the_row_height_of_a_clean_batch"
+  ],
+  "test_chat_composer_paste_fold.py": [
+    "test_the_panel_composer_stays_compact_and_keeps_the_whole_text",
+    "test_the_panel_composer_shows_the_expansion_and_grows_with_it"
+  ],
+  "test_chat_memory_disconnect.py": [
+    "test_disconnected_chat_memory_does_not_modify_legacy_file",
+    "test_disconnected_remember_reports_failure",
+    "test_reconnect_imports_old_memory_and_harness_recall_uses_it"
+  ],
+  "test_chat_page_form.py": [
+    "test_action_row_height_has_one_truth",
+    "test_background_action",
+    "test_message_stream_has_one_rounded_surface",
+    "test_full_page_has_one_rounded_surface",
+    "test_page_has_no_private_vocabulary_outside_output",
+    "test_page_text_colors_stay_in_kimi_palette",
+    "test_conversation_has_no_standalone_buttons",
+    "test_background_retention_is_available_only_with_output",
+    "test_tool_output_and_undo_share_real_write_action",
+    "test_rewind_precheck_stays_in_conversation",
+    "test_real_child_name_status_and_raw_result"
+  ],
+  "test_chat_scroll_pin.py": [
+    "test_the_assistant_panel_holds_a_pin_bound_to_its_follow_bottom",
+    "test_the_assistant_panel_keeps_the_same_criterion"
+  ],
+  "test_feature_modules_gating.py": [
+    "test_open_todo_panel_inactive_refuses_before_lazy_create"
+  ],
+  "test_goal_records_product_regressions.py": [
+    "test_discovery_survives_user_turn_admission",
+    "test_two_discovered_goals_are_serialized",
+    "test_update_uses_current_goal_revision_and_its_own_basis",
+    "test_stopping_running_goal_only_cancels_its_own_turn",
+    "test_a_goal_rewritten_by_the_interjecting_turn_still_continues",
+    "test_a_fault_does_not_latch_the_active_turn",
+    "test_switch_off_keeps_the_waiting_marker_without_claiming_the_window",
+    "test_reconsider_continues_from_engine_facts_after_the_switch_is_back_on",
+    "test_reconsider_drains_multiple_goals_and_never_revives_paused_or_cancelled",
+    "test_overflow_is_visible_and_rechecks_current_records_in_order",
+    "test_full_overflow_preserves_queued_goals_and_reports_refusal",
+    "test_stop_clears_overflow_and_keeps_a_visible_reason",
+    "test_stopping_one_goal_does_not_claim_an_interruption",
+    "test_tool_binding_failure_is_kept_for_next_turn_without_busy_retry",
+    "test_a_budget_terminal_asks_the_goal_instead_of_stopping_it_as_unsettled",
+    "test_a_paused_goal_is_not_explained_as_having_nothing_left",
+    "test_a_goal_without_criteria_is_not_described_as_fully_covered"
+  ],
+  "test_harness_client_cancel_resolution.py": [
+    "test_client_reads_the_record_over_event_fetch",
+    "test_client_returns_none_only_after_a_complete_read",
+    "test_a_failed_read_raises_instead_of_answering_none",
+    "test_a_read_that_could_not_finish_is_not_an_absence",
+    "test_an_incomplete_record_on_the_wire_is_a_protocol_error",
+    "test_the_record_of_another_turn_is_not_returned",
+    "test_the_method_refuses_to_guess_which_turn_it_is_about"
+  ],
+  "test_harness_client_history.py": [
+    "test_session_list_finds_the_session_and_reports_its_terminal",
+    "test_pagination_is_checked_for_cursor_cycles",
+    "test_a_page_without_a_cursor_cannot_claim_more",
+    "test_a_malformed_scope_echo_is_refused",
+    "test_the_user_text_round_trips_byte_for_byte_through_blob_read",
+    "test_an_offset_past_the_end_is_an_empty_final_page",
+    "test_a_non_referenced_digest_is_refused_with_the_server_reason",
+    "test_an_offset_inside_a_character_is_refused",
+    "test_another_profile_scope_is_refused",
+    "test_a_bad_cursor_is_refused_with_the_server_reason",
+    "test_a_tampered_blob_answer_is_refused_by_the_parser",
+    "test_gui_and_headless_share_one_profile_service_without_kicking_each_other",
+    "test_two_concurrent_turns_both_finalize",
+    "test_a_third_client_connects_while_the_first_two_are_busy"
+  ],
+  "test_harness_client_liveness.py": [
+    "test_the_closing_fault_reaches_the_caller_instead_of_a_silent_wait",
+    "test_an_idle_connection_outlives_the_servers_partial_frame_window",
+    "test_client_close_publishes_only_started_workers",
+    "test_direct_client_start_failure_reaps_before_retry",
+    "test_first_client_close_reaps_even_if_observer_throws_before_reader_publication",
+    "test_reader_transport_failure_reaps_even_if_disconnect_observer_throws"
+  ],
+  "test_harness_client_protocol.py": [
+    "test_the_default_rpc_budget_covers_the_user_decision_ttl_not_a_turn_limit",
+    "test_an_explicit_request_timeout_is_not_overridden_by_the_default",
+    "test_next_event_honours_a_short_poll_timeout_instead_of_blocking_for_the_rpc_budget"
+  ],
+  "test_harness_client_recovery.py": [
+    "test_reconnecting_with_a_stale_instance_expectation_is_refused"
+  ],
+  "test_harness_client_schedule.py": [
+    "test_schedule_host_uses_the_real_stdio_submitter_without_an_event_pump",
+    "test_two_named_pipe_clients_answer_only_their_own_turn",
+    "test_schedule_tools_reject_unknown_fields_and_do_not_send_unoffered_calls",
+    "test_receipt_no_longer_current_after_owner_releases",
+    "test_negotiated_old_dispatcher_ignores_exactly_one_request_until_production_deadline",
+    "test_real_rewind_does_not_dispatch_to_schedule_host",
+    "test_live_permission_revocation_between_tools_keeps_list_but_blocks_writes",
+    "test_spawned_child_cannot_use_parent_schedule_connection",
+    "test_disconnect_after_real_host_commit_verifies_read_only",
+    "test_a_reply_is_budgeted_by_the_earlier_of_the_wire_deadline_and_the_local_budget",
+    "test_a_reply_that_expires_before_it_can_write_settles_only_itself",
+    "test_only_a_partially_written_reply_fails_the_connection",
+    "test_a_schedule_write_says_whether_any_byte_left_the_client",
+    "test_a_real_pipe_reply_that_was_already_issued_fails_the_connection",
+    "test_an_ack_that_settled_before_my_lock_wins_the_reply",
+    "test_a_late_ack_does_not_resurrect_a_reply_the_deadline_settled",
+    "test_real_schedule_ack_and_write_exception_have_one_winner",
+    "test_a_zero_byte_reply_timeout_reports_the_first_published_failure",
+    "test_an_explicit_close_never_manufactures_a_failure_for_a_zero_byte_reply",
+    "test_connection_failure_withdraws_unclaimed_tickets_before_any_observer",
+    "test_a_legally_claimed_operation_is_not_rolled_back_by_later_invalidation",
+    "test_failed_schedule_reconnections_keep_notification_workers_bounded",
+    "test_late_subscribers_after_failure_share_the_same_notification_bound",
+    "test_terminal_delivery_fences_ordinary_frames_and_never_reenters",
+    "test_final_diagnostic_and_terminal_share_the_in_flight_frame_fence",
+    "test_notification_worker_loss_is_explicit_and_never_inline"
+  ],
+  "test_harness_client_stdio.py": [
+    "test_hello_negotiates_ipc_one_over_stdio",
+    "test_a_turn_is_completed_only_with_an_independent_verification",
+    "test_second_round_replaces_the_draft_without_stale_frames",
+    "test_submitting_the_same_submission_twice_is_idempotent",
+    "test_the_same_dedup_key_with_a_different_payload_is_a_conflict",
+    "test_cancel_interrupts_a_running_tool_and_the_model_is_not_called_again",
+    "test_an_allow_decision_releases_the_tool_and_a_deny_never_runs_it",
+    "test_steering_is_recorded_as_its_own_user_intent_on_the_same_turn",
+    "test_attach_replays_the_window_after_the_cursor_contiguously",
+    "test_an_unknown_method_is_rejected_without_touching_state",
+    "test_a_session_identity_from_another_profile_is_refused_before_any_write",
+    "test_detach_releases_the_subscription_and_never_reports_success_twice",
+    "test_a_bounded_queue_overflows_visibly_but_the_projection_keeps_up",
+    "test_ping_and_diagnostics_are_real_round_trips",
+    "test_a_cursor_from_the_future_triggers_a_full_resync_instead_of_a_gap"
+  ],
+  "test_harness_connection_identity.py": [
+    "test_a_different_root_uses_a_different_pipe_and_never_attaches",
+    "test_same_root_different_workspace_is_refused",
+    "test_hello_reports_where_the_instance_lives",
+    "test_same_root_and_connection_reuses_the_connection",
+    "test_a_different_connection_on_the_same_root_is_not_reused",
+    "test_diagnose_names_the_occupier"
+  ],
+  "test_harness_connection_single_source.py": [
+    "test_real_patch_preserves_adapter_identity_and_agrees_without_connection_flag",
+    "test_panel_save_is_the_next_launch_single_source"
+  ],
+  "test_harness_digest_backscan.py": [
+    "test_bounded_backscan_can_leave_the_head_page_on_later_sends"
+  ],
+  "test_harness_digest_delivery.py": [
+    "test_editor_change_and_queue_dispatch_keep_original_snapshot",
+    "test_cold_attachment_retry_uses_parent_event_not_editor_text",
+    "test_delete_confirmation_prevents_later_outbound_digest",
+    "test_attachment_only_does_not_become_typed_text",
+    "test_cold_retry_selects_attachments_of_anchored_turn",
+    "test_cold_retry_refuses_unbound_legacy_attachment",
+    "test_history_preparation_cancellation_drops_late_result",
+    "test_real_panel_history_memory_uses_worker_in_paired_sends",
+    "test_attachment_ledger_write_does_not_occupy_gui_thread",
+    "test_closed_assistant_cannot_restart_a_real_connection",
+    "test_cold_plain_retry_never_sends_the_next_draft_attachment",
+    "test_attachment_delete_wins_against_record_waiting_to_publish",
+    "test_cold_retry_without_provenance_does_not_turn_attachment_into_plain_text",
+    "test_pre_submit_barrier_does_not_consume_draft",
+    "test_last_c4_review_cannot_cross_submit_identity",
+    "test_cancelled_worker_refuses_new_preparation_until_actual_work_is_done",
+    "test_cold_retry_attachment_evidence_failures_are_unknown",
+    "test_process_crash_after_acceptance_before_bind_does_not_admit_retry",
+    "test_two_workspace_sessions_keep_shared_source_until_each_is_removed",
+    "test_duplicate_prepare_completion_does_not_reconsume_draft_or_submit",
+    "test_invalid_workspace_proof_never_prunes_other_staged_files",
+    "test_cold_history_retry_asks_the_authority_for_the_exact_event"
+  ],
+  "test_harness_digest_linearization.py": [
+    "test_last_authoritative_review_is_the_inflight_boundary"
+  ],
+  "test_harness_digest_panel.py": [
+    "test_panel_sends_original_composer_snapshot"
+  ],
+  "test_harness_digest_protocol.py": [
+    "test_published_user_intent_round_trips_only_explicit_user_words"
+  ],
+  "test_harness_digest_runtime.py": [
+    "test_live_digest_reads_current_events_and_invalidates_clear",
+    "test_forget_rebuild_and_workspace_visibility",
+    "test_recall_successor_excludes_rewritten_history",
+    "test_real_retention_watermark_cuts_original_source"
+  ],
+  "test_harness_digest_wire_history.py": [
+    "test_actual_provider_frames_keep_ordinary_history_once_and_clear_it"
+  ],
+  "test_harness_display_gap_recovery.py": [
+    "test_a_rejected_display_frame_leaves_a_hole_that_only_a_snapshot_or_durable_closes",
+    "test_a_covering_snapshot_closes_the_hole_before_the_turn_ends",
+    "test_durable_fetch_closes_a_durable_sequence_hole"
+  ],
+  "test_harness_migration_cli.py": [
+    "test_module_entry_help_prints_the_migration_usage",
+    "test_module_entry_refuses_an_unknown_parameter_like_the_public_function",
+    "test_module_entry_refuses_a_directory_flag_without_a_value",
+    "test_module_entry_dry_run_emits_migration_json_lines",
+    "test_module_entry_reports_a_missing_source_with_exit_one",
+    "test_module_entry_reports_a_migration_error_as_migration_done",
+    "test_module_entry_refuses_agent_and_migrate_together",
+    "test_frozen_entry_reports_a_migration_error_as_migration_done",
+    "test_frozen_no_chat_entry_refuses_harness_migrate_in_a_real_process"
+  ],
+  "test_harness_projection.py": [
+    "test_every_registered_harness_reason_code_has_a_product_mapping",
+    "test_the_snapshot_override_reads_the_same_registry_as_the_binary"
+  ],
+  "test_harness_schedule_pipe_retirement.py": [
+    "test_process_exit_is_bounded_with_uncompleted_pipe_schedule_retirements",
+    "test_retired_close_fault_does_not_skip_other_handles",
+    "test_retired_page_release_fault_does_not_revisit_completed_io",
+    "test_native_started_then_interrupted_has_one_retirement_owner",
+    "test_interrupted_write_lease_publication_keeps_close_responsible",
+    "test_writefile_exception_preserves_the_correct_submission_boundary",
+    "test_qt_quit_does_not_wait_for_pending_schedule_disconnect_observer",
+    "test_submitted_write_fault_schedules_one_read_only_receipt_reconciliation",
+    "test_an_interrupted_reaper_relays_without_a_third_write"
+  ],
+  "test_harness_stdio_arbitration.py": [
+    "test_a_failed_handshake_never_leaves_the_child_running",
+    "test_the_real_lease_reason_from_stderr_reaches_the_transport_error"
+  ],
+  "test_harness_transport_ownership.py": [
+    "test_stdio_close_cannot_recycle_fd_after_schedule_stop_check",
+    "test_stdio_reserves_process_before_publication",
+    "test_stdio_start_after_close_does_not_spawn",
+    "test_stdio_publishes_only_a_started_stderr_worker",
+    "test_stdio_reaps_child_when_native_stderr_start_fails",
+    "test_stdio_reports_stderr_when_child_exits_before_popen_returns",
+    "test_backend_stderr_tail_and_exit_code_reach_disconnect_exception_and_disk"
+  ],
+  "test_harness_turn_scope.py": [
+    "test_the_wire_cancel_names_the_turn_when_one_is_known",
+    "test_the_wire_cancel_without_a_turn_id_keeps_the_branch_scope"
+  ],
+  "test_harness_usage_surface.py": [
+    "test_the_panel_shows_the_turns_usage_and_never_mixes_two_turns"
+  ],
+  "test_harness_workspace_identity_stdio_e2e.py": [
+    "test_workspace_rebind_survives_restart_with_one_id_in_argv_and_runtime_describe",
+    "test_workspace_id_derivation_matches_between_product_and_rust_process"
+  ],
+  "test_host_services_bridge.py": [
+    "test_the_pet_entry_point_routes_the_host_service_without_building_the_pet"
+  ],
+  "test_memory_injection_single_source.py": [
+    "test_harness_recall_uses_real_store_and_reports_revision"
+  ],
+  "test_memory_three_consumers.py": [
+    "test_a_chat_window_write_is_read_back_by_the_harness",
+    "test_one_fact_read_by_all_three_consumers",
+    "test_an_authorization_claim_cannot_get_in_through_any_consumer",
+    "test_a_credential_never_reaches_the_store",
+    "test_a_workspace_fact_does_not_leak_across_projects",
+    "test_a_moved_file_leaves_the_fact_pending_review"
+  ],
+  "test_nochat_settings_launch.py": [
+    "test_settings_process_starts_when_the_assistant_is_not_in_the_build",
+    "test_settings_process_keeps_the_assistant_surfaces_when_available"
+  ],
+  "test_overlay_app_hosts.py": [
+    "test_win_consumers_stay_safe_with_overlay_host"
+  ],
+  "test_overlay_instance_gate.py": [
+    "test_real_second_process_refused_on_overlay_topology"
+  ],
+  "test_perf_guards.py": [
+    "test_task_log_render_p95_stays_under_budget"
+  ],
+  "test_question_request_wire.py": [
+    "test_a_question_request_is_a_structured_prompt_not_an_unknown_notification",
+    "test_a_malformed_question_request_is_a_visible_notice_not_a_silent_drop",
+    "test_question_respond_writes_the_contract_params_byte_for_byte",
+    "test_question_respond_from_a_structured_request_keeps_the_full_identity",
+    "test_the_panel_draws_one_card_per_question_and_answers_on_it",
+    "test_a_real_harness_turn_asks_the_person_and_takes_the_answer"
+  ],
+  "test_scheduler_capacity_proofs.py": [
+    "test_upgrade_reconciles_only_a_proven_terminal_binding",
+    "test_cancel_first_projection_after_retention_and_restart"
+  ],
+  "test_scheduler_goal_submit.py": [
+    "test_goal_wait_controls_rpc_reply_budget_only_for_that_call",
+    "test_call_prewrite_close_is_structured_submit_not_sent",
+    "test_goal_submit_window_prewrite_closed_through_real_call_is_failed",
+    "test_goal_submit_window_write_phase_close_keeps_original_exception",
+    "test_goal_submit_window_post_write_close_through_real_call_is_unknown",
+    "test_history_invalidate_ack_callback_is_preserved_through_call",
+    "test_goal_submit_window_prewrite_backpressure_is_failed_without_any_write",
+    "test_goal_submit_window_postwrite_backpressure_remains_unknown",
+    "test_call_prewrite_backpressure_keeps_type_and_reports_not_sent",
+    "test_submit_prewrite_backpressure_keeps_type_and_reports_not_sent"
+  ],
+  "test_scheduler_h_capacity.py": [
+    "test_cancel_has_its_own_harness_source_at_capacity"
+  ],
+  "test_scheduler_harness_memory.py": [
+    "test_due_host_memory_uses_original_store_without_panel",
+    "test_offline_reminder_outbox_reconnects_and_never_replays_the_notification"
+  ],
+  "test_scheduler_host_crash.py": [
+    "test_product_scheduler_crash_and_restart_at_confirmation_boundaries"
+  ],
+  "test_scheduler_host_operations.py": [
+    "test_exit_owner_settles_card_and_queued_calls_in_real_qt_process"
+  ],
+  "test_scheduler_host_stdio.py": [
+    "test_shared_stdio_two_consumers_alternate_without_stealing_inflight_turn",
+    "test_real_reconnect_old_epoch_cannot_admit_request_or_respond_to_new_one"
+  ],
+  "test_scheduler_panel.py": [
+    "test_panel_lists_tasks_and_actions_work",
+    "test_panel_shows_empty_state_and_honesty_text",
+    "test_a_failed_save_reverts_the_toggle_and_never_starts_the_kernel",
+    "test_a_save_that_raises_is_treated_the_same_way",
+    "test_the_save_failure_warning_is_plain_text",
+    "test_a_successful_save_keeps_the_toggle_and_starts_the_kernel",
+    "test_the_settings_copy_claim_is_backed_by_the_panel",
+    "test_the_panel_creates_through_the_existing_scheduler",
+    "test_a_refusal_says_why_and_adds_no_row",
+    "test_a_time_in_the_past_is_refused_with_the_actionable_lead_time",
+    "test_new_task_is_disabled_when_the_task_file_is_unreadable",
+    "test_new_task_cannot_be_triggered_while_the_switch_is_off",
+    "test_the_panel_follows_the_create_face_not_its_own_copy_of_the_switch",
+    "test_switch_round_trip_keeps_new_task_state_honest",
+    "test_switching_mid_create_does_not_leave_a_stale_button"
+  ],
+  "test_scheduler_panel_thread_lifetime.py": [
+    "test_a_result_without_a_receiver_is_dropped_and_the_worker_never_holds_the_panel",
+    "test_a_receipt_refresh_never_reads_in_the_emitters_stack",
+    "test_a_live_panel_receives_the_creation_on_the_gui_thread"
+  ],
+  "test_scheduler_receipt_watermarks.py": [
+    "test_live_projection_and_offline_outbox_high_water"
+  ],
+  "test_scheduler_recovery_2.py": [
+    "test_two_due_reminders_recover_in_a_fresh_product_process"
+  ],
+  "test_screen_capture_actions.py": [
+    "test_continue_ask_closes_the_result_panel_before_opening_the_dialog"
+  ],
+  "test_screen_capture_ocr.py": [
+    "test_the_package_entry_serves_the_worker_flag"
+  ],
+  "test_screen_capture_result_panel.py": [
+    "test_panel_shows_copy_and_close_widgets_for_primary_text",
+    "test_copy_button_puts_the_primary_text_on_the_clipboard",
+    "test_copy_is_the_accent_button",
+    "test_secondary_slot_appears_only_for_bilingual_results",
+    "test_panel_never_steals_focus_and_esc_closes_it_without_swallowing",
+    "test_panel_docks_beside_the_anchor_and_stays_inside_the_screen",
+    "test_panel_flips_above_an_anchor_that_sits_on_the_bottom_edge",
+    "test_the_panel_lands_below_the_selection_it_came_from",
+    "test_the_selection_beats_the_anchor_and_the_screen_corner",
+    "test_empty_result_renders_without_crashing",
+    "test_panel_height_tracks_the_content",
+    "test_the_continue_button_needs_an_image_and_hands_it_over_with_the_text",
+    "test_a_loading_result_shows_the_animation_and_hides_the_actions",
+    "test_a_loading_result_actually_paints_something",
+    "test_a_loading_result_keeps_the_primary_text_it_already_has",
+    "test_the_terminal_result_stops_and_hides_the_animation",
+    "test_hiding_the_panel_stops_the_animation",
+    "test_hiding_the_card_keeps_its_round_so_a_covered_card_is_still_the_same_round",
+    "test_the_language_row_needs_both_the_flag_and_a_callback",
+    "test_switching_the_language_reports_the_key",
+    "test_the_language_row_hides_while_loading",
+    "test_close_panel_detaches_the_escape_filter_and_can_be_reused",
+    "test_panel_has_a_translucent_background_and_a_size_grip",
+    "test_the_title_bar_drags_the_panel",
+    "test_the_panel_has_no_maximum_width_cap",
+    "test_a_size_the_user_pulled_survives_the_next_result",
+    "test_light_panel_is_reachable_and_renders_the_light_palette",
+    "test_the_card_is_a_rounded_translucent_corner",
+    "test_a_rounds_identity_decides_who_rolls_and_who_may_end_it",
+    "test_consecutive_loading_cards_on_the_same_panel_are_one_round"
+  ],
+  "test_settings_stale_form_exit.py": [
+    "test_product_confirm_discard_reads_the_real_button_click",
+    "test_discard_unverified_notice_is_a_real_visible_box"
+  ],
+  "test_startup_failure_log.py": [
+    "test_normal_entry_start_writes_no_log"
+  ],
+  "test_text_copy_keyboard.py": [
+    "test_result_panel_text_view_copies_with_ctrl_c",
+    "test_result_panel_text_view_is_click_focusable"
+  ],
+  "test_todo_reminder.py": [
+    "test_panel_add_persists_item",
+    "test_panel_toggle_and_delete",
+    "test_panel_edit_updates_item_and_clears_slots",
+    "test_panel_save_failure_keeps_editor_and_draft",
+    "test_panel_save_retry_after_failure_writes_once"
+  ],
+  "test_turn_journal_context.py": [
+    "test_the_stop_button_leaves_an_end_reason_in_the_fold",
+    "test_app_exit_and_window_release_record_the_cancel_fact",
+    "test_a_provider_exception_leaves_an_end_reason_in_the_fold",
+    "test_closing_the_window_while_busy_is_not_an_interruption"
+  ],
+  "test_write_confirm_ui.py": [
+    "test_a_programmatic_click_cannot_allow",
+    "test_the_bridge_builds_the_strip_on_the_gui_thread_and_the_worker_waits",
+    "test_the_bridge_puts_the_real_target_on_the_strip",
+    "test_a_denied_click_returns_false",
+    "test_escape_removes_the_strip_from_the_page",
+    "test_taking_the_strip_away_without_an_answer_returns_false",
+    "test_a_host_that_cannot_build_the_strip_also_refuses",
+    "test_a_timeout_answers_false",
+    "test_cancel_wakes_the_waiting_worker_immediately",
+    "test_the_panel_creates_and_cancels_its_write_bridge",
+    "test_revoking_the_write_capability_while_the_strip_is_open_denies",
+    "test_a_stricter_tier_does_not_cancel_the_click",
+    "test_a_policy_provider_that_blows_up_denies"
+  ]
+}

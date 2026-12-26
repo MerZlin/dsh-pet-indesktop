@@ -240,6 +240,20 @@ class PhrasePicker:
     def __init__(self) -> None:
         self._last: dict[str, int] = defaultdict(lambda: -1)
 
+    def activity_fallback(self, name: str, label: str, values: Mapping[str, Any], mode: str, key: str) -> str:
+        """内置活动文案缺真实会话名时用简单变体；自定义模板仍正常渲染。"""
+        if mode == "custom" or values.get("sessionName"):
+            return ""
+        step = values.get("step")
+        variants = [
+            f"{name} {label}…",
+            f"{name} 正在使用 {values.get('tool')}，{label}。",
+            f"{name} {label}，已执行到第 {step} 步。" if step not in (None, "") else f"{name} {label}，请稍等。",
+        ]
+        index = (self._last[key] + 1) % len(variants)
+        self._last[key] = index
+        return variants[index]
+
     def get(self, mode: str, key: str, fallback: str, autohide=None, **values) -> str:
         """Render a built-in preset phrase (legacy / whale_maid) for an event.
 

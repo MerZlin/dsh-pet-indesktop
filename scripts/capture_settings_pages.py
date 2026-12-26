@@ -95,6 +95,9 @@ def _expand_toggle_dependencies(dialog: ModernSettingsDialog) -> None:
         dialog.collision_sound_check,
         dialog.click_sound_check,
         dialog.agent_sound_check,
+        # 跨屏的二级行（4.5 小项：跨屏后的大小）只在父开关打开时出现，
+        # 留证必须把父开关打开
+        dialog.cross_screen_check,
     ):
         toggle.setChecked(True)
     dialog.island_info_mode_select.setCurrentData("custom")
@@ -110,7 +113,13 @@ def capture(args: argparse.Namespace) -> None:
     destination = Path(args.destination).resolve()
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="desktop-pet-settings-capture-") as data_dir:
-        dialog = ModernSettingsDialog(Config(Path(data_dir)), include_ai=True)
+        _config = Config(Path(data_dir))
+        if args.seed:
+            import json as _json
+
+            for _key, _value in _json.loads(args.seed).items():
+                _config.set(_key, _value)
+        dialog = ModernSettingsDialog(_config, include_ai=True)
         dialog.resize(args.width, args.height)
         dialog.show()
         app.processEvents()
@@ -286,6 +295,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--font-scale", type=float, default=1.0)
     parser.add_argument("--extreme-copy", action="store_true")
     parser.add_argument("--expanded-toggles", action="store_true")
+    parser.add_argument(
+        "--seed", default="",
+        help="按 JSON 对象覆盖配置值（证据可复现，例如 "
+             "'{\"allow_cross_screen\": true, \"cross_screen_size_mode\": \"keep\"}'）")
     parser.add_argument("--menu-details", action="store_true")
     parser.add_argument("--interaction-details", action="store_true")
     parser.add_argument("--image-previews", action="store_true")

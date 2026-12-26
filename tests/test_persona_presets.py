@@ -90,15 +90,15 @@ def test_persona_text_custom_missing_key_formats_fallback():
     """
     import types
 
-    from pet import app as app_mod
+    from pet.services.balance import _persona_text
 
     cfg = {"dialogue_mode": "custom", "dialogue_phrases": {}}
     win = types.SimpleNamespace(cfg=types.SimpleNamespace(get=lambda k, d=None: cfg.get(k, d)))
-    assert app_mod._persona_text(win, "balance.result", "余额情况：{text}", text="99.99") == "余额情况：99.99"
+    assert _persona_text(win, "balance.result", "余额情况：{text}", text="99.99") == "余额情况：99.99"
 
     # 命中自定义 global 文案：同样填充 {text}
     cfg["dialogue_phrases"] = {"global": {"balance.result": ["自定义余额 {text}"]}, "agents": {}}
-    assert app_mod._persona_text(win, "balance.result", "余额情况：{text}", text="1.25") == "自定义余额 1.25"
+    assert _persona_text(win, "balance.result", "余额情况：{text}", text="1.25") == "自定义余额 1.25"
 
 
 def test_default_phrases_prefer_legacy_first_variant():

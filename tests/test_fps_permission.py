@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import locale
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -145,6 +146,11 @@ def test_grant_maps_exit_codes(monkeypatch, code, outcome):
     res = fp.grant(run=run, sid=SID, powershell=PS, now=lambda: 1000.0)
     assert res.outcome == outcome
     assert len(calls) == 1 and calls[0][1]["timeout"] == fp.GRANT_TIMEOUT_S
+    # issue #410：powershell 写的是控制台代码页，不声明编码时 Python 按
+    # locale.getpreferredencoding 解（中文 Windows = 936，与之一致）；这里显式写出
+    # 同一个值 + errors="replace"，只是不再让读线程抛 UnicodeDecodeError。
+    assert calls[0][1]["encoding"] == locale.getpreferredencoding(False)
+    assert calls[0][1]["errors"] == "replace"
     assert fp.granted_this_process() is (code == 0)
     inner = _decode(_decode(calls[0][0][4]).split("'-EncodedCommand','")[1].split("'")[0])
     deadline = int(1000 + fp.GRANT_TIMEOUT_S - fp.DEADLINE_MARGIN_S)

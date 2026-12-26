@@ -2,7 +2,7 @@
 """点击台词 / 绑定台词「本地语音预缓存」的聚焦回归。
 
 产品契约：
-- 注册表生成的音频按 ``text + provider.flavor(实际合成输入)`` 命名（与 ``voice_chime``
+- 注册表生成的音频按 ``text + provider.flavor(实际合成输入)`` 命名（与 ``chime``
   的报时缓存同一个 ``cache_key``）：换音色/语速/后端就换键，旧句子不会被当成已缓存；
   preflight 把音色换掉之后，键按**替换后**的音色算；
 - 命名约定 ``<配置目录>/self_talk_voice/<md5(文本 utf-8)[:16]>.<扩展名>`` 是**经典
@@ -36,7 +36,7 @@ import pytest
 from pet.voice import self_talk as stv
 from pet import tts
 from pet.config import Config
-from pet.voice_chime import cache_key
+from pet.voice.chime import cache_key
 
 # --------------------------------------------------------------- 替身与夹具
 

@@ -41,6 +41,7 @@ from .settings_widgets import ModernSelect, SettingRow, ToggleSwitch
 #: 表示控件与配置不同量纲（配置存 0~1、控件按百分比显示）。
 _ROW_DEFAULT_PATHS: dict[str, str | tuple[str, float]] = {
     "file_interpret_enabled": "file_interpret.enabled",
+    "file_interpret_sync_digest": "file_interpret.sync_digest_to_chat",
     # 主动识屏（嵌套 dict；preset 会在保存时按数值自动落为 custom）
     "proactive_enabled": "proactive_screen.enabled",
     "proactive_dry_run": "proactive_screen.dry_run",
@@ -94,6 +95,9 @@ _ROW_DEFAULT_PATHS: dict[str, str | tuple[str, float]] = {
     "self_talk": "self_talk_enabled",
     "click_sound": "click_sound_enabled",
     "click_sound_volume": ("click_sound_volume", 100),
+    # 动作专属音效（issue #344）：音量控件按百分比显示（配置 0~1）
+    "action_sound_enabled": "action_sound_enabled",
+    "action_sound_volume": ("action_sound_volume", 100),
     "click_balance": "click_show_balance",
     "click_self_talk": "click_show_self_talk",
     "click_self_talk_speak": "self_talk_speak_enabled",
@@ -114,7 +118,6 @@ _ROW_DEFAULT_PATHS: dict[str, str | tuple[str, float]] = {
     # AI 对话·联网搜索（全局 web_search 设置；默认值快照由 _config_default_data 注入）
     "web_search_enabled": "chat.web_search.enabled",
     "web_search_engine": "chat.web_search.engine",
-    "web_search_max_results": "chat.web_search.max_results",
     "web_search_fetch_pages": "chat.web_search.fetch_pages",
     # macOS 专属行（darwin 分支才构造）：行键与配置键不同名，必须显式登记
     "dock_icon": "show_dock_icon",
@@ -174,14 +177,26 @@ def _apply_control_value(control: QWidget, value) -> None:
         control.setText(str(value))
 
 
-def _row_default_value(control: QWidget, row_key: str) -> tuple[bool, object]:
-    """该行的配置默认值（按控件口径换算），返回值 ``(是否可比, 默认值)``。"""
+def _row_config_path(row_key: str) -> str | None:
+    """设置行 → 它的配置键路径（点号分隔）。没有可比默认值的行返回 ``None``。
+
+    先查显式表（行键与配置键不同名 / 不同量纲的那些），再回落「行键就是顶层键」。
+    这是行与配置键之间**唯一**的对应关系来源：模块级重置（``reset_feature_settings``）
+    与逐行默认值都从它取，不另造一份映射。
+    """
     entry = _ROW_DEFAULT_PATHS.get(row_key)
     if entry is None:
-        if row_key not in _config_default_data():
-            return False, None
-        entry = row_key
-    path, factor = entry if isinstance(entry, tuple) else (entry, 1.0)
+        return row_key if row_key in _config_default_data() else None
+    return entry[0] if isinstance(entry, tuple) else entry
+
+
+def _row_default_value(control: QWidget, row_key: str) -> tuple[bool, object]:
+    """该行的配置默认值（按控件口径换算），返回值 ``(是否可比, 默认值)``。"""
+    path = _row_config_path(row_key)
+    if path is None:
+        return False, None
+    entry = _ROW_DEFAULT_PATHS.get(row_key, path)
+    factor = entry[1] if isinstance(entry, tuple) else 1.0
     node: object = _config_default_data()
     for part in path.split("."):
         if not isinstance(node, dict) or part not in node:
@@ -193,6 +208,105 @@ def _row_default_value(control: QWidget, row_key: str) -> tuple[bool, object]:
         except (TypeError, ValueError):
             return False, None
     return True, node
+
+
+# ------------------------------------------------- 行 → 功能模块（模块级重置用）
+def _module_keys() -> dict[str, tuple[tuple[str, ...], ...]]:
+    """功能模块 → 它声明的配置键（点号分段）。
+
+    ``<id>`` 这类占位段当通配符用：逐服务商字段（``chat.providers.<id>.vision_model``）
+    在行上必然带着具体 id。不缓存：清单本身是模块级常量，但测试会 monkeypatch
+    它验依赖规则，缓存会让同一进程里出现两份真相。
+    """
+    from .features import FEATURES
+
+    return {
+        spec.id: tuple(tuple(key.split(".")) for key in spec.config_keys)
+        for spec in FEATURES.values()
+    }
+
+
+def _key_covers(key: tuple[str, ...], path: tuple[str, ...]) -> bool:
+    """模块键是否覆盖该行路径：逐段比对，键可以是路径的前缀（整棵字典登记成一档）。"""
+    if len(key) > len(path):
+        return False
+    for want, got in zip(key, path):
+        if want.startswith("<") and want.endswith(">"):
+            continue
+        if want != got:
+            return False
+    return True
+
+
+def row_feature_owner(row_key: str) -> str | None:
+    """该行归哪个功能模块；不属于任何模块返回 ``None``。
+
+    多模块都覆盖时取**最具体**的那个（键段数最多）——``chat`` 整棵字典与
+    ``chat.providers.<id>.vision_model`` 同时覆盖逐服务商行时，归视觉而不是对话；
+    段数相同按清单声明顺序取第一个（同一输入恒得同一答案）。
+    """
+    path = _row_config_path(row_key)
+    if path is None:
+        return None
+    return _owner_of(tuple(path.split(".")), _module_keys())
+
+
+def _owner_of(path: tuple[str, ...], module_keys) -> str | None:
+    """按「最具体的模块键」判归属（``path`` 是点号分段后的行配置路径）。"""
+    best: str | None = None
+    best_len = -1
+    for feature_id, keys in module_keys.items():
+        for key in keys:
+            if len(key) > best_len and _key_covers(key, path):
+                best, best_len = feature_id, len(key)
+    return best
+
+
+def owned_rows_by_feature(dialog) -> dict[str, list[SettingRow]]:
+    """本窗口里各模块**拥有、且能重置**的设置行（模块级「重置此项设置」的范围）。
+
+    判据与标记系统同一份：控件是四类受支持类型之一、且该行有可比默认值。模块停用
+    （行未构造）时该模块拿不到行——调用方据此收起入口，而不是给一个点了没反应的按钮。
+    """
+    module_keys = _module_keys()
+    grouped: dict[str, list[SettingRow]] = {}
+    for row in dialog.findChildren(SettingRow):
+        control = row.control
+        if _control_value(control) is NOT_A_SETTING_CONTROL:
+            continue
+        key = row.objectName()[len("settingRow_"):]
+        path = _row_config_path(key)
+        if path is None:
+            continue
+        owner = _owner_of(tuple(path.split(".")), module_keys)
+        if owner is None:
+            continue
+        found, _default = _row_default_value(control, key)
+        if found:
+            grouped.setdefault(owner, []).append(row)
+    return grouped
+
+
+def feature_owned_rows(dialog, feature_id: str) -> list[SettingRow]:
+    """该模块在本窗口里能重置的设置行（空 = 模块未启用或其行没有默认值）。"""
+    return owned_rows_by_feature(dialog).get(feature_id, [])
+
+
+def reset_feature_settings(dialog, feature_id: str) -> int:
+    """模块级重置：只把该模块拥有的行改回默认值，返回动了多少行。
+
+    与单项「改回默认」同一条语义（不碰 ``Config``、不新增写回路径）：控件设回默认
+    后，落盘跟**各行自己的保存时机**走——即时生效型开关立刻写盘，其余随设置窗
+    关闭的 ``_write_config`` 写回。模块停用（行不存在）时返回 0。
+    """
+    rows = feature_owned_rows(dialog, feature_id)
+    for row in rows:
+        key = row.objectName()[len("settingRow_"):]
+        found, default = _row_default_value(row.control, key)
+        if found:
+            _apply_control_value(row.control, default)
+    refresh(dialog)
+    return len(rows)
 
 
 def _values_equal(current, default) -> bool:

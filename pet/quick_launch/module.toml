@@ -1,0 +1,27 @@
+# 快捷启动模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 实现是 pet/context_menus/quick_launch.py，没有独立的代码包：声明目录按 id
+# 命名、里面只有本文件，entry 指向装载它的包。单键 quick_launch_apps
+# （上限 20 条）。
+schema_version = 1
+
+[module]
+id = "quick_launch"
+name = "快捷启动"
+desc = "在右键菜单里一键打开常用程序。"
+category = "系统"
+batch = 4
+entry = "pet.context_menus"
+
+search_aliases = ["快捷启动", "启动器", "打开程序", "launcher", "quick launch"]
+requires = []
+optional_deps = []
+menu_action_ids = ["quick_launch"]
+config_keys = ["quick_launch_apps"]
+needs_network = false
+needs_paid = false
+needs_external_process = true
+entry_names = ["「快捷启动」子菜单"]

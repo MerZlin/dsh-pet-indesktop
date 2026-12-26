@@ -4,7 +4,7 @@
 机主原话（2026-10-13，同日先验收语音页整理）：「**节日提醒页面也修整一下**」——
 照语音页那套口径做：常用项平铺，少用项折起来（可展开、默认收起），文案一句话。
 
-**为什么折叠必须做在「行」上，而不是容器嵌套**（与 ``voice_chime_tts_panel`` 同一
+**为什么折叠必须做在「行」上，而不是容器嵌套**（与 ``chime_tts_panel`` 同一
 条教训）：设置页的行会被 ``modern_settings_dialog._rebuild_domain_navigation`` 收进
 「语音」域的**一张平卡**，那一步只搬 ``SettingRow``、不搬容器——任何 QWidget 嵌套
 到那里都会散架（容器留下，行被搬走）。所以折叠只能是一个折叠头行 + ``setVisible``
@@ -15,14 +15,14 @@
 本页的四段分组标题会跟着外面的容器一起散架，整块只剩一张无标题的长卡。这里
 按 ``settings_interaction`` / ``settings_file_interpret`` 的先例，把**域卡片连同
 分段标题一次性建好并交给对话框**：分组标题（何时提醒 / 提醒哪些日子 / 怎么提醒 /
-生日 / 少用项）于是和行一起存活。对话框侧只剩一行调用。
+少用项）于是和行一起存活。对话框侧只剩一行调用。
 
 行序：卡片行序即呈现顺序（域构建期现造），折叠编排只按既有位置把整块摆正一次。
 ``SettingsCard.refresh_separators`` 只认 ``rows`` 的先后，所以布局与 ``rows`` 必须
 一起改，否则分隔线会挂到别的行上。
 
 本模块只碰可见性、行序与分组标题：**配置键、读写、调度语义、动画/音效链路一行没动**
-（都在 ``pet/festival_settings.py`` 与 ``pet/festival_service.py`` 里）。
+（都在 ``pet/festival/settings.py`` 与 ``pet/festival/service.py`` 里）。
 """
 
 from __future__ import annotations

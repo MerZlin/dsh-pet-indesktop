@@ -3,7 +3,7 @@
 
 测试口径与 ``.scratch/memory-v2/SPEC-v2a.md`` 一致：
 - 老记忆文件（无 layer/keywords）读取即 fact，且**不迁移**（盘上原样）；
-- 打分对交集、idf、覆盖率、艾宾浩斯衰减、importance 各自单调；
+- 打分对交集、idf、覆盖率、分层半衰期衰减、entry_weight（旧名 importance）各自单调；
 - top-3 的前 2 条不排除已见，第 3 条起跳过已见；
 - 首轮只注 user 快照，第二轮起才命中 fact/lesson/topic；
 - topic 连续 14 天未命中自动归档、可恢复；
@@ -43,6 +43,7 @@ from pet.chat.memory_recall import (
     rank_entries,
     recall,
     render_user_snapshot,
+    score_entry,
 )
 from pet.chat.models import ChatMessage, ChatSettings
 from pet.chat.prompt import PromptBuilder
@@ -123,6 +124,7 @@ def test_load_grouped_is_four_groups_and_newest_first(tmp_path):
             NOW + timedelta(minutes=2),
             NOW + timedelta(minutes=3),
             NOW + timedelta(minutes=4),
+            NOW + timedelta(minutes=5),
         ]
     )
     mem = ChatMemory(tmp_path / "memory.json", clock=lambda: next(ticks))
@@ -199,15 +201,29 @@ def test_coverage_favors_entry_with_fewer_unmatched_keywords():
     assert scores["focused"] > scores["diffuse"]
 
 
-def test_ebbinghaus_decay_halves_every_fourteen_days():
-    old = _entry("旧", keywords=["alpha"], updated_at=NOW - timedelta(days=HALF_LIFE_DAYS))
-    new = _entry("新", keywords=["alpha"], updated_at=NOW)
-    scores = _scores([old, new], "alpha")
-    assert scores["新"] > scores["旧"]
-    assert scores["旧"] == pytest.approx(scores["新"] * 0.5, rel=1e-6)
+def test_ebbinghaus_decay_halves_at_each_layer_half_life():
+    """艾宾浩斯衰减仍是「半衰期减半」，但半衰期按层取（W1 起不再全局 14 天）。
+
+    旧断言把 14 天写死（``HALF_LIFE_DAYS`` 全局）；W1 改成 user 180 / lesson 120 /
+    fact 30 / topic 14。断言强度不变：同层内，老一条的分数正好是新的 0.5。
+
+    这里直接打 ``score_entry``（而不是 ``rank_entries``）：后者按设计排除 user 层与
+    归档条目（超期 topic 会被判归档），拿它测四层的衰减会测不到 user 层。
+    """
+    idf = {"alpha": 1.0}
+    for layer, half_life in (("topic", HALF_LIFE_DAYS), ("fact", 30.0),
+                             ("lesson", 120.0), ("user", 180.0)):
+        old = _entry("旧", layer=layer, keywords=["alpha"],
+                     updated_at=NOW - timedelta(days=half_life))
+        new = _entry("新", layer=layer, keywords=["alpha"], updated_at=NOW)
+        old_score = score_entry(old, {"alpha"}, idf, now=NOW, avgdl=1.0)
+        new_score = score_entry(new, {"alpha"}, idf, now=NOW, avgdl=1.0)
+        assert new_score > old_score, layer
+        assert old_score == pytest.approx(new_score * 0.5, rel=1e-6), layer
 
 
 def test_importance_manual_and_lesson_are_weighted():
+    """旧名保留：``importance`` 现在是多维权重，这两条相对顺序必须不变。"""
     auto = _entry("自动", keywords=["alpha"], source="auto")
     manual = _entry("手动", keywords=["alpha"], source="manual")
     lesson = _entry("教训", layer="lesson", keywords=["alpha"], source="auto")
@@ -313,11 +329,22 @@ def test_single_char_is_gated_but_shared_common_word_is_relative():
 
 
 def test_zero_score_entry_is_never_injected():
-    """v2f N2：衰减下溢成 0 分的条目（score <= 0）永不进入注入段。"""
-    ancient = _entry(
-        "论文", keywords=["论文"], updated_at=NOW - timedelta(days=20000))
-    assert rank_entries([ancient], "论文", now=NOW) == []
-    assert recall([ancient], "论文", now=NOW).entries == ()
+    """v2f N2：**真正下溢成 0** 的条目永不进入注入段。
+
+    批 10C/Astra P2：只对展示因子舍入、不对排序分数 round 到 9 位；否则
+    450 天前的手钉条目会被压成 0 而永久失去召回。这里用 200000 天（真下溢）
+    守住“score <= 0 不注入”，另用 450 天确认极小正分仍可检索。
+    """
+    underflow = _entry(
+        "论文", keywords=["论文"],
+        updated_at=NOW - timedelta(days=200000))
+    assert rank_entries([underflow], "论文", now=NOW) == []
+    assert recall([underflow], "论文", now=NOW).entries == ()
+
+    old_but_positive = _entry(
+        "论文旧事", keywords=["论文"],
+        updated_at=NOW - timedelta(days=450))
+    assert rank_entries([old_but_positive], "论文", now=NOW) != []
 
 
 def test_relative_threshold_prunes_entries_below_quarter_of_best():
@@ -522,14 +549,18 @@ def test_recall_empty_hit_does_not_render_placeholder():
 
 
 def test_archived_topic_excluded_from_recall():
+    # P2（SPEC-v2c-dream §3）：手动钉的 topic 不再隐性超期归档，隐式归档的
+    # 样本必须用自动来源——被测语义（归档条目不参与命中）不变。
     stale = _entry(
         "旧话题",
         layer="topic",
+        source="auto",
         keywords=["bug"],
         updated_at=NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1),
         last_hit_at=(NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1)).isoformat(),
     )
-    fresh = _entry("新话题", layer="topic", keywords=["bug"], updated_at=NOW)
+    fresh = _entry("新话题", layer="topic", source="auto",
+                   keywords=["bug"], updated_at=NOW)
     assert is_archived(stale, NOW) is True
     assert is_archived(fresh, NOW) is False
     result = recall([stale, fresh], "bug", now=NOW)
@@ -538,14 +569,17 @@ def test_archived_topic_excluded_from_recall():
 
 
 def test_archive_stale_topics_only_touches_topics():
+    # 自动来源（P2：manual topic 不再自动归档）
     stale_topic = _entry(
         "话题",
         layer="topic",
+        source="auto",
         updated_at=NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1),
     )
     old_fact = _entry(
         "事实",
         layer="fact",
+        source="auto",
         updated_at=NOW - timedelta(days=TOPIC_ARCHIVE_DAYS + 1),
     )
     assert archive_stale_topics([stale_topic, old_fact], NOW) is True
@@ -561,7 +595,10 @@ def test_topic_auto_archive_persists_via_product_path(tmp_path):
     """
     path = tmp_path / "memory.json"
     first = ChatMemory(path, clock=lambda: NOW)
-    entry, _ = first.add("那个 Bug", layer="topic")
+    # 自动来源（P2：manual topic 不再自动归档）
+    assert first.apply_ops([{"op": "ADD", "text": "那个 Bug", "layer": "topic"}],
+                           source="auto") is True
+    entry = first.load()[0]
     later = NOW + timedelta(days=TOPIC_ARCHIVE_DAYS + 1)
     later_mem = ChatMemory(path, clock=lambda: later)
     payload = memory_payload(later_mem, True)
@@ -588,7 +625,9 @@ def test_note_recalled_empty_ids_archive_via_internal_api(tmp_path):
     """F 补充：覆盖内部异步批量 API——空命中同样触发归档巡检并最终落盘。"""
     path = tmp_path / "memory.json"
     first = ChatMemory(path, clock=lambda: NOW)
-    entry, _ = first.add("那个 Bug", layer="topic")
+    assert first.apply_ops([{"op": "ADD", "text": "那个 Bug", "layer": "topic"}],
+                           source="auto") is True
+    entry = first.load()[0]
     later = NOW + timedelta(days=TOPIC_ARCHIVE_DAYS + 1)
     later_mem = ChatMemory(path, clock=lambda: later)
     later_mem.note_recalled([])
@@ -632,8 +671,10 @@ def test_note_hits_reports_all_injected_layers(tmp_path):
     }
     assert persisted[fact["id"]]["hits"] == 2
     assert persisted[lesson["id"]]["hits"] == 2
-    # last_hit_at 仍只刷新 topic（分层纪律不变）
-    assert "last_hit_at" not in persisted[fact["id"]]
+    # P5（SPEC-v2c-dream §3）：last_hit_at 扩到所有层——fact 的活跃时间
+    # （fact 软封存的唯一判据）就来自这里，基线"只给 topic 写"是实现缺口。
+    assert "last_hit_at" in persisted[fact["id"]]
+    assert "last_hit_at" in persisted[lesson["id"]]
 
 
 # ---------------------------------------------------------------- 手动钉四前缀

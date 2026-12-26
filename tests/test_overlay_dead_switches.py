@@ -7,9 +7,9 @@
 test_overlay_golden_spin_click.py / test_overlay_music_sing.py。
 
 每条对应一条「旧语义 → overlay 落点」：
-- a) ``shift_drag``：未按 SHIFT 的按下不进拖拽 grab（window.py:3172-3181）；
-- b) ``lock_position``：锁定后不可拖动，点击互动保留（window.py:3126-3133）；
-- c) ``pet_opacity``：整 overlay 不透明度（window.py:3853-3857/4134-4146）。
+- a) ``shift_drag``：未按 SHIFT 的按下不进拖拽 grab（legacy ``window.py``）；
+- b) ``lock_position``：锁定后不可拖动，点击互动保留（legacy ``window.py``）；
+- c) ``pet_opacity``：整 overlay 不透明度（legacy ``window.py::set_pet_opacity`` / overlay ``overlay_window.py::OverlayWindow.apply_opacity``）。
 
 纪律：offscreen；同步直调事件处理器与 handler，不起真实 QTimer、不 sleep
 赌时序（AGENTS.md 时序测试纪律）。

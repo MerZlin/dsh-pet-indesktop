@@ -35,6 +35,7 @@ seam——``pet/screen_capture/actions.py::_resolve_engine`` 用 ``importlib`` �
 
 from __future__ import annotations
 
+import ast
 import re
 from pathlib import Path
 
@@ -103,24 +104,58 @@ def test_product_side_gate_reads_the_module_out_of_the_bundle(script):
     assert text.index("verify_rapidocr_models.py --app-dir") > anchor
 
 
+def _engine_static_imports_at_module_level(text: str) -> list[str]:
+    """模块**顶层**指向引擎的 import 语句（函数体内的惰性 import 不算）。
+
+    为什么按 AST 而不是正则（2026-11-18 修正）：旧实现用 `^\\s*from ... import ocr`
+    这类多行正则，**连函数体内的惰性 import 一起误伤**——`pet/document_worker.py` 在几个
+    取模型摘要的函数里 `from pet.screen_capture import ocr`，运行时是惰性的、启动时引擎
+    根本不会被拉起来，却把这条守卫判红了。守卫要拦的是"**import 这个模块就把引擎拉起来**"，
+    那只有顶层语句才会发生。
+    """
+    offenders: list[str] = []
+    tree = ast.parse(text)
+    for node in tree.body:  # 只看顶层：函数/类体内的 import 是惰性的
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            names = {alias.name for alias in node.names}
+            if module == "pet.screen_capture.ocr" or (
+                    module == "pet.screen_capture" and "ocr" in names):
+                offenders.append(f"line {node.lineno}: from {module} import {sorted(names)}")
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "pet.screen_capture.ocr":
+                    offenders.append(f"line {node.lineno}: import {alias.name}")
+    return offenders
+
+
+def test_the_engine_import_guard_tells_module_level_from_lazy():
+    """守卫自己要有正反例：顶层 import 必须被抓，函数体内 import 必须放过。
+
+    这条是给下一个人看的：把上面那条守卫改松/改紧都要过它。
+    """
+    module_level = "from pet.screen_capture import ocr\n"
+    lazy = "def f():\n    from pet.screen_capture import ocr\n    return ocr\n"
+    dotted = "import pet.screen_capture.ocr\n"
+
+    assert _engine_static_imports_at_module_level(module_level), "顶层 import 必须被抓到"
+    assert _engine_static_imports_at_module_level(dotted), "点号形式也要抓到"
+    assert _engine_static_imports_at_module_level(lazy) == [], "函数体内的惰性 import 必须放过"
+    assert _engine_static_imports_at_module_level("import os\n") == []
+
+
 def test_no_module_under_pet_statically_imports_the_engine():
-    """动态 seam 的前提：``pet/`` 下没有静态 import 指向引擎模块。
+    """动态 seam 的前提：``pet/`` 下**顶层**没有 import 指向引擎模块。
 
     这条断言看着像"限制写法"，其实是**提醒**：它不是不许改，而是"改了也别删那条
-    --hidden-import"（见 :data:`STATIC_IMPORT_HINT`）。
+    --hidden-import"（见 :data:`STATIC_IMPORT_HINT`）。判据只看模块顶层语句，函数体内
+    的惰性 import 合法——那不会让引擎在启动时被拉起来。
     """
-    patterns = (
-        re.compile(r"^\s*from\s+\.ocr\s+import\b", re.MULTILINE),
-        re.compile(r"^\s*from\s+pet\.screen_capture\.ocr\s+import\b", re.MULTILINE),
-        re.compile(r"^\s*from\s+pet\.screen_capture\s+import\s+ocr\b", re.MULTILINE),
-        re.compile(r"^\s*from\s+\.\s+import\s+ocr\b", re.MULTILINE),
-        re.compile(r"^\s*import\s+pet\.screen_capture\.ocr\b", re.MULTILINE),
-    )
     offenders: list[str] = []
     for path in sorted((REPO / "pet").rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if any(pattern.search(text) for pattern in patterns):
-            offenders.append(path.relative_to(REPO).as_posix())
+        hits = _engine_static_imports_at_module_level(path.read_text(encoding="utf-8"))
+        if hits:
+            offenders.append(f"{path.relative_to(REPO).as_posix()}（{'; '.join(hits)}）")
 
     assert offenders == [], STATIC_IMPORT_HINT + f"（命中：{', '.join(offenders)}）"
 

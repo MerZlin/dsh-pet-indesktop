@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import subprocess
@@ -21,6 +22,8 @@ from pathlib import Path
 from typing import Callable
 
 from . import __version__
+from . import http_util
+from . import platform_facts
 
 APP_VERSION = __version__
 REPO = 'MerZlin/dsh-pet-indesktop'
@@ -50,17 +53,19 @@ _MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 _MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024
 
 
-class _TrustedRedirect(urllib.request.HTTPRedirectHandler):
+class _TrustedRedirect(http_util.SafeRedirectHandler):
     """逐跳校验重定向：初始 URL 过白名单不够——重定向目标也必须 https +
     白名单主机，不许被跳板带到别的源（素材镜像 host 进白名单后，这条
     就是防"镜像当跳板"的闸）。
+
+    策略本体（限跳数、禁止 https→http 降级、跨源剥敏感头）在
+    :class:`pet.http_util.SafeRedirectHandler`：那是网络公共层里**唯一**一份，
+    这里只把"可信主机"这一条接上去（每一跳都要过 ``_trusted_https_url``）。
     """
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _trusted_https_url(newurl):
-            raise urllib.error.HTTPError(
-                req.full_url, code, f"重定向目标不在可信白名单: {newurl}", headers, fp)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    def __init__(self) -> None:
+        super().__init__(max_redirects=http_util.DEFAULT_MAX_REDIRECTS,
+                         allow=_trusted_https_url)
 
 
 def trusted_urlopen(req_or_url, *, timeout: float):
@@ -97,6 +102,90 @@ def _trusted_https_url(url: str) -> bool:
             return f'/{REPO}/' in parsed.path or parsed.path.startswith(f'/{REPO}/releases/')
         return True
     return False
+
+
+#: GitHub API 根（"换签名直链"用）。模块级常量：测试可以整条指到本地假 API。
+_GITHUB_API_ROOT = 'https://api.github.com'
+#: ``https://github.com/<owner>/<repo>/releases/download/<tag>/<asset>``
+_RELEASE_PATH_RE = re.compile(r'\A/([^/]+)/([^/]+)/releases/download/([^/]+)/([^/]+)/?\Z')
+#: 换来的直链允许落在哪些域：必须仍是可信下载域（不许把跳板换到别处）。
+_CDN_HOSTS = frozenset({
+    'release-assets.githubusercontent.com',
+    'objects.githubusercontent.com',
+    'github-releases.githubusercontent.com',
+})
+
+
+def release_parts(url: str) -> tuple[str, str, str, str] | None:
+    """从 Release 下载链接里取 ``(owner, repo, tag, asset)``；不是这种链接返回 None。"""
+    parsed = urllib.parse.urlparse(str(url))
+    if parsed.scheme.lower() != 'https':
+        return None
+    if (parsed.hostname or '').lower() != 'github.com':
+        return None
+    match = _RELEASE_PATH_RE.match(parsed.path or '')
+    if match is None:
+        return None
+    return tuple(urllib.parse.unquote(item) for item in match.groups())  # type: ignore[return-value]
+
+
+def resolve_github_asset(url: str, *, timeout: float = 12.0) -> str:
+    """把 github.com 的 Release 链接换成**签名 CDN 直链**；换不到就原样返回。
+
+    **为什么需要这一步**：下载实际走的是
+    ``github.com/.../releases/download/...`` → 302 → ``release-assets.githubusercontent.com``。
+    在部分网络里第一跳（github.com）TCP 直接被吞，进度条就永远停在"正在连接…"；
+    而 ``api.github.com`` 与 CDN 都可达。走 API 拿一次 302 的 Location，等于把
+    "连不上的那一跳"换成"连得上的那一跳"——**字节完全一样**（同一个 asset，同样的
+    大小与 SHA-256 复核），所以解析失败/结果不可信时逐字节回落到原 URL 是安全的。
+
+    签名地址有时效，所以每次下载前现取、不落盘。任何一步失败都回落原链接，
+    绝不让"加速"变成新的失败点。
+    """
+    parts = release_parts(url)
+    if parts is None:
+        return str(url)
+    owner, repo, tag, asset_name = parts
+    try:
+        release_url = (f'{_GITHUB_API_ROOT}/repos/{urllib.parse.quote(owner)}/'
+                       f'{urllib.parse.quote(repo)}/releases/tags/{urllib.parse.quote(tag)}')
+        request = urllib.request.Request(release_url, headers={
+            'Accept': 'application/vnd.github+json', 'User-Agent': _USER_AGENT})
+        with trusted_urlopen(request, timeout=timeout) as response:
+            raw = response.read(_MAX_MANIFEST_BYTES + 1)
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            return str(url)
+        payload = json.loads(raw.decode('utf-8'))
+        assets = payload.get('assets') if isinstance(payload, dict) else None
+        asset_id = next(
+            (int(item['id']) for item in assets or ()
+             if isinstance(item, dict) and str(item.get('name') or '') == asset_name),
+            None)
+        if asset_id is None:
+            return str(url)
+        asset_request = urllib.request.Request(
+            f'{_GITHUB_API_ROOT}/repos/{urllib.parse.quote(owner)}/'
+            f'{urllib.parse.quote(repo)}/releases/assets/{asset_id}',
+            headers={'Accept': 'application/octet-stream', 'User-Agent': _USER_AGENT,
+                     'Range': 'bytes=0-0'})
+        # 让 urllib 跟完 302，只取最终地址：CDN 那边回 206、只发 1 个字节。
+        with trusted_urlopen(asset_request, timeout=timeout) as response:
+            # `opener.open` 把最终地址写在 `.url`（跟完 302 之后的那一条）；
+            # `addinfourl` 形态才需要 `geturl()`。
+            final = str(getattr(response, 'url', '') or '')
+            if not final and hasattr(response, 'geturl'):
+                final = str(response.geturl() or '')
+    except Exception as exc:  # noqa: BLE001 - 解析失败一律回落原链接
+        logging.getLogger(__name__).info(
+            '更新包直链解析失败（回落原链接）：host=api.github.com type=%s',
+            type(exc).__name__)
+        return str(url)
+    parsed = urllib.parse.urlparse(final)
+    if (parsed.scheme.lower() != 'https'
+            or (parsed.hostname or '').lower() not in _CDN_HOSTS):
+        logging.getLogger(__name__).info('更新包直链解析结果不在可信 CDN 域，回落原链接')
+        return str(url)
+    return final
 
 
 def _asset_details(name: str, value) -> dict | None:
@@ -207,7 +296,7 @@ def is_newer(latest_tag: str, current: str = APP_VERSION) -> bool:
 
 def select_windows_installer(release: dict, *, include_chat: bool = True) -> dict | None:
     """按当前 Windows 构建变体选择 Inno Setup 安装包。"""
-    if os.name != 'nt' or not isinstance(release, dict):
+    if not platform_facts.is_windows() or not isinstance(release, dict):
         return None
     wanted = 'dsh-pet-standalone-webm-chat-setup.exe' if include_chat else 'dsh-pet-standalone-webm-setup.exe'
     details = (release.get('asset_details') or {}).get(wanted)
@@ -243,6 +332,18 @@ def download_asset(
     target_dir = Path(target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     final_path = target_dir / _safe_filename(asset.get('name') or 'dsh-pet-update.exe')
+    #: GitHub Release 的 `github.com/.../releases/download/...` 先换成签名 CDN 直链
+    #: （见 :func:`resolve_github_asset`）；**原 URL 一定留在候选表里**——解析失败、
+    #: CDN 不可信或 CDN 这条也不好用时就逐字节回落到它（同一个 asset、同一份
+    #: size/SHA-256，两条路下下来的字节必须相同）。
+    candidates: list[str] = []
+    for url in urls:
+        resolved = resolve_github_asset(url, timeout=min(12.0, max(1.0, float(timeout))))
+        if resolved and resolved != url and resolved not in candidates:
+            candidates.append(resolved)
+        if url not in candidates:
+            candidates.append(url)
+    urls = candidates
     errors = []
     for url in urls:
         if not _trusted_https_url(url):
@@ -287,13 +388,13 @@ def download_asset(
 
 def can_auto_install() -> bool:
     """仅冻结的 Windows 安装版允许自动拉起安装器。"""
-    return os.name == 'nt' and bool(getattr(__import__('sys'), 'frozen', False))
+    return platform_facts.is_windows() and bool(getattr(__import__('sys'), 'frozen', False))
 
 
 def start_installer(installer_path: str | os.PathLike) -> None:
     """启动 Inno Setup 安装器；调用方随后退出当前应用。"""
     path = str(Path(installer_path).resolve())
-    if os.name != 'nt':
+    if not platform_facts.is_windows():
         raise RuntimeError('当前平台不支持自动安装，请打开下载页手动更新。')
     if not Path(path).is_file():
         raise FileNotFoundError(path)

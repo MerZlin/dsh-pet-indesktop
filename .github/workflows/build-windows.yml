@@ -79,12 +79,25 @@ jobs:
       - name: Install Inno Setup
         run: choco install innosetup -y --no-progress
 
+      # 编译器的位置只由这一步定一次：choco 把它装在 Program Files (x86)\Inno Setup 6。
+      # 路径写进 $env:INNO_ISCC，正是构建脚本 Find-ISCC 认的第二个来源（-ISCC >
+      # $env:INNO_ISCC > PATH > Program Files 的 6.x|7.x）。定位放在这里而不是等
+      # 30 分钟的构建跑完、脚本收尾时才找：环境一变就在构建之前硬失败。
+      - name: Resolve ISCC path
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found: $iscc (choco layout changed?)" }
+          Write-Host "==> ISCC: $iscc ($((Get-Item $iscc).VersionInfo.ProductVersion))"
+          "INNO_ISCC=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
       # choco 的 innosetup 包不带 ChineseSimplified.isl（官方安装包才附带），
       # 缺少该文件 .iss 编译会失败，从 issrc 仓库取回。
       - name: Fetch ChineseSimplified language file
         shell: pwsh
         run: |
-          $langDir = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\Languages'
+          $langDir = Join-Path (Split-Path -Parent $env:INNO_ISCC) 'Languages'
+          if (-not (Test-Path $langDir)) { throw "language dir missing: $langDir" }
           Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl' -OutFile (Join-Path $langDir 'ChineseSimplified.isl')
 
       # 与 Linux/macOS 一致：构建前先跑测试套件，避免发布损坏产物。
@@ -148,47 +161,20 @@ jobs:
         shell: bash
         run: python scripts/prepare_frameseq_bundle.py --character shenshen --include ""
 
-      # 与上游发布一致：只构建 webm 两个变体（GIF 包体约 800 MB，不发布）
-      - name: Build onedir variants
+      # 与上游发布一致：只构建 webm 两个变体（GIF 包体约 800 MB，不发布）。
+      # -Installer：安装包也由同一个脚本编译。身份（短名 / exe 名 / onedir / AppId /
+      # 显示名 / 版本号）只有 build_onedir.ps1 的 $variants 一份，CI 不再手抄第二份
+      # /D 参数表——2026-10-31 之前这里手抄的 $chat/$webm 与脚本各自演化，最后连
+      # 变体身份都和「提示指向不存在的 .iss」脱节。ISCC 由上面两步定位并放进
+      # $env:INNO_ISCC，脚本找不到时直接抛错，不会静默产出一个没有 setup.exe 的 run。
+      - name: Build onedir variants and installers
         shell: pwsh
         run: |
           foreach ($VARIANT in 'webm-chat', 'webm') {
             Write-Host "==> building $VARIANT"
-            & "$env:GITHUB_WORKSPACE\scripts\build_onedir.ps1" -Variant $VARIANT
+            & "$env:GITHUB_WORKSPACE\scripts\build_onedir.ps1" -Variant $VARIANT -Installer
             if ($LASTEXITCODE -ne 0) { throw "$VARIANT build failed" }
           }
-
-      # 参数用数组 splatting 传递：行首 /D... 会被 pwsh 当作除法运算符，
-      # 含括号的显示名（如 "(WebM)"）会触发子表达式解析而报 ParserError。
-      # 版本号从 pet/__init__.py 的 __version__ 单一来源读取，避免与
-      # updater 更新检测基准漂移。
-      - name: Compile installers (Inno Setup)
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path 'pet\__init__.py' -Pattern "__version__ = '([^']+)'").Matches[0].Groups[1].Value
-          Write-Host "==> AppVersion from __version__: $version"
-          # webm-chat 用 .iss 的默认 AppId / 显示名，但版本必须显式传：.iss 里
-          # MyAppVersion 是硬编码默认值，不传就会与 pet/__init__.py 单一来源漂移。
-          $chat = @(
-            "/DMyAppVersion=$version",
-            'packaging\dsh-pet.iss'
-          )
-          & ISCC.exe @chat
-          if ($LASTEXITCODE -ne 0) { throw "ISCC webm-chat failed" }
-          # webm 用与 webm-chat 不同的 AppId（docs/ONEDIR_PACKAGING.md 记载的
-          # {{ED2590E4-A968-4E8D-B7C4-75DFE012D0E9}}）：两个安装包共用 AppId 会
-          # 互装覆盖对方的卸载登记。
-          $webm = @(
-            '/DMyAppShortName=dsh-pet-standalone-webm',
-            '/DMyAppExeName=dsh-pet-standalone-webm.exe',
-            '/DMyAppDir=..\dist-onedir\dsh-pet-standalone-webm',
-            '/DMyAppId={{ED2590E4-A968-4E8D-B7C4-75DFE012D0E9}',
-            '/DMyAppDisplay=dsh-pet-standalone (WebM)',
-            "/DMyAppVersion=$version",
-            'packaging\dsh-pet.iss'
-          )
-          & ISCC.exe @webm
-          if ($LASTEXITCODE -ne 0) { throw "ISCC webm failed" }
           Get-ChildItem dist-onedir\*-setup.exe | ForEach-Object { Write-Host $_.Name $_.Length }
 
       # 产物默认不上传：手动 dispatch 是验证用途，往公共仓库 Actions 堆大产物

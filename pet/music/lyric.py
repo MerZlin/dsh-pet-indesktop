@@ -40,10 +40,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 log = logging.getLogger(__name__)
+
+# 歌词提前量（秒）的默认值与可调范围。实机实测歌词比音频晚不到 1 秒；
+# 用户明确表示宁可歌词早、不能接受歌词晚，故默认提前 1 秒。
+# 允许负值：如果某些播放器反而偏早，用户可往回调。
+LYRIC_LEAD_SECONDS = 1.0
+LEAD_MIN_SECONDS = -2.0
+LEAD_MAX_SECONDS = 3.0
 
 # 缓存条目上限：按实测量级约 10 KB/首，2000 首 ≈ 21 MB。
 CACHE_LIMIT = 2000
@@ -52,7 +59,14 @@ HTTP_TIMEOUT = 8.0
 # 缓存格式版本：解析逻辑变更时可据此失效旧缓存。
 # v2：新增 instrumental 标记。v1 缓存把纯音乐的占位文案（"纯音乐，请欣赏"）
 # 当成正常歌词存了下来，必须作废重取，否则会被当作有词曲目放起唱歌动画。
-_CACHE_VERSION = 2
+# v3：质量判据补上罗马化（拼音/罗马音）判定。v2 及更早缓存里存过**拼音版**
+# 歌词（lrclib 绕过质量闸时它胜出并被落盘），不作废就会一直读中它、绕开本次
+# 修复。老条目作废的代价只是每首歌重取一次。
+# 缓存条目后来又多了 ``source_title`` / ``source_artist``（出处，回读复验用，
+# 见 `_cache_entry_matches_request`），但**不升版本**：v2 是已发布版本写下的，
+# v3 已经让它们全部 miss；没有出处的 v3 条目只可能来自未发布的开发构建，而
+# "缺字段就作废"等于再让所有正常用户白重取一次，收益为零。
+_CACHE_VERSION = 3
 
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -87,10 +101,25 @@ class Lyrics:
 
     ``instrumental`` 表示**纯音乐**：曲目本身没有歌词（配乐 / OST / 演奏曲）。
     调用方据此不显示歌词、也不播唱歌动画——纯音乐没有可唱的句子。
+
+    ``romanized`` 表示这些行是原文的**罗马化转写**（拼音 / 罗马音），不是原文。
+    它仍然可以显示（全部源只有它时照旧出词），但**不许压过**任何原文歌词：
+    排序见 :func:`_best_found`，判据见 :func:`_looks_romanized`。
+
+    ``source_title`` / ``source_artist`` 是**源自己说**它这次返回的是哪首歌
+    （出处）。它们只服务一件事：缓存回读时证明正文与请求仍是同一首歌
+    （见 :func:`_cache_entry_matches_request`，issue #460）。空 = 这次没有出处，
+    不可复验。
+
+    出处不参与相等比较（``compare=False``）：两首歌词"相等"说的是交付的内容
+    相同，出处是标签，不是内容。
     """
 
     lines: tuple[LyricLine, ...] = ()
     instrumental: bool = False
+    romanized: bool = False
+    source_title: str = field(default="", compare=False)
+    source_artist: str = field(default="", compare=False)
 
     def __bool__(self) -> bool:
         # 纯音乐（lines 为空、instrumental=True）也是**有效结果**：
@@ -179,6 +208,46 @@ def _cache_path(title: str, artist: str) -> Path:
     return cache_dir() / f"{digest}.json"
 
 
+def _cache_entry_matches_request(lyrics: Lyrics, title: str, artist: str) -> bool:
+    """这条缓存正文的**出处**与本次请求还算不算"同一首歌的候选"（issue #460）。
+
+    缓存键只有 ``(title, artist)``，而同一歌手会有很多首歌：一次错误命中
+    （同歌手另一首排在搜索前面）落盘之后，键是对的、正文是别人的，回读永远
+    发现不了，于是那首错歌词会被永久复用。所以落盘时把源自己回报的曲名/歌手
+    记下来，回读把它当成"又来了一条候选"，交给**新鲜查询那个函数**
+    （:func:`_rank_candidates`：同一套阈值、同一套歌手资格）再判一次——还是
+    胜出，就照常命中；判不下来，就按 miss 交回 :func:`fetch_lyrics` 重取。
+    不在这里另立第二套相似度或第二个阈值。
+
+    出处只有曲名/歌手两维（源回报的就这两样），所以复验也只在这两维上做；
+    专辑/时长在条目里没有记录，`_candidate_score` 会按"缺字段不参与归一"把
+    它们排除在自己的分母外。
+
+    没有出处（本判据落地前写的条目、或 lrclib 那种一问一答的精确查询源）不判：
+    **不可复验不等于不可信**——拿"缺字段"作废旧缓存等于再升一次版本，白让所有
+    正常用户重取一遍（v3 已经作废过 v4.4.0 的全部错缓存）。出处只有一半（源没报
+    歌手）同样不判。
+
+    已知取舍：源回报的曲名与采样标题**完全没有共同字**时（跨语言译名一类），
+    条目永远按 miss 处理——内容是对的，代价是每次播放重取一遍。宁可多打一次
+    请求，也不交付别人那首歌的歌词。
+    """
+    if not lyrics.source_title or not lyrics.source_artist:
+        return True
+    best, _eligible = _rank_candidates(
+        [
+            _Candidate(
+                song_id=None,
+                title=lyrics.source_title,
+                artist=lyrics.source_artist,
+            )
+        ],
+        title,
+        artist,
+    )
+    return best is not None
+
+
 def _read_cache(title: str, artist: str) -> Lyrics | None:
     path = _cache_path(title, artist)
     try:
@@ -194,7 +263,30 @@ def _read_cache(title: str, artist: str) -> Lyrics | None:
         instrumental = bool(data.get("instrumental"))
         if not lines and not instrumental:
             return None
-        return Lyrics(lines=lines, instrumental=instrumental)
+        # `romanized` 是**结果质量**的一部分（排序见 `_best_found`），必须跟着缓存走：
+        # 丢了它，拼音版就会被当成原文，靠源优先级压住真正的中文歌词。
+        # 旧缓存没有这个字段（写入方曾经只存 lines/instrumental）：用**同一套**判据
+        # 从缓存行重建——默认 False 等于把拼音当原文，那正是要修的缺陷。
+        if "romanized" in data:
+            romanized = bool(data["romanized"])
+        else:
+            romanized = _looks_romanized(list(lines))
+        lyrics = Lyrics(
+            lines=lines,
+            instrumental=instrumental,
+            romanized=romanized,
+            source_title=str(data.get("source_title") or ""),
+            source_artist=str(data.get("source_artist") or ""),
+        )
+        if not _cache_entry_matches_request(lyrics, title, artist):
+            # 不删这条（删不删都只是"下次还得重取"，删掉反而丢掉排查现场）：
+            # 留着它，下次取词成功时同一个键会被正文正确的条目覆盖。
+            log.debug(
+                "歌词缓存正文与请求不一致，按未命中重取：请求 %r/%r，缓存出自 %r/%r",
+                title, artist, lyrics.source_title, lyrics.source_artist,
+            )
+            return None
+        return lyrics
     except Exception:
         log.debug("读取歌词缓存失败: %s", path, exc_info=True)
         return None
@@ -213,6 +305,12 @@ def _write_cache(title: str, artist: str, lyrics: Lyrics, limit: int | None = No
                     "artist": artist,
                     "fetched_at": time.time(),
                     "instrumental": bool(lyrics.instrumental),
+                    # 质量标记与歌词一起落盘：读侧要靠它把转写排在原文之后。
+                    "romanized": bool(lyrics.romanized),
+                    # 出处也一起落盘：读侧拿它复验正文是不是这次请求的那首歌
+                    # （:func:`_cache_entry_matches_request`）。空 = 这个源没回报。
+                    "source_title": lyrics.source_title,
+                    "source_artist": lyrics.source_artist,
                     "lines": [[line.at, line.text] for line in lyrics.lines],
                 },
                 ensure_ascii=False,
@@ -595,13 +693,260 @@ def _name_matches(candidate: str, wanted: str) -> bool:
     return any(pa == pb for pa in raw_a for pb in raw_b)
 
 
-def _as_lyrics(lines: list[LyricLine]) -> Lyrics | None:
-    """把解析出的行包成 :class:`Lyrics`；空结果视为"这个源没命中"。"""
+# ---------------------------------------------------------------- 候选打分
+#
+# 两个搜索型源（QQ / 网易云）返回的都是**一列候选**。它们此前都是"取第一个
+# 歌手名命中"——``_name_matches`` 一为真就立刻拿这个候选去取词，**标题根本没有
+# 参与比较**。实机可见三类误配（红测试见 ``tests/test_music_lyric_candidate_score.py``）：
+#
+# 1. 同一歌手的**另一首**歌排在前面 → 拿走那首歌的歌词（唱的不是放的歌）；
+# 2. 同名翻唱排在原唱前面，而它的歌手字段里"提到了"原唱（"某某（原唱：周杰伦）"、
+#    "某某/周杰伦"）→ 子串命中 → 拿走翻唱那份（专辑、时长都对不上）；
+# 3. 字段贫瘠但标题与歌手全对的老接口形态（没有专辑/时长）因此永远轮不到。
+#
+# 所以资格与排序分开：
+#
+# - **资格**仍是 :func:`_name_matches`（歌手对不上 = 不是这首歌），口径一字不改；
+# - **排序**按标题 / 歌手 / 专辑 / 时长四个字段的相似度加权。缺失字段**不参与
+#   归一**（重归一）：只给歌名与歌手的候选不会被当成"不完整"而扣分；
+# - **阈值**：加权总分低于 :data:`_MATCH_THRESHOLD` 就按"这个源没命中"处理。
+#   宁缺勿错——拿别的歌的歌词比没有歌词更糟（后者会落到下一个源）。
+_TITLE_WEIGHT = 0.45
+_ARTIST_WEIGHT = 0.35
+_ALBUM_WEIGHT = 0.10
+_DURATION_WEIGHT = 0.10
+
+# 总分阈值：只靠歌手命中（标题/专辑/时长都对不上）时落在 0.35~0.44，过不了线；
+# 标题与歌手都对（或只差多歌手写法）时 ≥0.85。0.5 正好把"同一首歌的另一个
+# 版本"与"另一首歌"分开。
+_MATCH_THRESHOLD = 0.5
+
+# 时长口径：与正在播的那首相差在这个范围内算完全一致（编码/推送误差）。
+_DURATION_TOLERANCE_SECONDS = 2.0
+# 超出容差后线性衰减到 0 的秒数：差 12 秒已判 0（现场版/加长版通常差得更远）。
+_DURATION_DECAY_SECONDS = 12.0
+# 时长字段为毫秒的源（网易云 ``dt``）。
+_MILLIS_PER_SECOND = 1000.0
+
+# 括号里的版本修饰（"(Live)"、"（伴奏）"、"[Remix]"）：同名不同版本仍是同一
+# 首歌，但**不是同一份歌词**，所以只给部分分而不是满分。
+_BRACKET_RE = re.compile(r"[（(\[【][^）)\]】]*[）)\]】]")
+# 字段归一用的分隔符（比较用，不用于展示）。
+_FIELD_STRIP_RE = re.compile(r"[\s\-_·・,，、/／|｜]+")
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    """搜索接口返回的一条候选。
+
+    字段缺失一律留空/0，由打分侧决定"参不参与比较"——绝不在构造时补默认值，
+    否则"没给"会被当成"给了个不对的"。
+    """
+
+    song_id: object
+    title: str = ""
+    artist: str = ""
+    album: str = ""
+    duration: float = 0.0
+
+
+def _compact_field(text) -> str:
+    """字段归一：小写、去空白与常见分隔符。"""
+    return _FIELD_STRIP_RE.sub("", str(text or "").lower())
+
+
+def _artist_segments(text) -> set[str]:
+    """按多歌手分隔符切段（与 :data:`_ARTIST_SEP_RE` 同一套写法）。"""
+    parts = (
+        re.sub(r"\s+", "", piece)
+        for piece in _ARTIST_SEP_RE.split(str(text or "").lower())
+    )
+    return {piece for piece in parts if piece}
+
+
+def _seconds(value) -> float:
+    """时长字段转秒；脏值/缺失一律 0.0（= 未提供，不参与打分）。"""
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return seconds if seconds > 0.0 else 0.0
+
+
+def _title_score(candidate: str, wanted: str) -> float | None:
+    """标题相似度；任一方为空返回 ``None``（不参与归一）。"""
+    if not _compact_field(candidate) or not _compact_field(wanted):
+        return None
+    if _compact_field(candidate) == _compact_field(wanted):
+        return 1.0
+    bare_candidate = _compact_field(_BRACKET_RE.sub("", str(candidate or "")))
+    bare_wanted = _compact_field(_BRACKET_RE.sub("", str(wanted or "")))
+    if not bare_candidate or not bare_wanted:
+        return 0.0
+    if bare_candidate == bare_wanted:
+        # 同名不同版本（Live / Remix / 伴奏）：同曲，但未必同词。
+        return 0.85
+    if bare_candidate in bare_wanted or bare_wanted in bare_candidate:
+        return 0.6
+    return 0.0
+
+
+def _artist_score(candidate: str, wanted: str) -> float | None:
+    """歌手相似度；任一方为空返回 ``None``。
+
+    **0.0 与 ``None`` 不是一回事**：0.0 = 有歌手字段但对不上（该候选直接不合格，
+    与修复前的资格口径一致），``None`` = 没有可比字段。
+    """
+    if not str(candidate or "").strip() or not str(wanted or "").strip():
+        return None
+    if not _name_matches(candidate, wanted):
+        return 0.0
+    if _compact_field(candidate) == _compact_field(wanted):
+        return 1.0
+    candidate_segments = _artist_segments(candidate)
+    wanted_segments = _artist_segments(wanted)
+    if candidate_segments and candidate_segments == wanted_segments:
+        return 1.0
+    if wanted_segments and wanted_segments <= candidate_segments:
+        # "周杰伦/Jay Chou" 里的那一个（多歌手写法，仍是同一个歌手）。
+        return 0.9
+    # 只是"提到了"：子串命中，例如 "某某（原唱：周杰伦）"、"某某/周杰伦"。
+    return 0.55
+
+
+def _album_score(candidate: str, wanted: str) -> float | None:
+    """专辑相似度；任一方为空返回 ``None``。"""
+    if not _compact_field(candidate) or not _compact_field(wanted):
+        return None
+    if _compact_field(candidate) == _compact_field(wanted):
+        return 1.0
+    if _compact_field(candidate) in _compact_field(wanted) or (
+        _compact_field(wanted) in _compact_field(candidate)
+    ):
+        return 0.6
+    return 0.0
+
+
+def _duration_score(candidate: float, wanted: float) -> float | None:
+    """时长相似度；任一方没有有效时长返回 ``None``。"""
+    if candidate <= 0.0 or wanted <= 0.0:
+        return None
+    diff = abs(candidate - wanted)
+    if diff <= _DURATION_TOLERANCE_SECONDS:
+        return 1.0
+    return max(
+        0.0, 1.0 - (diff - _DURATION_TOLERANCE_SECONDS) / _DURATION_DECAY_SECONDS
+    )
+
+
+def _candidate_score(
+    candidate: _Candidate, title: str, artist: str, album: str, duration: float
+) -> float:
+    """候选的加权总分（缺失字段重归一；一个可比字段都没有时返回 0.0）。"""
+    parts = (
+        (_TITLE_WEIGHT, _title_score(candidate.title, title)),
+        (_ARTIST_WEIGHT, _artist_score(candidate.artist, artist)),
+        (_ALBUM_WEIGHT, _album_score(candidate.album, album)),
+        (_DURATION_WEIGHT, _duration_score(candidate.duration, duration)),
+    )
+    weight = 0.0
+    total = 0.0
+    for part_weight, score in parts:
+        if score is None:
+            continue
+        weight += part_weight
+        total += part_weight * score
+    if weight <= 0.0:
+        return 0.0
+    return total / weight
+
+
+def _rank_candidates(
+    candidates: list[_Candidate],
+    title: str,
+    artist: str,
+    *,
+    album: str = "",
+    duration: float = 0.0,
+) -> tuple[_Candidate | None, int]:
+    """挑出最佳候选；返回 ``(最佳候选或 None, 歌手命中的候选数)``。
+
+    第二个值只服务诊断：0 条命中是"字段/搜索词"问题，命中若干条却全在阈值之下
+    是"候选都是别的版本"问题——两者的处置完全不同，不能混成一条静默。
+
+    并列时保留**更靠前**的那个（与修复前"取第一个命中"的取向一致），所以只有在
+    新判据确实能分辨时才改选。
+    """
+    best: _Candidate | None = None
+    best_score = 0.0
+    eligible = 0
+    for candidate in candidates:
+        if not _artist_score(candidate.artist, artist):
+            continue
+        eligible += 1
+        score = _candidate_score(candidate, title, artist, album, duration)
+        if score <= 0.0 or score <= best_score:
+            continue
+        best, best_score = candidate, score
+    if best is not None and best_score < _MATCH_THRESHOLD:
+        best = None
+    return best, eligible
+
+
+def _warn_no_candidate(
+    source: str, songs: list, eligible: int, title: str, artist: str
+) -> None:
+    """搜到候选却没有一条能用：必须留痕。
+
+    上一次的教训是字段改名让网易云整个源静默死了一个月而日志里一条都没有，
+    所以这里连"命中若干条但都低于阈值"也要分开报。
+    """
+    if not songs:
+        return
+    if eligible:
+        log.warning(
+            "%s歌词：搜索到 %d 个候选，其中 %d 条歌手命中但都低于匹配阈值"
+            "（title=%r artist=%r）",
+            source, len(songs), eligible, title, artist,
+        )
+        return
+    log.warning(
+        "%s歌词：搜索到 %d 个候选但无人匹配歌手 %r（title=%r）",
+        source, len(songs), artist, title,
+    )
+
+
+def _as_lyrics(
+    lines: list[LyricLine], *, source_title: str = "", source_artist: str = ""
+) -> Lyrics | None:
+    """把解析出的行包成 :class:`Lyrics`；空结果视为"这个源没命中"。
+
+    这是三个歌词源**共用**的质量闸：纯音乐占位文案（:func:`_looks_instrumental`）
+    与罗马化转写（:func:`_looks_romanized`）都在这里判定。任何源都不得绕过它
+    直接构造 ``Lyrics``——lrclib 曾经这么做过，于是拼音版绕过全部判据并胜出
+    （PR #326 实机：3 次里 2 次拿到拼音版）。
+
+    解析出 0 行同样按"没命中"返回 ``None``：空壳 ``Lyrics(lines=())`` 会被
+    :func:`fetch_lyrics` 记成已命中，从而压住后面那个真的取到词的源。
+
+    ``source_title`` / ``source_artist`` 是**胜出候选**在源那边叫什么（出处），
+    原样带给缓存写侧（见 :func:`_cache_entry_matches_request`）。构造 ``Lyrics``
+    仍然只在这里发生：出处是从"这条正文来自哪个候选"一并进来的，不是第二处拼装。
+    """
     if not lines:
         return None
     if _looks_instrumental(lines):
-        return Lyrics(instrumental=True)
-    return Lyrics(lines=tuple(lines))
+        return Lyrics(
+            instrumental=True,
+            source_title=source_title,
+            source_artist=source_artist,
+        )
+    return Lyrics(
+        lines=tuple(lines),
+        romanized=_looks_romanized(lines),
+        source_title=source_title,
+        source_artist=source_artist,
+    )
 
 
 # 各平台对"纯音乐"会给一句**占位文案**当歌词（不是空），必须识别出来，
@@ -641,8 +986,78 @@ def _looks_instrumental(lines: list[LyricLine]) -> bool:
     )
 
 
-def _fetch_from_qq(title: str, artist: str, *, deadline: float | None = None) -> Lyrics | None:
-    """QQ音乐：中文曲库匹配质量最好。"""
+# 罗马化（拼音 / 罗马音）判据用到的字段。
+#
+# 声调符号按"是否只属于转写"分两档，因为**带重音的拉丁歌词是真实存在的**
+# （法语 / 西语 / 葡语 / 越南语），用一套规则同时伺候两边必然误伤。
+
+# 强信号：拼音的卡尔龙声调（ǎ ǐ ǒ ǔ）、ǖǘǚǜ，以及 macron（ā ē ī ō ū——拼音第一声
+# 与日文罗马音的长音）。英语 / 德语 / 法语歌词里没有这些字母，出现即判转写。
+# 刻意**不含** ä ö ü：德语 umlaut（über / spürest）不是声调符号。
+_TONE_STRONG_RE = re.compile(r"[āēīōūǎǐǒǔǖǘǚǜ]")
+# 弱信号：尖音符 / 重音符 / 长音符（á à é è …）。法语、西语、葡语歌词里很常见，
+# 单行命中说明不了什么，只在整个歌词多数行都带时才判转写。
+_TONE_WEAK_RE = re.compile(r"[áàâãéèêëíìîïóòôõúùû]")
+# 拉丁字母（含带调变体）：转写一定是拉丁文本；韩文 / 俄文等不是，别误判。
+_LATIN_RE = re.compile(r"[A-Za-z\u00c0-\u024f]")
+# 中日文原文（假名 + 汉字）：出现一个就说明原文在手，这段歌词不是转写。
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+# 只有弱信号时，少于这么多行就不判：两行样本分不清拼音与带重音的拉丁歌词。
+_ROMANIZED_MIN_LINES = 3
+# 只有弱信号时，带重音的行占比要达到这个比例才判转写。
+_ROMANIZED_MIN_SHARE = 0.5
+
+
+def _looks_romanized(lines: list[LyricLine]) -> bool:
+    """判断这些"歌词"是否只是原文的**罗马化转写**（拼音 / 罗马音）。
+
+    lrclib 对中国 / 日本曲目常同时有一条带声调的拼音或罗马音版本，而它在
+    ``_SOURCES`` 里排在网易云之前、QQ 音乐又常慢过 1.2s 优先窗口，于是转写
+    会盖过真正的中文歌词（PR #326 实测：修复前 3 次里 2 次）。
+
+    三条同时成立才判转写：
+
+    1. **一个中日文字都没有**——任一行含中日文就说明原文在手；
+    2. **是拉丁文本**（:data:`_LATIN_RE`）——韩文 / 俄文等非拉丁原文不算转写；
+    3. **带声调符号**：命中只属于转写的拼音/罗马音符号（:data:`_TONE_STRONG_RE`，
+       如 hǎo / tōkyō）即判；只有与法语西语共用的重音符时，还要求多数行都带
+       （:data:`_ROMANIZED_MIN_SHARE` / :data:`_ROMANIZED_MIN_LINES`）。
+
+    已知不覆盖：**不带声调的拼音**（``hao xiang shen me`` 与英文无法靠字符集区分，
+    任何启发式都会误伤英文歌）。这类仍按普通歌词处理，与修复前一致。
+    已知误判：重音符号过半的法语 / 西语 / 越南语歌词会被判成转写——后果只是
+    "同曲多源时优先选不带重音的那份"，不会让歌词消失（见 :func:`_best_found`）。
+    """
+    texts = [str(line.text or "").strip() for line in lines]
+    texts = [t for t in texts if t]
+    if not texts:
+        return False
+    body = "\n".join(texts)
+    if _CJK_RE.search(body) or not _LATIN_RE.search(body):
+        return False
+    if any(_TONE_STRONG_RE.search(text) for text in texts):
+        return True
+    if len(texts) < _ROMANIZED_MIN_LINES:
+        return False
+    accented = sum(1 for text in texts if _TONE_WEAK_RE.search(text))
+    return accented >= _ROMANIZED_MIN_SHARE * len(texts)
+
+
+def _fetch_from_qq(
+    title: str,
+    artist: str,
+    *,
+    album: str = "",
+    duration: float = 0.0,
+    deadline: float | None = None,
+) -> Lyrics | None:
+    """QQ音乐：中文曲库匹配质量最好。
+
+    候选按 :func:`_rank_candidates` 打分选取（标题/歌手/专辑/时长加权、缺失字段
+    重归一、低于阈值按没命中）。此前是"第一个歌手名命中"——标题一次都没比较，
+    于是同歌手另一首歌、或歌手字段里提到原唱的同名翻唱会先被拿走。
+    """
     query = urllib.parse.quote(f"{title} {artist}".strip())
     search = _http_get_json(
         "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
@@ -653,16 +1068,27 @@ def _fetch_from_qq(title: str, artist: str, *, deadline: float | None = None) ->
     if not isinstance(search, dict):
         return None
     songs = ((search.get("data") or {}).get("song") or {}).get("list") or []
-    songmid = None
-    for song in songs:
-        singers = "/".join(
-            str(s.get("name") or "") for s in (song.get("singer") or [])
-        )
-        if _name_matches(singers, artist):
-            songmid = song.get("songmid")
-            break
-    if not songmid:
+    best, eligible = _rank_candidates(
+        [
+            _Candidate(
+                song_id=song.get("songmid"),
+                # ``songname`` 是 cr=1 的字段名，``title`` 是部分聚合形态的写法。
+                title=str(song.get("songname") or song.get("title") or ""),
+                artist="/".join(
+                    str(s.get("name") or "") for s in (song.get("singer") or [])
+                ),
+                album=str(song.get("albumname") or ""),
+                # QQ 的 ``interval`` 是**秒**。
+                duration=_seconds(song.get("interval")),
+            )
+            for song in songs
+        ],
+        title, artist, album=album, duration=duration,
+    )
+    if best is None or not best.song_id:
+        _warn_no_candidate("QQ音乐", songs, eligible, title, artist)
         return None
+    songmid = best.song_id
     payload = _http_get_json(
         "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg"
         f"?songmid={songmid}&format=json&nobase64=1&g_tk=5381",
@@ -671,11 +1097,39 @@ def _fetch_from_qq(title: str, artist: str, *, deadline: float | None = None) ->
     )
     if not isinstance(payload, dict):
         return None
-    return _as_lyrics(parse_lrc(str(payload.get("lyric") or "")))
+    return _as_lyrics(
+        parse_lrc(str(payload.get("lyric") or "")),
+        # 胜出候选自称的曲名/歌手随正文一起交出去：缓存回读要靠它复验这条正文
+        # 是不是下一次请求的那首歌（#460）。
+        source_title=best.title,
+        source_artist=best.artist,
+    )
 
 
-def _fetch_from_lrclib(title: str, artist: str, *, deadline: float | None = None) -> Lyrics | None:
-    """lrclib：国际/日文曲目覆盖好，也是唯一会给「纯音乐」标记的源。"""
+def _fetch_from_lrclib(
+    title: str,
+    artist: str,
+    *,
+    album: str = "",
+    duration: float = 0.0,
+    deadline: float | None = None,
+) -> Lyrics | None:
+    """lrclib：国际/日文曲目覆盖好，也是唯一会给「纯音乐」标记的源。
+
+    解析出的行一律交给 :func:`_as_lyrics`（与 QQ / 网易云**同一道**质量闸）。
+    lrclib 对中国 / 日本曲目常给拼音或罗马音版本，它排网易云之前、QQ 常慢过
+    优先窗口——绕过质量闸时转写会直接胜出（PR #326 实机：3 次里 2 次）。
+
+    ``album`` / ``duration`` 在这里**不参与**：lrclib 的 ``/api/get`` 是精确取词
+    （一问一答，没有候选列表），要加就得改请求参数——那是另一件事，不在本次
+    候选打分的范围里。参数只为与另外两个源共用同一份调用约定。
+
+    出处（``source_title`` / ``source_artist``）也不填：这个方法本来就没有"候选"
+    可比，而 ``/api/get`` 返回体里那对字段本仓**没有实测记录**，照着记忆写一个
+    字段名只会造出永远为空的出处。空出处按"不可复验"处理（照常命中），代价是
+    lrclib 落盘的条目不受缓存复验保护——它一问一答、不做候选挑选，本来就没有
+    "同歌手另一首"这条错配路径。
+    """
     params = urllib.parse.urlencode({"artist_name": artist, "track_name": title})
     payload = _http_get_json(f"https://lrclib.net/api/get?{params}", deadline=deadline)
     if not isinstance(payload, dict):
@@ -686,11 +1140,20 @@ def _fetch_from_lrclib(title: str, artist: str, *, deadline: float | None = None
         if payload.get("instrumental"):
             return Lyrics(instrumental=True)
         return None
-    return Lyrics(lines=tuple(parse_lrc(str(synced))))
+    # 与 QQ / 网易云走**同一道**质量闸（:func:`_as_lyrics`）：纯音乐占位文案、
+    # 空解析结果、罗马化转写都由它判定。别再直接构造 Lyrics。
+    return _as_lyrics(parse_lrc(str(synced)))
 
 
-def _fetch_from_netease(title: str, artist: str, *, deadline: float | None = None) -> Lyrics | None:
-    """网易云：明文接口，作为最后兜底。"""
+def _fetch_from_netease(
+    title: str,
+    artist: str,
+    *,
+    album: str = "",
+    duration: float = 0.0,
+    deadline: float | None = None,
+) -> Lyrics | None:
+    """网易云：明文接口，作为最后兜底。候选打分口径与 QQ 相同。"""
     query = urllib.parse.quote(f"{title} {artist}".strip())
     search = _http_get_json(
         "https://music.163.com/api/cloudsearch/pc"
@@ -701,26 +1164,32 @@ def _fetch_from_netease(title: str, artist: str, *, deadline: float | None = Non
     if not isinstance(search, dict):
         return None
     songs = ((search.get("result") or {}).get("songs")) or []
-    song_id = None
-    for song in songs:
-        # 歌手字段兼容：接口现在返回 ``ar``（旧字段 ``artists`` 已下线——
-        # 2026-10 实测返回体里没有 ``artists``，读旧字段会让歌手恒为空串、
-        # 本源 100% 静默失效；先 ar 后 artists 向前向后都兼容）。
-        artists_field = song.get("ar") or song.get("artists") or []
-        singers = "/".join(
-            str(a.get("name") or "") for a in artists_field
-        )
-        if _name_matches(singers, artist):
-            song_id = song.get("id")
-            break
-    if not song_id:
-        if songs:
-            # 「搜得到但无人匹配」是配置/字段问题的信号，不能继续静默——
-            # 上次就是字段改名让本源死了一个月而日志里一条都没有
-            log.warning(
-                "网易云歌词：搜索到 %d 个候选但无人匹配歌手 %r（title=%r）",
-                len(songs), artist, title)
+    best, eligible = _rank_candidates(
+        [
+            _Candidate(
+                song_id=song.get("id"),
+                title=str(song.get("name") or ""),
+                # 歌手字段兼容：接口现在返回 ``ar``（旧字段 ``artists`` 已下线——
+                # 2026-10 实测返回体里没有 ``artists``，读旧字段会让歌手恒为空串、
+                # 本源 100% 静默失效；先 ar 后 artists 向前向后都兼容）。
+                artist="/".join(
+                    str(a.get("name") or "")
+                    for a in (song.get("ar") or song.get("artists") or [])
+                ),
+                album=str((song.get("al") or {}).get("name") or ""),
+                # 网易云的 ``dt`` 是**毫秒**。
+                duration=_seconds(song.get("dt")) / _MILLIS_PER_SECOND,
+            )
+            for song in songs
+        ],
+        title, artist, album=album, duration=duration,
+    )
+    if best is None or not best.song_id:
+        # 「搜得到但没有能用的」是配置/字段问题的信号，不能继续静默——
+        # 上次就是字段改名让本源死了一个月而日志里一条都没有。
+        _warn_no_candidate("网易云", songs, eligible, title, artist)
         return None
+    song_id = best.song_id
     payload = _http_get_json(
         f"https://music.163.com/api/song/lyric?id={song_id}&lv=-1&kv=-1&tv=-1",
         referer="https://music.163.com/",
@@ -728,7 +1197,11 @@ def _fetch_from_netease(title: str, artist: str, *, deadline: float | None = Non
     )
     if not isinstance(payload, dict):
         return None
-    return _as_lyrics(parse_lrc(str((payload.get("lrc") or {}).get("lyric") or "")))
+    return _as_lyrics(
+        parse_lrc(str((payload.get("lrc") or {}).get("lyric") or "")),
+        source_title=best.title,
+        source_artist=best.artist,
+    )
 
 
 # 按匹配质量排序（靠前优先）。三源**并发**发起，避免串行等待把几次网络
@@ -746,13 +1219,24 @@ _PRIORITY_GRACE = 1.2
 
 
 def fetch_lyrics(
-    title: str, artist: str, *, use_cache: bool = True, cache_limit: int | None = None
+    title: str,
+    artist: str,
+    *,
+    album: str = "",
+    duration: float = 0.0,
+    use_cache: bool = True,
+    cache_limit: int | None = None,
 ) -> Lyrics | None:
     """取歌词：缓存 → 三源并发（QQ音乐 → lrclib → 网易云，按质量优先）。
 
     三个源同时发起请求，因此总耗时约等于**最慢的那个**而不是三者之和。
     靠前的源在优势窗口内返回即采用，保证匹配质量；窗口过期后接受任何已成功的
     结果，不让慢源拖住整次取词。
+
+    ``album`` / ``duration``（秒）是**正在播的这首**在采样层拿到的元信息，只用于
+    候选打分（见 :func:`_rank_candidates`）：缺省就表示"这项没有"，打分自动按
+    重归一口径把它排除在分母外——缓存键仍是 ``(title, artist)``，所以这两项
+    不会改动缓存布局，也不会让 v3 缓存失效。
 
     ``cache_limit`` 是磁盘缓存条目上限（生产路径传配置的
     ``music_lyric_cache_limit``，见 ``music_lyric_controller``）；``None`` 用
@@ -783,7 +1267,13 @@ def fetch_lyrics(
         deadline = time.monotonic() + HTTP_TIMEOUT + 1.0
         # 把 future 与源名配成对，避免用 id() 反查这种脆弱做法。
         submitted = [
-            (name, executor.submit(fetcher, title, artist, deadline=deadline))
+            (
+                name,
+                executor.submit(
+                    fetcher, title, artist,
+                    album=album, duration=duration, deadline=deadline,
+                ),
+            )
             for name, fetcher in _SOURCES
         ]
         rank = {name: index for index, (name, _) in enumerate(_SOURCES)}
@@ -817,7 +1307,11 @@ def fetch_lyrics(
             submitted = still
 
             # 优势窗口内只要靠前的源成功就别再等；窗口过后任何结果都收。
-            if found and time.monotonic() >= grace_until:
+            # 但**罗马化转写不算"成功"**：它不该结束等待，否则稍后到位的中文
+            # 歌词永远没机会（拼音版胜出的另一半原因就是它先在 1.2s 窗口里到）。
+            # 这条只影响"手上只有转写"的那一类：全部源都没有原文时，等到
+            # deadline 与修复前"什么都没查到"的耗时同级。
+            if found and time.monotonic() >= grace_until and not _only_romanized(found):
                 break
 
         best = _best_found(found, rank)
@@ -832,8 +1326,32 @@ def fetch_lyrics(
 def _best_found(
     found: dict[str, Lyrics], rank: dict[str, int]
 ) -> Lyrics | None:
-    """在已成功的源里挑优先级最高的那个（rank 越小越优先）。"""
+    """在已成功的源里挑最该用的那个：**先看质量档次，再看源优先级**。
+
+    质量档次只有一条差异：罗马化转写（``Lyrics.romanized``）排在任何非转写结果
+    之后——否则 lrclib 的拼音版会靠源优先级压住网易云的中文歌词（PR #326）。
+    其余情况（原文 vs 纯音乐标记、各源之间）**完全按原来的源优先级**，不在这里
+    引入新的排序含义。
+
+    罗马化结果仍然是有效结果：全部源都只有它时照旧返回它（不是一删了之）。
+    """
     if not found:
         return None
-    name = min(found, key=lambda key: rank.get(key, len(rank)))
+
+    def _key(name: str) -> tuple[int, int]:
+        # 非 Lyrics 的返回值（测试替身）没有 romanized，按 False 处理。
+        romanized = 1 if getattr(found[name], "romanized", False) else 0
+        return (romanized, rank.get(name, len(rank)))
+
+    name = min(found, key=_key)
     return found[name]
+
+
+def _only_romanized(found: dict[str, Lyrics]) -> bool:
+    """目前已拿到的结果**全部**是罗马化转写吗？
+
+    :func:`fetch_lyrics` 用它决定"还要不要继续等别的源"：只有转写在手时继续等
+    （等到原文歌词到位或预算耗尽），这是拼音版不再胜出的必要条件——它曾经在
+    1.2s 优先窗口里先到，于是本次取词就此收尾。
+    """
+    return all(getattr(item, "romanized", False) for item in found.values())

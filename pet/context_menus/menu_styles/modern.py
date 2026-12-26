@@ -2,12 +2,12 @@
 """Compact macOS project-menu appearance used exclusively by modern layout."""
 from __future__ import annotations
 
-import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QMenu, QWidget
 
+from ... import platform_facts
 from .common import SYSTEM_FONT_STACK, system_ui_font
 
 def modern_menu_stylesheet(appearance: dict | None = None, *, dark: bool = False) -> str:
@@ -88,7 +88,7 @@ def apply_modern_menu_style(menu: QMenu, appearance: dict | None = None) -> None
     menu.setProperty("modernAppearance", appearance)
     menu.setProperty("modernDark", dark)
     menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         # QMenu 是 Qt::Popup，窗口标志里没有 Qt::FramelessWindowHint；而 Windows QPA
         # 的 setWindowLayered() 只在「没有原生边框」（WS_CHILD 或 FramelessWindowHint）
         # 时才给带 alpha 的表面挂 WS_EX_LAYERED。少了它，圆角之外的透明像素会被当成

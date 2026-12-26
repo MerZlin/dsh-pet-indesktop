@@ -55,6 +55,14 @@ class FakeClip(QObject):
     def stop(self):
         pass
 
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
+
 
 class FakeLibrary:
     def __init__(self, clip, character_id="fake_char"):
@@ -97,6 +105,9 @@ class DeferredFrameClip(QObject):
     def jumpToFrame(self, index):
         self.calls.append(f"jump:{index}")
         return True
+
+    def set_playback_speed(self, _speed):
+        return None
 
     def start(self):
         self.calls.append("start")
@@ -366,7 +377,7 @@ def test_home_screen_placeholder():
 
 # ---------------------------------------------------------------- 4.1c squash
 def test_squash_geometry_matches_window_formula():
-    """Q 弹矩形 = window.py:198 _squash_geometry 同式（底中锚定）。"""
+    """Q 弹矩形 = window.py::_squash_geometry _squash_geometry 同式（底中锚定）。"""
     import math
     sprite = _clamped_sprite(None)
     sprite.set_pos(QPointF(100, 200))

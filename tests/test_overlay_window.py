@@ -21,6 +21,7 @@ from PySide6.QtGui import (
     QImage,
     QMouseEvent,
     QPainter,
+    QPaintEvent,
     QPixmap,
     QRegion,
     QTransform,
@@ -111,6 +112,14 @@ class FakeClip(QObject):
 
     def stop(self):
         self.started = False
+
+    def jumpToFrame(self, _index):
+        """ClipProtocol 核心成员：替身不做真实跳帧，接受即成功。"""
+        return True
+
+    def set_playback_speed(self, speed):
+        """ClipProtocol 核心成员：记下倍率，替身不改变帧交付节拍。"""
+        self.playback_speed = float(speed)
 
 
 class FakeLibrary:
@@ -708,6 +717,40 @@ def test_throw_rotation_overflow_pixel_is_hit():
     assert not rect.contains(hit), "前提：旋转后的可见像素已溢出未旋转矩形"
     assert bounds.contains(hit)
     assert overlay.sprite_at(hit) is sprite
+
+
+def test_paint_repaints_a_rotated_sprite_when_only_its_overflow_is_dirty():
+    """只脏了旋转溢出区时也必须重画这只（否则那块像素被擦掉后留在透明底上）。
+
+    脏区是按 ``paint_bounds()`` 报的（advance/投影/旋转都是），而本窗的粗筛此前
+    用未旋转的 ``rect()``：另一只宠恰好擦过"溢出那一圈"时，这块脏区不含本只的
+    ``rect()``，于是本只整只被跳过——旋转角上的像素被擦成透明，直到下一次别的原因
+    重画那块区域。``sprite_at``（命中）与投影层早就是按 ``paint_bounds()`` 粗筛的，
+    只有"画自己"这一层漏了。
+    """
+    overlay, sprite = _rotated_hit_sprite()
+    rect = sprite.rect()
+    sprite.set_probe_pose(45.0, 0.55)
+    bounds = sprite.paint_bounds()
+    rotated = _paint_transform(rect, 45.0).map(QPointF(rect.x() + 10, rect.y() + 10))
+    hit = QPoint(int(rotated.x()), int(rotated.y()))
+    assert not rect.contains(hit), "前提：这点只在旋转溢出区里"
+    assert bounds.contains(hit), "前提：它仍在绘制外接矩形内"
+
+    painted = []
+    real_paint = sprite.paint
+
+    def counting(painter):
+        painted.append(1)
+        real_paint(painter)
+
+    sprite.paint = counting
+    try:
+        overlay.paintEvent(QPaintEvent(QRegion(QRect(hit.x() - 4, hit.y() - 4, 8, 8))))
+    finally:
+        sprite.paint = real_paint
+    assert painted, (
+        "脏区只盖住旋转溢出区时必须重画这只：那块像素被擦掉后不会有别的东西补回来")
 
 
 def test_rotated_sprite_at_misses_off_pixel_inside_bounds():

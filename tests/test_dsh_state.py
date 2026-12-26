@@ -1167,3 +1167,276 @@ def test_error_turn_end_produces_sourced_edge_and_clears_latches():
     assert out and out[-1][2:] == ("error", "turn/end"), out
     # 锁存已解除：后续新回合起点照常推进（不被旧锁存吞掉）
     assert conv.handle_record({"event": "tool/call", "sessionId": "s", "tool": "bash"})
+
+
+# ---- 真实桥接事件回放：回合起点计数与 reasonKind 分流（2026-11-29 A4 证据）----
+#
+# 记录逐字取自真实桥接文件，只去掉两样：``ts``（挂钟时间戳，收敛器从不读它）与
+# ``bridge/diagnostic`` 里指向本机的 bridgeDir/appData/home/instanceFile（这条记录
+# 不收敛为任何状态）。
+#
+# 两条恒定事实是下面回放的立论基础（证据里 12 个真实回合无一例外）：
+#
+# - 每个回合固定 4 条 ``user/message``：1 条 ``sourceKind=user`` + 3 条
+#   ``agent.inject()`` 注入（agent-instructions / plugin / skill-catalog）；
+# - 真实桥从不写 ``AgentStatus{thinking}``（只有 working / idle）。
+#
+# 于是一个回合在 ``dsh_turn_started`` 上只该计 1 次。旧判据
+# ``map_event_to_state(record) is DshState.THINKING`` 把 4 条注入记录也各算一次，
+# 单个回合因此报成 5 个——真实监控证据（log/monitor-full3.stdout）正是
+# ``turn_started: 5 / turn_completed: 0``，而那一窗里实际只跑了一个 error 回合。
+_REAL_TURN_COMPLETED = [
+    {"agent": "dsh", "event": "bridge/diagnostic",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "AgentStatus", "type": "session/meta",
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "projectName": "", "sessionName": "", "agentName": "DSH",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "AgentStatus", "state": "working",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "turn/start", "step": "turn:1", "sourceTurn": "1",
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "step/start", "step": 1, "sourceTurn": "1",
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32", "step": None,
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "sourceKind": "user", "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32", "step": None,
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "sourceKind": "agent-instructions", "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32", "step": None,
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "sourceKind": "plugin", "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32", "step": None,
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "sourceKind": "skill-catalog", "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "assistant/message", "step": 1, "sourceTurn": "1",
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "step/end", "step": 1, "sourceTurn": "1",
+     "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "turn/end", "step": "turn:1", "reasonKind": "completed",
+     "sourceTurn": "1", "sessionId": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "agentName": "session-a73afdc5-77e2-43cf-9d57-049739ab1d32",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+    {"agent": "dsh", "event": "AgentStatus", "state": "idle",
+     "inst": "ba616dd3-1171-4ac8-8a0f-c7030e21c7d6"},
+]
+
+_REAL_TURN_ERROR = [
+    {"agent": "dsh", "event": "bridge/diagnostic",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "AgentStatus", "type": "session/meta",
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "projectName": "", "sessionName": "", "agentName": "DSH",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "AgentStatus", "state": "working",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "turn/start", "step": "turn:1", "sourceTurn": "1",
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "step/start", "step": 1, "sourceTurn": "1",
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2", "step": None,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "sourceKind": "user", "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2", "step": None,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "sourceKind": "agent-instructions", "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2", "step": None,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "sourceKind": "plugin", "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "user/message",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2", "step": None,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "sourceKind": "skill-catalog", "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "llm/retry", "retry": 1, "errorCode": "TRANSPORT",
+     "errorMessage": "DeepSeek API request to http://127.0.0.1:8123/v1 failed",
+     "provider": "deepseek-official", "step": 1,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "llm/retry", "retry": 2, "errorCode": "TRANSPORT",
+     "errorMessage": "DeepSeek API request to http://127.0.0.1:8123/v1 failed",
+     "provider": "deepseek-official", "step": 1,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "llm/retry", "retry": 3, "errorCode": "TRANSPORT",
+     "errorMessage": "DeepSeek API request to http://127.0.0.1:8123/v1 failed",
+     "provider": "deepseek-official", "step": 1,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "llm/retry", "retry": 4, "errorCode": "TRANSPORT",
+     "errorMessage": "DeepSeek API request to http://127.0.0.1:8123/v1 failed",
+     "provider": "deepseek-official", "step": 1,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "llm/retry", "retry": 5, "errorCode": "TRANSPORT",
+     "errorMessage": "DeepSeek API request to http://127.0.0.1:8123/v1 failed",
+     "provider": "deepseek-official", "step": 1,
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "agent/request-error", "errorCode": "TRANSPORT",
+     "errorMessage": "DeepSeek API request to http://127.0.0.1:8123/v1 failed",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "step/end", "step": 1, "sourceTurn": "1",
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "execution/failed", "failureType": "model_retry_exhausted",
+     "retryExhausted": True, "retries": 5, "errorCode": "TRANSPORT", "errorMessage": "",
+     "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "turn/end", "step": "turn:1", "reasonKind": "error",
+     "sourceTurn": "1", "sessionId": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "agentName": "session-97f8a642-2d45-4da5-a6b7-9126cc8a76b2",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+    {"agent": "dsh", "event": "AgentStatus", "state": "idle",
+     "inst": "94c0cdee-3b4d-4bf9-b2de-a21b783e9a70"},
+]
+
+
+def _retarget(turn, session, inst):
+    """把真实回合记录改挂到另一个会话/写者上。
+
+    真实多实例形态就是「每次 headless 运行 = 新 sessionId + 新插件 boot UUID、
+    字段形状完全一致」，改挂会话号比伪造形状更接近原样。
+    """
+    out = []
+    for record in turn:
+        copy = dict(record)
+        if "sessionId" in copy:
+            copy["sessionId"] = session
+        if str(copy.get("agentName") or "").startswith("session-"):
+            copy["agentName"] = session
+        copy["inst"] = inst
+        out.append(copy)
+    return out
+
+
+#: 四个失败写者（真实 error 回合 × 4，各挂自己的会话与 boot UUID）。
+_REAL_ERROR_WRITERS = [
+    (f"inst:err-{i}",
+     _retarget(_REAL_TURN_ERROR, f"session-err-{i}", f"err-{i}"))
+    for i in range(4)
+]
+
+
+def _replay(conv, tracker, *writer_turns):
+    """按写者归属回回合记录：返回 ``(状态输出, 完成身份列表)``。
+
+    次序与 ``DshMonitor._on_parsed_record`` 一致：先问回合账本（``ingest``：起点判定
+    + 完成身份），再喂收敛器。
+    """
+    out: list = []
+    identities: list = []
+    for owner, records in writer_turns:
+        for record in records:
+            _entry, identity = tracker.ingest(record, None, owner)
+            out.extend(conv.handle_record(record, owner=owner))
+            if identity is not None:
+                identities.append(identity)
+    return out, identities
+
+
+def _success_edges(outputs):
+    return [item for item in outputs if item[0] == "state" and item[2] == "success"]
+
+
+def test_one_real_turn_reports_exactly_one_turn_start():
+    """一个真实回合只报一次回合起点：4 条注入 user/message 不得各算一次。
+
+    旧判据（``map_event_to_state(...) is THINKING``）在同一个回合上得 5——这正是
+    真实证据里 ``turn_started: 5`` 的来源，也让「5 个回合全失败」的误读成立。
+    注入记录**仍然**收敛为 THINKING（第二条断言守着它没被顺手改掉），差别只在
+    "算不算新起点"：新桥的 ``turn/start`` 带回合号先记账，随后那条真人消息落在
+    "本会话已有回合号记忆"的分支上，只刷新 LRU。
+    """
+    for turn in (_REAL_TURN_COMPLETED, _REAL_TURN_ERROR):
+        tracker = TurnCompletionTracker()
+        opened = sum(1 for record in turn if tracker.ingest(record, None, "inst:x")[0])
+        assert opened == 1, (opened, turn)
+        assert sum(1 for record in turn
+                   if map_event_to_state(record) is DshState.THINKING) == 5, turn
+
+
+def test_mixed_four_error_one_completed_keeps_the_completion():
+    """4 个 error 回合 + 1 个 completed 回合（真实多实例形态）：完成不得被掩盖。
+
+    完成身份走 ``dsh_turn_completed``（身份通道，不依赖折叠态），所以别的写者的
+    失败顶不掉它；两个次序都验：失败在前、失败在后。
+    """
+    conv = DshStateConverger()
+    tracker = TurnCompletionTracker()
+    conv.set_online(True)
+    out, identities = _replay(conv, tracker, *_REAL_ERROR_WRITERS)
+    assert identities == [], "失败回合不得产出完成身份"
+    assert _success_edges(out) == [], "失败回合不得收敛 success"
+    assert conv.current_state is DshState.IDLE, "四个失败写者收尾后都回到待机"
+
+    out2, identities2 = _replay(conv, tracker, ("inst:ok", _REAL_TURN_COMPLETED))
+    assert len(identities2) == 1, identities2
+    assert identities2[0][1] == "session-a73afdc5-77e2-43cf-9d57-049739ab1d32"
+    assert len(_success_edges(out2)) == 1, out2
+
+    # 反向次序：成功先落地，随后四个失败回合不得把它撤回（success 边已发出且唯一）
+    conv_rev = DshStateConverger()
+    tracker_rev = TurnCompletionTracker()
+    conv_rev.set_online(True)
+    out3, identities3 = _replay(conv_rev, tracker_rev,
+                                 ("inst:ok", _REAL_TURN_COMPLETED), *_REAL_ERROR_WRITERS)
+    assert len(identities3) == 1, identities3
+    assert len(_success_edges(out3)) == 1, out3
+
+
+def test_last_completed_turn_yields_success_state():
+    """4 个 error 回合之后到来的 completed 回合：折叠态必须是 success。
+
+    这条就是「最后 completed 应正确状态」：失败写者残留的 error 不得压住新一轮
+    的完成（``_SCOPE_STATE_PRIORITY`` 里 SUCCESS 与 ERROR 同档、按 seq 取最近）。
+    """
+    conv = DshStateConverger()
+    tracker = TurnCompletionTracker()
+    conv.set_online(True)
+    _replay(conv, tracker, *_REAL_ERROR_WRITERS)
+    out, identities = _replay(conv, tracker, ("inst:ok", _REAL_TURN_COMPLETED[:-1]))
+    assert identities and len(identities) == 1, identities
+    assert conv.current_state is DshState.SUCCESS, conv.current_state
+    assert out and (out[-1][1], out[-1][2]) == ("working", "success"), out
+
+    # 收尾的 AgentStatus idle 到了才回待机——与真实证据里每段的最后一条边一致
+    out2, _ = _replay(conv, tracker, ("inst:ok", _REAL_TURN_COMPLETED[-1:]))
+    assert conv.current_state is DshState.IDLE
+    assert out2 and out2[-1][2] == "idle", out2
+
+
+def test_real_error_turn_replay_reports_no_completion():
+    """真实 error 回合回放：0 完成身份、无 success 边、收尾边带 turn/end 来源。
+
+    这一窗正是 monitor-full3 的形态（观察到的两个回合都是 error）：``turn_completed: 0``
+    是**正确**计数，不是丢了完成身份；会读成"5 个回合全失败"的是 ``turn_started``
+    的 5 倍虚高（见 test_one_real_turn_reports_exactly_one_turn_start）。
+    """
+    conv = DshStateConverger()
+    tracker = TurnCompletionTracker()
+    conv.set_online(True)
+    out, identities = _replay(conv, tracker, ("inst:err", _REAL_TURN_ERROR))
+    assert identities == []
+    assert _success_edges(out) == []
+    assert [item for item in out if item[0] == "state" and item[3] == "turn/end"], out
+    assert conv.current_state is DshState.IDLE

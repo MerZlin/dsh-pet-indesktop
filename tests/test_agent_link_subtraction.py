@@ -5,7 +5,7 @@
 1. **单读方**：DshMonitor 是桥目录唯一读方——一份 jsonl 经一次 ``_poll`` 解析，
    同时驱动「信号分派」（state/activity/raw_record 信号）与「状态机」
    （dsh_state 收敛器的 dsh_state_changed/dsh_user_message 信号）两个消费者；
-   端口探活并入同一线程（dsh_state.py 不再含 Qt/线程）。
+   端口探活并入同一线程（agent_link/dsh_state.py 不再含 Qt/线程）。
 2. **音效开关**：``agent_link.sound_enabled=false`` 时联动域零声音——
    钉在播放漏斗（ClickSoundPool）层，winmm 直放/Qt 后端任何路径都逃不掉。
 3. **桥接脱敏**：index.js 不再落明文 text/command/argsKey/resultSummary 字段，
@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,16 @@ def _write(bridge_dir, *records):
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 
+def _age(bridge_dir, seconds=600.0):
+    """把桥文件 mtime 拨到 `seconds` 秒之前。
+
+    D2.3 A1 起「近 N 秒有活写入」本身就是在线的第三条判据（``_BRIDGE_WRITE_FRESH_S``）：
+    "离线"夹具必须没有任何写入证据，否则它同时是"写者还活着"的证明。
+    """
+    stamp = time.time() - seconds
+    os.utime(bridge_dir / "dsh.jsonl", (stamp, stamp))
+
+
 def test_single_reader_feeds_state_machine_and_signal_dispatch(tmp_path, monkeypatch):
     """同一份 jsonl、一次 _poll：信号分派与 8 态收敛器都被驱动。"""
     mon, bridge_dir = _make_dsh_monitor(tmp_path, monkeypatch, online=True)
@@ -87,7 +99,11 @@ def test_single_reader_feeds_state_machine_and_signal_dispatch(tmp_path, monkeyp
 
 
 def test_single_reader_offline_gates_converger_but_not_dispatch(tmp_path, monkeypatch):
-    """离线时收敛器不消费事件（离线态优先），信号分派照常（与旧 DshMonitor 一致）。"""
+    """离线时收敛器不消费事件（离线态优先），信号分派照常（与旧 DshMonitor 一致）。
+
+    "离线"的判据自 D2.3 A1 起包含第三条腿——近 N 秒有没有活写入。夹具因此把桥文件
+    mtime 拨旧：写一条再读回来本身就会证明"写者还活着"（那时该判在线，而不是离线）。
+    """
     mon, bridge_dir = _make_dsh_monitor(tmp_path, monkeypatch, online=False)
     try:
         states, converged = [], []
@@ -99,6 +115,7 @@ def test_single_reader_offline_gates_converger_but_not_dispatch(tmp_path, monkey
         assert mon._converger.current_state is DshState.OFFLINE
 
         _write(bridge_dir, {"event": "AgentStatus", "state": "working"})
+        _age(bridge_dir)
         mon._poll()
         assert "working" in states, "离线时 legacy 信号分派不受影响"
         assert converged == ["offline"], "离线时收敛器不得消费事件"
@@ -107,7 +124,7 @@ def test_single_reader_offline_gates_converger_but_not_dispatch(tmp_path, monkey
 
 
 def test_dsh_state_module_is_pure_logic():
-    """dsh_state.py 不得再含 Qt/线程/轮询：纯函数 + 纯类，由唯一读方调用。
+    """agent_link/dsh_state.py 不得再含 Qt/线程/轮询：纯函数 + 纯类，由唯一读方调用。
 
     以 AST 校验（docstring 里介绍历史背景的措辞不误判）：无 Qt import、
     无 QObject 子类、无线程/定时器构造。
@@ -122,11 +139,11 @@ def test_dsh_state_module_is_pure_logic():
         elif isinstance(node, _ast.ImportFrom):
             imported.add(node.module or "")
     assert not any("PySide6" in m or "threading" in m for m in imported), (
-        f"dsh_state.py 不得再 import Qt/线程: {imported}")
+        f"agent_link/dsh_state.py 不得再 import Qt/线程: {imported}")
     for node in _ast.walk(tree):
         if isinstance(node, _ast.ClassDef):
             bases = {_ast.unparse(b) for b in node.bases}
-            assert not any("QObject" in b for b in bases), "dsh_state.py 不得再有 QObject 子类"
+            assert not any("QObject" in b for b in bases), "agent_link/dsh_state.py 不得再有 QObject 子类"
     # 桌面端端口候选钉住（offline 判定的唯一来源）
     assert "19387" in (REPO_ROOT / "pet" / "agent_link" / "dsh_state.py").read_text(encoding="utf-8"), \
         "desktop 桌面端 host 端口 19387 必须在探测候选里"

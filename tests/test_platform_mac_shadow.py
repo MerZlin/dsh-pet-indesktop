@@ -86,7 +86,7 @@ def test_overlay_shadow_flag_survives_on_top_toggle(monkeypatch):
     这正是注入点选在 flags 构造处、而不是「显示后补写」的理由：标志随窗口 flags
     走，Qt 每次创建原生窗口都按它重新下发 ``hasShadow = NO``。运行时唯一会碰
     overlay flags 的调用点是 ``ShellOverlayWindow`` 的 on_top 开关，用的是位修改
-    版 ``setWindowFlag``（pet/overlay_shell.py:3225），其余标志原样保留。
+    版 ``setWindowFlag``（``pet/overlay_shell.py::OverlayShell.set_on_top``），其余标志原样保留。
     """
     monkeypatch.setattr(sys, "platform", "darwin")
     overlay = OverlayWindow()

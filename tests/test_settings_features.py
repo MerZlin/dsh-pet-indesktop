@@ -6,7 +6,7 @@ seam 是真实的 ``ModernSettingsDialog`` + 真实 ``Config``（tmp_path 落盘
 
 覆盖（对应 docs/SETTINGS-CHANGE-GATES.md 准出）：
 
-- 页面装配：16 张功能卡、按 features 分组的 5 个分组、侧栏「功能」在「桌面组件」之后；
+- 页面装配：17 张功能卡、按 features 分组的 5 个分组、侧栏「功能」在「桌面组件」之后；
 - staged 语义：开关只改内存 pending 集，**不落盘**；
 - ``write_to_config``：有改动才 ``config.set``、未改动不碰配置（不触发无谓写盘）；
 - 「全部关闭」→ 保存后盘上 ``enabled=[]``（合法空集，不回退成全激活）；
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -68,7 +69,7 @@ def dialog(tmp_path, monkeypatch):
 def test_page_builds_all_feature_cards_grouped_by_category(dialog):
     page = _page(dialog)
     specs = all_features()
-    assert len(specs) == 16, "清单变了（本用例按 16 模块钉住，变了请同步）"
+    assert len(specs) == 17, "清单变了（本用例按 17 模块钉住，变了请同步）"
     for spec in specs:
         card = page.findChild(settings_mod.QFrame, f"featureCard_{spec.id}")
         assert card is not None, f"缺卡片：{spec.id}"
@@ -176,6 +177,35 @@ def test_write_to_config_preserves_unknown_ids(dialog, tmp_path, monkeypatch):
         dialog2.close()
 
 
+def test_write_to_config_carries_v1_migration_to_disk(tmp_path, monkeypatch):
+    """v1 盘上配置 + 设置页改一项 → 写回的是迁移后的集合（4.5.0 新模块不丢）。
+
+    半修会更糟：预览没迁移时设置页把 assistant 当未启用，用户存盘就把它从老
+    用户的盘上抹掉；所以预览与写回必须同源（``pending_enabled``）。
+    """
+    from pet.features import INTRODUCED_AFTER_V1, MIGRATION_BASELINE
+
+    v1_enabled = [fid for fid in MIGRATION_BASELINE
+                  if fid not in INTRODUCED_AFTER_V1 and fid != "music"]
+    cfg = Config(base=tmp_path)
+    cfg.set("feature_activation", {"version": 1, "enabled": v1_enabled})
+    assert cfg.save()
+    dlg = _dialog(tmp_path, monkeypatch)
+    try:
+        page = _page(dlg)
+        assert "assistant" in page.pending()
+        assert "music" not in page.pending()
+        page._cards["weather"].toggle.setChecked(False)
+        assert dlg._write_config() is True
+        saved = _read_disk(dlg.config)["feature_activation"]
+        assert saved["version"] == CURRENT_VERSION
+        assert "assistant" in saved["enabled"], "存盘把 4.5.0 新模块丢了"
+        assert "music" not in saved["enabled"], "迁移顺手重开了用户关掉的模块"
+        assert "weather" not in saved["enabled"]
+    finally:
+        dlg.close()
+
+
 # ------------------------------------------------------------------ 全部关闭 = 合法空集
 def test_disable_all_then_save_persists_empty_enabled_list(dialog):
     page = _page(dialog)
@@ -197,7 +227,14 @@ def test_enable_all_and_recommended_suite_only_touch_pending(dialog):
     page.findChild(QPushButton, "featurePresetRecommended").click()
     app.processEvents()
     assert page.pending() == list(RECOMMENDED_SUITE)
-    assert set(page.pending()) == {"weather", "todo", "divination", "festival", "voice", "chat"}
+    # 推荐套件的口径（2026-11-30 用户裁定）：**智能整块**（对话/助手/文件解读/
+    # 看看屏幕/主动识屏）+ 灵动岛 / 快捷启动 / 待办提醒。语音、天气、节日、抽签
+    # 这类是可选小玩意，不在推荐里。
+    assert set(page.pending()) == {
+        "todo", "chat", "assistant", "file_interpret", "vision", "proactive",
+        "dynamic_island", "quick_launch",
+    }
+    assert set(page.pending()).isdisjoint({"weather", "divination", "festival", "voice"})
     page.findChild(QPushButton, "featureEnableAll").click()
     app.processEvents()
     assert page.pending() == [spec.id for spec in all_features()]
@@ -235,6 +272,192 @@ def test_dependency_hint_does_not_block_saving(dialog):
     dialog.config.save()
     saved = _read_disk(dialog.config)["feature_activation"]
     assert saved["enabled"] == ["file_interpret"], "依赖提示不许变成保存拦截"
+
+
+# --------------------------------------------------- 被阻断的行：说清缺什么 + 一并开启
+def test_blocked_card_states_what_must_be_enabled(dialog):
+    """被阻断的模块自己的卡上写明「需要同时开启：××」，不是只在依赖者卡下留一行。"""
+    page = _page(dialog)
+    page.findChild(QPushButton, "featureDisableAll").click()
+    page._cards["file_interpret"].toggle.setChecked(True)
+    app.processEvents()
+    card = page._cards["file_interpret"]
+    assert card.blocked_hint.text() == "需要同时开启：「AI 对话」"
+    assert card.blocked_hint.isHidden() is False
+    assert card.enable_deps_button.isHidden() is False
+    # 依赖满足的模块不显示这行；按钮也收起
+    page._cards["chat"].toggle.setChecked(True)
+    app.processEvents()
+    assert card.blocked_hint.text() == ""
+    assert card.blocked_hint.isHidden() is True
+    assert card.enable_deps_button.isHidden() is True
+
+
+def test_enable_deps_button_checks_every_missing_dependency(dialog):
+    """点「一并开启」= 直接把缺失的硬依赖勾上（pending 集里两项都在），保存不拦。"""
+    page = _page(dialog)
+    page.findChild(QPushButton, "featureDisableAll").click()
+    page._cards["file_interpret"].toggle.setChecked(True)
+    page._cards["vision"].toggle.setChecked(True)
+    app.processEvents()
+    assert page._cards["chat"].toggle.isChecked() is False
+    page._cards["file_interpret"].enable_deps_button.click()
+    app.processEvents()
+    assert page._cards["chat"].toggle.isChecked() is True
+    assert set(page.pending()) == {"file_interpret", "vision", "chat"}
+    # 两个依赖者都解除阻断，chat 卡下的「××需要它才能用」也跟着空
+    for fid in ("file_interpret", "vision"):
+        assert page._cards[fid].blocked_hint.text() == "", fid
+    assert page._cards["chat"].dep_hint.text() == ""
+
+
+def test_unblocked_cards_never_show_the_dependency_row(dialog):
+    page = _page(dialog)
+    for fid, card in page._cards.items():
+        assert card.blocked_hint.text() == "", fid
+        assert card.enable_deps_button.isHidden() is True, fid
+
+
+def test_blocked_hint_language_has_no_jargon(dialog):
+    """用户向文案：说的是模块名（用户词汇），不出现 id / 依赖/硬依赖这类实现词。"""
+    page = _page(dialog)
+    page.findChild(QPushButton, "featureDisableAll").click()
+    page._cards["vision"].toggle.setChecked(True)
+    app.processEvents()
+    text = page._cards["vision"].blocked_hint.text()
+    assert "chat" not in text and "依赖" not in text
+    assert "「AI 对话」" in text
+
+
+# ------------------------------------------------------- 模块级「重置此项」（回默认）
+def _row(dialog, key):
+    from pet.modern_settings_dialog import SettingRow
+
+    row = dialog.findChild(SettingRow, f"settingRow_{key}")
+    assert row is not None, f"缺少设置行 {key}"
+    return row
+
+
+def test_every_card_offers_a_module_reset_button(dialog):
+    """每张**有可重置行**的卡都露出「重置此项设置」，按钮名带模块名（读屏可辨）。
+
+    例外只剩三个模块，原因都在默认值系统的既有覆盖边界内（不新造第二套）：
+    快捷启动的行是自绘的列表编辑器——不在四类控件里，既没有「已修改」标记也没有
+    逐行「改回默认」；肥鱼助手的行**整套搬到了助手自己的设置抽屉**（4.5.0 助手分离），
+    不在设置页的行集合里；视觉的两行是快捷键控件（不在四类控件里）。没有行可重置
+    就不给按钮，比给一个点了没反应的按钮诚实。
+
+    ``vision`` 2026-11-18 回到例外集：A7 那行「截图来源（高级）」
+    （``vision_capture_command``）已随外部命令截图后端撤出，视觉又只剩两行快捷键控件。
+    """
+    page = _page(dialog)
+    assert len(page._cards) == 17, "清单变了（本用例按 17 模块钉住，变了请同步）"
+    no_resettable_rows = {"quick_launch", "assistant", "vision"}
+    if sys.platform != "win32":
+        no_resettable_rows.update({"proactive", "stream_capture"})
+    for fid, card in page._cards.items():
+        assert card.reset_button.objectName() == f"featureReset_{fid}"
+        assert FEATURES[fid].name in card.reset_button.toolTip(), fid
+        if fid in no_resettable_rows:
+            assert card.reset_button.isHidden() is True, fid
+            continue
+        assert card.reset_button.isHidden() is False, fid
+
+
+def test_row_feature_owner_map_is_the_reset_scope(dialog):
+    """行 → 归属模块的那张表就是模块级重置的范围，逐条钉住（防映射静默漂移）。
+
+    这张表不是新造的：它由 ``settings_default_marks._ROW_DEFAULT_PATHS``（行键 →
+    配置键，逐行标记与逐行「改回默认」用的同一份）乘 ``features.FEATURES`` 的
+    ``config_keys`` 得出，默认值仍只有 ``Config._initial_data`` 一个来源。
+    """
+    from pet import settings_default_marks as sdm
+
+    expected = {
+        "agent_sound_volume": "agent_link",   # 行键与配置键不同名
+        "proactive_dwell": "proactive",       # 嵌套 dict
+        "web_search_enabled": "chat",         # 整棵 chat 字典覆盖的子路径
+        "hotkey_look_screen": "vision",       # 与 chat 的整棵字典交叉：取最具体的
+        "dynamic_island_style": "dynamic_island",
+        "balance_refresh": "dynamic_island",  # 余额是岛的子能力
+        "harness_autostart": "system_tools",
+        "stream_capture": "stream_capture",   # 行键与配置键同名
+        "click_self_talk": "voice",           # 朗读半边归语音
+        "weather_city_list": "weather",
+        "todo_reminder_speak": "todo",
+    }
+    for row_key, feature_id in expected.items():
+        assert sdm.row_feature_owner(row_key) == feature_id, row_key
+    # 不属于任何模块的行：任何模块的重置都不许碰到它们
+    for row_key in ("scale", "dialogue_mode", "self_talk"):
+        assert sdm.row_feature_owner(row_key) is None, row_key
+
+
+def test_module_reset_restores_only_that_modules_rows(dialog):
+    """只把「天气」拥有的行改回默认：别的模块的行一个都不许动（两个方向都验）。"""
+    page = _page(dialog)
+    weather_row = _row(dialog, "weather_enabled")      # 默认开
+    music_row = _row(dialog, "music_sing")             # 默认关
+    weather_row.control.setChecked(False)
+    music_row.control.setChecked(True)
+    app.processEvents()
+    assert weather_row.default_reset_button.isHidden() is False
+    assert music_row.default_reset_button.isHidden() is False
+
+    page._cards["weather"].reset_button.click()
+    app.processEvents()
+    assert weather_row.control.isChecked() is True, "本模块的行没有回到默认值"
+    assert weather_row.default_reset_button.isHidden() is True, "回到默认后不该再挂着「改回默认」"
+    assert music_row.control.isChecked() is True, "重置误伤了别的模块的行"
+    assert music_row.default_reset_button.isHidden() is False
+
+    # 反方向：默认关的行也能被推回默认关
+    page._cards["music"].reset_button.click()
+    app.processEvents()
+    assert music_row.control.isChecked() is False
+    assert music_row.default_reset_button.isHidden() is True
+
+
+def test_module_reset_touches_controls_only_not_disk(dialog):
+    """与单项「改回默认」同一条语义：只改控件值，落盘跟该行自己的保存时机走。"""
+    page = _page(dialog)
+    music_row = _row(dialog, "music_sing")
+    before = _read_disk(dialog.config)
+    music_row.control.setChecked(True)
+    dialog.config.set("music_sing_enabled", True)
+    page._cards["music"].reset_button.click()
+    app.processEvents()
+    assert music_row.control.isChecked() is False
+    assert dialog.config.get("music_sing_enabled") is True, "重置自己写了配置（应随保存链）"
+    assert _read_disk(dialog.config) == before, "重置自己落了盘"
+
+
+def test_module_reset_survives_save_round_trip(dialog):
+    """重置后保存并退出：盘上是默认值（不绕开既有写回）。"""
+    page = _page(dialog)
+    music_row = _row(dialog, "music_sing")
+    music_row.control.setChecked(True)
+    app.processEvents()
+    page._cards["music"].reset_button.click()
+    app.processEvents()
+    assert dialog._write_config() is True
+    dialog.config.reload()
+    assert dialog.config.get("music_sing_enabled") is False
+
+
+def test_module_reset_hidden_when_the_module_has_no_rows(tmp_path, monkeypatch):
+    """no-chat 构建变体里 chat 域的行根本不构造：那张卡的「重置此项设置」不出现。"""
+    monkeypatch.setattr(settings_mod.autostart_mod, "is_enabled", lambda: False)
+    dlg = settings_mod.ModernSettingsDialog(Config(base=tmp_path), include_ai=False)
+    try:
+        page = dlg._features_page
+        assert page is not None
+        assert page._cards["chat"].reset_button.isHidden() is True
+        # 有行的模块照常给入口（离线变体不影响别的模块）
+        assert page._cards["weather"].reset_button.isHidden() is False
+    finally:
+        dlg.close()
+        app.processEvents()
 
 
 # ------------------------------------------------------------------ 取消不保存

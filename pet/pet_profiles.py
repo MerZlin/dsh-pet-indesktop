@@ -193,6 +193,24 @@ CORRUPT_BACKUP_MARKER = ".corrupt-"
 
 _SLOT_PROFILE_RE = re.compile(r"^config-slot-(\d+)\.json$")
 
+#: 迁移失败时**给用户看**的状态措辞（issue #455）。``reason`` 是给日志/调试的内部说法
+#: ——"全局配置读取状态 corrupt：不写目标"这种句子能定位问题，却不能让用户照做；
+#: 两者刻意分开，缺省状态（表里没有的）才回落到 ``reason``。
+_MIGRATION_STATUS_TEXT = {
+    "source-corrupt": "全局配置文件的内容不是可解析的 JSON"
+                      "（常见原因：断电/磁盘满导致的半截写入，或手改时少了括号）",
+    "source-unreadable": "全局配置文件读不出来（可能被别的程序占用，或当前账户没有读权限）",
+    "refused-slot-source": "这次启动把某只宠物的槽档案当成了全局配置（--slot 参数导致），迁移被拒绝",
+    "backup-invalid": "备份路径上已有一份不是迁移前全局配置的文件，程序不覆盖它",
+    "backup-failed": "备份全局配置失败",
+    "write-failed": "写配置文件失败",
+    "lock-timeout": "配置目录被另一个实例占用，等锁超时",
+    "lock-unavailable": "拿不到配置目录的写锁（权限或只读盘）",
+}
+
+#: 源配置**本身**不可信的两种状态：出口的第一步都是"先把这个文件留底再动它"。
+_MIGRATION_SOURCE_PROBLEM_STATUSES = ("source-corrupt", "source-unreadable")
+
 # ------------------------------------------------------------------ 每宠键集
 #: 每宠设置键 = 旧 per-slot 取源集（``overlay_spawn_state.PER_SLOT_SETTING_KEYS``
 #: 的**临时副本**，见模块 docstring「每宠键集的临时双份」）**加上**
@@ -211,7 +229,8 @@ PER_PET_SETTING_KEYS = frozenset({
     "self_talk_enabled", "self_talk_texts", "self_talk_duration_seconds",
     "self_talk_image_dir", "self_talk_image_scale", "self_talk_image_chance",
     "self_talk_min_interval", "self_talk_max_interval",
-    "self_talk_speak_enabled", "self_talk_bubble_style", "bubble_text_scale",
+    "self_talk_speak_enabled", "self_talk_periodic_speak", "self_talk_bubble_style",
+    "bubble_text_scale",
     "click_show_balance", "click_show_self_talk",
     # 场景扮演（每只宠一张场景卡：角色级设定，不同角色可以演不同的戏）
     "roleplay_enabled", "roleplay_scene", "roleplay_cast",
@@ -388,6 +407,59 @@ class Slot0Migration:
     def slot_only_problem(self) -> bool:
         """这个非 ok 结果是否**只牵连 slot0 这一份档案**（见 :data:`SLOT0_DEGRADED_STATUSES`）。"""
         return self.status in SLOT0_DEGRADED_STATUSES
+
+    def user_message(self) -> str:
+        """把非 ok 的结果说成一句**能照做**的话（issue #455）。
+
+        ``__str__`` 是给日志与调试看的（``Slot0Migration(status, reason=...)``）；报告者
+        的启动失败对话框里贴的正是它，于是用户既不知道哪份文件坏了、也不知道程序会不会
+        自动覆盖它、更不知道下一步做什么。这里只**重新组织措辞**：status 语义、
+        ``slot_only_problem`` 的判据与"不写目标"一条都没变（调用方照旧硬失败），
+        而且纯内存——不读盘、不写盘、无 Qt。``ok`` 时返回空串（没有要对用户说的话）。
+        """
+        if self.ok:
+            return ""
+        source = self.source_path
+        lines = [f"桌宠没能启动：{_MIGRATION_STATUS_TEXT.get(self.status, self.reason or self.status)}。"]
+        if source is not None:
+            lines.append(f"文件：{source}")
+        lines.append("程序不会自动覆盖、也不会自动重置这份配置：启动已经停下，等你处理；"
+                     "每只宠物的槽档案（config-slot-N.json）也没有被动过。")
+        lines.append("可以这样恢复（任选一条，都不需要删数据）：")
+        lines.extend(self._recovery_steps(source))
+        return "\n".join(lines)
+
+    def _recovery_steps(self, source: Path | None) -> tuple[str, ...]:
+        """恢复出口：按状态给能真照做的**具体动作**（不是"请联系支持"）。
+
+        步骤里只用**文件名**（"文件："那一行已经给了绝对路径）：Windows 绝对路径在
+        对话框里重复三遍会把每行拉得比窗口还宽，反而更难读。
+        """
+        name = source.name if source is not None else "config.json"
+        if self.status in _MIGRATION_SOURCE_PROBLEM_STATUSES:
+            backup = (source.with_name(f"{source.name}{PROFILE_MIGRATION_BACKUP_SUFFIX}")
+                      if source is not None else None)
+            keep = (f"1. 先留底再修：把 {name} 另存一份（例如 {name}.broken），"
+                    "再手工把它改回合法的 JSON；")
+            if self.status == "source-unreadable":
+                keep = ("1. 先确认它没被占用：关掉可能正在读写它的程序（同步盘/杀毒/另一个"
+                        f"桌宠实例）后重试；需要手工查看时，先把它另存一份（例如 {name}.broken）；")
+            restore = (f"2. 用旧备份覆盖回：同目录的 {backup.name} 若是迁移前的全局配置，"
+                       f"把它的内容复制回 {name}；"
+                       if backup is not None else
+                       "2. 用旧备份覆盖回：若有它的旧副本（备份盘/文件历史），复制回原位；")
+            return (
+                keep,
+                restore,
+                f"3. 从干净的配置重来：把 {name} 改名或移走后重启，程序会按出厂默认重建它"
+                "（全局设置回到默认；每只宠物的槽档案与已装角色包不受影响）。",
+            )
+        if self.status == "refused-slot-source":
+            return ("1. 用**不带** --slot 参数的快捷方式启动（这个参数让进程把别宠的槽档案"
+                    "当成了全局配置）；",
+                    "2. 或者改回默认快捷方式 / 自启项后再启动。")
+        return (f"1. 关掉其它正在运行的桌宠实例与设置窗后重启，让它重新拿到 {name} 所在的目录；",
+                f"2. 仍失败时把 {name} 另存一份留底，确认该目录可写、磁盘没满，再重启。")
 
     def __str__(self) -> str:
         return f"Slot0Migration({self.status}, reason={self.reason!r})"

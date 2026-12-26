@@ -14,6 +14,7 @@ import pytest
 from PySide6.QtCore import QTimer
 
 from pet import click_sound
+from pet import platform_facts
 from pet import window as window_mod
 
 
@@ -101,7 +102,7 @@ def _make_file(tmp_path: Path, name: str) -> Path:
 
 
 def test_wav_restarts_qsound_effect_on_each_click(monkeypatch, tmp_path):
-    monkeypatch.setattr(click_sound, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     effect = FakeQtEffect()
     monkeypatch.setattr(click_sound._pool, "_qt_effects", {})
     monkeypatch.setattr(click_sound._pool, "qt_multimedia_classes", _fake_classes)
@@ -119,7 +120,7 @@ def test_wav_restarts_qsound_effect_on_each_click(monkeypatch, tmp_path):
 
 
 def test_mp3_decode_failure_falls_back_to_player_pool(monkeypatch, tmp_path):
-    monkeypatch.setattr(click_sound, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     monkeypatch.setattr(click_sound._pool, "_qt_effects", {})
     monkeypatch.setattr(click_sound._pool, "_qt_decoders", {})
     monkeypatch.setattr(click_sound._pool, "_qt_player_pool", [])
@@ -134,7 +135,7 @@ def test_mp3_decode_failure_falls_back_to_player_pool(monkeypatch, tmp_path):
 
 
 def test_nonwav_qt_unavailable_on_windows_skips_silently(monkeypatch, tmp_path):
-    monkeypatch.setattr(click_sound, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     monkeypatch.setattr(click_sound._pool, "qt_multimedia_classes", lambda: None)
 
     path = _make_file(tmp_path, "click.mp3")
@@ -142,7 +143,7 @@ def test_nonwav_qt_unavailable_on_windows_skips_silently(monkeypatch, tmp_path):
 
 
 def test_mp3_second_click_uses_decoded_cache(monkeypatch, tmp_path):
-    monkeypatch.setattr(click_sound, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(platform_facts, "is_windows", lambda: True)
     monkeypatch.setattr(click_sound._pool, "_qt_effects", {})
     monkeypatch.setattr(click_sound._pool, "_qt_decoders", {})
     monkeypatch.setattr(click_sound._pool, "_qt_player_pool", [])
@@ -231,6 +232,29 @@ def test_resolve_click_sound_candidates_and_choose(tmp_path):
     assert len(duck_candidates) >= 2
     assert any(c.name == "Ya1.mp3" for c in duck_candidates)
     assert any(c.name == "Ya2.mp3" for c in duck_candidates)
+
+
+def test_folder_pack_resolves_every_audio_file_and_chooses_all_of_them(tmp_path, monkeypatch):
+    """「自定义文件夹（随机）」的解析 + 挑选两端都不得退化成首项（issue #308 回归）。
+
+    与 ``test_resolve_click_sound_candidates_and_choose`` 的区别是**只挑一次**：
+    那只证明"选出来的是候选之一"，从来不管挑选是否被钉死在首项。这里换成
+    真实目录 + 真实 ``choose_sound``，连抽 60 次必须把 5 个文件全播到——
+    解析层截断（``candidates[:1]``）、挑选层取首项（``candidates[0]``）都会红。
+    随机源换成定种子的 ``Random`` 实例：既保留真实挑选逻辑，又不用靠概率。
+    """
+    folder = tmp_path / "click_pack"
+    folder.mkdir()
+    files = [_make_file(folder, f"{index}.wav") for index in range(5)]
+    _make_file(folder, "ignored.txt")
+    pack = {"kind": "folder", "id": "custom", "path": str(folder)}
+
+    candidates = click_sound.resolve_click_sound_candidates(pack)
+    assert candidates == files, "文件夹包的候选必须是**全部**音频文件（按名排序）"
+
+    monkeypatch.setattr(click_sound, "random", random.Random(20261031))
+    picks = [click_sound.choose_sound(candidates) for _ in range(60)]
+    assert set(picks) == set(files), f"60 次挑选必须覆盖整个文件夹，实际只用了 {sorted({p.name for p in picks})}"
 
 
 def test_window_play_click_sound_uses_pack(monkeypatch, tmp_path):

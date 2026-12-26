@@ -38,6 +38,7 @@ from pet.app import AppShell
 from pet.config import Config
 from pet.overlay_shell import OverlayShell
 from pet.pet_sprite import PetSprite
+from pet.services.balance import _show_balance_payload
 from pet.sprite_menu_facade import SpriteMenuFacade, build_sprite_full_menu
 
 app = QApplication.instance() or QApplication([])
@@ -60,7 +61,7 @@ class _MiniAppShell:
         self._update_checking = False
 
     def show_balance(self, parent=None) -> None:
-        app_mod._show_balance_payload(
+        _show_balance_payload(
             parent, {"text": "余额 12.34", "info": {"total": 12.34}})
 
 
@@ -354,6 +355,8 @@ def test_look_screen_remembers_clicked_sprite(tmp_path, monkeypatch):
         child = _spawn_child(shell)
         child_bubble = shell._bubble_followers[child].bubble
         assert child_bubble is not None, "子宠必须有自己的气泡控件"
+        monkeypatch.setattr("pet.chat.models.SecretStore.available", True)
+        monkeypatch.setattr("pet.chat.models.SecretStore.get", lambda self, ref: "test-vision-key")
         monkeypatch.setattr("pet.overlay_shell.threading.Thread", _Thread)
         menu = build_sprite_full_menu(shell, child)
         _require(menu, "看看屏幕").trigger()

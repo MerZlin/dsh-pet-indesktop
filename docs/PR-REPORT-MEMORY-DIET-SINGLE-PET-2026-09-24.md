@@ -105,7 +105,7 @@ D0/T6 的"常开化"是刻意的，它们不是内存大头。）
 ### 未改动（看起来相关但故意没动）
 
 `pet/webm_clip.py`、`pet/overlay_window.py`、`pet/overlay_shell.py`、`pet/frameseq_clip.py`、
-`pet/window.py`、`pet/tick_*.py`、`pet/sprite_*.py`、`pet/island_bridge.py` —— 见「未采纳方向」逐条原因。
+`pet/window.py`、`pet/tick_*.py`、`pet/sprite_*.py`、`pet/island/bridge.py` —— 见「未采纳方向」逐条原因。
 
 ---
 
@@ -393,7 +393,7 @@ $ .venv/Scripts/python.exe tools/mem_run.py --label abl-periphery --seconds 180 
 | 岛卡片按需建（首次展开才 `_build_card`） | **不做** | 岛窗实测 129×44，卡片是 6 个空控件 + 1 个 stylesheet，整块 <1MB；而 `dynamic_island` 有 6 个测试族直接引用 `_card_box`/`_card_*`，风险与收益不成比例 |
 | agent 桥按配置懒建 | **不做** | `pet.agent_link` 隔离值 9.93MB 看着大，但在真实导入序下只增量 **0.13MB**（T 口径 B `agent_link.py:1425`），因为 `multi_window_shared` 已经拉过它的依赖；且本配置 `dsh+opencode` 都开着，懒建省 0 |
 | `pet.window` 延迟导入（overlay 拓扑不建 PetWindow） | **不做（受文件范围限制）** | `pet/platform_win.py` 在**模块级** `from .window import PetWindow`，而 overlay 拓扑必然导入 `platform_win`（`overlay_window` → `WindowsPerPixelInputController`）。把 app.py 的导入改懒只会把同一笔开销推到 `overlay_shell` 导入时，省 0。真正修法是 `platform_win` 改成 `TYPE_CHECKING` + 字符串注解，该文件不在本次文件范围 |
-| `pet.voice_chime_service` 延迟导入 | **不做** | 真实配置 `self_talk_speak_enabled=true` 且 `click_show_self_talk=true` → `_chime_wanted()` 为真，服务本来就要建，懒 import 省 0 |
+| `pet.voice.chime_service` 延迟导入 | **不做** | 真实配置 `self_talk_speak_enabled=true` 且 `click_show_self_talk=true` → `_chime_wanted()` 为真，服务本来就要建，懒 import 省 0 |
 | 缩池 / 不建那 95 段冷池 clip 对象 | **不做** | 106 个 clip 对象本身只占 **0.37+0.33MB** Python 堆（T 口径 B `webm_clip.py:878/:909`），QTimer 132 个的开销也在 KB 级；真正的代价是它们**持有**的帧，已由第一刀解决 |
 | 调 `QPixmapCache` 上限 | **不做** | `cacheLimit=10240KB` 是**上限**不是占用；普查里没有"缓存逼近上限"的证据，动它属于凭猜改参数 |
 | 全屏合成面瘦身（缩小 overlay 窗口 / 按需 `setMask`） | **不做（受文件范围限制）** | 这是 +43MB 差价里最大的一块（`2560×1440×4=14.7MB`×1~2 份缓冲 + 合成开销），但 `overlay_window.py` 是只读参考、`overlay_shell.py` 在禁改名单 |

@@ -42,7 +42,7 @@
 | 文件 | 增删 | 改动意图 |
 |---|---|---|
 | `pet/dynamic_island.py` | **+55 / −8**（I3 批，PRE→FIXED 实测）；累计 +150 / −10 | **I3**：速度上限常数 `_SQUISH_V_MAX`/`_TILT_V_MAX`、`_BUMP_ANIM_MAX_S = 0.9`、`bump()` 钳制 + 重置预算、`_animating()` 阈值提到感知量级、`_settle_bump_animation()` 收尾 helper（预算到点 + 自然停表两处调用）、`_on_anim_tick` 倾斜状态钳位、停表分支连速度一起归零 |
-| `pet/island_bridge.py` | **+81 / −13**（I3 批，PRE→FIXED 实测）；累计 +182 / −24 | **I3**：删除 `on_collision` 内的 `self._sound.on_collision(event)`（`sound=` 入参保留，仅供 `overlay_shell.attach_island` 调用点兼容）；新增 `drag_state` 挂点 + `_notify_drag_state`（翻转才发、未置起不回发 False、异常静默）、`_update_motion` 转达、`detach()`/`set_visible(False)` 两条中断复位、`IslandWindowBridge._sync_island_drag`（写 overlay `_input_controller.set_drag_active`，鱼拖拽进行中不抢档） |
+| `pet/island/bridge.py` | **+81 / −13**（I3 批，PRE→FIXED 实测）；累计 +182 / −24 | **I3**：删除 `on_collision` 内的 `self._sound.on_collision(event)`（`sound=` 入参保留，仅供 `overlay_shell.attach_island` 调用点兼容）；新增 `drag_state` 挂点 + `_notify_drag_state`（翻转才发、未置起不回发 False、异常静默）、`_update_motion` 转达、`detach()`/`set_visible(False)` 两条中断复位、`IslandWindowBridge._sync_island_drag`（写 overlay `_input_controller.set_drag_active`，鱼拖拽进行中不抢档） |
 | `pet/pet_sprite.py` | +165 / −23（**累计**，含 F-PERF P1 + G 记忆化 + 更早 P2c） | **P1**：亚像素位移不再上报 dirty（跨整数像素才重绘，帧到位仍需上报）；**G**：`rect()`/`_logical_size()` 按签名记忆化 |
 | `pet/speech_bubble.py` | +92 / −6（**累计**，含 F-PERF P2 + N2 常量） | **P2**：跟随平移复用表面路径、锚点未变不 reposition、几何真变才重建 + 重绘；换图（新 pixmap）仍必须重绘 |
 | `pet/agent_link.py` | +145 / −19（**累计**，含 F-PERF P3 + N1） | **P3**：目录扫描节流（`scan_interval`）+ tailer 每读一次只 `stat` 一次（去掉 `is_file` + `stat` 双调用） |

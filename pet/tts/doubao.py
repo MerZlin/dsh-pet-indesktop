@@ -5,13 +5,16 @@
 ```
 POST https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse
 X-Api-Key:         <「API Key 管理」页的 API Key，存钥匙串>
-X-Api-Resource-Id: seed-tts-2.0      ← 2.0 的固定资源号；别的值一律 not granted
+X-Api-Resource-Id: seed-tts-2.0      ← 公开 2.0 音色的资源号
+                     seed-icl-2.0    ← 声音复刻 2.0 音色（S_ / ICL_ 开头）的资源号
 X-Api-Request-Id:  <uuid>
 body: {"user":{"uid":…},"req_params":{"text":…,"speaker":"<2.0 音色>",
        "audio_params":{"format":"mp3","sample_rate":24000}}}
 ```
 响应是 SSE：成功码 `code=0` / `20000000`，音频是**逐片 base64**（要全部拼接）；
-`55000000`＝音色与 resource 不匹配（2.0 音色名字里带 `uranus`）。
+`55000000`＝音色与 resource 不匹配（公开 2.0 音色名字里带 `uranus`，声音复刻音色是
+`S_` / `ICL_` 开头、必须配 `seed-icl-2.0`）——资源号现在按音色前缀自动选，见
+``_resource_for``。
 
 「API Key」在火山控制台「豆包语音 → API Key 管理」里生成（那串 UUID）。上面这些
 （接口地址、资源号、错误码、控制台路径）只留在这里：设置页自 2026-10-13 起只写人话，
@@ -25,7 +28,6 @@ from __future__ import annotations
 
 import base64
 import json
-import os
 import shutil
 import subprocess
 import tempfile
@@ -34,6 +36,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
+from .. import platform_facts
 from .base import TtsField, TtsProvider, TtsUnavailable, register
 
 PROVIDER_ID = "doubao"
@@ -42,9 +45,16 @@ PROVIDER_ID = "doubao"
 LABEL = "豆包语音 2.0（需 API Key）"
 ENDPOINT = "https://openspeech.bytedance.com/api/v3/tts/unidirectional/sse"
 RESOURCE_ID = "seed-tts-2.0"
+#: 声音复刻音色（``S_`` / ``ICL_`` 开头）必须配这个资源号，否则服务端固定回
+#: ``55000000 resource ID is mismatched with speaker related resource``（issue #374）。
+CLONE_RESOURCE_ID = "seed-icl-2.0"
+CLONE_SPEAKER_PREFIXES = ("S_", "ICL_")
 SAMPLE_RATE = 24000
 SECRET_REF = "tts/doubao_api_key"
 AVAILABILITY_CODE = "doubao_key_missing"
+#: 请求被服务端拒绝 / 传输失败：**不是**「没配 Key」，两者不能用同一个码，
+#: 否则降级文案会把「音色与资源号不匹配」说成「缺 Key」，排查方向直接带偏。
+API_ERROR_CODE = "doubao_api_error"
 MISSING_MESSAGE = (
     "豆包的 API Key 没配：在火山控制台「豆包语音 → API Key 管理」里那串 UUID，"
     "填进设置页即可（只存系统钥匙串，不写进配置文件）。"
@@ -113,9 +123,9 @@ class DoubaoTtsProvider(TtsProvider):
         except TtsUnavailable:
             raise
         except Exception as exc:  # noqa: BLE001 —— 统一转成可读错误
-            raise TtsUnavailable(AVAILABILITY_CODE, f"豆包合成失败：{exc}") from exc
+            raise TtsUnavailable(API_ERROR_CODE, f"豆包合成失败：{exc}") from exc
         if not audio:
-            raise TtsUnavailable(AVAILABILITY_CODE, "豆包返回空音频")
+            raise TtsUnavailable(API_ERROR_CODE, "豆包返回空音频")
 
         out_path.parent.mkdir(parents=True, exist_ok=True)
         pitch = max(0, min(30, _as_int(plan.get("pitch"), 15)))
@@ -125,12 +135,23 @@ class DoubaoTtsProvider(TtsProvider):
             _write_with_pitch(audio, pitch, out_path)
         try:
             if not out_path.exists() or out_path.stat().st_size == 0:
-                raise TtsUnavailable(AVAILABILITY_CODE, "豆包产物为空")
+                raise TtsUnavailable(API_ERROR_CODE, "豆包产物为空")
         except OSError as exc:
-            raise TtsUnavailable(AVAILABILITY_CODE, f"豆包产物不可读：{exc}") from exc
+            raise TtsUnavailable(API_ERROR_CODE, f"豆包产物不可读：{exc}") from exc
 
 
-def _fetch(api_key: str, text: str, speaker: str) -> bytes:
+def _resource_for(speaker: str) -> str:
+    """按音色前缀选资源号：复刻音色 ``seed-icl-2.0``，其余（含空值）``seed-tts-2.0``。
+
+    只看前缀，返回值不进缓存键、也不改发出去的音色本身；大小写与首尾空白在这里
+    归一（用户在「音色」框里手打 ``s_xxx`` 也要认）。
+    """
+    text = str(speaker or "").strip().upper()
+    return CLONE_RESOURCE_ID if text.startswith(CLONE_SPEAKER_PREFIXES) else RESOURCE_ID
+
+
+def _build_request(api_key: str, text: str, speaker: str) -> urllib.request.Request:
+    """构造发往服务端的请求（单独一层，让「发出去的资源号」可被测试观察）。"""
     body = {
         "user": {"uid": "dsh-pet"},
         "req_params": {
@@ -139,17 +160,21 @@ def _fetch(api_key: str, text: str, speaker: str) -> bytes:
             "audio_params": {"format": "mp3", "sample_rate": SAMPLE_RATE},
         },
     }
-    request = urllib.request.Request(
+    return urllib.request.Request(
         ENDPOINT,
         data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
         method="POST",
         headers={
             "Content-Type": "application/json",
             "X-Api-Key": api_key,
-            "X-Api-Resource-Id": RESOURCE_ID,
+            "X-Api-Resource-Id": _resource_for(speaker),
             "X-Api-Request-Id": str(uuid.uuid4()),
         },
     )
+
+
+def _fetch(api_key: str, text: str, speaker: str) -> bytes:
+    request = _build_request(api_key, text, speaker)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(request, timeout=TIMEOUT_S) as response:
         payload = response.read()
@@ -173,7 +198,7 @@ def _fetch(api_key: str, text: str, speaker: str) -> bytes:
         code = frame.get("code")
         if code not in (None, 0, 20000000):
             raise TtsUnavailable(
-                AVAILABILITY_CODE,
+                API_ERROR_CODE,
                 f"豆包返回 {code}：{str(frame.get('message') or '')}".strip(),
             )
     return b"".join(chunks)
@@ -212,7 +237,7 @@ def _write_with_pitch(audio: bytes, pitch_pct: int, out_path: Path) -> None:
              "-af", filter_chain, "-b:a", "128k", str(out_path)],
             check=True, timeout=TIMEOUT_S,
             # 绝不弹控制台黑窗：机主对"又弹一个窗口"有明文红线（同 agent_link / harness_launcher 的写法）
-            **({"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}),
+            **({"creationflags": subprocess.CREATE_NO_WINDOW} if platform_facts.is_windows() else {}),
         )
     except Exception:
         out_path.write_bytes(audio)          # 变调失败不阻断播报

@@ -1,7 +1,6 @@
 """Action registration and tree rendering for the shared Menu Action Model."""
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
 from typing import Callable
 
@@ -12,6 +11,7 @@ from PySide6.QtWidgets import QMenu, QWidgetAction
 
 from ..config import DEFAULT_MENU_EASTER_EGG
 from .. import features as features_mod
+from .. import platform_facts
 from ..weather.menu import (
     WEATHER_DISABLED_REASON,
     add_show_weather,
@@ -68,7 +68,8 @@ from .shared import (
 
 
 ACTION_LABELS = {
-    "ojingjing": "厉害了我的鲸", "chat": "AI 对话", "look_screen": "看看屏幕",
+    "ojingjing": "厉害了我的鲸", "chat": "AI 对话", "assistant": "肥鱼助手",
+    "look_screen": "看看屏幕",
     "screen_capture": "截图提问",
     "animations_hub": "播放动画", "character": "切换角色", "playback_speed": "播放速率",
     "size": "大小", "drag_physics": "拖动物理", "no_move": "不移动",
@@ -90,6 +91,7 @@ ACTION_LABELS = {
     "check_update": "检查更新", "github_project": "GitHub 项目页",
     "quark_download": "夸克网盘下载", "agent_link": "Agent 联动",
     "proactive_screen": "主动识屏", "todo_panel": "待办提醒",
+    "scheduler_panel": "定时任务",
     "quiet_mode": "免打扰",
     "weather": "查看天气", "weather_cities": "天气城市",
     "network_info": "网络信息",
@@ -103,7 +105,7 @@ Enablement = Callable[[object], bool]
 
 
 ACTION_ICONS = {
-    "ojingjing": "pet", "chat": "chat", "look_screen": "screen",
+    "ojingjing": "pet", "chat": "chat", "assistant": "automation", "look_screen": "screen",
     "screen_capture": "size",
     "animations_hub": "play", "character": "character", "playback_speed": "speed",
     "size": "size", "drag_physics": "physics", "no_move": "pause",
@@ -119,7 +121,7 @@ ACTION_ICONS = {
     "memory_trim": "clear",
     "deepseek_web": "web", "check_update": "update", "github_project": "web",
     "quark_download": "download", "agent_link": "automation",
-    "proactive_screen": "screen", "todo_panel": "todo",
+    "proactive_screen": "screen", "todo_panel": "todo", "scheduler_panel": "automation",
     "quiet_mode": "pause",
     "weather": "weather", "weather_cities": "weather",
     "network_info": "web",
@@ -152,12 +154,26 @@ def _callback_available(name: str) -> Availability:
     return lambda pet: callable(getattr(pet, name, None))
 
 
+def _music_supported_here(_pet) -> bool:
+    """音乐动作的平台门：本平台没有 SMTC / 播放器定位能力时整组不出现。
+
+    判据走 ``pet/music/settings.py::music_supported``（与回调闸、设置行同一个真相），
+    不另写一份平台判定（平台事实只有 ``pet.platform_facts`` 一处）。issue #376：
+    macOS 上「音乐」子菜单原本会整组挂出来但每一项都点了无反应。
+    """
+    from ..music import settings as music_settings
+
+    return music_settings.music_supported()
+
+
 def _music_lyric_configured(pet) -> bool:
-    """音乐相关菜单项是否出现：只看设置里有没有开启歌词功能。
+    """音乐相关菜单项是否出现：平台支持，且设置里开启了歌词功能。
 
     刻意**不**依赖实时播放状态——否则菜单结构会随"此刻有没有在放歌"变来变去
     （测试也会因此依赖机器状态）。没在播时改为置灰（见 enabled）。
     """
+    if not _music_supported_here(pet):
+        return False
     return bool(pet.cfg.get("music_lyric_enabled", False))
 
 
@@ -165,7 +181,7 @@ def _memory_trim_available(_pet) -> bool:
     """「回收内存」只对 Windows 显示：其它平台没有 EmptyWorkingSet。
 
     判定走 ``pet/memory_trim.py::is_supported``（与执行层同一判据），不另写一份
-    ``sys.platform`` 比较——菜单给不给看和执行能不能跑必须是同一个真相。
+    平台判定——菜单给不给看和执行能不能跑必须是同一个真相。
     """
     from .. import memory_trim
 
@@ -195,6 +211,13 @@ def _build_chat(menu, pet):
     return add_action(menu, "AI 对话", "chat", pet.on_open_chat, close_on_trigger=True)
 
 
+def _build_assistant(menu, pet):
+    """「肥鱼助手」：独立面板（4.5.0 起唯一的 Agent 工具消费者）。"""
+    return add_action(
+        menu, "肥鱼助手", "automation", pet.on_open_assistant, close_on_trigger=True
+    )
+
+
 def _build_animations(menu, pet):
     submenu = add_submenu(menu, "播放动画", "play")
     build_animation_categories(submenu, pet, icons=False, leaf_role_icons=True)
@@ -207,6 +230,13 @@ def _build_settings(menu, pet):
 
 def _build_todo_panel(menu, pet):
     return add_action(menu, "待办提醒", "todo", pet.on_open_todo_panel, close_on_trigger=True)
+
+
+def _build_scheduler_panel(menu, pet):
+    """「定时任务」：进程级面板（开关/暂停/取消都在那一个面上，D15 不进设置页）。"""
+    return add_action(
+        menu, "定时任务", "automation", pet.on_open_scheduler_panel, close_on_trigger=True
+    )
 
 
 def _build_voice_chime_now(menu, pet):
@@ -302,6 +332,9 @@ class MenuActionRegistry:
                 disabled_reason="彩蛋入口已在设置中停用",
             ),
             "chat": MenuActionSpec(_build_chat, _callback_available("on_open_chat")),
+            "assistant": MenuActionSpec(
+                _build_assistant, _callback_available("on_open_assistant")
+            ),
             "look_screen": MenuActionSpec(add_look_screen, _callback_available("on_look_screen")),
             # 「截图」单一入口（框选识屏）：动作在覆盖层松手后的动作条上选，
             # 注册表这一层只表达"宿主有没有这套面"。
@@ -335,13 +368,13 @@ class MenuActionRegistry:
                 enabled=_music_align_ready,
                 disabled_reason=MUSIC_ALIGN_DISABLED_REASON,
             ),
-            "music_open_netease": MenuActionSpec(add_music_open_netease),
-            "music_open_qqmusic": MenuActionSpec(add_music_open_qqmusic),
+            "music_open_netease": MenuActionSpec(add_music_open_netease, _music_supported_here),
+            "music_open_qqmusic": MenuActionSpec(add_music_open_qqmusic, _music_supported_here),
             # 酷狗 / 汽水与上面两条同源：同一个建造器 + 同一个启动 worker，只有
             # player_key 不同。可用性一律 True（入口位置由布局树保留），装没装由
             # 运行时启用态表达（CONTEXT.md：Runtime Disabled 保留位置 + 解释原因）。
-            "music_open_kugou": MenuActionSpec(add_music_open_kugou),
-            "music_open_soda": MenuActionSpec(add_music_open_soda),
+            "music_open_kugou": MenuActionSpec(add_music_open_kugou, _music_supported_here),
+            "music_open_soda": MenuActionSpec(add_music_open_soda, _music_supported_here),
             # 平台门在 menu_layout 的 available_actions 过滤里生效（非 Windows
             # 整条不出现）；builder 自身也有同一道门，legacy 扁平布局直接调它。
             "memory_trim": MenuActionSpec(add_memory_trim, _memory_trim_available),
@@ -367,11 +400,11 @@ class MenuActionRegistry:
             "deepseek_web": MenuActionSpec(lambda menu, pet: add_deepseek_web(menu)),
             "check_update": MenuActionSpec(_build_check_update, _callback_available("on_check_update")),
             "github_project": MenuActionSpec(_build_github),
-            "quark_download": MenuActionSpec(_build_quark, lambda _pet: sys.platform == "win32"),
+            "quark_download": MenuActionSpec(_build_quark, lambda _pet: platform_facts.is_windows()),
             "agent_link": MenuActionSpec(add_agent_link_menu),
             "proactive_screen": MenuActionSpec(
                 add_proactive_menu,
-                lambda pet: sys.platform == "win32" and callable(getattr(pet, "on_open_chat", None)),
+                lambda pet: platform_facts.is_windows() and callable(getattr(pet, "on_open_chat", None)),
             ),
             # 免打扰：进程级状态，任何宿主（PetWindow / SpriteMenuFacade）都可用，
             # 不做能力判定——菜单里永远给得出入口，用户不必先找开关。
@@ -381,6 +414,9 @@ class MenuActionRegistry:
             ),
             "todo_panel": MenuActionSpec(
                 _build_todo_panel, _callback_available("on_open_todo_panel")
+            ),
+            "scheduler_panel": MenuActionSpec(
+                _build_scheduler_panel, _callback_available("on_open_scheduler_panel")
             ),
             "voice_chime_now": MenuActionSpec(
                 _build_voice_chime_now, _callback_available("on_voice_chime_now")
@@ -423,6 +459,10 @@ class MenuActionRegistry:
     @property
     def ids(self) -> frozenset[str]:
         return frozenset(self._specs)
+
+    def get(self, action_id: str) -> "MenuActionSpec | None":
+        """单个动作的规格（未知 id 返回 None）：只读访问器，不打 ``_specs``。"""
+        return self._specs.get(str(action_id))
 
     def available_ids(self, pet) -> frozenset[str]:
         # 功能模块投影：未激活模块的动作直接从「可用集」剔除——布局解析会

@@ -8,7 +8,7 @@
    用户装好播放器再点「自动检测」，命中的就是那条**旧负缓存**，报「未找到」；用户
    唯一的出路是重启或去改配置文件。点检测 = "现在再找一遍"，必须先作废旧缓存
    （后端既有的 ``clear_cache``）再预热。
-2. **检测期间用户改过的行不能被盖掉**。检测是异步的（四个 key 串行扫描，耗时随机器
+2. **检测期间用户改过的行不能被盖掉**。检测是异步的（多个 key 串行扫描，耗时随机器
    而异），用户很可能一边等一边手填。回填只写"从检测开始到现在文本没变过"的行。
    检测开始前就有的旧路径**允许**被检测结果替换（那正是点检测的目的），但结果文案
    必须说清替换掉了什么——不加无谓的确认弹窗。
@@ -45,8 +45,11 @@ _REAL_SEARCH = music_players._search
 #: （那就是全局 ``time`` 模块），本文件的等待助手必须用自己的这一份，否则会自锁。
 _MONOTONIC = time.monotonic
 
-#: 契约：四个播放器的控件属性名。在这里逐字钉住（而不是从 ``settings_music`` 反查），
+#: 契约：播放器的控件属性名。在这里逐字钉住（而不是从 ``settings_music`` 反查），
 #: 免得产品侧漏一个播放器时用例跟着一起漏（同 test_music_player_settings.py 口径）。
+#: 新增播放器**不必**扩写这张表：`test_every_registry_key_gets_a_picker_with_the_pinned_attribute_name`
+#: 对注册表里
+#: 每个键都要求"有控件、且属性名按 ``music_player_<key>_picker`` 派生"。
 PLAYER_ATTRS = {
     "netease": "music_player_netease_picker",
     "qqmusic": "music_player_qqmusic_picker",
@@ -101,7 +104,7 @@ def _picker(dialog, key: str):
 
 
 def _line_for(text: str, label: str) -> str:
-    """结果文案里该播放器的那一行（逐项断言，避免四项互相顶包）。"""
+    """结果文案里该播放器的那一行（逐项断言，避免各玩家互相顶包）。"""
     for line in text.splitlines():
         if line.startswith(f"{label}："):
             return line
@@ -209,9 +212,22 @@ def make_host():
 # ---------------------------------------------------------------- 契约漂移护栏
 
 
-def test_this_file_pins_the_registry_keys():
-    """用例里写死的四键必须与注册表一致（注册表加播放器时这里先红，而不是静默漏测）。"""
-    assert tuple(PLAYER_ATTRS) == music_players.player_keys()
+def test_every_registry_key_gets_a_picker_with_the_pinned_attribute_name():
+    """注册表里的每个键都要有**自己的**路径控件，属性名按 ``music_player_<key>_picker`` 派生。
+
+    ``PLAYER_ATTRS`` 只钉"有历史证据的那几家"的逐字名字（谁把属性改名，这里先红）；
+    注册表新加的键走派生规则就够了——**加播放器不需要再改这张表**，而漏建行、名字
+    抄错仍然会红（下面两条对注册表里的**每个**键都查产品侧的真值）。
+    """
+    keys = music_players.player_keys()
+    for key in keys:
+        expected = f"music_player_{key}_picker"
+        if key in PLAYER_ATTRS:
+            assert PLAYER_ATTRS[key] == expected, f"{key} 的控件属性名变了：{PLAYER_ATTRS[key]}"
+        assert settings_music._PICKER_ATTR[key] == expected, f"{key} 没建路径控件"
+        assert settings_music._ROW_KEY[key] == f"music_player_{key}", f"{key} 没建设置行"
+    stale = sorted(set(PLAYER_ATTRS) - set(keys))
+    assert stale == [], f"注册表里已经没有这些播放器，用例表还留着：{stale}"
 
 
 # ----------------------------------------------------- 1. 显式检测必须真的重扫
@@ -283,7 +299,7 @@ def test_detect_clears_the_stale_cache_before_warming(make_host, monkeypatch):
     assert events[1:] == [f"warm:{key}:" for key in music_players.player_keys()], (
         "预热要覆盖每个播放器、且每个只预热一次（未冷的格子不补扫）"
     )
-    assert messages.calls, "四个都没找到也要给出结论"
+    assert messages.calls, "一个都没找到也要给出结论"
 
 
 # ------------------------------------------- 2. 检测期间用户改过的行不被覆盖

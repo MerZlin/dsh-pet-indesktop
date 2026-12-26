@@ -1,13 +1,13 @@
 # 歌词/会话采样链路：常驻事件循环（去掉每拍新建/销毁 asyncio 循环）—— 性能修复报告
 
-> 分支 `perf/now-playing-loop`（基于 main `ffc80a6`）。范围：`pet/now_playing.py` 一个文件。
+> 分支 `perf/now-playing-loop`（基于 main `ffc80a6`）。范围：`pet/music/now_playing.py` 一个文件。
 > 来源：2026-10-14 实机性能剖析（py-spy 火焰图 + 线程级采样），用户反馈"CPU/内存太高"。
 
 ## 一、修改文件说明
 
 | 文件 | 增删 | 改了什么 + 为什么 |
 |---|---|---|
-| `pet/now_playing.py` | +19 / −5 | 新增 `_run_sync()`：调用线程的 thread-local 常驻事件循环；`skip_track` / `toggle_play_pause` / `play_session_for` / `get_now_playing` / 会话探针 `_facts_async_bounded` 共 5 处 `asyncio.run()` 换走它。原实现每拍采样都新建+销毁一个事件循环——py-spy 火焰图上 `new_event_loop`/线程引导合计占采样线程近一半（实测火焰图见下）。主线程不许跑 SMTC 查询的纪律不变（只是循环寿命变了）。 |
+| `pet/music/now_playing.py` | +19 / −5 | 新增 `_run_sync()`：调用线程的 thread-local 常驻事件循环；`skip_track` / `toggle_play_pause` / `play_session_for` / `get_now_playing` / 会话探针 `_facts_async_bounded` 共 5 处 `asyncio.run()` 换走它。原实现每拍采样都新建+销毁一个事件循环——py-spy 火焰图上 `new_event_loop`/线程引导合计占采样线程近一半（实测火焰图见下）。主线程不许跑 SMTC 查询的纪律不变（只是循环寿命变了）。 |
 
 ## 二、性能分析
 

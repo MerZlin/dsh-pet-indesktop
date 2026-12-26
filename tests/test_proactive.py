@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from pet import platform_facts
 from pet.config import Config
 from pet.proactive import (
     DEFAULT_PROACTIVE_CONFIG,
@@ -453,7 +454,7 @@ def _foreground_window_has_visible_payload() -> bool:
     """前台窗口是否满足「真调用能拿到信息」的真实前置条件。
 
     判据独立读一遍 Win32（**不经过产品函数**），与
-    ``pet/vision.py::foreground_window_info`` 的早退分支同源：句柄非零 / 可见 /
+    ``pet/desktop_facts.py::foreground_window_info`` 的早退分支同源：句柄非零 / 可见 /
     未最小化 / 未被 DWM cloak / 尺寸为正。
 
     为什么要它：真调用用例断言的是"有可见前台窗口时不该返回 None"，而桌面上
@@ -494,7 +495,7 @@ def _foreground_window_has_visible_payload() -> bool:
 
 class TestVisionAndWatcherPhase2:
     def test_foreground_app_info_backward_compatibility(self, monkeypatch):
-        from pet import vision
+        from pet import desktop_facts
         # mock foreground_window_info
         fake_info = {
             "hwnd": 12345,
@@ -503,20 +504,20 @@ class TestVisionAndWatcherPhase2:
             "title": "main.py - Visual Studio Code",
             "rect": (100, 100, 800, 600),
         }
-        monkeypatch.setattr(vision, "foreground_window_info", lambda: fake_info)
-        assert vision.foreground_app_info() == "Code.exe | main.py - Visual Studio Code"
-        assert vision.get_foreground_window_rect() == (100, 100, 800, 600)
+        monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: fake_info)
+        assert desktop_facts.foreground_app_info() == "Code.exe | main.py - Visual Studio Code"
+        assert desktop_facts.get_foreground_window_rect() == (100, 100, 800, 600)
 
         # None 情况
-        monkeypatch.setattr(vision, "foreground_window_info", lambda: None)
-        assert vision.foreground_app_info() == ""
-        assert vision.get_foreground_window_rect() is None
+        monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: None)
+        assert desktop_facts.foreground_app_info() == ""
+        assert desktop_facts.get_foreground_window_rect() is None
 
     def test_get_system_idle_seconds_non_windows(self, monkeypatch):
         import sys
-        from pet import vision
+        from pet import desktop_facts
         monkeypatch.setattr(sys, "platform", "linux")
-        assert vision.get_system_idle_seconds() == 0.0
+        assert desktop_facts.get_system_idle_seconds() == 0.0
 
     def test_watcher_lifecycle_and_conditions(self, tmp_path, monkeypatch):
         from PySide6.QtWidgets import QApplication
@@ -582,8 +583,8 @@ class TestVisionAndWatcherPhase2:
         if not _foreground_window_has_visible_payload():
             pytest.skip("当前前台窗口不满足真调用前置条件（不可见/最小化/cloaked/无尺寸）"
                         "——该输入下返回 None 是契约本身，判别不了 shadow bug")
-        from pet import vision
-        info = vision.foreground_window_info()
+        from pet import desktop_facts
+        info = desktop_facts.foreground_window_info()
         assert info is not None
         assert set(info.keys()) == {"hwnd", "pid", "process", "title", "rect"}
 
@@ -1082,8 +1083,8 @@ class TestPhase4UIAndMenuIntegration:
             def isVisible(self):
                 return True
 
-        # 仅作用于本次调用：替换 proactive 模块内的 sys 引用（不改全局 sys.platform）
-        monkeypatch.setattr("pet.proactive.sys", SimpleNamespace(platform="darwin"))
+        # 仅作用于本次调用：打桩唯一平台事实（不改全局 sys.platform）
+        monkeypatch.setattr(platform_facts, "is_windows", lambda: False)
 
         cfg = Config(base=tmp_path)
         cfg.set("proactive_screen", {"enabled": True, "whitelist": ["code.exe"]})
@@ -1524,7 +1525,7 @@ class TestUXFixesRound3:
         否则主动识屏永久卡死（gpt-5.6-sol 终审 #10 回归）。"""
         from PySide6.QtWidgets import QApplication
         from pet.proactive import ProactiveScreenWatcher
-        from pet import vision
+        from pet import desktop_facts, vision
         from PIL import Image
 
         app = QApplication.instance() or QApplication([])
@@ -1543,7 +1544,7 @@ class TestUXFixesRound3:
         watcher = ProactiveScreenWatcher(DummyWindow(), cfg)
         watcher._worker_busy = True
 
-        monkeypatch.setattr(vision, "foreground_window_info", lambda: {"hwnd": 1, "process": "a.exe", "title": "t", "rect": (0, 0, 100, 100)})
+        monkeypatch.setattr(desktop_facts, "foreground_window_info", lambda: {"hwnd": 1, "process": "a.exe", "title": "t", "rect": (0, 0, 100, 100)})
         monkeypatch.setattr(vision, "capture_window_rect", lambda r: Image.new("RGB", (10, 10)))
         monkeypatch.setattr("pet.proactive.image_dhash", lambda img: (_ for _ in ()).throw(RuntimeError("boom")))
 

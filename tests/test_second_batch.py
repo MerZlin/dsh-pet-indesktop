@@ -91,6 +91,10 @@ def test_quick_chat_bubble_truncates_long_ai_reply(tmp_path: Path):
         assert _doc.toPlainText().rstrip("\n").endswith(suffix)
 
         # 短回答：不截断、不显示分页/跳转行
+        bubble._reply_write = None
+        bubble._reply_full = ""
+        bubble._reply_text = ""
+        bubble._reply_truncated = False
         bubble._active_request_id = "req-short"
         bubble._finished("req-short", "短回答")
         _doc = QTextDocument()

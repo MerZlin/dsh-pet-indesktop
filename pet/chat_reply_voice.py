@@ -5,6 +5,9 @@
 * **一个订阅点**：接 ``ChatService.register_global_finished``（快速对话 / 灵动岛对话 /
   完整聊天窗三个入口都经过它），不在三个 UI 里各埋一份——三个入口各埋一份的写法，
   漏一处就是"某个窗口的回复不念"。
+* **只念 AI 对话**：广播是 ``ChatService`` 的**每实例策略**（``broadcast_finished``），
+  助手面板把自己的 service 摘了出去——它的任务正文不是 AI 对话回复，开朗读时不许被
+  念（也不许顶掉灵动岛的 AI 预览）。本模块不为此加分支：订阅口径不变，源头不播。
 * **按句滴灌**：音频通道的待播槽是**深度 1 且新覆盖旧**（为报时设计，见
   ``VoiceChimeService.speak``），因此必须问「现在空闲吗」再发下一句；一次性把三句
   连着 ``speak()`` 进去，前两句会被第三句覆盖，只剩最后一句被念出来。
@@ -12,7 +15,7 @@
   待办播报之后），结构上不可能叠音。
 * **只念对话，不念歌词**：歌词链与 ``ChatService`` 无交集，本模块也不订阅歌词；
   ``tests/test_chat_reply_voice.py`` 有守卫防止后人误接。
-* **默认关**：关着时不建通道、不订阅、不建定时器（``pet/app.py::_chime_wanted``）。
+* **默认关**：关着时不建通道、不订阅、不建定时器（``pet/services/voice.py::VoiceAssembly._chime_wanted``）。
 
 模块顶层**不** import ``pet.chat``：无聊天打包变体里 ``pet.chat`` 不存在，本模块仍须
 可 import；订阅那一刻才惰性取 ``ChatService``，取不到就只保留纯文本能力、不订阅。

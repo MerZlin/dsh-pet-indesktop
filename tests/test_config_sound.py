@@ -99,9 +99,13 @@ def test_throw_physics_substep_long_frame():
     step_dts = []
     orig_throw_step = physics_mod.throw_step
 
-    def instrumented_throw_step(px, py, vx, vy, dt, left, top, right, bottom, gravity=physics_mod.GRAVITY):
+    # 生产那边现在还会传 `bounce_stop_vy`（只在屏幕底部一条线上走动时，回落不该继续弹）。
+    # 桩按关键字收全，别把新参数吃掉——它一旦多出来就是 TypeError，而失败原因会看起来
+    # 像"物理算错了"，把人带去错误的排查方向。
+    def instrumented_throw_step(px, py, vx, vy, dt, left, top, right, bottom,
+                                gravity=physics_mod.GRAVITY, **kwargs):
         step_dts.append(dt)
-        return orig_throw_step(px, py, vx, vy, dt, left, top, right, bottom, gravity)
+        return orig_throw_step(px, py, vx, vy, dt, left, top, right, bottom, gravity, **kwargs)
 
     class FakeScreen:
         def availableGeometry(self):

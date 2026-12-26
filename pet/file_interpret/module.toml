@@ -1,0 +1,31 @@
+# 文件解读模块自带声明（4.5.0 B-2 注册机制雏形）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+#
+# 这个模块刻意选来验证两件容易漏的事：
+#   1. 硬依赖 requires = ["chat"]——它自建 ChatService，chat 缺失时只降级成
+#      一句气泡（pet/file_interpret/eater.py），所以模块层面是硬依赖；
+#   2. menu_action_ids = []——唯一触发面是「把文件拖到桌宠身上」，没有右键
+#      菜单动作（pet/features.py 的 MENU_LESS_FEATURES 白名单是它的登记处）。
+schema_version = 1
+
+[module]
+id = "file_interpret"
+name = "文件解读"
+desc = "把文件拖到桌宠身上，让它读一遍并告诉你里面写了什么。"
+category = "智能"
+batch = 3
+entry = "pet.file_interpret"
+
+search_aliases = ["文件解读", "拖文件", "读文件", "文件识别", "file", "document"]
+requires = ["chat"]
+optional_deps = []
+menu_action_ids = []
+config_keys = [
+    "file_interpret.enabled",
+    "file_interpret.progress_interval_seconds",
+]
+needs_network = true
+# 复用 chat 的 provider：主路径要用户自备模型服务凭据。
+needs_paid = true
+needs_external_process = false
+entry_names = ["拖文件到桌宠身上解读"]

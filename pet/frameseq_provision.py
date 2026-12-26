@@ -67,7 +67,9 @@ unlink 而不是一整趟编码。成本对比见 PR 报告的性能分析。
   逃生门。重建 = 旧目标先改名挪到 ``<世代名>.replacing/``、**发布成功后才删**
   ——绝不"先删旧目标再 rename"：删了再失败就是净丢一份在用素材。发布/回滚/
   半成品清理任何一步失败都按 ``(False, 错误文本)`` 返回（不抛异常：一个 clip
-  的发布失败不许掀掉整轮供给，后续 clip 与清扫照做）。
+  的发布失败不许掀掉整轮供给，后续 clip 与清扫照做）。幂等跳过（世代完好）时
+  顺手回收同名 ``<世代名>.tmp/``：那是上一次被打断的残局，而半成品只在"进入转换"
+  与"转换收尾"两处被清，跳过路径不清它就再无人清。
 - **世代退役**：发布新世代时只给同 clip 的其它世代目录打 sidecar 退役标记
   （``<世代名>.retired``，mtime = 退役时刻，幂等不刷新）；清扫只删「已标记 +
   满宽限期 ``RETIRED_GRACE_S`` + 不在用」的目录。**回朝**（源内容退回某一版、
@@ -77,6 +79,12 @@ unlink 而不是一整趟编码。成本对比见 PR 报告的性能分析。
   （``stale_current_markers``，回朝窗口里起一轮）。不作废的后果是那个世代在
   再次离场的那一轮被按旧龄当超龄退役删掉，宽限期（跨进程唯一缓冲）形同虚设；
   作废 = 下一次离场重新起算（标记只是删除闸门，删它只会推迟删除）。
+  **清扫前自检**（``_refuse_orphaned_sweep``）：keep 集（当前世代）为空而树里仍有
+  带合法身份 meta 的世代 ⇒ 一个目录都不删 + WARNING 点名两个根。keep 集完全来自
+  传入的 ``videos_dir``，传错一棵树（另一个工作树的素材根 / 被搬走的目录）时它为空，
+  于是每一个满宽限的退役世代都成候选——包括带着回朝旧标记的**当前世代**，一次清扫
+  就把在用缓存删光。判据是「当前世代集为空」这个异常形态，不是"一个都不许删"：
+  keep 非空照常清扫，keep 为空且树里只剩无身份残留时也照常清扫。
   「在用」= 本进程 MovieLibrary 已采纳的世代目录（``protect_generations``，
   进程内单调只增）+ 当前源对应的世代目录。旧版无戳 ``<stem>/`` 目录不在世代
   命名空间内：不采纳、不补戳、**也不删**（它可能正被旧版本实例读取）。代价与
@@ -209,6 +217,7 @@ from typing import Callable, Iterable, Sequence
 
 from PySide6.QtCore import QLockFile, QThread, Signal
 
+from . import platform_facts
 from .webm_clip import session_ending
 
 try:  # 与 webm_clip 同一依赖口：不可用时供给静默 no-op（播放同样会降级）
@@ -939,13 +948,16 @@ def clear_current_markers(videos_dir: Path | str,
     return cleared
 
 
-def _retire_candidates(videos_dir: Path | str, frameseq_root: Path | str, *,
-                       grace_s: float = RETIRED_GRACE_S,
-                       now: float | None = None) -> list[Path]:
-    """待清扫世代目录：已标记 + 满宽限；再用「当前世代 + 在用世代」两道闸过滤。
+def _retire_scan(videos_dir: Path | str, frameseq_root: Path | str, *,
+                 grace_s: float = RETIRED_GRACE_S,
+                 now: float | None = None) -> tuple[list[Path], set[Path]]:
+    """待清扫候选 + 这一轮算出的 keep 集（当前世代），一次扫描同时给出两者。
 
     先只 stat 标记（廉价），真有待清扫候选时才算当前世代（源哈希每次重算内容）
     ——稳态下这个顺序保证没有退役目录时零哈希开销。
+
+    keep 集要一并带出去：清扫前的自检（``_refuse_orphaned_sweep``）判的就是它的
+    空/非空，重复算一次就是再哈希一遍全部源。
     """
     aged: list[Path] = []
     for dirs in scan_generations(frameseq_root).values():
@@ -954,10 +966,17 @@ def _retire_candidates(videos_dir: Path | str, frameseq_root: Path | str, *,
             if age is not None and age >= grace_s:
                 aged.append(gen)
     if not aged:
-        return []
+        return [], set()
     keep = _current_dirs(videos_dir, frameseq_root)
     live = live_generations()
-    return [gen for gen in aged if gen not in keep and gen not in live]
+    return [gen for gen in aged if gen not in keep and gen not in live], keep
+
+
+def _retire_candidates(videos_dir: Path | str, frameseq_root: Path | str, *,
+                       grace_s: float = RETIRED_GRACE_S,
+                       now: float | None = None) -> list[Path]:
+    """待清扫世代目录：已标记 + 满宽限；再用「当前世代 + 在用世代」两道闸过滤。"""
+    return _retire_scan(videos_dir, frameseq_root, grace_s=grace_s, now=now)[0]
 
 
 def pending_retirements(videos_dir: Path | str, frameseq_root: Path | str, *,
@@ -965,6 +984,63 @@ def pending_retirements(videos_dir: Path | str, frameseq_root: Path | str, *,
                         now: float | None = None) -> list[Path]:
     """待清扫的退役世代目录（只读；库的供给闸门据此决定要不要起 worker）。"""
     return _retire_candidates(videos_dir, frameseq_root, grace_s=grace_s, now=now)
+
+
+def _intact_generations(frameseq_root: Path | str) -> list[Path]:
+    """带**合法身份 meta** 的世代目录（清扫自检用；只读 meta.json，不数帧）。
+
+    "合法" = 目录名看得出戳 ∧ ``meta.source_sha256`` 是 64 位十六进制 ∧ 以名字戳
+    开头——就是 ``_complete_meta`` 的身份三件事，不含帧数自洽：自检只回答"这棵树里
+    是不是躺着真缓存"，不判这份缓存能不能采纳。判据刻意留宽松（身份自洽即算）：
+    数帧要多扫一遍每个世代目录的条目，而这条自检宁可在"说不清"时多拒一次清扫。
+    """
+    intact: list[Path] = []
+    for dirs in scan_generations(frameseq_root).values():
+        for gen in dirs:
+            name_stamp = stamp_from_name(gen.name)
+            if name_stamp is None:
+                continue
+            meta = read_meta(gen)
+            if meta is None:
+                continue
+            identity = meta.get("source_sha256")
+            if _is_hex(identity, 64) and str(identity).lower().startswith(name_stamp):
+                intact.append(gen)
+    return intact
+
+
+def _refuse_orphaned_sweep(videos_dir: Path | str, frameseq_root: Path | str,
+                           candidates: list[Path], keep: set[Path]) -> bool:
+    """清扫前自检：keep 集为空而树里还有合法世代 ⇒ 拒绝清扫（返回 True）。
+
+    keep 集完全来自传入的 ``videos_dir``（``_current_dirs`` 按它枚举 webm 再算源
+    哈希）。传进来的是一棵失配的树（另一个工作树的素材根、被搬走的目录、当期全部
+    源都暂时不可读）⇒ keep 集为空 ⇒ 每一个满宽限的退役世代都成了候选，**包括当前
+    世代**（它带着"回朝"遗留的旧标记时正是候选）——一次清扫就把在用缓存删光，而
+    日志上只是一行"清扫退役 N"。
+
+    判据是「当前世代集为空」这个**异常形态**，不是"一个都不许删"：keep 非空（正常
+    的一棵树）时照常清扫；keep 为空且树里只剩无身份/无 meta 的残留（半拷贝、手工
+    目录）时也照常清扫——那些目录删掉没有"删在用的东西"的风险。
+
+    返回 True 表示这一轮什么都不删；调用方据此跳过（越权删除不可回滚，晚一轮清扫
+    只多占一轮磁盘）。WARNING 点名 ``videos_dir`` / ``frameseq_root`` / 合法世代数
+    / 候选数：根参数错位必须当场可见，而不是事后从"世代没了"反推。
+    """
+    if not candidates or keep:
+        return False
+    intact = _intact_generations(frameseq_root)
+    if not intact:
+        return False
+    preview = "、".join(sorted(gen.name for gen in intact)[:3])
+    if len(intact) > 3:
+        preview += " 等"
+    logger.warning(
+        '拒绝清扫：当前世代集为空（videos_dir=%s 里没有任何可读源；frameseq_root=%s）'
+        '而树里仍有 %d 个带合法身份 meta 的世代（%s）；本轮 %d 个候选会连它们一起删'
+        '——两个根可能不是同一棵素材树。清扫跳过本轮。',
+        videos_dir, frameseq_root, len(intact), preview, len(candidates))
+    return True
 
 
 def _sweep_stopped(cancelled: Callable[[], bool] | None) -> bool:
@@ -1028,10 +1104,18 @@ def sweep_retired(videos_dir: Path | str, frameseq_root: Path | str, *,
     ``cancelled`` 是库收尾用的可中断口径：每个目录**开始前**与目录内部**每条目
     之间**都复查它（另加 ``session_ending()``）——关机窗口里毫秒级停手，不必等
     一个上千帧目录删完；未删净的目录保留退役标记，仍是下一轮的候选（续删）。
+
+    真正动手前先过一次**自检**（``_refuse_orphaned_sweep``）：keep 集为空而树里
+    还有带合法身份 meta 的世代，说明传进来的 ``videos_dir`` 与 ``frameseq_root``
+    可能不是同一棵素材树（另一个工作树的素材根 / 被搬走的目录），这一轮一个目录都
+    不删、打 WARNING 点名两个根。删除不可回滚，宁可晚一轮。
     """
     clear_current_markers(videos_dir, frameseq_root)
+    candidates, keep = _retire_scan(videos_dir, frameseq_root, grace_s=grace_s, now=now)
+    if _refuse_orphaned_sweep(videos_dir, frameseq_root, candidates, keep):
+        return []
     removed: list[Path] = []
-    for gen in _retire_candidates(videos_dir, frameseq_root, grace_s=grace_s, now=now):
+    for gen in candidates:
         if _sweep_stopped(cancelled):
             break
         if not _remove_generation_bounded(gen, cancelled=cancelled):
@@ -1204,7 +1288,7 @@ def _creation_flags() -> int:
     打包产物是 --windowed（无控制台），派生 ffmpeg.exe 这类控制台程序不带
     CREATE_NO_WINDOW 时系统会新建可见的命令行窗口，首跑供给期间反复闪窗。
     """
-    if os.name != "nt":
+    if not platform_facts.is_windows():
         return 0
     return (int(getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
             | int(getattr(subprocess, "CREATE_NO_WINDOW", 0)))
@@ -1968,6 +2052,35 @@ def _discard(path: Path) -> None:
         logger.debug('路径清理失败 %s: %s', path, problem)
 
 
+def _restore_stranded_target(target: Path) -> bool:
+    """把「发布窗口里被杀」留下的旧世代从 ``<世代名>.replacing/`` 挪回原位。
+
+    发布序列是 ``旧目标 → .replacing``、随后 ``新 tmp → 目标``。两次 rename 之间是
+    目标目录不存在的唯一窗口：旧世代已经改名、新世代还没就位，进程在这里被杀
+    （产品退出、崩溃、断电）时**新旧两份数据都还在盘上**，只是都不叫目标名。
+    ``.replacing`` 不在世代命名空间里（``scan_generations`` 只认 ``<stem>.g<戳>``），
+    所以它既不会被采纳也不会被清扫——不挪回去，这个 clip 每一轮都被当成"没有可用
+    世代"重转一份，而那份完好的旧缓存永远躺在盘上。
+
+    恢复是**无判断**的移动：挪回去的可能是可采纳的完整世代，也可能是不可采纳的残留，
+    统一交给下一次的采纳闸门（``_complete_meta``）判；它判不过就照常重转，与从未
+    恢复过一样。目标已存在时什么都不做（那份 ``.replacing`` 是上一次发布成功后没删
+    干净的老目标，下一次重建的发布序列会自己清掉它）。
+    """
+    if target.exists():
+        return False
+    aside = target.with_name(target.name + REPLACE_SUFFIX)
+    if not aside.is_dir():
+        return False
+    try:
+        os.rename(aside, target)
+    except OSError:
+        logger.warning('发布窗口遗留的旧世代挪回失败，内容留在 %s', aside, exc_info=True)
+        return False
+    logger.info('恢复发布窗口遗留的旧世代: %s', target.name)
+    return True
+
+
 def _publish_generation(tmp_dir: Path, target: Path) -> str | None:
     """把就绪的 ``tmp_dir`` 发布成 ``target``：成功返回 None，失败返回错误文本。
 
@@ -2022,7 +2135,9 @@ def convert_clip(webm: Path | str, out_dir: Path | str, *, force: bool = False,
       不出戳、或戳与当前源 sha256 不符 → 拒绝发布（返回错误，不拉 ffmpeg）；
     - 当前源已有可用世代目录（``is_complete``，含强身份）**且档位相符** →
       (False, "")，不重编码；档位不符（改档前的产物/旧工具产出）当未完成重转，
-      否则 ``plan_clips`` 会永远列着它而这里每次都跳过；
+      否则 ``plan_clips`` 会永远列着它而这里每次都跳过；跳过前顺手回收同名
+      ``<世代名>.tmp/``（上一轮被打断的残局，不回收就永无人清——它既不在世代
+      命名空间里也不进清扫候选）；
     - 先转 ``<世代名>.tmp/``，成功后 ``os.rename`` 原子发布（同路径已有旧目标则
       先把旧目标挪到 ``<世代名>.replacing/``、发布成功后才删，失败回滚）；同名
       目录存在但不可采纳（半拷贝/损坏残留/档位不符）或显式 ``force``（构建期/
@@ -2049,12 +2164,25 @@ def convert_clip(webm: Path | str, out_dir: Path | str, *, force: bool = False,
     name_stamp = stamp_from_name(target.name)
     if name_stamp is None or not digest.startswith(name_stamp):
         return False, f"输出目录名不是源身份的世代目录: {target.name}（拒绝发布无戳缓存）"
+    # 发布窗口里被杀留下的旧世代先复位：它是**已发布过**的一份数据，而目标目录此刻
+    # 空着。复位之后幂等闸门照常判它可不可采纳——不可采纳就重转，等于没发生过。
+    _restore_stranded_target(target)
+    tmp_dir = target.with_name(target.name + TMP_SUFFIX)
     if not force:
         # 幂等闸门 = 身份/帧数自洽（is_complete 口径）**且**档位相符：只看 is_complete
         # 会让"档位不符"的目录永远列在待转清单里、每次又在这里被跳过（供给永不自洽）。
         # 改档后"档位不符"就是全部旧世代（无损 / Q80）：它们在这里被判为待重转。
         meta = _complete_meta(target, sha=digest)
         if meta is not None and meta.get("encoder") == ENCODER_DESC:
+            # 幂等跳过也要回收同名半成品：半成品只在两条路上被清——进入转换（建
+            # tmp 前）与转换收尾（失败/取消）。世代完好时两条路都不走，上一次被打断
+            # 的 ``<世代名>.tmp/`` 就再没人碰它了（它不在世代命名空间里、也不进清扫
+            # 候选），仓库里那个 107 帧的 .tmp 就是这样活过一整天的。清它安全：
+            # 目标已被采纳世代覆盖 ⇒ 这份同名残留按定义是上一轮的残局，没有读者
+            # （library 只捡完整世代目录）。同名残留也可能是普通文件，一并清。
+            # 代价是一次 stat（不存在即返回）。
+            if tmp_dir.exists():
+                _discard(tmp_dir)
             return False, ""
     if not force and target.exists() and target in live_generations():
         # 本进程已采纳过它（可能还有活 clip 在读）：自动供给绝不替换在用目录，
@@ -2068,7 +2196,6 @@ def convert_clip(webm: Path | str, out_dir: Path | str, *, force: bool = False,
     if not exe_path:
         return False, "ffmpeg 不可用"
 
-    tmp_dir = target.with_name(target.name + TMP_SUFFIX)
     problem = _remove_path(tmp_dir)          # 上一轮的半成品/残留：清不净就别转
     if problem is not None:
         return False, f"半成品目录无法清理: {problem}"

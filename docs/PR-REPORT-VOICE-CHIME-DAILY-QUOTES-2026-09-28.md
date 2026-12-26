@@ -1,6 +1,6 @@
 # PR 报告：语音报时台词「每天整套换新」（修「每天同一时刻同一句」）
 
-> **基线**：`2786c15`（Merge PR #190；父提交的 `pet/voice_chime*.py` 即本节对照的旧实现）
+> **基线**：`2786c15`（Merge PR #190；父提交的 `pet/voice/chime*.py` 即本节对照的旧实现）
 > **分支**：`fix/voice-chime-daily-quotes`　**日期**：2026-09-28
 > **范围**：8 个文件（实现 5、测试 1、文档 2；+334 / −192）
 > **关联**：[`PR-REPORT-VOICE-CHIME-2026-09-15.md`](PR-REPORT-VOICE-CHIME-2026-09-15.md)
@@ -36,10 +36,10 @@
 
 | 文件 | 增删 | 改动意图 |
 |---|---|---|
-| `pet/voice_chime.py` | +56 / −64 | 删 `QUOTE_ROTATION_HOURS`/`_QUOTE_SLOTS_PER_DAY`/`_QUOTE_BATCHES_PER_DAY` 与 `quote_slot_serial`/`chime_index_in_period`/`split_quote_batches`；新增 `quote_day_order`（LCG + Fisher–Yates）与 `chime_index_in_day`（算术求日内次序）；`pick_quote` 改为取当日排列 |
-| `pet/voice_chime_quotes.py` | +145 / −4 | 中文库 40 → 120 条、英文库 40 → 96 条（新增条目写在「扩库」注释块之后；模块 docstring 说明「库长 = 一天之内会不会重句的上限」） |
-| `pet/voice_chime_settings.py` | +6 / −6 | 4 处设置页说明文案：`每 8 小时整体换一批` → `每天整套换新，当天内按序取不同条目` |
-| `pet/voice_chime_service.py` | +2 / −2 | `say_now` 的 docstring 同步（该文件行为未变） |
+| `pet/voice/chime.py` | +56 / −64 | 删 `QUOTE_ROTATION_HOURS`/`_QUOTE_SLOTS_PER_DAY`/`_QUOTE_BATCHES_PER_DAY` 与 `quote_slot_serial`/`chime_index_in_period`/`split_quote_batches`；新增 `quote_day_order`（LCG + Fisher–Yates）与 `chime_index_in_day`（算术求日内次序）；`pick_quote` 改为取当日排列 |
+| `pet/voice/chime_quotes.py` | +145 / −4 | 中文库 40 → 120 条、英文库 40 → 96 条（新增条目写在「扩库」注释块之后；模块 docstring 说明「库长 = 一天之内会不会重句的上限」） |
+| `pet/voice/chime_settings.py` | +6 / −6 | 4 处设置页说明文案：`每 8 小时整体换一批` → `每天整套换新，当天内按序取不同条目` |
+| `pet/voice/chime_service.py` | +2 / −2 | `say_now` 的 docstring 同步（该文件行为未变） |
 | `pet/config.py` | +1 / −1 | `voice_chime_*` 段落注释同步（未新增配置键） |
 
 ### 测试
@@ -59,7 +59,7 @@
 
 - `pet/tts/`（合成后端 provider 注册表）与 `tts_secrets.py` 属另一条线的定制，本 PR
   只带台词轮换，不掺入；
-- `pet/voice_chime_service.py` 的合成/播放/缓存逻辑零改动——**缓存键只按文本+音色
+- `pet/voice/chime_service.py` 的合成/播放/缓存逻辑零改动——**缓存键只按文本+音色
   参数计算**，轮换换句不需要动缓存层。
 
 ## 三、实现要点
@@ -83,7 +83,7 @@
 ## 四、性能分析
 
 **方法（可复现）**：性能与行为数字由 `bench` 脚本采集——把**父提交**（上游 `2786c15`）
-的 `pet/voice_chime.py` / `pet/voice_chime_quotes.py` 导出成模块，与分支实现同进程对照：
+的 `pet/voice/chime.py` / `pet/voice/chime_quotes.py` 导出成模块，与分支实现同进程对照：
 
 ```
 git show 9040338^:pet/voice_chime.py         > old_voice_chime.py
@@ -132,7 +132,7 @@ python bench.py        # timeit，样本 20000 次/项
 **② 部署与冻结包核对**（本机真实实例，非 CI）：新逻辑先行在本人的集成线（含 provider
 定制的同一份轮换代码）打包部署后核对：
 
-- 冻结包 PYZ 内 `pet.voice_chime` 的字节码里 `quote_day_order` / `chime_index_in_day` /
+- 冻结包 PYZ 内 `pet.voice.chime` 的字节码里 `quote_day_order` / `chime_index_in_day` /
   `pick_quote` 均在，旧的 `split_quote_batches` / `quote_slot_serial` 已不在，LCG 常量
   `6364136223846793005` / `1442695040888963407` 也在（`CArchiveReader` + `ZlibArchiveReader` 递归取 `co_names`）；
 - 用户在跑的桌宠（`dsh-pet-standalone-webm-chat.exe`，PID 29212）**17:45 那一次报时**
@@ -166,7 +166,7 @@ TTS 与扬声器）。替代证据已给出：缓存键等价复算（②）+ �
 ## 七、已知限制与后续
 
 - 库长仍是「多久重句」的硬上限：每分钟调度下 120 条 = 120 分钟一轮。想更长只需往
-  `pet/voice_chime_quotes.py` 追加条目（无需登记配置，洗牌只看库长）。
+  `pet/voice/chime_quotes.py` 追加条目（无需登记配置，洗牌只看库长）。
 - 每天新增合成请求见第四节结论 3；若担心在线合成次数，可把报时频率调成整点（24 次/天）。
 - 不打算做：按天气/情绪/日程挑台词——没有本地数据源，且用户诉求是「每天不同」而非
   「按情境不同」。

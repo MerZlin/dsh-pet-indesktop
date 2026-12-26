@@ -22,7 +22,9 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -248,6 +250,55 @@ def test_old_title_information_slot_content_reaches_the_content_selector(tmp_pat
         dialog.close()
 
 
+#: 只在 Windows 构造的设置行：`pet/modern_settings_dialog.py` 的
+#: `sys.platform == "win32" and self.include_ai` 闸门把「主动识屏」整页挡在 win32 之外，
+#: 那页的六行（`_proactive_page_content()`，`:1291` 起）因此在其它平台上不存在。
+#: **只有白名单里的键**才有「本平台搜不到不算失效」这个豁免——豁免靠的是真实的平台
+#: 闸门，不是「反正行不在」；漏进来的键一律判别名悬空。
+_PLATFORM_GATED_ROWS = frozenset({
+    "proactive_enabled",
+    "proactive_dry_run",
+    "proactive_dwell",
+    "proactive_cooldown",
+    "proactive_min_interval",
+    "proactive_free",
+})
+
+
+def test_every_alias_target_exists_in_the_tree_at_all(tmp_path, monkeypatch):
+    """静态对账：别名的目标行键必须在 ``pet/`` 里**真实存在**（跨平台，不看 Qt）。
+
+    为什么需要这条：运行期那条用例允许「行不在本次 rows 里就跳过」，而这条兼容规则在
+    「目标键从来没有构造点」时会退化成**永远搜不到**。2026-11-21 抓到的实例就是它：
+    「时间线 / 操作记录」指向 ``chat_agent_timeline``，而那个行键在 4.5 已经没有任何
+    构造点（全树只有别名表里出现两行），用户搜「时间线」拿到 0 命中、还不知道为什么。
+    该功能现在从助手侧栏「任务记录」页进，不是设置行，所以别名被删而不是改指向。
+
+    本条的判据是「键名在树里存在」（构造点或配置键定义处），**判不了**本平台有没有这
+    一行——后者交给下面运行期那条（带 Windows 专属白名单）。
+    """
+    from pet.settings_search import ROW_ALIASES
+
+    root = Path(__file__).resolve().parents[1] / "pet"
+    haystack: dict[str, str] = {}
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "settings_search.py":
+            continue      # 别名表自己不算「真实存在」的证据
+        haystack[path.relative_to(root.parent).as_posix()] = path.read_text(
+            encoding="utf-8", errors="replace")
+
+    offenders = []
+    for token, targets in ROW_ALIASES.items():
+        for target in targets:
+            pattern = re.compile(rf"""["']{re.escape(target)}["']""")
+            if not any(pattern.search(text) for text in haystack.values()):
+                offenders.append(f"「{token}」→ {target}")
+    assert not offenders, (
+        "别名指向的行键在 pet/ 里根本不存在（用户在设置搜索里永远 0 命中，"
+        "比没有别名更糟）：\n  " + "\n  ".join(offenders)
+    )
+
+
 def test_alias_reset_defaults_and_excluded_terms_are_documented(tmp_path, monkeypatch):
     """别名表里每条都能命中真实行；「重置」这类没有行落点的词不假装有命中。"""
     from pet.settings_search import ROW_ALIASES
@@ -260,10 +311,18 @@ def test_alias_reset_defaults_and_excluded_terms_are_documented(tmp_path, monkey
     dialog = _dialog(tmp_path, monkeypatch)
     try:
         for token, targets in ROW_ALIASES.items():
-            if all(dialog.findChild(SettingRow, f"settingRow_{target}") is None
-                   for target in targets):
-                # 指向的行按平台闸门不存在（如主动识屏整页只在 Windows 构造）：
-                # 本平台搜不到不是别名失效，漏掉哪条由 Windows 那条 CI 腿盯住。
+            present = [
+                target for target in targets
+                if dialog.findChild(SettingRow, f"settingRow_{target}") is not None
+            ]
+            if not present:
+                # 豁免只发给**有平台闸门**的行（「主动识屏」整页只在 Windows 构造）。
+                # 不在白名单里却一行都找不到 = 悬空别名，必须红：这正是 2026-11-21
+                # 「时间线 / 操作记录 → chat_agent_timeline」那条 0 命中的形状。
+                assert set(targets) <= _PLATFORM_GATED_ROWS, (
+                    f"别名「{token}」在本平台一行都没命中，且它的落点不在 Windows 专属"
+                    f"白名单里 ⇒ 悬空别名（指向 {list(targets)}）。删掉它，或改指真实入口。"
+                )
                 continue
             matches = _matches(dialog, token)
             keys = _keys(matches)
@@ -271,11 +330,6 @@ def test_alias_reset_defaults_and_excluded_terms_are_documented(tmp_path, monkey
             # 只要求**本平台真实存在**的那几行命中：有的别名会并列指到一个平台
             # 专属行（「自动化与联动」并列指主动识屏 + 待办提醒，而主动识屏整页只在
             # Windows 构造），拿本平台不存在的行去要求命中是假要求。
-            present = [
-                target for target in targets
-                if dialog.findChild(SettingRow, f"settingRow_{target}") is not None
-            ]
-            assert present, f"别名「{token}」的落点全都按平台闸门不存在"
             for target in present:
                 assert f"settingRow_{target}" in keys, (
                     f"别名「{token}」必须命中 settingRow_{target}"
@@ -283,6 +337,10 @@ def test_alias_reset_defaults_and_excluded_terms_are_documented(tmp_path, monkey
         # 「恢复默认设置…」是侧栏按钮、不是设置行：搜索框给不出行的落点，
         # 因此这条不做（口径见 pet/settings_search 的模块 docstring）。
         assert _matches(dialog, "恢复默认") == []
+        # 「时间线 / 操作记录」的别名已删：功能在助手侧栏「任务记录」页，不是设置行。
+        # 钉住"不假装搜得到"，否则以后有人把别名加回来也没人发现它 0 命中。
+        for query in ("时间线", "操作记录"):
+            assert _matches(dialog, query) == [], f"「{query}」不该有设置行落点"
     finally:
         dialog.close()
 

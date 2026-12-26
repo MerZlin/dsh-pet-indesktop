@@ -5,20 +5,104 @@ from __future__ import annotations
 
 import copy
 import errno
+import functools
 import json
 import logging
 import math
 import os
 import re
 import shutil
-import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from . import catalog
+from . import platform_facts
 from .island import segments as island_segments
 from .music import players as music_players
+
+
+#: 助手自定义人设的硬上限（字）。与 `pet/assistant/persona.py` 的 `PERSONA_MAX_CHARS`
+#: 必须一致：纯函数层（persona/prompt）不许反向 import 配置层，所以两份各有常量，
+#: 由 `tests/test_assistant_persona.py` 钉住相等。
+ASSISTANT_PERSONA_MAX_CHARS = 4000
+
+#: 受控写工作区的**旧**默认目录名（4.4.0 及以前是 `<桌面>/肥鱼工作区`）。
+#: 4.5.0 起默认工作区就是桌面根目录本身，这个名字只剩一个用途：在加载旧配置时认出
+#: 「还没迁过的旧默认」，把它挪到桌面并把旧默认关着的写/执行一起打开（见
+#: `Config._migrate_agent_write_defaults`）。与 `pet/chat/agent_write.LEGACY_WORKSPACE_DIR_NAME`
+#: 同值，由 `tests/test_assistant_defaults.py` 钉住相等——config 不能 import chat：
+#: 无 chat 变体里 `pet/chat` 整个不在包内。
+LEGACY_AGENT_WORKSPACE_DIR_NAME = "肥鱼工作区"
+
+
+def _desktop_candidates() -> list[Path]:
+    """桌面目录候选：OneDrive 重定向优先，`~/Desktop` 兜底；只留存在的那些。
+
+    取不到任何存在的桌面时保留 `~/Desktop` 一项（首次写入时才建目录，这里不探测
+    也不创建）。OneDrive 重定向用环境变量兜底——这条规则是既有行为，别按平台改写。
+    """
+    desktops: list[Path] = []
+    for key in ("OneDrive", "OneDriveCommercial"):
+        root = os.environ.get(key)
+        if root:
+            desktops.append(Path(root) / "Desktop")
+    desktops.append(Path.home() / "Desktop")
+    existing: list[Path] = []
+    for desktop in desktops:
+        try:
+            if desktop.is_dir():
+                existing.append(desktop)
+        except OSError:
+            continue
+    return existing or [desktops[-1]]
+
+
+def default_agent_write_root() -> str:
+    """Personal Agent 的唯一写工作区默认根：**桌面根目录**（4.5.0 起）。
+
+    只计算路径、不建目录（首次写入时才创建）。这里**不能 import Qt**：
+    ``pet/pet_profiles.py`` 之类的纯逻辑入口会取 Config 默认值，必须能在
+    无 Qt/无 keyring 的进程里导入。OneDrive 重定向用环境变量兜底，取不到
+    已存在的 Desktop 时回落 ``~/Desktop``。结果按进程缓存。
+    """
+    return _default_agent_write_root_cached()
+
+
+@functools.lru_cache(maxsize=1)
+def _default_agent_write_root_cached() -> str:
+    return str(_desktop_candidates()[0])
+
+
+def legacy_agent_write_roots() -> tuple[str, ...]:
+    """旧默认工作区（`<桌面>/肥鱼工作区`）的全部候选路径，含 OneDrive 重定向的桌面。"""
+    return tuple(
+        str(Path(desktop) / LEGACY_AGENT_WORKSPACE_DIR_NAME)
+        for desktop in _desktop_candidates()
+    )
+
+
+def _is_legacy_agent_write_root(raw) -> bool:
+    """配置里的工作区根是不是**旧默认**那个目录（`<桌面>/肥鱼工作区`）。
+
+    只做路径比对（realpath + normcase，Windows 大小写不敏感、尾斜杠与 `..` 都归一到
+    同一份），不要求目录存在——旧工作区可能从来没被创建过。
+    """
+    if not isinstance(raw, str):
+        return False
+    text = raw.strip().strip('"\'')
+    if not text:
+        return False
+    try:
+        resolved = os.path.normcase(str(Path(os.path.realpath(
+            Path(os.path.expandvars(text)).expanduser()))))
+    except (OSError, ValueError):
+        return False
+    for candidate in legacy_agent_write_roots():
+        if os.path.normcase(str(Path(os.path.realpath(candidate)))) == resolved:
+            return True
+    return False
 
 
 DEFAULT_ANIMATION_GAP_SECONDS = 0.0
@@ -300,7 +384,10 @@ def _clean_click_sound_pack(value: Any) -> dict:
     }
 
 
-# 内置联动 Agent 键：custom_agents 的 key 不得与之重复
+# 内置联动 Agent 键：custom_agents 的 key 不得与之重复。
+# **只有这四路内置**（DSH / Claude Code / Cursor / OpenCode）：4.5 曾短暂加过第五路
+# `external`（快照 + hook 安装链），已按范围复审整条撤出——那个名字因此重新空出来，
+# 用户自己那条 key=external 的只读 JSONL 条目（`custom_agents`）照旧有效。
 _AGENT_LINK_BUILTIN_KEYS = ("dsh", "claude", "cursor", "opencode")
 # 自定义联动 Agent 条目上限（防配置文件被塞爆）
 _CUSTOM_AGENT_MAX = 8
@@ -401,12 +488,14 @@ def _merge_agent_link_data(raw: Any) -> dict:
 
 
 def _default_file_interpret_data() -> dict:
-    """拖文件解读（file_interpret）默认值；消费方 pet/file_interpret.py。"""
+    """拖文件解读（file_interpret）默认值；消费方 pet/file_interpret/__init__.py。"""
     return {
         # 拖文件后提供「解读」确认气泡；关闭则拖放只有吃动画，不询问
         "enabled": True,
         # 进度汇报间隔（秒），产品区间 [5,120]；PR3 增加 progress_mode（heartbeat/chunked）
         "progress_interval_seconds": 15.0,
+        # v1-beta：解读完成后把文件名 + 摘要回写主对话会话（默认开；关掉只在解读会话里看）
+        "sync_digest_to_chat": True,
     }
 
 
@@ -433,7 +522,14 @@ def _default_chat_data():
                 "api_key_ref": "provider/openai-main",
                 "api_key": "",
                 "timeout": 60.0,
+                # 温度自 2026-11-30 起是**产品固定值**（`pet/chat/models.CHAT_TEMPERATURE`）：
+                # 两处 Temperature 设置行都删了，`ProviderConfig.from_dict` 也不再读它。
+                # 留在这里只为不丢旧用户盘上那个数。
                 "temperature": 0.7,
+                # 旧引擎的出厂回答长度（`ProviderConfig` 的默认值）。这一格**不是**用户
+                # 偏好：`ProviderConfig.from_dict` 只在值与出厂值不同时才算"用户设过"，
+                # Harness 因此不会因为这里带着 2048 就收到 `--max-tokens`（见
+                # `pet/chat/models.py` 的 `DEFAULT_MAX_TOKENS` 与 `max_tokens_explicit`）。
                 "max_tokens": 2048,
             }
         },
@@ -441,6 +537,9 @@ def _default_chat_data():
         # 默认值快照比对按这里的字面量走，不要再抄进 settings_default_marks）。
         # 不写 api_key：保存路径会做密钥卫生（pop 掉 api_key），写了反而让
         # 「重置→保存→重载」与出厂初始数据产生结构性差异。
+        # `max_results` 自 2026-11-30 起是**产品固定值**（`models.WEB_SEARCH_RESULT_LIMIT`）：
+        # 设置页那一行删了，`WebSearchSettings.from_dict` 也不再读它。这里保留 5 只为不丢
+        # 旧用户盘上那个数（键登记纪律同 `allow_cross_screen_mixed_dpr`）。
         "web_search": {
             "enabled": False,
             "engine": "baidu",
@@ -465,8 +564,13 @@ def _merge_chat_data(raw):
                 # 非 openai-main provider 未显式写 api_key_ref 时按自身归位，
                 # 避免沿用 openai-main 的钥匙串条目（密钥串用/查错 key）。
                 # 必须看用户原始输入：base 已被 openai-main 默认值预填，判 base 永远非空。
+                # 显式写了空引用 = 这份配置不引用钥匙串（自带明文或本来就没有 key），
+                # 保留空引用，不把它改写成钥匙串引用。
                 if not str(provider.get("api_key_ref") or "").strip():
-                    base["api_key_ref"] = f"provider/{provider_id}"
+                    if "api_key_ref" in provider:
+                        base["api_key_ref"] = ""
+                    else:
+                        base["api_key_ref"] = f"provider/{provider_id}"
                 # 历史 bug 迁移：旧版本曾把 openai-main 的钥匙串引用继承给自定义 provider，
                 # UI 从不暴露该字段，非主 provider 挂着主引用一定是继承错的。
                 if provider_id != "openai-main" and base.get("api_key_ref") == "provider/openai-main":
@@ -523,9 +627,9 @@ def chat_secret_carryover(chat: Any) -> dict[str, dict]:
 
 
 def _default_base():
-    if sys.platform == "win32":
+    if platform_facts.is_windows():
         return Path(os.environ.get("APPDATA") or Path.home())
-    if sys.platform == "darwin":
+    if platform_facts.is_macos():
         return Path.home() / "Library" / "Application Support"
     return Path.home() / ".config"
 
@@ -566,6 +670,25 @@ def _float_or_default(value, default, minimum, maximum):
     return max(minimum, min(maximum, number))
 
 
+#: 跨屏尺寸策略的合法取值（设置页分段选择只有这两项）
+CROSS_SCREEN_SIZE_MODE_KEEP = "keep"
+CROSS_SCREEN_SIZE_MODE_FOLLOW = "follow"
+CROSS_SCREEN_SIZE_MODES = (CROSS_SCREEN_SIZE_MODE_KEEP, CROSS_SCREEN_SIZE_MODE_FOLLOW)
+
+
+def _size_mode_or_default(value, default: str = CROSS_SCREEN_SIZE_MODE_KEEP) -> str:
+    """尺寸策略清洗：只认两个合法值，其余（缺失/脏值/旧类型）取出厂默认。
+
+    与布尔键同一纪律（``_bool_or_default``）：脏值不抛、不猜，落回默认；字符串
+    大小写与首尾空白归一，方便手改 config.json 的用户。
+    """
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in CROSS_SCREEN_SIZE_MODES:
+            return normalized
+    return default
+
+
 def _bool_or_default(value, default):
     if isinstance(value, bool):
         return value
@@ -576,6 +699,10 @@ def _bool_or_default(value, default):
         if normalized in {"false", "0", "no", "off"}:
             return False
     return bool(default)
+
+
+def floor_line_enabled(config) -> bool:
+    return config is not None and config.get("floor_line_enabled") is True
 
 
 def _clean_roleplay_text(value, maximum: int) -> str:
@@ -677,6 +804,38 @@ def _clean_island_coordinate(value):
     return value
 
 
+#: 灵动岛 ``icon`` 取值里视为路径分隔符的字符（Windows 反斜杠与 POSIX 正斜杠都算）。
+_ISLAND_ICON_PATH_SEPS = ("/", "\\")
+
+#: 灵动岛 ``icon`` 裸值里能靠扩展名认出的图片文件（无分隔符时靠它认出文件名）。
+_ISLAND_ICON_IMAGE_SUFFIXES = (
+    ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff",
+)
+
+
+def island_icon_looks_like_path(value: str) -> bool:
+    """``icon`` 取值是否形如本地图片路径（issue #400：允许省掉 ``img:`` 前缀）。
+
+    **判据只有这一份**（本模块 Qt-free，岛侧 ``dynamic_island`` 反向 import 它）：
+    归一化与岛侧"这是图片规格吗"不能各写一套，否则会出现"配置层认了、岛侧不认"
+    → 路径落进文字模式被截 8 字符画成字母头像。
+
+    认四种形状：盘符绝对形式（``X:\\`` / ``X:/``）、UNC（``\\\\`` / ``//``）、以
+    分隔符开头、任意位置含分隔符，以及**扩展名像图片**的裸文件名（``island-icon.png``，
+    相对 ``assets/`` 口径可解析）。文字/emoji 模式的取值（emoji、短文本、``auto``）
+    四种都不命中，既有用户的选择不会被卷进图片模式。
+    """
+    if not value or value == "auto":
+        return False
+    if len(value) >= 3 and value[0].isalpha() and value[1] == ":" and value[2] in _ISLAND_ICON_PATH_SEPS:
+        return True
+    if value.startswith(("\\\\", "//", "/", "\\")):
+        return True
+    if any(sep in value for sep in _ISLAND_ICON_PATH_SEPS):
+        return True
+    return value.lower().endswith(_ISLAND_ICON_IMAGE_SUFFIXES)
+
+
 def _clean_dynamic_island_data(value) -> dict:
     defaults = _default_dynamic_island_data()
     if not isinstance(value, dict):
@@ -699,13 +858,16 @@ def _clean_dynamic_island_data(value) -> dict:
     result["opacity"] = _float_or_default(result.get("opacity"), 1.0, 0.4, 1.0)
     accent = str(result.get("accent") or "blue").strip()
     result["accent"] = accent if accent in {"blue", "green", "purple", "pink", "orange"} else "blue"
-    # 图标归一化：auto 原样；img:<路径> 按路径保留（限长 260）；其余当文字/emoji
-    # 截到 8 字符；空值回 "auto"（默认走头像图片，不回退 emoji——首次 emoji 绘制
+    # 图标归一化：auto 原样；img:<路径> 与**像路径的裸值**按路径保留（限长 260，
+    # 判据是 island_icon_looks_like_path，与岛侧同一份）；其余当文字/emoji 截到
+    # 8 字符；空值回 "auto"（默认走头像图片，不回退 emoji——首次 emoji 绘制
     # 会触发 DirectWrite 彩色字体栈加载，实测定案一次性 +33.6MB 私有内存）
     icon = str(result.get("icon") or "auto").strip()
     if icon == "auto":
         result["icon"] = "auto"
     elif icon.startswith("img:"):
+        result["icon"] = icon[:260]
+    elif island_icon_looks_like_path(icon):
         result["icon"] = icon[:260]
     else:
         result["icon"] = icon[:8] or "auto"
@@ -730,7 +892,7 @@ def _clean_dynamic_island_data(value) -> dict:
 
 #: 灵动岛附加指标的合法 id（P1 三员 + P3 的 GPU + 游戏帧率的 FPS）。唯一来源是
 #: ``island_segments`` 的常量——这里再抄一份字面量迟早与段注册表漂移。第三方组件的 id **不在这里**：
-#: 它们来自由 ``pet/island_extension_host.py`` 读出的**声明清单**（见
+#: 它们来自由 ``pet/island/extension_host.py`` 读出的**声明清单**（见
 #: :func:`_clean_island_metrics`），那是主进程与设置进程读的同一份静态 metadata。
 _ISLAND_METRIC_IDS = frozenset({
     island_segments.NETWORK, island_segments.CPU, island_segments.MEM,
@@ -811,6 +973,132 @@ def _clean_game_fps_target_mode(value) -> str:
     """
     mode = str(value or "").strip()
     return mode if mode in GAME_FPS_TARGET_MODES else GAME_FPS_DEFAULT_TARGET_MODE
+
+
+#: 受控执行的**授权档位**（2026-10-25）：``confirm`` = 每次执行都弹确认框（出厂默认），
+#: ``always`` = 免确认执行（用户显式打开，带二次确认）。这是**授权**键，不是能力键：
+#: ``chat_agent_exec`` 决定"能不能执行"，本键只决定"执行前要不要问一句"——关掉它
+#: 不等于关掉执行，打开 ``always`` 也不等于绕过预算/账本/围栏/审计链。
+EXEC_TRUST_MODES = frozenset({"confirm", "always"})
+DEFAULT_EXEC_TRUST_MODE = "confirm"
+
+#: Harness 执行档（2026-11-20）：出厂默认是 `workspace`（工作区协作），用户可降级到 `read-only`，
+#: 或升级到 `host-auto`（本机自动执行）。不存在这个键 → 出厂默认；读到的值不是三档之一 → 只读。
+HARNESS_EXEC_TIER_MODES = frozenset({"read-only", "workspace", "host-auto"})
+DEFAULT_HARNESS_EXEC_TIER_MODE = "workspace"
+STRICTEST_HARNESS_EXEC_TIER_MODE = "read-only"
+
+#: Harness 审批档（2026-11-20）：出厂默认是 `ask`（逐条问），`allow`（不再问）或 `deny`（一律拒）。
+#: 不存在这个键 → 出厂默认；读到的值不是三档之一 → 拒。
+HARNESS_APPROVAL_MODES = frozenset({"ask", "allow", "deny"})
+DEFAULT_HARNESS_APPROVAL_MODE = "ask"
+STRICTEST_HARNESS_APPROVAL_MODE = "deny"
+
+
+def _clean_harness_approval(value) -> str:
+    """``assistant_harness_approval`` 归一化：**只认三个精确档位名**，其余落最严档。
+
+    ``str()`` 必须在前（同 ``_clean_exec_trust_mode``）：json 合法脏值可以是 list/dict，
+    直接 ``value in {...}`` 抛 ``TypeError: unhashable type``。去空白 + 小写后仅有
+    ``ask`` / ``allow`` / ``deny`` 三个词命中；其他一律取 ``deny``。
+    """
+    mode = str(value if value is not None else "").strip().lower()
+    return mode if mode in HARNESS_APPROVAL_MODES else STRICTEST_HARNESS_APPROVAL_MODE
+
+
+def _clean_harness_exec_tier(value) -> str:
+    """``assistant_harness_exec_tier`` 归一化：**只认三个精确档位名**，其余落最严档。
+
+    ``str()`` 必须在前：json 合法脏值可以是 list/dict，直接成员判断会抛 ``TypeError``。
+    去空白 + 小写后仅有 ``read-only`` / ``workspace`` / ``host-auto`` 三个词命中；其他一律取
+    ``read-only``。
+    """
+    mode = str(value if value is not None else "").strip().lower()
+    return mode if mode in HARNESS_EXEC_TIER_MODES else STRICTEST_HARNESS_EXEC_TIER_MODE
+
+
+def _clean_exec_trust_mode(value) -> str:
+    """``chat_agent_exec_trust_mode`` 归一化：**只有精确的 ``always`` 才开门**。
+
+    判据刻意收得比"真值"窄得多：本键一旦被当成布尔语义（``bool("false") is True``、
+    ``str(True).lower() == "true"``），手写的脏配置、旧版本写入、或是某个调用方顺手
+    传进来的 ``True`` 就会把免确认执行打开。因此这里不认任何"看起来像真值"的形态：
+
+    - ``str()`` 在前（同 ``_clean_game_fps_target_mode``）：json 合法脏值可以是 list/dict，
+      直接成员判断会抛 ``TypeError: unhashable type``，那会让 ``Config()`` 构造失败；
+    - ``True`` / ``1`` / ``"true"`` / ``"on"`` / ``"yes"`` / ``["always"]`` / ``{...}`` /
+      ``""`` / ``None`` → 全部回落 ``confirm``（``str(True) == "True"`` 不在闭集里，
+      ``str(["always"]) == "['always']"`` 也不在，所以"包一层"骗不过去）；
+    - 只有去空白后**恰好等于** ``"always"`` 才是 ``always``（``"ALWAYS"`` / ``" always "``
+      由 ``strip().lower()`` 收敛，用户手写大小写不该被当成脏值丢掉）。
+
+    幂等：把输出再喂一次得到同一个值。
+    """
+    mode = str(value if value is not None else "").strip().lower()
+    return mode if mode in EXEC_TRUST_MODES else DEFAULT_EXEC_TRUST_MODE
+
+
+#: **写文件**的授权档位（2026-10-31，P7 第二批）：``confirm`` = 每一次写都先问；
+#: ``workspace`` = 工作区内新建不问、覆盖/移动要问；``always`` = 都不问。
+#: 与执行授权**不是同一个键**：执行只有两档，写有三档，任何互相派生都会改掉已经存在的
+#: 那一群用户的行为（见 `pet/chat/exec_trust.py` 的模块文档）。
+WRITE_TRUST_MODES = frozenset({"confirm", "workspace", "always"})
+#: 出厂默认必须是 ``always``：它等于**引入写授权之前**的逐调用行为。把默认设成更严的档
+#: 不是安全加固，是给默认用户把 `fs_edit` / `fs_patch` 全拒掉（那是把功能关掉）。
+DEFAULT_WRITE_TRUST_MODE = "always"
+#: 脏值兜底：**最严**那一档。与默认值是两个不同的东西——"不认识的值"一律按要确认处理，
+#: "根本没有这个键"才是出厂默认。把两者混成一个常量，等于让一次脏写把默认用户全拒。
+STRICTEST_WRITE_TRUST_MODE = "confirm"
+
+
+def _clean_write_trust_mode(value) -> str:
+    """``chat_agent_write_trust_mode`` 归一化：**只认三个精确档位名**，其余落最严档。
+
+    判据与 :func:`_clean_exec_trust_mode` 同源（``str()`` 在前，免得 json 合法脏值
+    list/dict 直接成员判断抛 ``TypeError`` 让 ``Config()`` 构造失败；首尾空白与大小写
+    由 ``strip().lower()`` 收敛），区别只在兜底值：写这边兜最严的 ``confirm``。
+
+    ``True`` / ``1`` / ``"true"`` / ``"on"`` / ``"yes"`` / ``["always"]`` / ``{...}`` /
+    ``""`` / ``None`` 一律不是授权。幂等。
+    """
+    mode = str(value if value is not None else "").strip().lower()
+    return mode if mode in WRITE_TRUST_MODES else STRICTEST_WRITE_TRUST_MODE
+
+
+#: **授权键 → (归一化函数, 出厂默认)**（唯一真值）。快照与白名单都按这张表取 cleaner：
+#: 把执行的两档 cleaner 套到写档位上会把 ``workspace`` 读成 ``confirm``（功能悄悄降级），
+#: 反过来更糟——所以"`_AUTHORIZATION_KEYS` 里有哪些键""每个键怎么清洗""缺键是什么"
+#: 必须一起声明。
+#:
+#: **缺键 ≠ 脏值**（这条是 2026-10-31 才显形的一处真区别）：盘上根本没有这个键 = 用户
+#: 从没选过 → 取**出厂默认**（写这边就是 ``always``，与引入写授权之前逐调用一致，也是
+#: 每一个升级过来的用户当下的真实体验）；键在、值不认识 → 取**最严档**。执行那一侧两者
+#: 同为 ``confirm``，所以这个区别以前看不出来。
+_AUTHORIZATION_RULES = {
+    "chat_agent_exec_trust_mode": (_clean_exec_trust_mode, DEFAULT_EXEC_TRUST_MODE),
+    "chat_agent_write_trust_mode": (_clean_write_trust_mode, DEFAULT_WRITE_TRUST_MODE),
+    "assistant_harness_approval": (_clean_harness_approval, DEFAULT_HARNESS_APPROVAL_MODE),
+    "assistant_harness_exec_tier": (_clean_harness_exec_tier, DEFAULT_HARNESS_EXEC_TIER_MODE),
+}
+
+
+def _clean_authorization(key, value):
+    """按 key 取对应 cleaner 归一化一个**存在的**授权值；未知键落最严档（绝不放行）。"""
+    rule = _AUTHORIZATION_RULES.get(str(key or ""))
+    return (rule[0](value) if rule is not None else STRICTEST_WRITE_TRUST_MODE)
+
+
+def _default_authorization(key) -> str:
+    """那个键**根本不存在**时代表什么（出厂默认）；未知键落最严档。"""
+    rule = _AUTHORIZATION_RULES.get(str(key or ""))
+    return (rule[1] if rule is not None else STRICTEST_WRITE_TRUST_MODE)
+
+
+def _authorization_from(source, key) -> str:
+    """从一份配置 dict 里读一个授权键：缺键 → 出厂默认，存在（含 null/脏值）→ cleaner。"""
+    if not isinstance(source, dict) or key not in source:
+        return _default_authorization(key)
+    return _clean_authorization(key, source.get(key))
 
 
 def _clean_game_fps_process(value) -> str:
@@ -985,6 +1273,44 @@ _NULL_ACCEPTING_KEYS = frozenset({"context_menu_layout", "rx", "ry", "screen_nam
 _MISSING = object()
 
 
+@dataclass(frozen=True)
+class WriteIntent:
+    """某键在**这次操作之前**的待写意图快照（见 :meth:`Config.capture_write_intent`）。
+
+    ``explicit`` = 该键此前已被调用方点名要写（``Config._explicit_keys``）；
+    ``pending`` / ``pending_value`` = 路由层（``SlotRoutedConfig._pending_main`` /
+    ``_pending_slot``）此前是否登记过这一键、登记的是什么值。普通 ``Config`` 没有这一
+    层，那两项恒为 ``(False, None)``。
+
+    为什么要快照而不是"回滚时一律清空"：回滚只该撤掉**这次操作**产生的写意图。操作前
+    就存在的合法意图（另一个入口已经点名要写这一键、表单里还有别的草稿）不是这次失败
+    的一部分，删掉它等于替用户放弃一次他没放弃的提交。
+
+    ``present`` / ``value`` = 该键在这份配置**内存里**此前是否存在、是什么值。回滚必须
+    还原**操作前的内存值**，而不是"已提交的那一份"：两者可能不同（窄刷新只更新已提交
+    快照、不动内存与编辑基线），拿已提交值回填会在内存里造出一份相对基线的普通差异，
+    于是下一次**无关**保存照样把它写出去——那还是"失败的关闭变成以后每次都重新打开"，
+    只是绕开了显式提交这条路（astra 五审）。
+    """
+
+    explicit: bool
+    pending: bool = False
+    pending_value: object = None
+    present: bool = True
+    value: object = None
+
+
+#: **授权键**：运行态输入（确认面每次 ``ask()`` 现读），所以"已经落盘的是哪一档"必须
+#: 单独记一份已提交快照，不能复用 :attr:`Config._save_baseline`。基线的职责是回答
+#: "本地改了什么"（三方合并的对照面），``save()`` 成功后它会被内存那份覆盖——而那份
+#: 内存可能还带着**别的进程已经改掉**的旧授权值（复审第二轮 P0-1）。
+#:
+#: 集合**由规则表推出**（2026-10-31）：两张表分开维护就会出现"进了快照却没进白名单"或
+#: "键在表里、清洗器还是别人那一个"——后者会把 ``workspace`` 读成 ``confirm``。
+#: 今天两个键：执行（`confirm` / `always`）与写文件（`confirm` / `workspace` / `always`）。
+_AUTHORIZATION_KEYS = frozenset(_AUTHORIZATION_RULES)
+
+
 def _keep_config_deletions(baseline: dict, local: dict, normalized: dict) -> None:
     for key in baseline.keys() | normalized.keys():
         if key not in local:
@@ -994,14 +1320,28 @@ def _keep_config_deletions(baseline: dict, local: dict, normalized: dict) -> Non
             _keep_config_deletions(baseline[key], local[key], normalized[key])
 
 
-def _merge_config_changes(baseline: dict, local: dict, latest: dict) -> dict:
+def _merge_config_changes(baseline: dict, local: dict, latest: dict,
+                          explicit=frozenset()) -> dict:
+    """三方合并：``latest``（盘上）为底，只提交 ``local`` 相对 ``baseline`` 的差异。
+
+    ``explicit`` = **显式提交**过的顶层键（``Config.set()`` 的调用方点名要写的键，
+    见 ``Config._explicit_keys``）。这类键即使 ``local`` 等于 ``baseline`` 也要以本地
+    提交值为准：基线回答的是"本地改了什么"，而"用户刚刚又提交了同一档"不是"没改"——
+    另一个写者已经把盘上那份改掉时（本进程没 reload，基线还停在旧值），把显式提交
+    当成"没动过"就是**保存成功却没生效**：用户点了开关、界面答应了、磁盘与运行态都
+    还是另一档（复审三审 P1-1）。
+
+    只对**标量/叶子**生效：显式提交的是 dict 时仍走下面的递归合并（``local`` 与
+     ``baseline`` 相同的子键继续按"未改动"处理），否则整字典提交会把同字典里**别的
+    进程刚改掉的兄弟叶**按本进程旧快照盖回去——那是复审第二轮盯过的丢更新。
+    """
     result = copy.deepcopy(latest)
     for key in baseline.keys() | local.keys():
         before = baseline.get(key, _MISSING)
         after = local.get(key, _MISSING)
         if after is _MISSING:
             result.pop(key, None)
-        elif before == after:
+        elif before == after and key not in explicit:
             continue
         elif isinstance(after, dict) and (isinstance(before, dict) or before is _MISSING):
             disk = result.get(key)
@@ -1053,6 +1393,7 @@ def _normalize_pet_profile_values(data: dict) -> None:
     data["bubble_text_scale"] = int(_float_or_default(data.get("bubble_text_scale"), 100.0, 50.0, 300.0))
     data["self_talk_enabled"] = bool(data.get("self_talk_enabled", False))
     data["self_talk_speak_enabled"] = _bool_or_default(data.get("self_talk_speak_enabled"), False)
+    data["self_talk_periodic_speak"] = _bool_or_default(data.get("self_talk_periodic_speak"), False)
     data["self_talk_texts"] = _clean_self_talk_texts(data.get("self_talk_texts"))
     bubble_style = str(data.get("self_talk_bubble_style") or "")
     data["self_talk_bubble_style"] = bubble_style if bubble_style in SELF_TALK_BUBBLE_STYLES else DEFAULT_SELF_TALK_BUBBLE_STYLE
@@ -1102,6 +1443,12 @@ class Config:
         # （``tests/test_single_process_spawn.py`` 锁"整表落种入口不再使用"）。
         self.data = self._initial_data()
         self._save_baseline = copy.deepcopy(self.data)
+        # 授权键的**已提交快照**（见 `_AUTHORIZATION_KEYS` / `persisted_get`）：只在
+        # `reload()` 拿到可信快照、`save()` 真的写完 payload、以及显式刷新时更新。
+        self._persisted_auth: dict = {}
+        # 本次编辑里**显式提交**过的键（`set()` 的调用方要求这一键以本地值为准，见
+        # `_merge_config_changes`）。成功落盘后清空；失败保留，草稿下一次一起重试。
+        self._explicit_keys: set[str] = set()
         self._reset_generation = None
         self._full_reset = False
         self.reload()
@@ -1119,7 +1466,9 @@ class Config:
             # 功能模块激活集合（SPEC：.scratch/feature-modules/SPEC.md）：
             # None = 未判定（一次性迁移判定的信号，由 pet/feature_activation.
             # decide_and_freeze 在启动早期写回）；判定后为
-            # {"version": 1, "enabled": [...]}。合法空列表 = 用户明确选择纯核心。
+            # {"version": 2, "enabled": [...]}。合法空列表 = 用户明确选择纯核心。
+            # 结构版本由 pet/feature_activation.CURRENT_VERSION 决定（v1 已判定的
+            # 老配置在读取时经 _migrate_v1_to_v2 补齐新增模块，见该模块 docstring）。
             "feature_activation": None,
             "rx": None,
             "ry": None,
@@ -1133,6 +1482,7 @@ class Config:
             "on_top": True,
             "show_dock_icon": True,
             "no_move": False,
+            "floor_line_enabled": False,
             "character": catalog.DEFAULT_CHARACTER,
             "playback_speed": 1.0,
             "animation_gap_seconds": DEFAULT_ANIMATION_GAP_SECONDS,
@@ -1143,6 +1493,12 @@ class Config:
             "self_talk_image_scale": 100,  # 气泡配图显示尺寸百分比（50~300，100 = 默认）
             "self_talk_image_chance": DEFAULT_SELF_TALK_IMAGE_CHANCE,  # 出图概率百分比（0~100）
             "bubble_text_scale": 100,  # 气泡文字显示尺寸百分比（50~300，100 = 默认；气泡与字号一起放大）
+            # 气泡独立鼠标穿透（issue #367）：默认**关** = 与加这一项之前逐调用一致
+            # （气泡那块矩形照旧吃掉点击）。只有 Windows 有真的实现（WS_EX_TRANSPARENT），
+            # 其它平台记着这个偏好但不生效——设置页那边置灰 + 说明原因。
+            # 全局键（不进 PER_PET_SETTING_KEYS）：穿透能力是窗口级的，一只宠一套值
+            # 只会让"点了能不能穿过去"变成猜谜。
+            "bubble_click_through": False,
             "self_talk_texts": list(DEFAULT_SELF_TALK_TEXTS),
             "self_talk_image_dir": "assets/big_blue_fat_fish",
             "self_talk_bubble_style": DEFAULT_SELF_TALK_BUBBLE_STYLE,
@@ -1174,6 +1530,18 @@ class Config:
             # 拖动可以跨显示器；关闭时全部桌宠只留在启动时那块屏。默认关 =
             # 单显示器用户与旧行为逐位相同（见 overlay_shell._cross_screen_allowed）。
             "allow_cross_screen": False,
+            # 混合 DPI 跨屏（**试验**开关、重启级、默认关）：多块屏缩放不一致时
+            # 是否允许桌宠离开自己那块屏。默认关 = 与 4.5.0 之前逐位相同——本机
+            # 没有混合缩放的物理双屏，真实可见/可点无法验证，不可验证的路径不许
+            # 变成默认（契约见 docs/MIXED-DPI-CROSS-SCREEN-CONTRACT-2026-10-26.md）。
+            "allow_cross_screen_mixed_dpr": False,
+            # 跨屏**尺寸策略**（4.5 小项，全局键、重启级）：
+            # ``keep`` = 保持大小（跨屏前后**实际显示的物理像素尺寸**不变，目标
+            # scale 按 旧DPR/新DPR 换算）；``follow`` = 跟随缩放（沿用 4.5.0 之前
+            # 的行为：scale 不动，物理尺寸随目标屏 DPR 变）。
+            # 出厂默认 ``keep``（新装）；**升级用户的缺键迁移为 ``follow``**，
+            # 见 ``_migrate_cross_screen_size_mode``——不静默改变老用户。
+            "cross_screen_size_mode": CROSS_SCREEN_SIZE_MODE_KEEP,
             # 免打扰（issue #208）：右键菜单四档时长的默认档 + 全屏应用时自动等效
             # 免打扰。二者只描述**偏好**，当前是否在免打扰是运行态、不落盘。
             "quiet_minutes_default": DEFAULT_QUIET_MINUTES,
@@ -1181,6 +1549,10 @@ class Config:
             "click_sound_enabled": True,  # 点击 Q 弹音效
             "click_sound_pack": _default_click_sound_pack(),
             "click_sound_volume": 0.70,
+            # 动作专属音效（issue #344）：随角色包下发/自定义覆盖，默认**关**
+            # （没有素材时它就是空态；有素材也要用户显式打开才出声）
+            "action_sound_enabled": False,
+            "action_sound_volume": 0.70,
             "slingshot_enabled": True,  # 弹弓弹射
             "throw_strength": "standard",  # gentle / standard / strong / crazy
             "idle_low_fps_enabled": False,  # 闲置降帧（灰度默认关）：长时间无交互时动画隔帧呈现
@@ -1188,6 +1560,9 @@ class Config:
             "click_show_balance": False,  # 点击显示 DeepSeek 余额
             "click_show_self_talk": False,  # 点击随机显示自定义自言自语
             "self_talk_speak_enabled": False,  # 点击自言自语同句朗读（复用语音报时音频通道，默认关）
+            # 周期气泡同句朗读（issue #347）。与点击朗读**分开**：周期气泡 20–60 秒一拍，
+            # 默认开等于持续打扰。每宠键（台词与音量归属见 PER_PET_SETTING_KEYS）。
+            "self_talk_periodic_speak": False,
             "self_talk_voice_precache_enabled": False,  # 台词/点击绑定本地语音预缓存（需本机 TTS 服务，默认关）
             "balance_refresh_minutes": 0,  # DeepSeek 余额自动刷新间隔（分钟，0=关闭）
             "balance_tier_labels_mode": "default",  # 峰谷提示文案：default / liangwen / custom
@@ -1209,7 +1584,7 @@ class Config:
             # 开着没在播时可能读到上一首），且只在 SMTC 没有在播会话时才生效。
             "foobar_lyrics_enabled": False,
             # foobar 窗口标题的 titleformat 串（「显示 → 默认用户界面 → 窗口标题」）。
-            # 空 = 自动：不猜歌名/歌手顺序（见 pet/music_title.py）。出厂默认值随
+            # 空 = 自动：不猜歌名/歌手顺序（见 pet/music/title.py）。出厂默认值随
             # 版本与主题变化，没有稳定契约，所以做成可配置而不是硬编码一份。
             "foobar_title_format": "",
             # 手动指定播放器路径 {播放器键（网易云/QQ音乐/酷狗/汽水）: exe 路径}：自动搜索找不到时的
@@ -1232,10 +1607,6 @@ class Config:
             # **只作用于「随桌宠启动」**：右键菜单/托盘的启动入口是显式选择，不受它影响；
             # 「重启/停止服务」始终只作用于 dsh web 服务进程。
             "harness_launch_target": "auto",
-            # 手动指定 pnpm 入口（文件 / 目录 / 包装脚本都行，语义同 DSH_PNPM_BIN）。
-            # 默认空 = 走内置的自动发现（PATH/注册表/各版本管理器/多布局）；
-            # 面向"环境特殊又不想改环境变量"的用户，属于开发者向高级键，不进设置页。
-            "pnpm_bin": "",
             "stream_capture_mode": False,  # 直播捕获兼容模式（Windows：Tool 窗口直播姬/OBS 枚举不到）
             "chat_background": "",  # 肥鱼牌小手机背景：空=纯色；builtin:* = 内置主题；否则为图片路径
             "modern_chat_background": "",  # 肥鱼版 DeepSeek 背景：空=纯色；否则为自定义图片路径
@@ -1287,12 +1658,15 @@ class Config:
             "file_interpret": _default_file_interpret_data(),
             "chat_ui_style": "modern",  # modern / classic（仅聊天窗口保留双实现）
             "chat_follow_pet": False,  # 聊天窗口是否跟随桌宠移动
-            "system_notifications_enabled": True,  # 对话完成/失败/需要授权时弹桌面系统通知
+            "system_notifications_enabled": True,  # 对话完成/失败时弹桌面系统通知
             "todo_reminder_enabled": True,  # 待办提醒总开关
             "todo_reminder_lead_minutes": 5,  # 待办提前提醒分钟数（0~60，0=不提前）
             # 待办语音播报：复用语音报时服务的音频通道（音色/语速/音调/音量同报时），
             # 故不新增独立的语音参数键。默认关闭（主动打扰型能力）。
             "todo_reminder_speak": False,  # 待办提醒是否语音播报
+            # Personal Agent v3 定时任务调度器：默认关闭（D15，主动打扰型能力，
+            # 2026-09-19 起由用户显式开启；开关在任务面板而不是设置页）。
+            "scheduler_enabled": False,
             # 语音报时（edge-tts 在线 TTS + 台词/歌词每天整套换新、日内顺序轮换）
             "voice_chime_enabled": False,  # 语音报时总开关（默认关闭：主动打扰型功能，用户显式开启）
             "voice_chime_schedule": "hourly",  # hourly / every_30 / every_15 / every_5 / every_minute / custom
@@ -1306,9 +1680,124 @@ class Config:
             "voice_chime_custom_quotes_zh": "",  # 自定义中文台词/歌词（一行一条，留空回退内置库）
             "voice_chime_custom_quotes_en": "",  # 自定义英文台词/歌词（一行一条，留空回退内置库）
             "chat_reply_voice_enabled": False,  # 助手回复朗读（默认关：主动打扰型；复用报时服务的音频通道）
+            # 肥鱼助手（4.5.0 助手分离）：**唯一**新增的助手键。默认空 = 回退内置简版
+            # 大肥鱼助手（`pet/assistant/persona.py`）；非空 = 用户自定义，应用前
+            # strip 并截到 ASSISTANT_PERSONA_MAX_CHARS 字。助手不新增权限键——六项能力
+            # 继续复用 chat_agent_*（历史命名债，见设计稿 §7.4）。
+            "assistant_persona": "",
+            # Harness 引擎开关（`pet/assistant/module.toml` 声明的那几项）。**这里必须有
+            # 默认值**：`reload()` 只收出厂表里存在的键，配置文件里的未知键一律丢——
+            # 少了这几行，开关就是死的（2026-11-13 D4 打包实测：把
+            # `assistant_harness_args: ["--allow-interpreters"]` 写进 config.json，子进程
+            # argv 里一个都没有，headless 的 `exec.run python …` 永远 Ask、工具
+            # `not_started`）。默认值与 `harness_session` 的兜底逐字一致，所以补上它们的
+            # 行为与"从未设置"完全相同；守卫：
+            # tests/test_assistant_harness_wiring.py::test_the_harness_switches_survive_a_config_file_round_trip
+            "assistant_harness_engine": "",       # 空 = 环境变量或 pipe 默认
+            "assistant_harness_args": [],         # 原样交给 `pet-harness serve`
+            "assistant_harness_root": "",         # 空 = <配置目录>/harness
+            "assistant_harness_script": "",       # 空 = 用设置里的真实 provider
+            "assistant_harness_approval": "ask",  # 与 APPROVAL_DEFAULT 同一取值
+            # 运行时零读点：产品侧没有默认回合墙钟/空闲超时（只有显式配置或传输失联才
+            # 收口），这个值不参与任何判定。键与默认值留着只为不丢旧用户盘上的值。
+            # 守卫：tests/test_assistant_harness_timeout_is_not_consumed.py——任何模块把它
+            # 当参数/下标读走都会红；别把它接回生产路径。
+            "assistant_harness_timeout": 1800.0,
+            # 关窗是否保留当前 Harness 回合；模块已声明，出厂表也必须收，否则 reload 丢键。
+            "assistant_keep_running_on_close": False,
+            "assistant_goal_autocontinue": True,
+            # 助手的界面偏好的取值真源是 `pet/assistant/ui_prefs.py`：
+            # 步骤展开态（`assistant_steps_expanded`）仍是偏好，出厂收起。
+            # 2026-11-30（设置瘦身第一批）：`assistant_step_density` 不再是偏好——折叠行数
+            # 固定 4 行（`ui_prefs.STEP_LINES`），卡片直接取常量、零读点。键与默认值留在这里
+            # 只为不丢旧用户盘上那个值（登记在 `pet/features.py` 的 `legacy_config_keys`），
+            # 与 `allow_cross_screen_mixed_dpr` 同一条纪律：撤掉可见承诺，不删数据。
+            # 同批 A5 删掉「忙时按回车」那一档与它的键 `assistant_busy_send`：Enter 恒
+            # 排队、Ctrl+Enter 恒插话是口径不是偏好，留一个没人读的键就是死开关。
+            "assistant_step_density": "compact",
+            "assistant_steps_expanded": False,
+            # 思考面板的展开偏好（`harness_session.set_reasoning_preference` 写它）。它一直
+            # 被写进盘却没进白名单 ⇒ 重启后读不回来，"用户设过"就成了一句假话；本批把
+            # 它与步骤那一键一起收进来，两处折叠态的持久化因此对称。
+            "assistant_reasoning_expanded": False,
+            # W30-N07（2026-11-17，裁决 §4）：这一行先被写成"空 = 这一轮没有独立验证"
+            # （假话），后又被改成"空 = 产物档"（当时是真的，现在也不是了）。产品侧已
+            # **删掉"缺省就补一份产物 spec"这条默认**：`harness_session
+            # .verification_default()` 对空串返回 `None` —— 这一轮**不声明独立判据**，
+            # Harness 按第五终态 `delivered_unverified` 收口（答复照常交付、界面静默标签），
+            # 答复照常交付。为什么不替用户补：补出来的 artifacts 与用户自己声明的
+            # artifacts 在提交里长得一模一样，那个区别就再也找不回来。
+            # 显式写 off / none / false / 0 / no 是**另一件事**：用户明说不要判据，读数
+            # 同样是 `None`，但界面说的那句话不同（`settings.verify_mode_facts` 两档分开
+            # 写）。畸形写法在提交前可见拒绝，不许静默退回"没有判据"。
+            # W58（2026-11-17）：同一项也是产物档的唯一落点——写 `artifacts` 或
+            # `{"mode": "artifacts"}` 就是"按产物校验"，序列化仍在
+            # `harness_session.verification_spec` 一处（没有第二个键）。
+            # 守卫：`tests/test_assistant_settings_engine.py::
+            # test_the_verify_default_comment_matches_verification_default`
+            # 与 `tests/test_assistant_artifacts_verify_config.py`。
+            "assistant_harness_verify": "",       # 空 = 不声明独立判据（不替用户补判据）
+            # W9-EXEC-TIER（2026-11-15）：**可见执行档**。Astra 的裁决
+            # （`HARNESS-V2-CAPABILITY-PLAN` F 节第 3 行）把解释器授权从藏在 argv 里的
+            # `--allow-interpreters` 改成用户能看见的三档：
+            # `read-only`（只读：不写、零 spawn）/ `workspace`（工作区协作：可写当前工作区，
+            # 可跑 Python/Node/测试）/ `host-auto`（本机自动执行：无人值守也跑，连拆不开的
+            # 命令写法也执行）。**缺键取出厂默认，脏值取最严（只读）**——与两个授权键同一
+            # 口径，理由见 `harness_session.exec_tier`。
+            # 它不是沙箱开关：三档都只是"这台机器上的普通进程用你的用户权限跑"，文案里
+            # 不许写"沙箱"。守卫：tests/test_assistant_harness_exec_tier.py
+            "assistant_harness_exec_tier": "workspace",
             "chat_memory_enabled": True,  # 对话全局记忆注入总开关（档 A 手动钉；关 = system 不附「关于用户的记忆」段）
             "chat_memory_auto_extract": True,  # 档 B：回复后静默自动提炼记忆（默认开：被动形成；关 = 只手动钉）
             "chat_memory_extract_interval": 5,  # 提炼频率：每 N 轮回复提炼一次（1=每轮；共创者定稿 5）
+            # Personal Agent v0（2026-10-21）：对话里可调工具的总开关 + 工具循环轮数上限 +
+            # 本地只读白名单的**追加**目录（分号分隔；默认桌面/文档/下载恒在，写错的项丢弃）。
+            # 属于 chat 模块内的子开关，不单独成 feature 模块。
+            "chat_agent_tools": True,
+            # P0：默认 10 轮（旧 5 轮跑不完一次「读多文件→改→测→读失败→再改→复测」）；
+            # 硬上限由 `pet/chat/agent_tools.py::MAX_ROUNDS_LIMIT`（16）夹取。
+            "chat_agent_tool_rounds": 10,
+            "chat_agent_fs_roots": "",
+            # Personal Agent（4.5.0 UX 返工：用户反馈"安全划太死"）：受控写与受控执行
+            # **默认开启**——助手默认就能干活，工作区根唯一且与只读白名单分离，默认就是
+            # 桌面根目录。执行每���仍然弹确认框（`pet/chat/exec_confirm`），默认开不新增
+            # 任何免确认通道。旧配置的旧默认在 reload 里一次性迁移（见
+            # `_migrate_agent_write_defaults`）。
+            "chat_agent_write_enabled": True,
+            "chat_agent_write_root": default_agent_write_root(),
+            # 对话自动压缩（滚动摘要，发送侧生效）：较早历史换成一段滚动摘要，
+            # 原文仍全量留在会话 JSON / UI。阈值按**未被摘要覆盖**的消息计。
+            "chat_auto_compact": True,  # 总开关；关 = 不调度、不注入旧摘要（已落盘 summary 保留）
+            # 思考档位：**进程级**启动意图（`--reasoning-effort none|low|medium|high`），
+            # 空串 = 自动（不传这个参数，端点用它自己的默认）。改档位下一轮起生效。
+            "chat_reasoning_effort": "",
+            "chat_compact_trigger_messages": 40,  # 未覆盖消息条数达到即触发（与发送窗口默认 40 对齐）
+            "chat_compact_trigger_chars": 24000,  # 未覆盖消息总字符数达到即触发（与 history_char_limit 对齐）
+            "chat_compact_keep_recent": 12,  # 尾部保留不摘要的最近消息条数（范围 4-100）
+            # dream 整理（SPEC-v2c-dream §13.1；Q1 定「首发默认关」：不让后台**自动**
+            # 改写用户数据默认发生，手动入口不受此键限制）
+            "chat_memory_dream_enabled": False,  # 空闲时自动整理记忆（合并重复/封存过时/提示矛盾）
+            "chat_memory_dream_idle_hours": 3,  # 离开多久算空闲（1–24；还要求无在飞任务）
+            "chat_memory_dream_min_interval_hours": 24,  # 两次自动整理的最小间隔（6–168）
+            "chat_memory_dream_fact_archive_days": 120,  # 多久没被用到的事实算过时（30–730，封存不删除）
+            # 受控执行 v2（SPEC-v2-controlled-exec §1.15）：4.5.0 UX 返工起**默认开**
+            # （用户反馈"安全划太死"），依赖 `chat_agent_tools` 开。默认开的是**能力**，
+            # 不是授权：每次执行仍要过一次确认框，确认只覆盖那一次。预算/超时是代码
+            # 常量，不做成配置键（避免用户调大预算绕过产品约束）；禁用 latch 独立于
+            # 本开关，拨开关清不掉（§2.5.6）。
+            "chat_agent_exec": True,
+            # 授权档位（2026-10-25）：`confirm` = 每次执行都弹确认框（默认），
+            # `always` = 免确认执行（用户显式打开，UI 走二次确认）。**能力 ≠ 授权**：
+            # 上一行的 `chat_agent_exec` 决定"能不能执行"，本键只决定"执行前问不问"。
+            # **授权 ≠ 无约束**：`always` 下预算/单槽/指纹账本/围栏/审计链一个字都不变，
+            # 被 latch 时照样零执行；它是**持久**选择（不随重启复位、不自动过期）。
+            "chat_agent_exec_trust_mode": "confirm",
+            # 写文件授权档位（2026-10-31，P7 第二批）：`confirm` 逐条确认 / `workspace`
+            # 工作区内新建不问、覆盖与移动要问 / `always` 都不问。
+            # **出厂默认是 `always`**，它就是"引入写授权之前"的逐调用行为——默认用户
+            # 一个字节的体验都不变；要更严由用户在助手设置里显式选（即时写盘）。
+            # 这个键是**授权**键：进 `_AUTHORIZATION_CLEANERS`，只认落盘的那一份。
+            "chat_agent_write_trust_mode": "always",
             # 合成后端：edge（edge-tts，免 Key）/ mimo（小米 MiMo TTS，OpenAI 兼容接口，
             # API Key 存系统钥匙串）/ sapi（Windows 本地语音）/ doubao（豆包 2.0）；
             # 主后端失败时按 fallback 自动回退另一个。
@@ -1325,6 +1814,15 @@ class Config:
             "voice_chime_sapi_rate": 0,  # SAPI5 语速 −10..10（0 为系统默认）
             "voice_chime_doubao_speaker": "zh_female_peiqi_uranus_bigtts",  # 豆包 2.0 音色
             "voice_chime_doubao_pitch": 15,  # 豆包本地变调百分比（0–30）
+            # W10：DeepSeek 语音（`pet/tts/deepseek.py`）的音色。后端 id 走上面的
+            # `voice_chime_tts_backend`（值为 "deepseek"）；API Key 只存系统钥匙串
+            # （`tts/deepseek_api_key`），**没有**配置键——与豆包同一口径。
+            # 这个键在出厂表与 reload 白名单里都有：漏一边，改音色就要重启。
+            "voice_chime_deepseek_voice": "stella",  # stella（女声）/ tide（男声）
+            # W10：抓取备选后端（本机抓不到时把 URL 交给 DeepSeek 的 fetch 接口）。
+            # **默认 False**：关着时交给 Harness 的声明与环境与接线前逐字节一致，
+            # `web.fetch` 行为不变。开它等于同意「这一档会把 URL 发给第三方去抓」。
+            "assistant_web_fetch_fallback": False,
             # 节日提醒（农历/24 节气/西方节日；命中当日用气泡告知并附氛围匹配文案）。
             # 总开关默认关闭：属"主动打扰"型功能，升级后不应突然冒出来，由用户显式开启。
             "festival_reminder_enabled": False,  # 节日提醒总开关
@@ -1338,10 +1836,12 @@ class Config:
             # 节日语音播报：复用语音报时服务的音频通道（音色/语速/音调/音量同报时），
             # 故不新增独立的语音参数键。默认关闭。开启后同一分钟由节日让报时让位。
             "festival_reminder_speak": False,  # 节日提醒是否语音播报
-            "festival_reminder_animation": True,  # 节日提醒是否播匹配动画
-            # 生日进「动态节日」：命中当天排最前，不进 FESTIVALS 静态表（见 festival_animations）。
-            # 默认空串＝没填，非法/不存在的日期静默落空（clean_birthday 整串 fullmatch 校验）。
-            "festival_birthday": "",
+            # 以下两键是**配置兼容键**（4.5.0 死开关收口）：无运行时读点、无设置行/控件。
+            # 历史上它们是"有控件、零读点"的死开关（节日动画 / 我的生日），本批撤掉可见
+            # 承诺但保留键与默认值——旧用户的值原样留在盘上。要恢复就得先有真实实现
+            # （节日 → 动作名映射表 / 生日提醒路径），不要只把控件加回来。
+            "festival_reminder_animation": True,  # （保留）节日提醒是否播匹配动画
+            "festival_birthday": "",              # （保留）旧生日值，页面不再读写
             "festival_custom_quotes_cn": "",  # 自定义中文文案（一行一条，追加到内置库）
             "festival_custom_quotes_west": "",  # 自定义西文文案（一行一条，追加到内置库）
             # 每日一签（设置页在「互动 · 趣味」标签）。**纯日期驱动、零个人信息**：签只跟
@@ -1418,14 +1918,21 @@ class Config:
             pass
 
     def reload(self) -> bool:
-        """从磁盘重读一份可信快照进内存；返回**这次有没有真的拿到**（既有调用方一律忽略）。
+        """从磁盘重读一份可信快照进内存；返回**这次有没有真的拿到**。
 
         ``False`` = 没拿到（目录锁抢不到 / 文件读不到 / 内容不可信 / 明确不是对象），
-        内存保持原样——这条返回值只有 :meth:`discard_unsaved_drafts` 用：它需要知道
-        "退回基线之后有没有与磁盘核对过"，好在拿不到的时候如实告诉用户。
+        内存保持原样。返回值的两个用处：:meth:`discard_unsaved_drafts` 据此如实告诉
+        用户"退回基线后有没有与磁盘核对过"；`AppShell` 的 watcher 据此**不把这次**
+        **变更记成已应用**（否则读不出来的那一份会被去重门当成已经应用过）。
+
+        **读不到就必须撤权（复审三审 P0-1）**：授权档位是运行态输入，而"读不出来"绝
+        不等于"还有授权"。所以每条失败出口都先 :meth:`_withdraw_persisted_authorization`
+        ——运行态回落到逐条确认，直到下一次真的读到可信快照。
         """
         if not self.path.is_file():
             # 盘上还没有这份配置：没有可核对的快照，内存里那份就是基线（不是失败）。
+            # 授权键照旧要有一个已提交值，而盘上**一个都没有** = 未授权（fail-closed）。
+            self._record_persisted_authorization(None)
             return True
         from . import config_write_lock as cwl
 
@@ -1439,16 +1946,19 @@ class Config:
                     raise cwl.JsonStateError("reset 前的未保存草稿不能绑定到新代次")
         except cwl.ConfigWriteError as exc:
             logging.warning("重读配置未取得可信快照: %s (%s)", self.path, exc)
+            self._withdraw_persisted_authorization(f"重读配置失败（{exc}）")
             return False
         except (OSError, ValueError):
             from . import slot_manager as slot_manager_mod
 
             slot_manager_mod.backup_corrupt_config(self.path)
+            self._withdraw_persisted_authorization("配置不可读")
             return False
         if not isinstance(raw, dict):
             from . import slot_manager as slot_manager_mod
 
             slot_manager_mod.backup_corrupt_config(self.path)
+            self._withdraw_persisted_authorization("配置不是 JSON 对象")
             return False
         old_version = _pet_profile_version(raw)
         chat = raw.get("chat") if isinstance(raw.get("chat"), dict) else {}
@@ -1505,6 +2015,7 @@ class Config:
             "on_top",
             "show_dock_icon",
             "no_move",
+            "floor_line_enabled",
             "character",
             "spawn_inherit_size",
             "spawn_scale",
@@ -1521,6 +2032,8 @@ class Config:
             "self_talk_image_scale",
             "self_talk_image_chance",
             "bubble_text_scale",
+            # 2026-10-31 issue #367：气泡独立鼠标穿透（新键；别的进程改了之后要跟得上）
+            "bubble_click_through",
             "self_talk_bubble_style",
             "mouse_through",
             "cursor_hidden_passthrough",
@@ -1546,6 +2059,8 @@ class Config:
             "click_sound_enabled",
             "click_sound_pack",
             "click_sound_volume",
+            "action_sound_enabled",
+            "action_sound_volume",
             "slingshot_enabled",
             "throw_strength",
             "idle_low_fps_enabled",
@@ -1553,6 +2068,7 @@ class Config:
             "click_show_balance",
             "click_show_self_talk",
             "self_talk_speak_enabled",
+            "self_talk_periodic_speak",
             "self_talk_voice_precache_enabled",
             "balance_refresh_minutes",
             "autostart_wanted",
@@ -1560,7 +2076,8 @@ class Config:
             "harness_launch_target",
             "stream_capture_mode",
             "allow_cross_screen",
-            "pnpm_bin",
+            "allow_cross_screen_mixed_dpr",
+            "cross_screen_size_mode",
             "music_sing_enabled",
             "music_sing_grace_seconds",
             "music_lyric_enabled",
@@ -1594,11 +2111,60 @@ class Config:
             "todo_reminder_enabled",
             "todo_reminder_lead_minutes",
             "todo_reminder_speak",
+            "scheduler_enabled",
             "voice_chime_enabled",
             "chat_reply_voice_enabled",
+            "assistant_persona",
+            # Harness 引擎开关：配置文件里这几个键必须能被读回来，否则
+            # `pet/assistant/module.toml` 声明的开关整条是死的（2026-11-13 D4 打包实测：
+            # `assistant_harness_args: ["--allow-interpreters"]` 写了但 reload 丢掉，
+            # headless 的 `exec.run python …` 永远 Ask ⇒ 工具 `not_started`）。
+            # 守卫：tests/test_assistant_harness_wiring.py
+            # ::test_the_harness_switches_survive_a_config_file_round_trip
+            "assistant_harness_engine",
+            "assistant_harness_args",
+            "assistant_harness_root",
+            "assistant_harness_script",
+            "assistant_harness_approval",
+            "assistant_harness_timeout",
+            "assistant_harness_verify",
+            "assistant_keep_running_on_close",
+            "assistant_goal_autocontinue",
+            # 界面偏好两键 + 思考展开态（同一个 `ui_prefs` 家族）：写盘却读不回来 = 死
+            # 开关，重启后回落默认而用户以为自己设过（同 `assistant_harness_args` 的教训）。
+            # `assistant_step_density` 已经零读点（2026-11-30 固定 4 行），仍留在白名单里，
+            # 理由与 `assistant_harness_timeout` / `allow_cross_screen_mixed_dpr` 相同：
+            # 不进白名单，旧用户盘上那个值下一次 reload 就被当未知键丢掉。
+            "assistant_step_density",
+            "assistant_steps_expanded",
+            "assistant_reasoning_expanded",
+            # W9-EXEC-TIER：可见执行档必须能被读回来；漏掉它这一档就是死开关（同下面那句
+            # 关于 `assistant_harness_args` 的教训）。
+            "assistant_harness_exec_tier",
             "chat_memory_enabled",
             "chat_memory_auto_extract",
             "chat_memory_extract_interval",
+            "chat_agent_tools",
+            "chat_agent_tool_rounds",
+            "chat_agent_fs_roots",
+            "chat_agent_write_enabled",
+            "chat_agent_write_root",
+            "chat_auto_compact",
+            # 思考档位：进程级启动意图（`--reasoning-effort`）。不在这张白名单里就等于
+            # 一个**写盘却读不回来**的死开关——重启后回落自动档，用户以为设过。
+            "chat_reasoning_effort",
+            "chat_compact_trigger_messages",
+            "chat_compact_trigger_chars",
+            "chat_compact_keep_recent",
+            "chat_memory_dream_enabled",
+            "chat_memory_dream_idle_hours",
+            "chat_memory_dream_min_interval_hours",
+            "chat_memory_dream_fact_archive_days",
+            "chat_agent_exec",
+            # 2026-10-25 授权档位：设置进程写盘后主进程必须能读到（缺这一行则改档位要重启）
+            "chat_agent_exec_trust_mode",
+            # 2026-10-31 写文件授权档位（同上：不进白名单则改档位要重启）
+            "chat_agent_write_trust_mode",
             "voice_chime_schedule",
             "voice_chime_custom_times",
             "voice_chime_voice",
@@ -1618,6 +2184,9 @@ class Config:
             "voice_chime_sapi_rate",
             "voice_chime_doubao_speaker",
             "voice_chime_doubao_pitch",
+            # W10：DeepSeek 语音音色 / 抓取备选开关（不进白名单则改了要重启）
+            "voice_chime_deepseek_voice",
+            "assistant_web_fetch_fallback",
             "festival_reminder_enabled",
             "festival_reminder_cn",
             "festival_reminder_solar_terms",
@@ -1681,12 +2250,36 @@ class Config:
             self.data["agent_link"] = _merge_agent_link_data(raw["agent_link"])
         if "file_interpret" in raw:
             self.data["file_interpret"] = _merge_file_interpret_data(raw["file_interpret"])
+        # **授权键单独一刀（复审 P1-4，fail-closed）**：普通键的「缺失 = 保留内存现值」
+        # 规则对授权键是 fail-open 的——另一个进程把 `chat_agent_exec_trust_mode` 删掉或
+        # 写成 null 之后，本进程会一直拿着旧的 `always` 直到重启，而界面与文档都说
+        # "关掉立刻恢复逐条确认"。所以授权键在这里**逐个重读一遍**：缺键与 null 都按
+        # 各自的 cleaner 收回最严档（脏值同样回落）。写文件那一档同理（2026-10-31）：
+        # 删掉写档位不能等于"回到免确认"。
+        # 它们仍然留在上面的白名单里：写盘的那份值是同一个真值，只是判据更严。
+        # **缺键取出厂默认、脏值取最严**（`_authorization_from`）：升级上来的用户盘上
+        # 没有写档位这一行，那不是"用户要逐条确认"，而是"从没选过"。
+        for _key in _AUTHORIZATION_KEYS:
+            self.data[_key] = _authorization_from(raw, _key)
         self._migrate_click_sound_config(raw)
         self._migrate_decode_broker_config(raw)
         self._migrate_menu_template_config(raw)
+        self._migrate_cross_screen_size_mode(raw)
+        # 旧默认工作区/开关的一次性迁移：必须在基线快照之前调用，这样「撤销改动」
+        # 不会把用户退回迁移前那份（旧目录 + 两个 false）。
+        migrated = self._migrate_agent_write_defaults()
         self.data["version"] = 4
         self._migrate_plaintext_keys_to_keyring()
         self._save_baseline = copy.deepcopy(self.data)
+        # 授权键的已提交快照来自**本次读到的 raw**（不是内存副本，也不复用基线）。
+        self._record_persisted_authorization(raw)
+        for key in migrated:
+            # 迁移改的是「本地」与「基线」两份，不摘基线就永远写不动：`save()` 只提交
+            # 「本地 vs 基线」的差异，差异为零 = 盘上那份旧值一直留着，于是每次启动都
+            # 重新迁一遍（用户显式关掉的开关会被反复抬起来）。摘掉 = 「盘上这一项还是
+            # 旧默认」，下一次 save() 把新值写过去——与 `old_version < 2` 摘 `scale`
+            # 是同一条做法。
+            self._save_baseline.pop(key, None)
         if legacy:
             self._save_baseline["chat"] = copy.deepcopy(chat)
         else:
@@ -1708,6 +2301,106 @@ class Config:
             self._save_baseline.pop("click_sound_pack", None)
         self._reset_generation = generation
         return True
+
+    def _record_persisted_authorization(self, source: dict | None) -> None:
+        """把本次**成功提交/读取**的授权值记成运行态快照（复审第二轮 P0-1）。
+
+        ``source`` 只有两个合法来源：``reload()`` 读到的 ``raw`` 与 ``save()`` 真正写出去
+        的 ``payload``。``None`` = 盘上什么都没有（每个键取**出厂默认**：那是"用户从没
+        选过"，不是"用户选了最严那一档"——写文件档位的出厂默认是 ``always``，与引入写
+        授权之前逐调用一致）。
+
+        为什么不复用 `_save_baseline`：基线是**编辑差异**的对照面，`save()` 成功后它被
+        内存那份覆盖，而内存可能还带着别的进程已经改掉的旧授权值（三方合并保住了磁盘上
+        的 `confirm`，基线却把 `always` 复制回去）。基线的答案始终是"本地改了什么"，
+        授权要问的是"磁盘上现在是哪一档"——所以它单独一份。
+        """
+        if not isinstance(source, dict):
+            self._persisted_auth = {
+                key: _default_authorization(key) for key in _AUTHORIZATION_KEYS}
+            return
+        self._persisted_auth = {
+            key: _authorization_from(source, key) for key in _AUTHORIZATION_KEYS}
+
+    def _withdraw_persisted_authorization(self, reason: str) -> None:
+        """读不到可信授权 → 把运行态授权**撤销**成最严档（复审三审 P0-1）。
+
+        这里换掉的是"读不出来就当没授权"，不是新增一档状态：确认面只回答"此刻免不免
+        确认"，而"读不出来"不构成授权——与 ``reload()`` 缺键、显式 ``null`` 是同一条
+        fail-closed 口径。留着上一次的 ``always`` 是最坏的一种"借用"：磁盘已经被外部
+        改成 ``confirm``，本进程刷新撞上锁超时，于是运行态继续免确认执行，而这一档再也
+        不会自己回来（下一次读到的值与"已提交"相同，没人会再动它）。
+
+        **每个键各撤到自己的最严档**（2026-10-31）：执行撤到 ``confirm``，写文件也撤到
+        ``confirm``（三档里最严那一档）——写这边撤到"出厂默认 ``always``"就等于把撤权做成了
+        放行，那正是这条路径要防的事。
+
+        下一次成功读盘/写盘由 :meth:`_record_persisted_authorization` 覆盖回去；
+        ``reason`` 只进日志，界面读的是 ``persisted_get``（因此天然显示"关"）。
+        """
+        self._persisted_auth = {
+            key: _clean_authorization(key, None) for key in _AUTHORIZATION_KEYS}
+        logging.warning("授权状态读不到可信快照，运行态回落逐条确认: %s", reason)
+    def refresh_persisted_authorization(self) -> bool:
+        """只把授权键的已提交快照更新成**磁盘上那一份**；草稿与编辑基线一个字节不动。
+
+        为什么需要这条窄口（复审第二轮 P1-2）：设置面是 ``SlotRoutedConfig``，主配置有
+        未保存草稿时它的 ``reload()`` 跳过 ``_main.reload()``（保住编辑基线，这是对的），
+        于是**撤权**也被"还有别的未保存草稿"挡住——外部入口已经关掉免确认，本进程的
+        broker 仍按旧快照自动批准、徽标继续亮着。授权是运行态输入，它的发布必须独立于
+        表单草稿同步：这里只读一次盘、只更新授权快照。
+
+        返回是否拿到一份可信快照：盘上没有这份配置（含被删）按**撤销**处理（照
+        ``reload()`` 缺键的口径收回 `confirm`，那是 fail-closed 方向）；锁抢不到/内容
+        损坏 → 先撤权（:meth:`_withdraw_persisted_authorization`，运行态断然按逐条确认）
+        再返回 ``False``，调用方据此**不得**把这次刷新当成已生效（复审三审 P0-1：
+        "读不出来"既不是"仍有授权"，也不是可以悄悄留用的上一次值）。
+        """
+        if not self.path.is_file():
+            self._record_persisted_authorization(None)
+            return True
+        from . import config_write_lock as cwl
+
+        try:
+            with cwl.config_write_lock(self.dir):
+                raw, status = cwl.read_json_dict(self.path)
+        except (OSError, ValueError, cwl.ConfigWriteError) as exc:
+            logging.warning("刷新已落盘授权快照失败: %s (%s)", self.path, exc)
+            self._withdraw_persisted_authorization(f"刷新授权快照失败（{exc}）")
+            return False
+        if status == "missing":
+            self._record_persisted_authorization(None)
+            return True
+        if status != "ok" or not isinstance(raw, dict):
+            logging.warning("刷新已落盘授权快照时配置不可信: %s (%s)", self.path, status)
+            self._withdraw_persisted_authorization(f"刷新授权快照时配置不可信（{status}）")
+            return False
+        self._record_persisted_authorization(raw)
+        return True
+
+    def persisted_get(self, key, default=None):
+        """读**上一次成功提交**的那一份，不读未保存的草稿。
+
+        为什么需要它（复审 P0-1）：授权档位是**运行态**输入（确认面每次 `ask()` 现读）。
+        `set()` 改的是共享内存，`save()` 才落盘——如果运行态也跟着 `get()` 走，那么
+        「set 完成 → 写盘还在等锁」这段窗口里 worker 已经能免确认执行了。授权只认**已经
+        落盘**的那一份，所以写盘失败、写盘进行中、以及任何"只改了内存"的状态，
+        `persisted_get` 都还是磁盘上那份。
+
+        授权键（``_AUTHORIZATION_KEYS``）读**独立的已提交快照**（复审第二轮 P0-1）：基线
+        只回答"本地改了什么"，`save()` 成功后它被内存覆盖，于是刚写出 confirm 的文件与
+        运行态的 `always` 自相矛盾。其余键维持旧口径（取基线），与
+        :attr:`has_local_changes` 同源；两条路上缺键都返回 ``default``（授权键因此天然
+        fail-closed 到 `confirm`）。
+        """
+        if key in _AUTHORIZATION_KEYS:
+            committed = getattr(self, "_persisted_auth", None)
+            if isinstance(committed, dict) and key in committed:
+                return committed[key]
+        baseline = getattr(self, "_save_baseline", None)
+        if not isinstance(baseline, dict):
+            return default
+        return baseline.get(key, default)
 
     @property
     def has_local_changes(self) -> bool:
@@ -1739,10 +2432,14 @@ class Config:
         新值顺带吸收进来），读不到就停在基线上——两条路上"被放弃的值不会再被写回"都
         成立（基线与草稿的差异已经归零）。
 
+        **显式写集合一起作废**：被放弃的草稿里那些"点名要写"的键不能活着等到下一次
+        无关保存（那正是"明确放弃过的改动被后续保存重新提交"的同一条毛病）。
+
         返回 ``(是否与磁盘核对过, 没能核对时的配置文件路径)``：``False`` 时调用方必须
         把"草稿作废了、但没能核对磁盘"如实告诉用户，不许假称放弃完全成功。
         """
         self.data = copy.deepcopy(self._save_baseline)
+        self._explicit_keys.clear()
         if self.reload():
             return True, ""
         return False, str(self.path)
@@ -1805,14 +2502,14 @@ class Config:
         if not isinstance(providers, dict):
             return
         try:
-            from .chat.models import SecretStore  # 惰性导入，且只实例化一次
+            from .chat.models import SecretStore, credential_store_usable  # 惰性导入，且只实例化一次
         except ModuleNotFoundError as exc:
             # 无聊天功能的独立打包会明确排除 pet.chat；配置仍可被
             # 通用入口加载，因此不能让一次迁移检查阻止桌宠启动。
             if exc.name == "pet.chat" or str(exc.name or "").startswith("pet.chat."):
                 return
             raise
-        store = SecretStore()
+        store = None  # 惰性：盘上没有明文 Key 时连它都不建——SecretStore 构造即 import keyring
         for provider_id, provider in providers.items():
             if not isinstance(provider, dict):
                 continue
@@ -1824,11 +2521,63 @@ class Config:
                 if not plaintext.strip():
                     continue
                 ref = str(provider.get(ref_field) or "").strip()
-                if not ref:
-                    ref = default_ref
-                    provider[ref_field] = ref
-                if store.get(ref) or store.set(ref, plaintext):
+                if not ref and ref_field in provider:
+                    # 显式空引用 + 明文 = 配置自带的明文凭据：不迁移、不构造
+                    # SecretStore（无凭据后端也能直接用这把明文）。
+                    continue
+                if store is None:
+                    # 只在真的要迁移时才付这笔钱（本机实测 import keyring ≈320ms）。
+                    # 升级后绝大多数用户的盘上早已没有明文 Key，拿不到节省的开销
+                    # 却落在每一次 Config() 上——主宠启动与设置窗开窗都要等它。
+                    store = SecretStore()
+                if not credential_store_usable(store):
+                    # 后端不可用时保留内存明文，也不写入一个并未真正存进钥匙串的引用。
+                    continue
+                target_ref = ref or default_ref
+                if store.get(target_ref) or store.set(target_ref, plaintext):
+                    if not ref:
+                        provider[ref_field] = target_ref
                     provider.pop(key_field, None)
+
+    def _migrate_agent_write_defaults(self) -> tuple[str, ...]:
+        """4.5.0 UX 返工：旧默认工作区 + 旧默认开关的一次性迁移。
+
+        背景：4.4.0 的出厂值是「工作区 = `<桌面>/肥鱼工作区`，写关、执行关」。用户
+        反馈这套默认"安全划太死"，工作区还多套了一层目录。新出厂值是「工作区 = 桌面
+        根目录，写开、执行开（执行仍每次确认）」。
+
+        迁移判据**只有一个**：盘上读进来的工作区根仍然是那个旧目录（realpath +
+        normcase 比对，含 OneDrive 重定向桌面）。成立时做两件事：
+
+        - 工作区根 → `default_agent_write_root()`（桌面根目录）；
+        - 写/执行两个开关里**还是 false** 的那个 → true。
+
+        返回被改写的键（`reload` 据此把它们从基线里摘掉，让下一次 `save()` 把新值
+        真正写进盘——见那里的注释）。
+
+        为什么这样就够了、也不需要新的内部标记键：
+
+        - 用户自己改过目录（或改过开关后保存过）→ 盘上的根已经不是旧目录 → 一个字
+          都不碰。保存写的是整份 `self.data`，所以「迁过一次 → 用户关掉某开关 → 保存」
+          之后盘上是「桌面根 + false」，下次启动判据不成立，显式关闭稳定保留；
+        - 从来没保存过的旧配置 → 每次启动重跑同一条迁移，结果幂等；
+        - 旧版本没写过任何标记，新加的标记也认不出"这次是有意关的还是旧默认"，所以
+          标记键在这里不增加信息量——它只会多一个配置键和一条迁移债。
+        """
+        raw_root = self.data.get("chat_agent_write_root")
+        if not _is_legacy_agent_write_root(raw_root):
+            return ()
+        self.data["chat_agent_write_root"] = default_agent_write_root()
+        changed = ["chat_agent_write_root"]
+        for key in ("chat_agent_write_enabled", "chat_agent_exec"):
+            if not _bool_or_default(self.data.get(key), False):
+                self.data[key] = True
+                changed.append(key)
+        logging.getLogger(__name__).info(
+            "旧默认工作区已迁移到桌面根：%s（一并打开的开关：%s）",
+            self.data["chat_agent_write_root"],
+            "、".join(changed[1:]) or "无")
+        return tuple(changed)
 
     def _migrate_click_sound_config(self, raw: dict) -> None:
         """旧版 click_sound_path 迁移为 click_sound_pack。"""
@@ -1845,6 +2594,38 @@ class Config:
             logging.getLogger(__name__).info("配置键 decode_broker_enabled 已退役（批5.3 共享解码改为进程内 fan-out），忽略旧值 %r", old)
             raw.pop("decode_broker_enabled", None)
         self._decode_broker_migrated = True
+
+    def _migrate_cross_screen_size_mode(self, raw: dict) -> None:
+        """4.5 小项：跨屏尺寸策略的**缺键迁移**（老用户保持"跟随缩放"）。
+
+        语义边界（SETTINGS-CHANGE-GATES「旧 key 有明确去向」的镜像：这次是"新 key
+        在有老配置时取老行为"）：
+
+        - **盘上已有配置**（``raw`` 非空且没有本键）⇒ 老用户：写 ``follow``，
+          即"跨屏前后 scale 不动、物理尺寸随目标屏 DPR 变"——与 4.5.0 之前逐位
+          相同，不让一次升级悄悄换掉观感；
+        - **全新安装**（没有任何配置文件 / ``raw`` 为空）⇒ 保留出厂默认 ``keep``；
+        - 键已存在（用户或旧版本写过）⇒ 一律不动。
+
+        幂等：迁移只改内存与基线（把该键从 ``_save_baseline`` 摘掉），下一次自然
+        save 才落盘；重复调用不会把用户后来选的 ``keep`` 改回 ``follow``——判据是
+        "**盘上这一份**缺不缺这个键"，缺才迁。
+        """
+        if "cross_screen_size_mode" in raw:
+            return
+        if not raw:
+            return                          # 全新安装：出厂默认就是 keep
+        self.data["cross_screen_size_mode"] = CROSS_SCREEN_SIZE_MODE_FOLLOW
+        # 与 `_migrate_agent_write_defaults` 同一手法：把"盘上这一项缺失"记成一次
+        # 显式写意图，下一次 save 一定带它落盘（否则差异算法可能把它当默认值略过）。
+        explicit = getattr(self, "_explicit_keys", None)
+        if isinstance(explicit, set):
+            explicit.add("cross_screen_size_mode")
+        # 摘基线 = "盘上这一项还是缺失"，下一次 save 才会写过去（同
+        # `_migrate_agent_write_defaults` 的做法）；不摘则差异为零、永远写不动。
+        baseline = getattr(self, "_save_baseline", None)
+        if isinstance(baseline, dict):
+            baseline.pop("cross_screen_size_mode", None)
 
     def _migrate_menu_template_config(self, raw: dict) -> None:
         """2026-10-08：右键菜单模板键退役（旧版扁平菜单全量删除，只剩现代树）。
@@ -1972,7 +2753,12 @@ class Config:
         self.data["animation_gap_seconds"] = _float_or_default(self.data.get("animation_gap_seconds"), DEFAULT_ANIMATION_GAP_SECONDS, 0.0, 3600.0)
         self.data["self_talk_voice_precache_enabled"] = _bool_or_default(self.data.get("self_talk_voice_precache_enabled"), False)
         self.data["cursor_hidden_passthrough"] = _bool_or_default(self.data.get("cursor_hidden_passthrough"), True)
+        self.data["floor_line_enabled"] = floor_line_enabled(self.data)
         self.data["allow_cross_screen"] = _bool_or_default(self.data.get("allow_cross_screen"), False)
+        self.data["allow_cross_screen_mixed_dpr"] = _bool_or_default(
+            self.data.get("allow_cross_screen_mixed_dpr"), False)
+        self.data["cross_screen_size_mode"] = _size_mode_or_default(
+            self.data.get("cross_screen_size_mode"))
         self.data["spawn_inherit_size"] = _bool_or_default(self.data.get("spawn_inherit_size"), True)
         self.data["spawn_scale"] = _float_or_default(self.data.get("spawn_scale"), catalog.DEFAULT_SCALE, 0.1, 4.0)
         self.data["spawn_inherit_dynamic_island"] = _bool_or_default(self.data.get("spawn_inherit_dynamic_island"), False)
@@ -2046,10 +2832,52 @@ class Config:
         self.data["idle_low_fps_threshold"] = _float_or_default(self.data.get("idle_low_fps_threshold"), 30.0, 1.0, 3600.0)
         # 上游 #60 系统通知开关：同规防字符串布尔误开（bool("false") is True）。
         self.data["system_notifications_enabled"] = _bool_or_default(self.data.get("system_notifications_enabled"), True)
+        # 对话自动压缩（滚动摘要）：布尔同规防字符串布尔误开；三个数值键按
+        # 【与 pet/chat/compaction.py 的区间常量一致】夹取，非法值回默认。
+        self.data["chat_auto_compact"] = _bool_or_default(self.data.get("chat_auto_compact"), True)
+        self.data["chat_compact_trigger_messages"] = int(_float_or_default(
+            self.data.get("chat_compact_trigger_messages"), 40.0, 20.0, 500.0))
+        self.data["chat_compact_trigger_chars"] = int(_float_or_default(
+            self.data.get("chat_compact_trigger_chars"), 24000.0, 4000.0, 200000.0))
+        self.data["chat_compact_keep_recent"] = int(_float_or_default(
+            self.data.get("chat_compact_keep_recent"), 12.0, 4.0, 100.0))
         # 待办提醒：开关同规防字符串布尔误开；提前量钳到 [0, 60] 分钟（0=不提前）。
         self.data["todo_reminder_enabled"] = _bool_or_default(self.data.get("todo_reminder_enabled"), True)
         self.data["todo_reminder_lead_minutes"] = int(_float_or_default(self.data.get("todo_reminder_lead_minutes"), 5.0, 0.0, 60.0))
         self.data["todo_reminder_speak"] = _bool_or_default(self.data.get("todo_reminder_speak"), False)
+        # 定时任务调度器：同族布尔归一（手写 "false" 不许被误开）。
+        self.data["scheduler_enabled"] = _bool_or_default(
+            self.data.get("scheduler_enabled"), False)
+        # Personal Agent：写/执行开关走同族布尔归一（防手写 "false" 被误开）。
+        # 4.5.0 UX 返工起两者默认 **True**（助手默认能干活；执行仍每次确认）。
+        # 工作区根只收非空字符串，脏值/空串回落默认根（桌面根目录）。系统目录的
+        # 拒绝与回落在装配时由 agent_write.resolve_workspace_root 做（config 不 import chat）。
+        self.data["chat_agent_write_enabled"] = _bool_or_default(
+            self.data.get("chat_agent_write_enabled"), True)
+        # 受控执行 v2：同族布尔归一（手写 "false" 不许被误开；默认开）。
+        self.data["chat_agent_exec"] = _bool_or_default(self.data.get("chat_agent_exec"), True)
+        # 授权档位（2026-10-25）：两档精确白名单，**只有精确的 always 才开门**。
+        # 这里刻意不走 `_bool_or_default`：布尔归一认 "true"/"on"/"yes"，那几种写法
+        # 一旦被当成授权就等于「手改配置即可免确认执行」（见 `_clean_exec_trust_mode`）。
+        self.data["chat_agent_exec_trust_mode"] = _clean_exec_trust_mode(
+            self.data.get("chat_agent_exec_trust_mode"))
+        # 写文件授权档位（2026-10-31）：三档精确白名单，脏值落**最严**的 confirm
+        # （三档与执行的 cleaner 不同，不许互相套用：`workspace` 在执行的闭集里不存在，
+        # 套错就是把它读成 confirm，功能悄悄降级；缺键才落出厂默认 always）。
+        self.data["chat_agent_write_trust_mode"] = _clean_write_trust_mode(
+            self.data.get("chat_agent_write_trust_mode"))
+        # 肥鱼助手人设：非字符串（手改配置/旧版本写入）按字符串归一；strip 后截到上限。
+        # 上限与 `pet/assistant/persona.py` 的 PERSONA_MAX_CHARS 必须一致——纯函数层不许
+        # 反向 import 配置层，两份由 tests/test_assistant_persona.py 钉住相等。
+        raw_persona = self.data.get("assistant_persona")
+        persona_text = raw_persona if isinstance(raw_persona, str) else (
+            "" if raw_persona is None else str(raw_persona))
+        self.data["assistant_persona"] = persona_text.strip()[:ASSISTANT_PERSONA_MAX_CHARS]
+        raw_write_root = self.data.get("chat_agent_write_root")
+        if isinstance(raw_write_root, str) and raw_write_root.strip():
+            self.data["chat_agent_write_root"] = raw_write_root.strip()[:500]
+        else:
+            self.data["chat_agent_write_root"] = default_agent_write_root()
         # 免打扰（issue #208）：默认时长归一到一个合法档位（手改成 7 分钟不该让
         # 菜单里一个勾选项都对不上）；布尔键同族同规，防手改字符串布尔误开。
         self.data["quiet_minutes_default"] = normalize_quiet_minutes(
@@ -2058,6 +2886,16 @@ class Config:
         self.data["quiet_also_on_fullscreen"] = _bool_or_default(
             self.data.get("quiet_also_on_fullscreen"), DEFAULT_QUIET_ALSO_ON_FULLSCREEN
         )
+        # 动作专属音效（issue #344）：两键都是**全局**偏好（音效素材随角色包下发，
+        # 不按宠各存一份）：布尔同规防手写 "false" 误开，音量夹到 [0, 1]。
+        self.data["action_sound_enabled"] = _bool_or_default(
+            self.data.get("action_sound_enabled"), False)
+        # 气泡独立鼠标穿透（issue #367）：布尔同规——手写字符串 "false" 不许被
+        # bool() 误开（那等于手改配置就能让气泡吞点击），缺键取默认关。
+        self.data["bubble_click_through"] = _bool_or_default(
+            self.data.get("bubble_click_through"), False)
+        self.data["action_sound_volume"] = _float_or_default(
+            self.data.get("action_sound_volume"), 0.70, 0.0, 1.0)
         # 黄金回旋 / 边缘探头：与其它布尔键同规，防手改字符串布尔误开。
         self.data["golden_spin_on_click"] = _bool_or_default(self.data.get("golden_spin_on_click"), False)
         self.data["golden_spin_direct"] = _bool_or_default(self.data.get("golden_spin_direct"), False)
@@ -2118,9 +2956,8 @@ class Config:
         self.data["music_sing_grace_seconds"] = _float_or_default(
             self.data.get("music_sing_grace_seconds"), 6.0, 1.0, 3600.0
         )
-        # 歌词提前量的区间与设置页滑块**同源**（music_lyric_controller 的常量），
-        # 不再抄一份边界。惰性导入：config.py 顶层不引 Qt。
-        from .music.lyric_controller import (
+        # 歌词提前量与控制器/设置页共用 Qt-free 常量，配置归一化不引入 Qt。
+        from .music.lyric import (
             LEAD_MAX_SECONDS,
             LEAD_MIN_SECONDS,
             LYRIC_LEAD_SECONDS,
@@ -2159,6 +2996,9 @@ class Config:
             fi["enabled"] = _bool_or_default(fi.get("enabled", True), True)
             fi["progress_interval_seconds"] = _float_or_default(
                 fi.get("progress_interval_seconds"), 15.0, 5.0, 120.0
+            )
+            fi["sync_digest_to_chat"] = _bool_or_default(
+                fi.get("sync_digest_to_chat", True), True
             )
         self.data.update(_clean_collision_data(self.data))
 
@@ -2229,6 +3069,49 @@ class Config:
         self.save()
 
     def set(self, key, value):
+        self._store(key, value)
+        # 调用方**点名要写**这一键（与"内存碰巧等于基线"是两回事）：合并时以本地提交值
+        # 为准，见 `_merge_config_changes` 的 ``explicit``。
+        self._explicit_keys.add(key)
+
+    def capture_write_intent(self, key) -> "WriteIntent":
+        """快照某键此刻的**待写意图**与**内存原值**，供失败回滚原样还原。"""
+        present = key in self.data
+        return WriteIntent(
+            explicit=key in self._explicit_keys,
+            present=present,
+            value=copy.deepcopy(self.data.get(key)) if present else None,
+        )
+
+    def restore_without_intent(self, key, value, intent: "WriteIntent | None" = None) -> None:
+        """把一键退回**操作前**的样子，且不产生新的写意图（保存失败回滚专用）。
+
+        为什么不能拿 `set()` 回滚（astra 四审阻断项）：`set()` 的语义是"调用方点名要写
+        这一键"，它顺手登记的显式提交会在**下一次**保存时以本地值强覆盖磁盘——哪怕那次
+        保存与这一键毫无关系，也没有任何确认框。一次失败的关闭于是变成"以后每次保存都
+        把授权重新打开"。回滚要的是"这次操作没发生过"，不是"再提交一次旧值"。
+
+        ``intent`` 是操作前的快照（:meth:`capture_write_intent`）：操作前就存在显式提交
+        意图时按原样保留，没有就撤掉；不传按"操作前没有意图"处理。
+
+        **回填的是操作前的内存原值，不是调用方给的那个"已提交档位"**（astra 五审）：
+        两者在窄刷新之后会分叉（已提交快照更新、内存与编辑基线不动），拿已提交值回填会
+        在内存里留下一份相对基线的普通差异，下一次无关保存照样把它写出去。快照里有原值
+        就用原值；操作前根本不存在这个键就把它撤掉；没有快照（老调用方）才用 `value`。
+        """
+        if intent is not None:
+            if not intent.present:
+                self.data.pop(key, None)
+            else:
+                self._store(key, copy.deepcopy(intent.value))
+        else:
+            self._store(key, value)
+        if intent is not None and intent.explicit:
+            self._explicit_keys.add(key)
+            return
+        self._explicit_keys.discard(key)
+
+    def _store(self, key, value):
         self.data[key] = value
         before_normalize = copy.deepcopy(self.data)
         if key in {
@@ -2243,6 +3126,8 @@ class Config:
             "self_talk_image_scale",
             "self_talk_image_chance",
             "bubble_text_scale",
+            # 2026-10-31 issue #367：气泡独立鼠标穿透（set() 之后立刻归一，脏值不留内存）
+            "bubble_click_through",
             "self_talk_bubble_style",
             "self_talk_voice_precache_enabled",
             "context_menu_appearance",
@@ -2258,6 +3143,7 @@ class Config:
             "slingshot_enabled",
             "throw_strength",
             "drop_gravity",
+            "floor_line_enabled",
             "agent_link",
             "file_interpret",
             "idle_low_fps_enabled",
@@ -2272,6 +3158,7 @@ class Config:
             "todo_reminder_enabled",
             "todo_reminder_lead_minutes",
             "todo_reminder_speak",
+            "scheduler_enabled",
             "quiet_minutes_default",
             "quiet_also_on_fullscreen",
             "music_sing_enabled",
@@ -2288,6 +3175,10 @@ class Config:
             "mem_min_size_mb",
             "character_profiles",
             "chat_always_on_top",
+            "chat_auto_compact",
+            "chat_compact_trigger_messages",
+            "chat_compact_trigger_chars",
+            "chat_compact_keep_recent",
             "dynamic_island",
             "weather_enabled",
             "weather_city",
@@ -2299,6 +3190,15 @@ class Config:
             "island_network_enabled",
             "network_probe_interval_seconds",
             "network_info_menu_enabled",
+            "chat_agent_write_enabled",
+            "chat_agent_write_root",
+            "chat_agent_exec",
+            # 2026-10-25 授权档位：set() 之后必须重新归一（脏值不许留在内存里）
+            "chat_agent_exec_trust_mode",
+            # 2026-10-31 写文件授权档位：同一条口径（三档各用各的 cleaner）
+            "chat_agent_write_trust_mode",
+            # 助手人设：写入即 strip + 截断（上限见 ASSISTANT_PERSONA_MAX_CHARS）
+            "assistant_persona",
         }:
             self._normalize_pet_settings()
             # 本次显式赋的键是**整值替换**，不是"用户删了里面的子键"：把它的规范化
@@ -2312,15 +3212,26 @@ class Config:
     def chat_settings(self):
         from .chat.models import ChatSettings
 
-        return ChatSettings.from_dict(self.data.get("chat", {}))
+        settings = ChatSettings.from_dict(self.data.get("chat", {}))
+        # K2：会话装配口只拿得到 ChatSettings，拿不到 Config；把“自动压缩开关”
+        # 作为**运行期注记**挂上去（不落盘、不改变 ChatSettings.to_dict 的形状），
+        # 让 pet/chat/prompt.py 能在关掉总开关时保持旧窗口行为。
+        try:
+            settings.auto_compact = bool(self.get("chat_auto_compact", True))
+        except Exception:  # noqa: BLE001 - 配置替身/损坏按默认开处理
+            settings.auto_compact = True
+        return settings
 
     def set_chat_settings(self, settings):
         self.data["chat"] = settings.to_dict(include_secrets=True)
 
     def resolve_api_key(self, provider):
-        from .chat.models import SecretStore
+        from .chat.models import resolve_api_key_value
 
-        return SecretStore().get(provider.api_key_ref) or provider.api_key
+        return resolve_api_key_value(
+            getattr(provider, "api_key_ref", ""),
+            getattr(provider, "api_key", ""),
+        )
 
     def _redacted_data(self) -> dict:
         """深拷贝待写盘数据，并剔除 chat.providers 下的明文 API Key。
@@ -2428,7 +3339,8 @@ class Config:
                         baseline = self._redacted_data()
                     finally:
                         self.data = previous
-                    payload = _merge_config_changes(baseline, local, latest)
+                    payload = _merge_config_changes(baseline, local, latest,
+                                                    self._explicit_keys)
                 if not self.instance_id:
                     from . import pet_profiles
 
@@ -2436,7 +3348,14 @@ class Config:
                     if not target.exists() and not self._full_reset:
                         migration = pet_profiles.migrate_slot0_profile(self.dir)
                         if not migration.ok:
-                            raise cwl.JsonStateError(str(migration))
+                            # 内部说法进日志、给用户的是能照做的那句（issue #455 收尾）：
+                            # 启动路径（AppShell / OverlayShell）早就贴
+                            # ``user_message()``，保存路径却把 ``Slot0Migration(...)``
+                            # 的 repr 当异常文本。三处同一份措辞、同一个来源；
+                            # 保存失败照旧（save() 返回 False），不覆盖、不自动修复。
+                            logging.error("保存：slot0 迁移失败（%s）：%s",
+                                          migration.status, migration.reason)
+                            raise cwl.JsonStateError(migration.user_message())
                         if not target.exists():
                             values = normalize_pet_profile_snapshot(original)
                             result = pet_profiles.write_profile_settings(
@@ -2470,6 +3389,13 @@ class Config:
                         self.dir / ".config-reset-generations.json",
                         {"version": 2, "generations": generations})
                 self._write_save_payload(self.path, payload)
+                # 授权键的已提交快照来自**这次真的写出去的 payload**（复审第二轮 P0-1），
+                # 而且必须在**主配置原子替换成功的那一刻**就更新（复审三审 P0-2）：reset
+                # 之后的收尾（写代次侧车 pending=False）可能失败，那时磁盘上已经是默认
+                # `confirm`，而旧内存里还是 `always` —— 把授权快照拖在侧车后面，就等于
+                # "盘上撤权了、运行态仍按免确认执行"，且 `reset_to_defaults` 回滚内存后
+                # 没人再纠正它。侧车失败照旧如实返回 False（reset 未完全完成）。
+                self._record_persisted_authorization(payload)
                 if self._full_reset:
                     generations[self.path.name]["pending"] = False
                     cwl.atomic_write_json(
@@ -2477,6 +3403,9 @@ class Config:
                         {"version": 2, "generations": generations})
                 self._save_baseline = copy.deepcopy(self.data)
                 self._reset_generation = generation
+                # 这次提交成功：显式写集合已经兑现，不能留到下一次保存去重放（那会把
+                # 用户这次的选择当成"以后每次都要写的东西"）。
+                self._explicit_keys.clear()
         except (OSError, ValueError, TypeError, cwl.ConfigWriteError) as exc:
             self.data = original
             logging.warning("保存配置失败: %s (%s)", self.path, exc)

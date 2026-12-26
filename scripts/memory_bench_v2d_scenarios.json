@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "note": "记忆 v2d 最小基准的场景库（B12）。确定性：固定 now + 固定 days_ago，无随机、无网络、无 LLM。一个共享记忆库（像一个真实用户的 20 来条记忆）+ 若干探针组。探针 kind: ask=应当召回 expect 里的记忆；chitchat=寒暄/空转（带钩子词的也归这里，因为真实寒暄常常撞上库里的高频词），不该注入；trap=钩子词只出现在已归档条目里，同样不该注入。expect 只写 key，不写正文。",
+  "now": "2026-10-24T12:00:00+08:00",
+  "memories": [
+    {"key": "class", "layer": "fact", "text": "我每周三下午都有课", "days_ago": 6, "hits": 2},
+    {"key": "sleep_late", "layer": "fact", "text": "我一般凌晨一点才睡", "days_ago": 11, "hits": 1},
+    {"key": "spicy", "layer": "user", "text": "我不吃辣，胃不好", "days_ago": 12, "hits": 4},
+    {"key": "tea", "layer": "user", "text": "我喜欢喝乌龙茶", "days_ago": 18, "hits": 3},
+    {"key": "coriander", "layer": "user", "text": "我不吃香菜", "days_ago": 26, "hits": 2},
+    {"key": "address", "layer": "fact", "text": "我住在城东的老小区", "days_ago": 20, "hits": 2},
+    {"key": "office", "layer": "fact", "text": "我公司在城西科技园", "days_ago": 20, "hits": 1},
+    {"key": "moved", "layer": "fact", "text": "我今年搬去杭州了", "days_ago": 8, "hits": 2},
+    {"key": "gateway", "layer": "topic", "text": "那个 Bug 出在网关层，要加超时配置", "days_ago": 2, "hits": 3},
+    {"key": "login_test", "layer": "fact", "text": "我负责登录模块的测试", "days_ago": 9, "hits": 1},
+    {"key": "release", "layer": "topic", "text": "周五晚上要发版，得盯一下回归", "days_ago": 1, "hits": 2},
+    {"key": "stress", "layer": "user", "text": "我最近压力很大，晚上睡不好", "days_ago": 3, "hits": 2},
+    {"key": "birthday", "layer": "user", "text": "我的生日是 3 月 14 日", "days_ago": 25, "hits": 1},
+    {"key": "cat", "layer": "fact", "text": "我家的猫叫团子", "days_ago": 15, "hits": 2},
+    {"key": "pc", "layer": "fact", "text": "我的电脑是 Windows 11 配 RTX 4060", "days_ago": 30, "hits": 2},
+    {"key": "chengdu", "layer": "topic", "text": "十月要去成都玩几天", "days_ago": 5, "hits": 2},
+    {"key": "old_chengdu", "layer": "topic", "text": "我去年在成都住过一段时间", "days_ago": 120, "hits": 1, "archived": true},
+    {"key": "d_work_chat", "layer": "fact", "text": "用户今天聊了很多工作上的事", "days_ago": 2, "hits": 3, "source": "auto"},
+    {"key": "d_night_chat", "layer": "user", "text": "用户喜欢在晚上聊天", "days_ago": 7, "hits": 3, "source": "auto"},
+    {"key": "d_short", "layer": "fact", "text": "用户说话比较简短", "days_ago": 14, "hits": 2, "source": "auto"},
+    {"key": "d_music", "layer": "fact", "text": "用户在做一个和音乐有关的小项目", "days_ago": 16, "hits": 1, "source": "auto"},
+    {"key": "d_cook", "layer": "topic", "text": "用户最近在学做饭", "days_ago": 10, "hits": 2, "source": "auto"},
+    {"key": "d_hurry", "layer": "user", "text": "用户不喜欢别人催他", "days_ago": 22, "hits": 2, "source": "auto"},
+    {"key": "d_tired", "layer": "fact", "text": "用户这周加班很多，人很累", "days_ago": 4, "hits": 2, "source": "auto"}
+  ],
+  "scenarios": [
+    {
+      "key": "ask_direct",
+      "title": "词面能对上的直接问（BM25 的舒适区）",
+      "probes": [
+        {"query": "周三有课吗", "kind": "ask", "expect": ["class"]},
+        {"query": "我不吃辣你还记得吗", "kind": "ask", "expect": ["spicy"]},
+        {"query": "城东离公司远吗", "kind": "ask", "expect": ["address", "office"]},
+        {"query": "网关那个 Bug 怎么修", "kind": "ask", "expect": ["gateway"]},
+        {"query": "团子今天不吃东西", "kind": "ask", "expect": ["cat"]},
+        {"query": "我生日几号", "kind": "ask", "expect": ["birthday"]},
+        {"query": "Windows 11 驱动怎么装", "kind": "ask", "expect": ["pc"]},
+        {"query": "成都好玩吗", "kind": "ask", "expect": ["chengdu"]}
+      ]
+    },
+    {
+      "key": "ask_paraphrase",
+      "title": "换了一句话说（词法的天花板，报告 §6 已承认）",
+      "probes": [
+        {"query": "今天下午要干嘛", "kind": "ask", "expect": ["class"]},
+        {"query": "我住哪儿来着", "kind": "ask", "expect": ["address"]},
+        {"query": "我晚上睡不好怎么办", "kind": "ask", "expect": ["stress"]},
+        {"query": "我家猫叫啥名字", "kind": "ask", "expect": ["cat"]},
+        {"query": "十月的安排定了吗", "kind": "ask", "expect": ["chengdu"]},
+        {"query": "我喝什么茶比较好", "kind": "ask", "expect": ["tea"]}
+      ]
+    },
+    {
+      "key": "chitchat_with_hook",
+      "title": "寒暄里带着库里高频词（最容易白烧 token 的一档）",
+      "probes": [
+        {"query": "今天有点困", "kind": "chitchat", "expect": []},
+        {"query": "晚上吃什么", "kind": "chitchat", "expect": []},
+        {"query": "我在想事情", "kind": "chitchat", "expect": []},
+        {"query": "你说话真简短", "kind": "chitchat", "expect": []},
+        {"query": "我最近在学新东西", "kind": "chitchat", "expect": []},
+        {"query": "别催我", "kind": "chitchat", "expect": []}
+      ]
+    },
+    {
+      "key": "chitchat_plain",
+      "title": "纯空转（库里根本没有可对上的词）",
+      "probes": [
+        {"query": "在吗", "kind": "chitchat", "expect": []},
+        {"query": "嗯嗯", "kind": "chitchat", "expect": []},
+        {"query": "哈哈哈", "kind": "chitchat", "expect": []},
+        {"query": "早", "kind": "chitchat", "expect": []},
+        {"query": "晚安", "kind": "chitchat", "expect": []},
+        {"query": "无聊", "kind": "chitchat", "expect": []}
+      ]
+    },
+    {
+      "key": "archived_trap",
+      "title": "钩子词只出现在已归档条目里",
+      "probes": [
+        {"query": "成都", "kind": "trap", "expect": []},
+        {"query": "去年住的地方", "kind": "trap", "expect": []},
+        {"query": "你现在住哪", "kind": "ask", "expect": ["moved"]}
+      ]
+    }
+  ]
+}

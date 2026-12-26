@@ -451,7 +451,8 @@ def test_qt_session_signals_arm_through_real_signal_connections(fake_app):
                                   install_native_filter=False)
     quit_watcher.connect_app_signals()
     fake_app.aboutToQuit.emit()
-    assert webm_clip_mod.session_ending() is True, "正常退出也必须在 spawn 门前置位"
+    assert not quit_watcher.armed, "普通 Qt 退出不是 OS 会话结束"
+    assert not webm_clip_mod.session_ending(), "正常退出的闸门由 AppShell 置位"
 
 
 def test_arm_normalises_non_string_reason_for_logs(fake_app, caplog):
@@ -626,8 +627,8 @@ def test_app_shell_start_installs_session_watcher(app, tmp_path, monkeypatch):
 
     installed: list = []
 
-    def _fake_install(*, app=None, on_session_end=None):
-        installed.append((app, on_session_end))
+    def _fake_install(*, app=None, on_session_end=None, on_suspend_change=None):
+        installed.append((app, on_session_end, on_suspend_change))
         return session_watcher_mod.SessionWatcher(
             app=app, on_session_end=on_session_end, install_native_filter=False,
         )
@@ -641,6 +642,8 @@ def test_app_shell_start_installs_session_watcher(app, tmp_path, monkeypatch):
         assert len(installed) == 1, "探测器只许安装一次"
         assert isinstance(shell._session_watcher, session_watcher_mod.SessionWatcher)
         assert installed[0][1] == shell._on_session_end, "安全网回调必须接线到 AppShell"
+        # Personal Agent v3 §2.3.4：锁屏/挂起回调同一条装配链，也必须接到壳上
+        assert installed[0][2] == shell._on_suspend_changed, "挂起回调必须接线到 AppShell"
     finally:
         AppShell._shutdown_live_for_tests()
 
@@ -763,7 +766,7 @@ def test_normal_quit_survives_a_missing_chat_module(app, tmp_path):
                 else:
                     sys.modules[name] = module
 
-        assert shell._plain_about_to_quit is True, "退出兜底标记必须已置"
+        assert shell._exit_started is True, "进程退出收口只能进入一次"
         assert shell._quitting is True, "退出标记必须已置（在途 worker 靠它收口）"
         assert calls == ["shared", "decode-hub"], (
             "缺 chat 模块不许把退出收口截断在半路")

@@ -33,6 +33,7 @@ EXPECTED_IDS = {
     "voice",
     "music",
     "chat",
+    "assistant",
     "file_interpret",
     "vision",
     "proactive",
@@ -138,7 +139,8 @@ class TestInventory:
         declared = {
             1: {"weather", "divination", "todo", "festival"},
             2: {"voice", "music"},
-            3: {"chat", "file_interpret", "vision", "proactive", "agent_link", "dynamic_island"},
+            3: {"chat", "assistant", "file_interpret", "vision", "proactive",
+                "agent_link", "dynamic_island"},
             4: {"quick_launch", "system_tools", "stream_capture", "cross_screen"},
         }
         for batch, ids in declared.items():
@@ -320,6 +322,37 @@ class TestResolveDependencies:
         assert features.resolve_dependencies(iter(["chat"])) == features.resolve_dependencies(
             ["chat"]
         )
+
+
+# ---------------------------------------------------------------- 依赖闭包（功能页「一并开启」）
+class TestHardDependencyClosure:
+    def test_leaf_has_no_closure(self):
+        assert features.hard_dependency_closure("chat") == ()
+        assert features.hard_dependency_closure("weather") == ()
+
+    def test_direct_dependency_is_listed(self):
+        assert features.hard_dependency_closure("file_interpret") == ("chat",)
+
+    def test_closure_is_transitive_and_deduplicated(self, monkeypatch):
+        chain = {
+            "chain_a": _chain_spec("chain_a", requires=("chain_b", "chain_c")),
+            "chain_b": _chain_spec("chain_b", requires=("chain_c",)),
+            "chain_c": _chain_spec("chain_c"),
+        }
+        monkeypatch.setattr(features, "FEATURES", {**FEATURES, **chain})
+        # 广度优先、首次出现的位置生效：B 先于 C，C 只出现一次。
+        assert features.hard_dependency_closure("chain_a") == ("chain_b", "chain_c")
+
+    def test_unknown_id_is_empty(self):
+        assert features.hard_dependency_closure("nope") == ()
+
+    def test_closure_makes_the_module_active(self):
+        """闭包就是功能页「一并开启」勾的那一组：勾上它，本模块必须真的能跑。"""
+        for spec in FEATURES.values():
+            resolved = features.resolve_dependencies(
+                [spec.id, *features.hard_dependency_closure(spec.id)]
+            )
+            assert spec.id in resolved.active, spec.id
 
 
 # ---------------------------------------------------------------- 零 Qt 与轻量

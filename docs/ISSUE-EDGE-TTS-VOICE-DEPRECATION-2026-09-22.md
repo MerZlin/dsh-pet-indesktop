@@ -37,11 +37,11 @@
 
 | 位置 | 改动 |
 |---|---|
-| `pet/voice_chime.py` | 按在线音色表**重建 `VOICE_OPTIONS`**（删 10 款下线音色、补在线新音色，中英 36 款）；新增 `DEPRECATED_VOICE_LABELS` 与 `voice_label()`，让提示说中文名 |
-| `pet/voice_chime_service.py` | 新增 `refresh_voice_list()` / `known_voices()`（在线表缓存，TTL 6h，**只在后台合成线程联网**）与 `resolve_voice()`：配置音色不在表里 → 改用默认音色 + 一句说明（每进程只弹一次气泡） |
-| `pet/voice_chime_service.py` | `_TTSWorker`：**失败重试 `EDGE_RETRY_TIMES=2`、间隔 1.5s**；主音色几轮都失败 → **退默认音色再试**；产出 0 字节视为失败；失败产物**即时删除** |
-| `pet/voice_chime_service.py` | 命中判定改为 `_cache_hit()`：文件存在**且非空**（`_fire` 与 `_maybe_precache` 都走它） |
-| `pet/voice_chime_settings.py` | 配置值不在清单里时下拉项标注「不在清单里：<值>」；音色行提示写明「微软会下架音色，选到已不存在的会自动改用默认音色并提示一次」 |
+| `pet/voice/chime.py` | 按在线音色表**重建 `VOICE_OPTIONS`**（删 10 款下线音色、补在线新音色，中英 36 款）；新增 `DEPRECATED_VOICE_LABELS` 与 `voice_label()`，让提示说中文名 |
+| `pet/voice/chime_service.py` | 新增 `refresh_voice_list()` / `known_voices()`（在线表缓存，TTL 6h，**只在后台合成线程联网**）与 `resolve_voice()`：配置音色不在表里 → 改用默认音色 + 一句说明（每进程只弹一次气泡） |
+| `pet/voice/chime_service.py` | `_TTSWorker`：**失败重试 `EDGE_RETRY_TIMES=2`、间隔 1.5s**；主音色几轮都失败 → **退默认音色再试**；产出 0 字节视为失败；失败产物**即时删除** |
+| `pet/voice/chime_service.py` | 命中判定改为 `_cache_hit()`：文件存在**且非空**（`_fire` 与 `_maybe_precache` 都走它） |
+| `pet/voice/chime_settings.py` | 配置值不在清单里时下拉项标注「不在清单里：<值>」；音色行提示写明「微软会下架音色，选到已不存在的会自动改用默认音色并提示一次」 |
 
 ## 四、验证
 

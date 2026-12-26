@@ -596,13 +596,13 @@ def test_shared_watcher_tick_survives_idle_windows(tmp_path, app, monkeypatch):
     proxy = MultiWindowProxy(_ProxyShell(config, [w1, w2]))
     watcher = SharedProactiveWatcher(proxy, config)
     try:
-        from pet import vision
+        from pet import desktop_facts
 
         probed: list[int] = []
         # 返回 None：守卫之后的第一步（前台窗口信息），且不会触发截图/网络，
         # 该分支只清状态、不产生副作用。
         monkeypatch.setattr(
-            vision, "foreground_window_info",
+            desktop_facts, "foreground_window_info",
             lambda: (probed.append(1), None)[1])
 
         watcher._on_tick()
@@ -645,13 +645,13 @@ def test_shared_production_watcher_reads_proxy_sentinel(tmp_path, app, monkeypat
         assert proxy._physics_mode is None
 
         # 并且真实 tick 能越过 G1（前台窗口查询被调用即证明）
-        from pet import vision
+        from pet import desktop_facts
 
         # _on_tick 只读 effective config（与平台守卫无关），无需 apply_config 起表
         config.set("proactive_screen", {"enabled": True, "whitelist": ["*"]})
         probed: list[int] = []
         monkeypatch.setattr(
-            vision, "foreground_window_info",
+            desktop_facts, "foreground_window_info",
             lambda: (probed.append(1), None)[1])
         watcher._on_tick()
         assert probed, "生产装配下 tick 也必须越过 G1 守卫"

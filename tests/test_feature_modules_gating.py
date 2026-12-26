@@ -87,6 +87,40 @@ def test_unfrozen_snapshot_shows_everything():
     assert {"weather", "weather_cities", "divination_draw", "chat"} <= ids
 
 
+def test_v1_upgrade_projection_shows_assistant(tmp_path):
+    """实机回归：老用户（v1 已判定配置）升级到 4.5.0 后右键菜单里必须有「肥鱼助手」。
+
+    盘上是真实的 v1 列表（16 项，没有 assistant），启动判定 → 菜单投影必须能
+    看见它；用户关掉的 music 则继续不可见。这条用例走的是「配置 → 判定 → 投影」
+    的完整链路，防止迁移只修了快照却漏了某一层。
+    """
+    from pet.config import Config
+    from pet.context_menus.registry import MENU_ACTIONS
+
+    v1_enabled = [
+        "weather", "divination", "todo", "festival", "voice", "music", "chat",
+        "file_interpret", "vision", "proactive", "agent_link", "dynamic_island",
+        "quick_launch", "stream_capture", "cross_screen", "system_tools",
+    ]
+    cfg = Config(tmp_path)
+    cfg.set("feature_activation", {"version": 1, "enabled": v1_enabled})
+    assert cfg.save()
+    fa.decide_and_freeze(cfg)
+    ids = MENU_ACTIONS.available_ids(_FakePet())
+    assert "assistant" in ids, "老用户升级后右键菜单没有肥鱼助手"
+
+    # 用户主动关掉的模块不许被迁移顺手打开
+    fa.reset_snapshot_for_tests()
+    cfg2 = Config(tmp_path / "no-music")
+    cfg2.set("feature_activation",
+             {"version": 1, "enabled": [fid for fid in v1_enabled if fid != "music"]})
+    assert cfg2.save()
+    fa.decide_and_freeze(cfg2)
+    ids2 = MENU_ACTIONS.available_ids(_FakePet())
+    assert "assistant" in ids2
+    assert "music" not in ids2
+
+
 def test_menu_build_drops_empty_submenu_and_never_writes_layout_back(tmp_path):
     """布局解析（纯函数半）：不可用动作剔除后空子菜单丢弃、分隔线规整、输入不动。"""
     from pet.context_menus.registry import MENU_ACTIONS
@@ -343,7 +377,7 @@ def test_divination_draw_active_lazy_creates_service(monkeypatch):
 
 
 def test_todo_sync_inactive_creates_no_service(monkeypatch):
-    import pet.app as app_mod
+    import pet.services.todo as todo_assembly
 
     created = []
 
@@ -351,7 +385,8 @@ def test_todo_sync_inactive_creates_no_service(monkeypatch):
         def __init__(self, _app):
             created.append("new")
 
-    monkeypatch.setattr(app_mod, "TodoReminderService", _Svc)
+    # 构造点在 pet/services/todo.py（TodoReminderService 是该模块的模块级 import）
+    monkeypatch.setattr(todo_assembly, "TodoReminderService", _Svc)
     _freeze_all_but("todo")
     app_mod, shell = _shell(
         config=_Cfg(todo_reminder_enabled=True), todo_service=None, todo_panel=None)
@@ -377,7 +412,7 @@ def test_todo_sync_inactive_stops_service_and_frees_it():
 
 def test_open_todo_panel_inactive_refuses_before_lazy_create(monkeypatch):
     """面板打开即懒创建服务（「总开关关着也要服务对象」）：模块闸必须在它之前。"""
-    import pet.app as app_mod
+    import pet.services.todo as todo_assembly
 
     created = []
 
@@ -385,7 +420,7 @@ def test_open_todo_panel_inactive_refuses_before_lazy_create(monkeypatch):
         def __init__(self, _app):
             created.append("new")
 
-    monkeypatch.setattr(app_mod, "TodoReminderService", _Svc)
+    monkeypatch.setattr(todo_assembly, "TodoReminderService", _Svc)
     _freeze_all_but("todo")
     app_mod, shell = _shell(config=_Cfg(), todo_service=None, todo_panel=None)
     app_mod.AppShell.open_todo_panel(shell)
@@ -395,7 +430,7 @@ def test_open_todo_panel_inactive_refuses_before_lazy_create(monkeypatch):
 
 
 def test_todo_sync_active_lazy_creates_and_starts_service(monkeypatch):
-    import pet.app as app_mod
+    import pet.services.todo as todo_assembly
 
     events = []
 
@@ -411,7 +446,7 @@ def test_todo_sync_active_lazy_creates_and_starts_service(monkeypatch):
         def apply_config(self):
             events.append("apply_config")
 
-    monkeypatch.setattr(app_mod, "TodoReminderService", _Svc)
+    monkeypatch.setattr(todo_assembly, "TodoReminderService", _Svc)
     fa.freeze_snapshot_for_tests(["todo"])
     app_mod, shell = _shell(
         config=_Cfg(todo_reminder_enabled=True), todo_service=None, todo_panel=None)
@@ -723,21 +758,30 @@ def test_voice_domain_present_when_only_festival_off(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- 期 3b：music 模块
-_MUSIC_ACTIONS = (
+#: 音乐模块的菜单动作：**控制项**是固定几条（这一段逐字钉住，删了就是产品缺项），
+#: **启动项**按播放器注册表派生（``music_open_<key>``）——注册表加播放器时这里
+#: 不再需要手抄一条，而 features.py / 模板 / 注册表三者漂移照样红。
+_MUSIC_CONTROL_ACTIONS = (
     "music_pause",
     "music_next",
     "music_prev",
     "music_quit",
     "music_lyric_align",
-    "music_open_netease",
-    "music_open_qqmusic",
-    "music_open_kugou",
-    "music_open_soda",
 )
 
 
+def _music_actions() -> tuple[str, ...]:
+    from pet.music import players as music_players
+
+    return _MUSIC_CONTROL_ACTIONS + tuple(
+        f"music_open_{key}" for key in music_players.player_keys())
+
+
+_MUSIC_ACTIONS = _music_actions()
+
+
 class _MusicPet:
-    """菜单投影用的最小宿主：歌词开关开着，九条音乐动作因此都进入可用集。"""
+    """菜单投影用的最小宿主：歌词开关开着，全部音乐动作因此都进入可用集。"""
 
     class _Cfg:
         def get(self, key, default=None):
@@ -792,9 +836,11 @@ def test_music_menu_action_ids_match_registry_and_template():
     assert leaves == set(_MUSIC_ACTIONS)
 
 
-def test_projection_hides_music_menu_when_inactive():
+def test_projection_hides_music_menu_when_inactive(monkeypatch):
     from pet.context_menus.registry import MENU_ACTIONS
+    from pet.music import settings as music_settings
 
+    monkeypatch.setattr(music_settings, "music_supported", lambda: True)
     pet = _MusicPet()
     assert set(_MUSIC_ACTIONS) <= MENU_ACTIONS.available_ids(pet)  # 未冻结：全在
     _freeze_all_but("music")
@@ -1036,8 +1082,8 @@ def test_music_menu_callbacks_early_return_when_inactive(monkeypatch):
     """绕过菜单直达回调：不装控制器、不起线程、不读路径缓存。"""
     from PySide6.QtWidgets import QMenu
 
-    from pet.music import players as music_players
     from pet.context_menus import shared as shared_mod
+    from pet.music import players as music_players
 
     _qapp()
     threads = []
@@ -2223,7 +2269,7 @@ def test_stream_capture_row_present_by_default(tmp_path, monkeypatch):
     import sys
 
     if sys.platform != "win32":
-        # 控件只在 Windows 创建（settings_pet_controls.py:499 的既有平台分支）
+        # 控件只在 Windows 创建（`pet/settings_pet_controls.py::build_pet_controls` 的既有平台分支）
         return
     from pet.modern_settings_dialog import SettingRow
 
@@ -2310,6 +2356,10 @@ CORE_MENU_ACTION_IDS = frozenset({
     "deepseek_web", "drag_physics", "edge_probe", "github_project", "golden_spin",
     "hide_pet", "modern_settings", "no_move", "ojingjing", "on_top", "playback_speed",
     "quark_download", "quiet_mode", "quit", "return_corner", "size", "spawn_pet",
+    # 2026-10-23 定时任务（Personal Agent v3，D15）：它的开关是 `scheduler_enabled`
+    # 与任务面板本身，**不进**功能模块激活集（激活集是一次性迁移的模块清单，加进去会
+    # 让新装用户连入口都看不到、也就永远打不开这个开关）。入口因此按核心能力登记。
+    "scheduler_panel",
 })
 
 
@@ -2324,3 +2374,84 @@ def test_every_menu_action_is_owned_or_pinned_core():
     assert not stray, (
         f"菜单动作既不在 features 清单也不在核心白名单（会永不被门控）: {stray}；"
         "新功能请登记 features.py 的 menu_action_ids，核心能力才进 CORE_MENU_ACTION_IDS")
+
+
+# ---------------------------------------------------------------- quick_launch 回调闸
+#: 一条普通的快捷项（kind=app 走 os/QProcess 拉起，不走默认浏览器那条）。
+_QUICK_ITEM = {"name": "记事本", "path": "C:/Windows/system32/notepad.exe", "kind": "app"}
+
+
+def _record_launch_calls(monkeypatch):
+    """把「真的拉起外部程序」的两个出口换成记录器——测试不启动任何程序。
+
+    不能直接给 ``QProcess.startDetached`` 打补丁（PySide6 类型属性只读），
+    所以连 ``quick_launch`` 模块里的 ``QProcess`` 引用一起换掉；``os.startfile``
+    在非 Windows 上不存在，用 ``raising=False`` 造一个。
+    """
+    from pet.context_menus import quick_launch as ql
+
+    calls: list[tuple] = []
+
+    class _FakeQProcess:
+        @staticmethod
+        def startDetached(*args, **_kwargs):
+            calls.append(("startDetached", args))
+            return True
+
+    monkeypatch.setattr(ql, "QProcess", _FakeQProcess)
+    monkeypatch.setattr(
+        ql.os, "startfile", lambda path: calls.append(("startfile", path)), raising=False
+    )
+    return calls
+
+
+def test_quick_launch_callback_gated_when_inactive(monkeypatch):
+    """模块停用 → 建造器不建子菜单、直达启动被拦；激活后两层都正常。
+
+    菜单层（``available_ids`` 投影）已经把这条例行拦在外面，这里钉的是**回调闸**
+    ——旧布局残留、用户编排里的陈旧节点、外部调用都不该在模块停用后还能建子菜单
+    或拉起外部程序。``quick_launch`` 的子菜单建造器就是注册表里的那个回调。
+    """
+    from PySide6.QtWidgets import QMenu
+
+    from pet.context_menus import quick_launch as ql
+    from pet.context_menus.registry import MENU_ACTIONS
+
+    _qapp()
+    calls = _record_launch_calls(monkeypatch)
+    cfg = _cfg_obj(quick_launch_apps=[dict(_QUICK_ITEM)])
+    menu = QMenu()
+    pet = _MusicPet()  # 只作投影宿主：__getattr__ 兜出 on_* 回调
+
+    _freeze_all_but("quick_launch")
+    assert "quick_launch" not in MENU_ACTIONS.available_ids(pet)  # 菜单层
+    assert ql.add_quick_launch_menu(menu, cfg) is None  # 建造器 = 回调入口
+    assert ql.launch_quick_app(dict(_QUICK_ITEM)) is False  # 直达启动
+    assert calls == []
+    menu.close()
+
+    fa.freeze_snapshot_for_tests(MIGRATION_BASELINE)  # 未冻结/全激活：行为与旧版一致
+    assert "quick_launch" in MENU_ACTIONS.available_ids(pet)
+    submenu = ql.add_quick_launch_menu(menu, cfg)
+    assert submenu is not None
+    assert [action.text() for action in submenu.actions()] == ["记事本"]
+    assert ql.launch_quick_app(dict(_QUICK_ITEM)) is True
+    assert len(calls) == 1
+    menu.close()
+
+
+def test_quick_launch_gate_only_blocks_the_shortcut_module(monkeypatch):
+    """其它模块停用不影响快捷启动（闸不能写成「有任一模块关掉就全关」）。"""
+    from PySide6.QtWidgets import QMenu
+
+    from pet.context_menus import quick_launch as ql
+
+    _qapp()
+    calls = _record_launch_calls(monkeypatch)
+    cfg = _cfg_obj(quick_launch_apps=[dict(_QUICK_ITEM)])
+    menu = QMenu()
+    _freeze_all_but("music", "chat")  # quick_launch 仍在启用集里
+    assert ql.launch_quick_app(dict(_QUICK_ITEM)) is True
+    assert len(calls) == 1
+    assert ql.add_quick_launch_menu(menu, cfg) is not None
+    menu.close()

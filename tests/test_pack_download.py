@@ -113,11 +113,18 @@ def test_registry_rejects_bad_schema_and_empty_packs():
         pd.parse_registry(_registry(packs=[]))
 
 
-def test_registry_rejects_duplicate_pack():
+def test_registry_skips_the_duplicate_pack_and_keeps_the_rest():
+    """重复条目**只跳过自己**（B4）：不许因为它把整份清单一起丢掉。
+
+    契约从"遇到重复就整份失败"改成"逐条跳过 + 汇总"——用户看到的是其它包照常
+    可下载，而不是整个「可下载」区块变成"拉不到素材清单"。重复的那条仍然**不会**
+    被装进去（返回值里只有第一份）。
+    """
     reg = _registry()
     reg["packs"].append(dict(reg["packs"][0]))
-    with pytest.raises(pd.RegistryError):
-        pd.parse_registry(reg)
+    packs, skipped = pd.parse_registry_report(reg)
+    assert len(packs) == 1, packs
+    assert len(skipped) == 1 and "重复" in skipped[0], skipped
 
 
 def test_registry_rejects_bad_sha_and_size():
@@ -669,8 +676,10 @@ def test_registry_allows_same_version_in_two_resolutions():
     r720 = dict(base, name="720", canvas=[1280, 720])
     packs = pd.parse_registry({"schema": 1, "packs": [r640, r720]})
     assert len(packs) == 2, "640 与 720 必须能并存"
-    with pytest.raises(pd.RegistryError, match="重复"):
-        pd.parse_registry({"schema": 1, "packs": [r640, dict(r640)]})
+    packs, skipped = pd.parse_registry_report(
+        {"schema": 1, "packs": [r640, dict(r640)]})
+    assert len(packs) == 1, "重复的那条不许进清单"
+    assert len(skipped) == 1 and "重复" in skipped[0], skipped
 
 
 def test_install_writes_receipt(tmp_path):
@@ -953,6 +962,76 @@ def test_transient_drop_is_retried_and_resumed(tmp_path):
                        sha256=_sha(b"z" * 60000))
         out = pd.download_part(part, tmp_path)
         assert out.read_bytes() == b"z" * 60000
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_user_pause_keeps_the_breakpoint_and_resume_uses_range(tmp_path):
+    """用户点「暂停」= 独立终态：半成品原样留着，恢复时发 Range 从断点续（不从头下）。
+
+    这是设置页「暂停 → 继续下载」的底层契约。现有用例只覆盖断流自动重试，没有一条
+    覆盖**用户主动取消**——而它比断流更容易写坏：取消若顺手删了 ``.part``，用户每
+    按一次暂停就得重下几百 MB，界面却写着"断点已保留"。
+    """
+    import http.server
+    import threading
+    import time
+
+    payload = bytes(range(256)) * 16384            # 4 MiB，够切出多个 1 MiB 块
+    served: list[str] = []
+
+    class _Slow(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):                          # noqa: N802
+            rng = self.headers.get("Range")
+            served.append(rng or "no-range")
+            if rng:
+                start = int(rng.split("=")[1].split("-")[0])
+                body, code = payload[start:], 206
+            else:
+                start, body, code = 0, payload, 200
+            self.send_response(code)
+            if code == 206:
+                self.send_header(
+                    "Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            for i in range(0, len(body), 256 * 1024):
+                try:
+                    self.wfile.write(body[i:i + 256 * 1024])
+                    self.wfile.flush()
+                except OSError:
+                    return
+                time.sleep(0.01)
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Slow)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/p.bin"
+        part = pd.Part(name="core.zip", urls=(url,), bytes=len(payload),
+                       sha256=_sha(payload))
+        got = {"n": 0}
+
+        def progress(received, _total):
+            got["n"] = received
+
+        with pytest.raises(pd.DownloadCancelled):
+            # 取消判据看**已收字节**（不是 sleep 猜时序）：收到第一个 1 MiB 块就停。
+            pd.download_part(part, tmp_path, timeout=10, progress=progress,
+                             cancel=lambda: got["n"] >= 1024 * 1024)
+
+        partial = tmp_path / "core.zip.part"
+        assert partial.is_file(), "暂停必须保留半成品（界面写着断点已保留）"
+        kept = partial.stat().st_size
+        assert 0 < kept < len(payload), f"暂停时应是半成品，实际 {kept}"
+
+        final = pd.download_part(part, tmp_path, timeout=10)
+        assert final.read_bytes() == payload
+        assert served[0] == "no-range", "首次请求不带 Range（本来就没有半成品）"
+        assert served[1] == f"bytes={kept}-", f"续传必须从断点起：{served}"
     finally:
         srv.shutdown()
         srv.server_close()

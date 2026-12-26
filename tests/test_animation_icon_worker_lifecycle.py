@@ -179,6 +179,9 @@ def test_failed_worker_completes_through_the_applier_on_a_real_pool(tmp_path):
 
     这里刻意在断言时 worker 的 C++ 侧已被池自动删除（``shiboken6.isValid`` 为假）——
     收口路径必须能在"只剩 Python 壳"的状态下工作。
+
+    这一项**不是**菜单建造器写下的占位图标（没有 ``thumbnailPending`` 标记），所以
+    兜底不会改写它：无预览兜底只认领自己的占位，别的构建路径摆的图标一律不碰。
     """
     menu = _menu(tmp_path)
     submenu = menu.addMenu("随机动作")
@@ -200,7 +203,8 @@ def test_failed_worker_completes_through_the_applier_on_a_real_pool(tmp_path):
         pool.start(worker)
         assert _wait_until(lambda: pump_calls), "失败也必须触发收口续泵（今天永不触发）"
         assert not submenu._animation_icon_workers, "在岗记录必须摘掉"
-        assert action.icon().isNull(), "失败不上图标（保持占位图标，不乱写 QAction）"
+        assert action.icon().isNull(), (
+            "不属本模块的占位图标不许被改写（无预览兜底只认领自己写下的 loading 占位）")
         assert _wait_until(lambda: not shiboken6.isValid(worker)), \
             "池按 autoDelete 收掉 C++ 侧（worker 的 C++ owner 是池）"
     finally:

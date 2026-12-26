@@ -11,10 +11,10 @@
 "同名不同内容"是完全可以发生的（重新导出、换量化档、拿检测模型顶替识别模型…）。
 文件名对得上、内容不是那一份，产品照旧不崩、只是不准——摘要正是为这种静默替换
 存在的。运行期**不**校验（每次启动多读 31 MB 只为一件 CI 该做的事，见
-``pet/screen_capture/ocr.py::MODEL_SHA256`` 的注释）。
+``pet/screen_capture/ocr_models.py::MODEL_SHA256`` 的注释）。
 
 **判据来源是单一真相源**：文件名与 sha256 都从 ``pet/screen_capture/ocr.py`` 读
-（``MODEL_FILES`` / ``MODEL_SHA256`` / ``MODEL_RELATIVE_DIR``），本脚本不抄第二份
+（``ocr_models.py::MODEL_FILES`` / ``::MODEL_SHA256`` / ``::MODEL_RELATIVE_DIR``），本脚本不抄第二份
 字面量——抄一份的下场是"改了产品没改门"或者反过来，而这两件事都会让门失去意义。
 代价是这里会连带 import PySide6.QtGui（``ocr.py`` 顶部 import 了 ``QImage``，实测
 0.18 s）：构建机上 PySide6 本来就必须装（要打包它），所以这条代价换的是"少一份

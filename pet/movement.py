@@ -38,6 +38,15 @@ def wander_target_y(
     return int(max(y_lo, min(y_hi, start_y + rnd.randint(-max_dy, max_dy))))
 
 
+def ground_y(top: float, bottom: float, height: float, margin: float) -> int:
+    """地面线：身体底边贴工作区下沿再让出一个 margin 的那一行 y。
+
+    只走底部那个开关把它当**唯一**的纵向目标——没有随机、没有上下摆动。工作区连身体都
+    装不下时退到 `top + margin`，宁可贴着上沿也不返回越界值。
+    """
+    return int(max(top + margin, bottom - height - margin))
+
+
 def body_reach(
     avail_left: float,
     avail_right: float,
@@ -172,7 +181,7 @@ def curve_progress_at_time(
     圈内累计进度）：本函数只把墙钟 elapsed 折算成等效帧号再委托它插值，
     绝不另写一份曲线插值逻辑。
 
-    相位源取舍：旧架构以解码帧号为准（window.py:1773-1778 帧到达时按
+    相位源取舍：旧架构以解码帧号为准（``window.py::PetWindow._on_frame`` 帧到达时按
     frames_elapsed 定位位置），新架构行为层只有墙钟（tick 累加的 dt）。
     两者的漂移上界是一个解码节流周期（帧队列背压/闲置降帧时最多滞后
     一帧），折算到圈内位移是**亚像素级**；曲线本身仍严格决定「静帧段

@@ -20,11 +20,13 @@ from PySide6.QtCore import QMimeData, QUrl
 from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QApplication
 
+from pet.chat.attachments import (
+    is_clipboard_cache_file,
+    save_clipboard_image,
+)
 from pet.chat.widgets import (
     AttachmentTextEdit,
     ChatComposer,
-    _is_clipboard_cache_file,
-    _save_clipboard_image,
 )
 
 
@@ -69,7 +71,7 @@ def test_pasted_clipboard_image_becomes_an_attachment():
     assert len(received) == 1
     path = Path(received[0])
     assert path.exists() and path.suffix == ".png" and path.name.startswith("paste-")
-    assert _is_clipboard_cache_file(path)
+    assert is_clipboard_cache_file(path)
     assert QImage(str(path)).size() == _solid_image().size()
     path.unlink(missing_ok=True)
 
@@ -138,7 +140,7 @@ def test_dropped_memory_image_without_url_becomes_an_attachment():
 def test_composer_clear_removes_only_our_cache_files(tmp_path):
     _app()
     composer = ChatComposer()
-    ours = _save_clipboard_image(_solid_image())
+    ours = save_clipboard_image(_solid_image())
     assert ours is not None
     theirs = tmp_path / "user-photo.png"
     theirs.write_bytes(b"\x89PNG")  # 内容不重要，存在即可
@@ -153,16 +155,16 @@ def test_composer_clear_removes_only_our_cache_files(tmp_path):
 
 def test_clipboard_cache_file_guard(tmp_path):
     _app()
-    assert _is_clipboard_cache_file(tmp_path / "paste-123.png") is False   # 不在缓存目录
-    ours = _save_clipboard_image(_solid_image())
+    assert is_clipboard_cache_file(tmp_path / "paste-123.png") is False   # 不在缓存目录
+    ours = save_clipboard_image(_solid_image())
     assert ours is not None
-    assert _is_clipboard_cache_file(ours) is True
+    assert is_clipboard_cache_file(ours) is True
     ours.unlink(missing_ok=True)
 
 
 def test_saving_a_null_image_is_a_noop():
     _app()
-    assert _save_clipboard_image(QImage()) is None
+    assert save_clipboard_image(QImage()) is None
 
 
 def test_office_style_text_wins_over_the_rendered_image():

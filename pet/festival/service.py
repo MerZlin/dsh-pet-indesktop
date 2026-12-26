@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """节日提醒服务：调度 + 气泡落地（服务层）。
 
-分层约定与 voice_chime_service.py 一致：
+分层约定与 pet/voice/chime_service.py 一致：
   - **模块顶层不 import Qt**：QTimer 在 ``__init__`` 内惰性导入，使本模块
     可被无 GUI 环境导入（也便于纯逻辑测试引用常量）。
   - 服务不继承 QObject，由 AppShell 持有引用保证生命周期。
@@ -161,7 +161,7 @@ class FestivalReminderService:
         """经语音报时服务的音频通道播报节日提醒。
 
         刻意**不自建播放器**：报时服务是进程内唯一的音频通道，共用它才能在结构上
-        保证不叠音（详情见 voice_chime_service.speak 的说明）。通道不存在或播放
+        保证不叠音（详情见 chime_service.speak 的说明）。通道不存在或播放
         失败都只降级为"有气泡没声音"，不影响提醒本身。
         """
         if not self._cfg.get("speak") or not text:

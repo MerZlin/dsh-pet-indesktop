@@ -1,0 +1,10 @@
+{
+  "canonicalSha256": "a4c142be5a50dfdb7aaef0354132615470a2c56f6bf3b9bcfc09d9a6f1d09686",
+  "contractId": "import-bundle",
+  "generator": "cargo run -p xtask -- generate",
+  "schemaFile": "import-bundle.schema.json",
+  "schemaSha256": "5595e0e679be8f90c6f122931a890fdfefa046113e9e7f2611ffbd452a371605",
+  "sha256": "5595e0e679be8f90c6f122931a890fdfefa046113e9e7f2611ffbd452a371605",
+  "sourceFile": "crates/pet-types/src/contracts/import_bundle.rs",
+  "syncedBy": "scripts/build_harness_bundle.py contracts --write"
+}

@@ -44,15 +44,19 @@ from pathlib import Path
 # 是副本；行号按当前源码标注）。tests/test_frameseq_bundle_gate.py 从该源码文本
 # 重新提取这几个值逐条比对——provision 改档而这里没跟，测试即红。
 # ---------------------------------------------------------------------------
-# frameseq_provision.py:273 —— 统一编码档（全部 clip：Q70 + 白底反解 v5）。
+# frameseq_provision.py::ENCODER_DESC —— 统一编码档（全部 clip：无损 + 白底反解 v6）。
 # encoder 串是运行时采纳条件的一部分，不符 ⇒ 那份产物不被采纳（回退 WebM）。
 ENCODER_DESC = "libwebp lossless (bgra straight, unblend-white-v6)"
-# frameseq_provision.py:276 —— meta 里的反解标记（与 ENCODER_DESC 同写同弃）。
+# frameseq_provision.py::UNBLEND_MARK —— meta 里的反解标记（与 ENCODER_DESC 同写同弃）。
 UNBLEND_MARK = "white-v6"
-# frameseq_provision.py:240 / :241 —— 世代目录名 = <stem><GEN_INFIX><sha 前 N 位>。
+# frameseq_provision.py::GEN_INFIX / ::GEN_STAMP_HEX —— 世代目录名 = <stem><GEN_INFIX><sha 前 N 位>。
 GEN_INFIX = ".g"
 GEN_STAMP_HEX = 12
-# frameseq_provision.py:648 —— meta.source_sha256 必须是 64 位十六进制
+# frameseq_provision.py::TMP_SUFFIX / ::REPLACE_SUFFIX —— 半成品与「发布窗口暂存」后缀（同上：副本）。
+# 明细旁证用它们把「转换/发布被打断」与「产物没跟上源换版」分开。
+TMP_SUFFIX = ".tmp"
+REPLACE_SUFFIX = ".replacing"
+# frameseq_provision.py::_complete_meta —— meta.source_sha256 必须是 64 位十六进制
 # （``_complete_meta`` 的 ``_is_hex(stamp, 64)``：源身份凭证的长度口径）。
 SOURCE_SHA_HEX = 64
 
@@ -219,12 +223,86 @@ def check_source_identity(gen_dir: Path, meta: dict, digest: str) -> Problem | N
     return None
 
 
+def subdir_names(base: Path) -> list[str] | None:
+    """``base`` 下的子目录名清单（只列名字，不读内容）；不可读返回 None。"""
+    names: list[str] = []
+    try:
+        with os.scandir(base) as entries:
+            for entry in entries:
+                if entry.is_dir():                    # scandir 的 is_dir 自带缓存、不抛
+                    names.append(entry.name)
+    except OSError:
+        return None
+    return names
+
+
+def _name_preview(names: list[str], limit: int = 3) -> str:
+    preview = "、".join(sorted(names)[:limit])
+    return preview + " 等" if len(names) > limit else preview
+
+
+def missing_generation_detail(gen_dir: Path) -> str:
+    """「当前世代目录不在」的旁证：把「从没转过 / 被删了 / 改名了」分成不同的句子。
+
+    只报"缺该 clip 的当前世代帧序列目录"时，三种完全不同的现场在构建日志里长得
+    一模一样（2026-11-13 20:15 那次就是靠人肉翻目录才分清"分类子树被搬走"与
+    "产物没跟上源换版"）。这里补四条**只列目录名**的旁证（不读帧内容、不改只读
+    约束）：上级目录在不在、同名 ``.tmp`` / ``.replacing`` 在不在、同 clip 还有几个
+    其它戳的世代、同级其它 clip 的世代是否还完好（后者判"这棵子树有没有整体消失"）。
+    判定行为不变：仍然只报 ``missing_generation`` 一处，退出码口径不变。
+    """
+    base = gen_dir.parent
+    tail = len(GEN_INFIX) + GEN_STAMP_HEX
+    name = gen_dir.name
+    stem = name[:-tail] if stamp_from_name(name) is not None else name
+    if not base.is_dir():
+        return ("缺该 clip 的当前世代帧序列目录；连上级目录也不存在"
+                "（整棵分类子树缺失/被搬走——不是单段 clip 的问题）")
+    names = subdir_names(base)
+    if names is None:
+        return "缺该 clip 的当前世代帧序列目录；上级目录不可读（权限/被占用）"
+    family = f"{stem}{GEN_INFIX}"
+    leftovers: list[str] = []
+    own_other: list[str] = []
+    plain: list[str] = []
+    foreign = 0
+    for entry in names:
+        if entry.startswith(family):
+            if entry.endswith(TMP_SUFFIX):
+                leftovers.append(TMP_SUFFIX)
+            elif entry.endswith(REPLACE_SUFFIX):
+                leftovers.append(REPLACE_SUFFIX)
+            elif stamp_from_name(entry) is not None:
+                own_other.append(entry)
+            else:
+                plain.append(entry)
+        elif stamp_from_name(entry) is not None:
+            foreign += 1
+        else:
+            plain.append(entry)
+    parts = ["缺该 clip 的当前世代帧序列目录"]
+    if leftovers:
+        parts.append(f"见到同名 {'/'.join(sorted(set(leftovers)))}"
+                     "（转换或发布被打断，半成品没发布）")
+    if own_other:
+        parts.append(f"同 clip 另有 {len(own_other)} 个其它戳的世代目录"
+                     f"（{_name_preview(own_other)}）——源已换版而产物没跟上，或目录被改过名")
+    if not leftovers and not own_other:
+        parts.append("同级没有任何该 clip 的其它世代/半成品目录"
+                     "（从没转过，或刚被整目录删掉）")
+    if foreign:
+        parts.append(f"同级还有 {foreign} 个属于其它 clip 的世代目录（这棵子树没整体消失）")
+    if plain:
+        parts.append(f"同级还有 {len(plain)} 个非世代目录（{_name_preview(plain)}）")
+    return "；".join(parts)
+
+
 def check_clip(clip: Path, videos_dir: Path, frameseq_root: Path,
                digest: str) -> Problem | None:
     """单段 clip 体检：世代目录在不在、meta 能不能读、源身份对不对、帧全不全、档位对不对。"""
     gen_dir = clip_generation_dir(clip, videos_dir, frameseq_root, digest)
     if not gen_dir.is_dir():
-        return Problem("missing_generation", gen_dir, "缺该 clip 的当前世代帧序列目录")
+        return Problem("missing_generation", gen_dir, missing_generation_detail(gen_dir))
     meta = read_meta(gen_dir)
     if meta is None:
         return Problem("broken_meta", gen_dir, "meta.json 缺失、非 JSON 或不是对象")

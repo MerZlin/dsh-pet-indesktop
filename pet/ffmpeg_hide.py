@@ -13,7 +13,7 @@ imageio_ffmpeg 0.6 只用 ``STARTUPINFO + STARTF_USESHOWWINDOW``（wShowWindow=S
 from __future__ import annotations
 
 import subprocess
-import sys
+from . import platform_facts
 
 _INSTALLED = False
 
@@ -23,7 +23,7 @@ def install() -> bool:
     global _INSTALLED
     if _INSTALLED:
         return True
-    if not sys.platform.startswith("win"):
+    if not platform_facts.is_windows():
         return False
     flag = int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if not flag:

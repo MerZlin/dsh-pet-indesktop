@@ -33,7 +33,7 @@
 | `pet/overlay_window.py` | +14/−3 | `sprite_at` 粗筛 `rect()` → `paint_bounds()`（旋转后画出原矩形的像素可命中；alpha 细判原点不变——bounds 原点方案实测采错像素，已纠偏） |
 | `pet/session_watcher.py` | +78/−16 | 缺陷三层修复：双继承 `QAbstractNativeEventFilter`（普通 QObject 被 Qt 直接 TypeError 拒装）+ 双基类各自显式初始化（漏了 C++ 子对象不建，装上收不到任何消息）+ `_message_address` 归一 VoidPtr/int（6.x 真机传 VoidPtr，收得到也认不出）；install 失败不再假成功（warning + 返回 False），新增 `uninstall()` 接退出收口 |
 | `pet/config.py` | +23/−2 | reload 区分「键缺失」与「显式 null」：`_NULL_ACCEPTING_KEYS` 白名单（消费者逐一排查后仅 `context_menu_layout`）——设置页「恢复默认」此前静默回滚且会被主进程写回旧值 |
-| `pet/proactive_limiter.py` | +94/−18 | 状态文件逐字段类型契约（`{"count": null}` 类穿透回退默认）；写盘复用 `atomic_replace_with_retry` + 清 tmp + warning；`consume_budget` fail-closed |
+| `pet/proactive/limiter.py` | +94/−18 | 状态文件逐字段类型契约（`{"count": null}` 类穿透回退默认）；写盘复用 `atomic_replace_with_retry` + 清 tmp + warning；`consume_budget` fail-closed |
 | `pet/slot_manager.py` | +50/−18 | 两处直写改 temp+replace；读侧只在 pid 确认死亡时删标记（改前解析失败即删，竞态窗口误删活进程避让标记） |
 | `pet/agent_link.py` | +23/−5 | `_session_meta_cache`/`_exploration_names` 加 256 有界 FIFO（此前随会话数单调增长） |
 

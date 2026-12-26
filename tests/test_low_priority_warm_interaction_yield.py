@@ -106,7 +106,7 @@ def _make_lib(tmp_path, monkeypatch, clip_cls=FakeClip, lib_cls=None):
         # 锁定的是让路/代次闸门机制，与池构成无关，故夹具只保留交互核 + 随机池。
         # 池构成的拆分断言由 test_library_priority_warm.py 专项覆盖。
         "turn": ["东张西望.webm"],
-        "click": ["点击回应 - 开心跃动.webm"],
+        "click": ["点击回应-开心跃动.webm"],
         "drag": ["被鼠标拖拽悬空反馈.webm"],
         "random": ["写代码.webm", "吃白饭.webm"],
     }

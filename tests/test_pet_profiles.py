@@ -739,6 +739,50 @@ def test_slot0_migration_source_states(tmp_path):
     assert pp.global_config_path(tmp_path).read_text(encoding="utf-8") == "{ not json"
 
 
+def test_source_corrupt_message_names_the_global_config_path(tmp_path):
+    """issue #455：全局配置坏了，贴到启动失败框里的那句话必须能照做。
+
+    报告者的对话框里只有 ``Slot0Migration(source-corrupt, reason='全局配置读取状态
+    corrupt：不写目标')``：没说是哪份文件、没说程序会不会自动覆盖它、也没有恢复出口。
+    ``user_message()`` 只重新组织**措辞**：status 语义、"不写目标"、fail-closed 一个字
+    都没动，用户拿到的是「路径 + 原文件未被改动 + 两条出口」。
+    """
+    path = pp.global_config_path(tmp_path)
+    _write(path, "{ not json")
+    result = pp.migrate_slot0_profile(tmp_path)
+    assert result.status == "source-corrupt"
+
+    text = result.user_message()
+    assert "Slot0Migration(" not in text and "reason=" not in text, f"泄了内部 repr：{text!r}"
+    assert str(path) in text, f"必须点名坏掉的全局配置：{text!r}"
+    assert "不会自动覆盖" in text, f"必须说明程序不会自动覆盖它：{text!r}"
+    assert "备份" in text, f"必须给出先留底这类可照做的动作：{text!r}"
+    assert "重启" in text, f"必须给出恢复完成的判据：{text!r}"
+    assert not pp.slot_profile_path(tmp_path, 0).exists(), "这句话是纯读，不许借机建档案"
+
+
+def test_source_corrupt_message_keeps_both_files_byte_identical(tmp_path):
+    """同一句话一个字都不许写到盘上：坏 config.json 与现存 slot0 档案逐字节不变。
+
+    也就是 issue #455 的红线：**不自动重置配置**。坏文件保留原字节，不产生
+    ``.bak`` / ``.corrupt-*`` / ``.tmp`` 这类"我们替你修过了"的产物。
+    """
+    source = pp.global_config_path(tmp_path)
+    target = pp.slot_profile_path(tmp_path, 0)
+    _write(source, '{"version": 4, "scale": 0.8, "rx": 0.5')
+    _dump(target, {"version": 4, "character": "cat"})
+    before = (source.read_bytes(), target.read_bytes())
+
+    result = pp.migrate_slot0_profile(tmp_path)
+    assert result.status == "source-corrupt"
+    assert result.user_message()
+
+    assert (source.read_bytes(), target.read_bytes()) == before, "坏文件/现存档案被改写了"
+    leftovers = sorted(p.name for p in tmp_path.iterdir()
+                       if ".bak" in p.name or ".corrupt" in p.name or p.name.endswith(".tmp"))
+    assert leftovers == [], f"不许留下任何自动修复/备份产物：{leftovers}"
+
+
 def test_slot0_migration_without_any_per_pet_key_creates_nothing(tmp_path):
     """只有全局键的 config.json：没有可迁移的真值，不造"空档案"。"""
     _dump(pp.global_config_path(tmp_path),

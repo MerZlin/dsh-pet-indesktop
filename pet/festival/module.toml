@@ -1,0 +1,46 @@
+# 节日提醒模块自带声明（4.5.0 B-2 后续批次：全量内置模块迁移）。
+# 装载器：pet/module_manifest.py；schema 说明见该文件头。
+# 过渡期与 pet/features.py 的 STATIC_FEATURES 并存——两处同 id 必须逐字段一致，
+# 不一致会让 import 直接报错（不是告警）。
+#
+# 菜单 festival_now / festival_toggle（默认布局 visible:false）。全局键分两个桶：
+# config_keys = 11 个活键（有运行时消费者）；legacy_config_keys =
+# festival_reminder_animation / festival_birthday 两个**配置兼容键**（4.5.0 收口：
+# 零运行时读点、无设置行/控件，历史上是"有控件、零读点"的死开关）。兼容键的键与
+# 默认值保留是为了不丢旧用户的值，但它们不是本模块的配置面——判据见
+# tests/test_feature_config_key_liveness.py。
+schema_version = 1
+
+[module]
+id = "festival"
+name = "节日提醒"
+desc = "节日与节气提醒，支持自定义文案和生日提醒。"
+category = "生活"
+batch = 1
+entry = "pet.festival"
+
+search_aliases = ["节日", "节气", "生日", "农历", "festival", "holiday"]
+requires = []
+optional_deps = ["voice"]
+menu_action_ids = ["festival_now", "festival_toggle"]
+config_keys = [
+    "festival_reminder_enabled",
+    "festival_reminder_cn",
+    "festival_reminder_solar_terms",
+    "festival_reminder_west",
+    "festival_reminder_mode",
+    "festival_reminder_count",
+    "festival_reminder_times",
+    "festival_reminder_show_quote",
+    "festival_reminder_speak",
+    "festival_custom_quotes_cn",
+    "festival_custom_quotes_west",
+]
+legacy_config_keys = [
+    "festival_reminder_animation",
+    "festival_birthday",
+]
+needs_network = false
+needs_paid = false
+needs_external_process = false
+entry_names = ["「节日提醒」设置组与提醒气泡"]

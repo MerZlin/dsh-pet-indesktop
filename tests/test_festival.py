@@ -264,7 +264,7 @@ def test_quote_pool_uses_cn_for_chinese_and_west_for_western():
 def test_pop_culture_libraries_are_present_and_non_empty():
     """受版权库是「可剥离」设计：若被误删，本用例必须立刻红。
 
-    festival.py 用 try/except 导入这三个模块（删文件即降级为空表），
+    festival/__init__.py 用 try/except 导入这三个模块（删文件即降级为空表），
     因此"静默变空"是可能的——这条断言就是防那种静默退化。
     """
     assert QUOTES_WEST_MOVIE, "电影台词库缺失或为空（被误删？）"

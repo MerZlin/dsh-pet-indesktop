@@ -14,7 +14,7 @@
 
 - **B1 岛速幽灵速度**（`25e4185`）：静止的岛持残留速度会把贴上的桌宠拍进
   THROWN（默认开的新误报，且旧测试结构上抓不到）。双闸：
-  `pet/island_bridge.py` 同 rect 死区样本即清零（治松手样本落 10ms 死区）；
+  `pet/island/bridge.py` 同 rect 死区样本即清零（治松手样本落 10ms 死区）；
   `pet/sprite_collision.py` 速度样本带写入时刻、超
   `STATIC_VELOCITY_TTL_SECS=0.15s` 未刷新按 0 处理（治按住不动零回调）。
   新增 2 条「不注入停止样本」回归。

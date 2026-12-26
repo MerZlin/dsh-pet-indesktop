@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import os
-import pathlib
 import time
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -309,7 +308,7 @@ def test_overlay_topology_would_restore_spawned_pets(tmp_path, monkeypatch):
 def test_capture_mode_refuses_manual_spawn(tmp_path, monkeypatch):
     """审查修复 2：捕获模式（单窗）下右键「生小肥鱼」被拒 + 冒泡，不新建任何窗。
 
-    走真接线：``PetInstance._wire_window``（app.py:529）把菜单的 ``on_spawn_pet``
+    走真接线：``PetInstance._wire_window``（``pet/app.py::PetInstance._wire_window``）把菜单的 ``on_spawn_pet``
     挂到 ``AppShell.spawn_pet``，这里直接触发那个回调。显式 env legacy（dev 逃生
     门）与配置捕获开关同拓扑同语义，同一个门一起拒（见 ``spawn_pet`` 的判定）。
     """
@@ -356,7 +355,7 @@ def test_one_settings_save_applies_external_change_exactly_once(tmp_path, monkey
     applies: list[int] = []
     shell._apply_external_config_change = lambda: applies.append(1)
     external = Config(base=tmp_path)
-    external.set("pnpm_bin", "C:/tools/pnpm.cmd")
+    external.set("foobar_title_format", "C:/tools/v1")
     _save_external(external)
 
     deadline = time.monotonic() + 10.0
@@ -365,7 +364,7 @@ def test_one_settings_save_applies_external_change_exactly_once(tmp_path, monkey
         time.sleep(0.02)
     _pump(0.8)  # 去抖窗口（300ms）之后的余量：不得出现第二次
     assert len(applies) == 1, f"一次保存触发了 {len(applies)} 次应用链"
-    assert shell.config.get("pnpm_bin") == "C:/tools/pnpm.cmd"
+    assert shell.config.get("foobar_title_format") == "C:/tools/v1"
 
 
 def test_late_duplicate_notification_does_not_reapply_same_content(tmp_path, monkeypatch):
@@ -387,7 +386,7 @@ def test_late_duplicate_notification_does_not_reapply_same_content(tmp_path, mon
     shell._apply_external_config_change = lambda: applies.append(1)
     watcher = shell._config_watcher
     external = Config(base=tmp_path)
-    external.set("pnpm_bin", "C:/tools/pnpm.cmd")
+    external.set("foobar_title_format", "C:/tools/v1")
     _save_external(external)
 
     deadline = time.monotonic() + 10.0
@@ -403,7 +402,7 @@ def test_late_duplicate_notification_does_not_reapply_same_content(tmp_path, mon
     _pump(0.8)
     assert applies == [1], f"同内容重发不得二次应用，实为 {applies}"
 
-    external.set("pnpm_bin", "C:/tools/pnpm2.cmd")
+    external.set("foobar_title_format", "C:/tools/v2")
     _save_external(external)
     deadline = time.monotonic() + 10.0
     while time.monotonic() < deadline and len(applies) < 2:
@@ -411,7 +410,7 @@ def test_late_duplicate_notification_does_not_reapply_same_content(tmp_path, mon
         time.sleep(0.02)
     _pump(0.8)
     assert applies == [1, 1], f"新的真实改动必须照常应用且只应用一次，实为 {applies}"
-    assert shell.config.get("pnpm_bin") == "C:/tools/pnpm2.cmd"
+    assert shell.config.get("foobar_title_format") == "C:/tools/v2"
 
 
 def test_write_during_apply_window_is_not_lost(tmp_path, monkeypatch):
@@ -429,12 +428,12 @@ def test_write_during_apply_window_is_not_lost(tmp_path, monkeypatch):
     def apply_with_concurrent_write():
         applies.append(1)
         if len(applies) == 1:  # 应用链执行期间（去抖回调内）外部写下第二份配置
-            second.set("pnpm_bin", "C:/tools/during-apply.cmd")
+            second.set("foobar_title_format", "C:/tools/during-apply")
             _save_external(second)
 
     shell._apply_external_config_change = apply_with_concurrent_write
     external = Config(base=tmp_path)
-    external.set("pnpm_bin", "C:/tools/pnpm.cmd")
+    external.set("foobar_title_format", "C:/tools/v1")
     _save_external(external)
 
     deadline = time.monotonic() + 10.0
@@ -445,11 +444,11 @@ def test_write_during_apply_window_is_not_lost(tmp_path, monkeypatch):
     watcher.fileChanged.emit(str(shell.config.path))
     deadline = time.monotonic() + 10.0
     while (time.monotonic() < deadline
-           and shell.config.get("pnpm_bin") != "C:/tools/during-apply.cmd"):
+           and shell.config.get("foobar_title_format") != "C:/tools/during-apply"):
         app.processEvents()
         time.sleep(0.02)
     _pump(0.6)
-    assert shell.config.get("pnpm_bin") == "C:/tools/during-apply.cmd", \
+    assert shell.config.get("foobar_title_format") == "C:/tools/during-apply", \
         "应用期间落盘的第二次保存被去重门吞掉了（只落盘、未进运行期）"
     assert applies == [1, 1], f"第二份配置应恰好再应用一次，实为 {applies}"
 
@@ -469,7 +468,7 @@ def test_same_mtime_size_new_inode_is_not_suppressed(tmp_path, monkeypatch):
     shell._apply_external_config_change = lambda: applies.append(1)
     path = shell.config.path
     external = Config(base=tmp_path)
-    external.set("pnpm_bin", "C:/tools/pnpm.cmd")
+    external.set("foobar_title_format", "C:/tools/v1")
     _save_external(external)
 
     deadline = time.monotonic() + 10.0
@@ -480,7 +479,7 @@ def test_same_mtime_size_new_inode_is_not_suppressed(tmp_path, monkeypatch):
     assert applies == [1], f"首轮应用链必须是恰好一次，实为 {applies}"
 
     base = path.stat()
-    real_stat = pathlib.Path.stat
+    real_stat = os.stat
 
     class _Stat:
         """只提供 ``_config_signature`` 读的三个字段：mtime/size 不变、inode 换号。"""
@@ -491,12 +490,15 @@ def test_same_mtime_size_new_inode_is_not_suppressed(tmp_path, monkeypatch):
             self.st_size = base.st_size
             self.st_mode = base.st_mode
 
-    def fake_stat(self, *, follow_symlinks=True):
-        if self == path:
+    # 桩打在 ``os.stat``（系统调用边界）而不是 ``pathlib.Path.stat``：3.14 的
+    # ``is_file()/exists()`` 直连 ``os.stat``、绕过 ``Path.stat``（issue #406），
+    # 而 3.13 的 ``Path.stat`` 本身就是转调 ``os.stat``——两版都命中。
+    def fake_stat(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.fspath(file) == os.fspath(path):
             return _Stat(int(base.st_ino) + 1)
-        return real_stat(self, follow_symlinks=follow_symlinks)
+        return real_stat(file, *args, **kwargs)
 
-    monkeypatch.setattr(pathlib.Path, "stat", fake_stat)
+    monkeypatch.setattr(os, "stat", fake_stat)
     shell._config_watcher.fileChanged.emit(str(path))
     deadline = time.monotonic() + 5.0
     while time.monotonic() < deadline and len(applies) < 2:

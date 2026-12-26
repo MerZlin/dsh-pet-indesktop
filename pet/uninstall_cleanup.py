@@ -25,6 +25,24 @@ from .agent_link import ClaudeCodeMonitor, DshMonitor, other_instances_use_agent
 RESULT_LOG_NAME = "uninstall-cleanup.log"
 
 
+class _StepNotes(logging.Handler):
+    """收集清理步骤自己记的 WARNING，随结果一起留痕。
+
+    为什么需要：步骤内部（如 ``autostart`` 判定自启值不属于本次安装而保留）的
+    诊断只走 ``logging``，而冻结入口没有控制台，不留痕等于"为什么没删"消失。
+    """
+
+    def __init__(self) -> None:
+        super().__init__(level=logging.WARNING)
+        self.notes: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            self.notes.append(f"{record.name}: {record.getMessage()}")
+        except Exception:  # noqa: BLE001 - 日志格式化失败不许打断清理
+            self.notes.append(f"{record.name}: <无法格式化>")
+
+
 def run_uninstall_cleanup(config=None) -> dict:
     """执行卸载清理各步骤，返回结果字典（供测试与日志）。
 
@@ -62,12 +80,14 @@ def _describe_step(value) -> str:
     return "failed"
 
 
-def _format_results(results: dict, error: str) -> list[str]:
+def _format_results(results: dict, error: str, notes: list[str] | None = None) -> list[str]:
     lines = ["dsh-pet 卸载清理结果："]
     if error:
         lines.append(f"  清理执行失败：{error}")
     for step, value in results.items():
         lines.append(f"  {step} = {_describe_step(value)}")
+    for note in notes or ():
+        lines.append(f"  说明：{note}")
     failed = [step for step, value in results.items() if value is False]
     if error:
         lines.append("  结论：清理异常，见上面错误")
@@ -111,15 +131,20 @@ def main(config=None) -> int:
             logger.error("卸载清理无法读取配置：%s", exc)
             return 1
 
+    notes = _StepNotes()
+    root_logger = logging.getLogger()
+    root_logger.addHandler(notes)
     try:
         results = run_uninstall_cleanup(config)
         error = ""
     except Exception as exc:  # 清理崩了也要有结果与退出码，不能只留 traceback
         results = {}
         error = f"{type(exc).__name__}: {exc}"
+    finally:
+        root_logger.removeHandler(notes)
 
     failed = [step for step, value in results.items() if value is False]
-    lines = _format_results(results, error)
+    lines = _format_results(results, error, notes.notes)
     for line in lines:
         print(line, flush=True)
     if error:

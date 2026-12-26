@@ -20,18 +20,10 @@ from collections.abc import Iterable
 
 from PySide6.QtCore import QPointF, QRect, QRectF
 
+from . import floor_line
 from . import physics as physics_mod
 from .pet_sprite import INTERACTION_NORMAL, INTERACTION_THROWN
-from .window_placement import DesktopArea, band_bounds
-
-
-def _united(rects) -> QRect:
-    """多个 QRectF 的包围矩形（QRect）。"""
-    united = None
-    for r in rects:
-        qr = QRect(int(r.x()), int(r.y()), int(r.width()), int(r.height()))
-        united = qr if united is None else united.united(qr)
-    return united if united is not None else QRect()
+from .window_placement import corridor_bounds
 
 
 class ThrowPhysicsController:
@@ -79,7 +71,7 @@ class ThrowPhysicsController:
             self._advance_thrown(sprite, float(dt))
 
     def _effective_bounds(self, sprite) -> QRectF:
-        """这次积分该用的边界：**侧墙并集外接 + 地板按身体 x 带**。
+        """这次积分该用的边界：``corridor_bounds``（横放竖不放，唯一来源）。
 
         跨屏时 sprite 的合法域是多块屏的并集（``_clamp_rects``）。三面语义
         演进：最初取「离身体最近的那一块屏」——墙挡着身体、中心过不去、
@@ -89,25 +81,23 @@ class ThrowPhysicsController:
         下面、静止又被吸附拉回，2026-10-22）。
         定稿：左右墙 = 并集外接（过缝通行）；上下界 = band_bounds 的纵向
         部分（与身体 x 带相交的屏决定地板——在副屏上地板就是副屏的底，
-        跨缝时取较深一侧）。单矩形域恒等，行为逐位不变。
+        跨缝时取较深一侧）。算式与拖拽侧共用 ``window_placement.corridor_bounds``
+        （2026-10-23 收口：拖拽路径当时仍用纯并集外接，副屏上拖拽照样沉底）。
+        单矩形域恒等，行为逐位不变。
         """
+        if getattr(sprite, "floor_returning", False):
+            standing = sprite.standing_rect()
+            if standing is not None:
+                return standing
         clamp_rects = getattr(sprite, "_clamp_rects", None)
         if clamp_rects:
-            union = _united(clamp_rects)
             body_local = sprite._body_local_rect()
             body = QRect(
                 int(sprite.pos.x() + body_local.x()),
                 int(sprite.pos.y() + body_local.y()),
                 body_local.width(), body_local.height(),
             )
-            area = DesktopArea(
-                bounds=union,
-                screens=tuple(QRect(int(r.x()), int(r.y()), int(r.width()), int(r.height()))
-                              for r in clamp_rects),
-            )
-            band = band_bounds(area, body)
-            return QRectF(union.left(), band.top(),
-                          union.width(), band.bottom() - band.top() + 1)
+            return QRectF(corridor_bounds(clamp_rects, body))
         return QRectF(self._bounds)
 
     def _snap_into_screen_if_needed(self, sprite) -> None:
@@ -145,8 +135,10 @@ class ThrowPhysicsController:
         remaining = dt
         bounced_any = False
         speed = math.hypot(vx, vy)
+        bounce_stop_vy = floor_line.bounce_stop_vy(
+            getattr(sprite, "floor_returning", False), self._bounce_stop_vy)
 
-        # 子步积分（≤8ms/步，对齐 window.py:4419-4435）：单步积分整个
+        # 子步积分（≤8ms/步，对齐 ``window.py::PetWindow._tick_throw_physics``）：单步积分整个
         # dt 会把反弹延迟到 tick 末尾才结算（穿透后的位置被钳回、剩余
         # 飞行时间丢失）；子步保证反弹发生在正确时刻，剩余时间按反弹后
         # 速度继续积分。
@@ -154,7 +146,7 @@ class ThrowPhysicsController:
             step_dt = min(self._max_sub_dt, remaining)
             px, py, vx, vy, bounced = physics_mod.throw_step(
                 px, py, vx, vy, step_dt, left, top, right, bottom,
-                gravity=self._gravity, bounce_stop_vy=self._bounce_stop_vy)
+                gravity=self._gravity, bounce_stop_vy=bounce_stop_vy)
             bounced_any = bounced_any or bounced
             remaining -= step_dt
             speed = math.hypot(vx, vy)
@@ -170,9 +162,12 @@ class ThrowPhysicsController:
             self._snap_into_screen_if_needed(sprite)
             sprite.set_velocity(QPointF(0, 0))
             # F4：速率必须先复位——duration() 除以 playback_speed
-            # （webm_clip.py:1387-1390），留着飞行倍率会让落地后的第一次
+            # （``webm_clip.py::WebMClip._reap_retired``），留着飞行倍率会让落地后的第一次
             # _plan_move 按加速后的时长量化位移（步态与墙钟失配）
             self._reset_flight_speed(sprite)
+            sprite.user_throw = False
+            if getattr(sprite, "floor_returning", False):
+                sprite.floor_returning = False
             sprite.interaction_state = INTERACTION_NORMAL
         else:
             sprite.set_velocity(QPointF(vx, vy))
@@ -180,7 +175,7 @@ class ThrowPhysicsController:
 
     @staticmethod
     def _apply_flight_speed(sprite, speed: float) -> None:
-        """飞行期动画随速度加速（F4，window.py:4328-4340）。
+        """飞行期动画随速度加速（F4，``window.py::PetWindow._tick_throw_physics``）。
 
         倍率叠加在用户播放速率之上（叠加在 PetSprite 侧完成，倍率口径唯一
         来源 = 纯函数 physics.flight_anim_speed）。sprite 缺该接口时静默

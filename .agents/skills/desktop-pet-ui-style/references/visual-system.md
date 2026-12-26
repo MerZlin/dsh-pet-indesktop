@@ -43,6 +43,8 @@ Use the Qt system general font. The window establishes 13 px body text; componen
 | Setting hint | 12 px | 400 | `#777777` | `#9a9aa3` |
 | Search status | 11 px | regular | `#777b80` | inherited muted |
 
+Assistant-specific hierarchy (2026-12-20): conversation body is 16 px, the stable turn identity is 15 px / 600, and the empty-state title is 28 px / 600 beside a responsive generated thought-field sigil (304×208 at normal widths, smaller when the text column would otherwise be squeezed). Compact application icons remain in the 44 px brand and 32 px turn identity. Model settings allow exactly one 25 px / 600 current-model name inside `CurrentModelSummary`; all other setting labels keep the scale above. The assistant composer starts at 64 px. A fixed 96 px brand rail owns navigation, with conversation search and history in an on-demand `SessionLibrary`. Settings use a 48 px horizontal category bar and a centered 720 px content column. The model workspace places discovery and key verification side by side when width permits, stacking them at narrow widths; provider details remain the final collapsed group. Content-owned layouts use `QLayout.SetMinimumSize` where a scroll area or fixed parent must grow instead of clipping text.
+
 Let labels and hints wrap. Increase row height from `sizeHint`; do not assign fixed text heights or shrink fonts to make copy fit.
 
 ## Layout and spacing
@@ -103,7 +105,7 @@ Use `vector_widget_icon` and the semantic names in `pet/context_menus/icons.py`.
 - Platform-unavailable remains visible and explained in the editor, but is absent from runtime and preview.
 - Disabled content keeps readable hierarchy at reduced contrast.
 - Keyboard focus uses the shared blue border and must remain visible on buttons, fields, selects, trees, and disclosure headers.
-- Use motion only to explain spatial change. Keep it interruptible and preserve final geometry; settings forms do not animate routine row changes.
+- Use motion to explain spatial or running-state change. Keep it interruptible and preserve final geometry; settings forms do not animate routine row changes. Thought-field ambient motion shares one GUI-thread clock, uses direct QPainter, pauses with its audience, and has deterministic static equivalents under the Windows reduced-motion verdict. Page/library/dock transitions are opacity-only and 120 ms.
 
 ## Visual acceptance
 

@@ -7,6 +7,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 from pet.config import APP_DIR_NAME
 from pet import pet_profiles as profiles
+from tests.helpers.chat_transport import wait_until
 from tests.test_overlay_spawn import _make_persistent_shell
 
 app = QApplication.instance() or QApplication([])
@@ -150,6 +151,53 @@ def test_slot_focus_does_not_activate_inactive_profile(tmp_path):
     assert shell._active_slots() == before
 
 
+def test_select_slot_raises_the_targets_window_without_requesting_activation(
+        tmp_path, monkeypatch):
+    """#409：选中某只 = 抬它那块屏的窗，**不**请求激活（本窗恒 WindowDoesNotAcceptFocus）。
+
+    改前 ``select_slot`` 在 ``raise_()`` 之后无条件 ``activateWindow()``；合成窗在
+    构造期就声明了 ``Qt::WindowDoesNotAcceptFocus``（它是视觉/输入面，永不成为键盘
+    所有者，见 ``overlay_window`` 的类注释与 issue #98 的 WS_EX_NOACTIVATE），Qt 于是
+    每次回绝并打一条
+    ``requestActivate() called for … which has Qt::WindowDoesNotAcceptFocus set.``。
+    触发路径是**启动**而不是用户手势：``AppShell.start()`` 建完壳就按 ``--slot`` 调用
+    ``select_slot``，所以开机自启那一刻必然打一条——一个不可能成功、也不该发生的
+    前台激活请求。
+
+    判据两条（都不靠删功能换）：① 真窗口上调用 ``select_slot`` 之后不再出现那条 Qt
+    告警；② 抬 z 序照旧发生，且抬的是**被选中那只自己所在屏**的窗口（多屏下抬错屏
+    等于没抬）。
+    """
+    from PySide6.QtCore import qInstallMessageHandler
+
+    from pet.overlay_window import OverlayWindow
+
+    shell, _ = _make_persistent_shell(tmp_path)
+    shell.spawn_pet()
+    child = shell._spawned[0]
+    raised: list = []
+    real_raise = OverlayWindow.raise_
+
+    def record(window):
+        raised.append(window)
+        return real_raise(window)
+
+    monkeypatch.setattr(OverlayWindow, "raise_", record)
+    messages: list[str] = []
+    previous = qInstallMessageHandler(
+        lambda _mode, _context, text: messages.append(text))
+    try:
+        assert shell.select_slot(1)
+        app.processEvents()
+    finally:
+        qInstallMessageHandler(previous)
+
+    assert raised and raised[-1] is shell.host_for_sprite(child).overlay, \
+        '被选中那只必须抬它自己所在屏的窗口'
+    assert not [text for text in messages if 'requestActivate' in text], \
+        f'不许再对永不接受焦点的合成窗请求激活：{messages}'
+
+
 def test_late_reply_keeps_shared_history_without_retargeting(tmp_path):
     from pet.overlay_shell import _SpriteChatAnchor
     from pet.quick_chat import QuickChatBubble
@@ -165,6 +213,8 @@ def test_late_reply_keeps_shared_history_without_retargeting(tmp_path):
     assert shell._spawned[0] is not old
     bubble._finished('request-old', 'shared fact')
     assert bubble.session.messages[-1].content == 'shared fact'
+    assert wait_until(lambda: not bubble.request_in_flight())
+    assert bubble.store.load(bubble.session.session_id, bubble.character_id).messages[-1].content == 'shared fact'
     assert not bubble.isVisible()
     assert not anchor.presentation_valid()
     bubble.close()
@@ -202,6 +252,8 @@ def test_late_reply_after_close_touches_nothing_but_presentation(tmp_path):
 
         assert bubble.session.messages[-1].content == 'shared fact', \
             '共享会话里已生成的消息是会话事实，不得因关槽丢弃'
+        assert wait_until(lambda: not bubble.request_in_flight())
+        assert bubble.store.load(bubble.session.session_id, bubble.character_id).messages[-1].content == 'shared fact'
         assert not bubble.isVisible()
         assert not anchor.presentation_valid(), '只取消宠物呈现'
         assert shell._alert_bubble is main_bubble and main_bubble.isVisible(), \
