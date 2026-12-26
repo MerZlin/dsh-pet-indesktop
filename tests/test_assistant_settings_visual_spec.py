@@ -16,6 +16,7 @@ from pet.assistant.settings_rows import SETTINGS_SCROLL_SLOT, SettingsGroup
 from pet.assistant.theme import FAIL_TEXT
 from tests.test_assistant_settings_simplified import app
 from tests import test_assistant_settings_simplified
+import sys
 
 visual_panel = test_assistant_settings_simplified.panel
 
@@ -472,6 +473,7 @@ def test_the_footer_actions_stay_in_the_first_screen_and_never_move_with_the_scr
     assert nested == [], [widget.objectName() for widget in nested]
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS 渲染像素取整色阶差异")
 def test_canvas_reaches_all_edges_below_the_model_groups(visual_panel):
     """组面之外只有画布色（规格 §6.1 的"白面压灰底"）：组间那段空白与页底都是它。
 

@@ -28,6 +28,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest  # noqa: E402
+import sys
 
 pytest.importorskip("PySide6")
 
@@ -347,6 +348,7 @@ def test_expanding_shows_artifacts_only_after_the_result_body_is_read():
     assert reads and reads[0][0] == "sha256:dd", "读的是那一行的权威 blob"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_a_wrapped_detail_value_stays_in_the_value_column():
     """明细是两列：值一长就折行，折回的那几行仍然落在值列里。
 

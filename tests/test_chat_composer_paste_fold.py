@@ -38,6 +38,8 @@ from tests.test_assistant_panel import (  # noqa: E402
     _pump_deferred,
     app,
 )
+import pytest
+import sys
 
 
 # ------------------------------------------------------------------ 辅助
@@ -226,6 +228,7 @@ def test_pasting_a_clipboard_image_still_becomes_an_attachment():
 
 
 # --------------------------------------- 面板：输入框不撑高、发送拿得到全文
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_the_panel_composer_stays_compact_and_keeps_the_whole_text(tmp_path):
     """面板这一层：折叠后输入框仍是一行高，而 `input_text()` 给的是全文。
 
@@ -522,6 +525,7 @@ def test_return_after_a_label_keeps_it_folded():
     assert edit.toPlainText() == text + "\nnext"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_the_panel_composer_shows_the_expansion_and_grows_with_it(tmp_path):
     """面板这一层：自动展开要真的走到宿主那里（行高按新正文重算，正文原样）。"""
     cfg = Config(base=tmp_path / "cfg")

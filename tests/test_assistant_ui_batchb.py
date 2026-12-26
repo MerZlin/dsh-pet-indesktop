@@ -46,6 +46,8 @@ from pet.chat import terminal_reason as reason  # noqa: E402
 from pet.config import Config  # noqa: E402
 
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
+import pytest
+import sys
 
 app = QApplication.instance() or QApplication([])
 
@@ -428,6 +430,7 @@ def test_the_retry_button_trails_the_state_text_instead_of_the_row_edge(tmp_path
             _pump_deferred()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_a_long_failure_reason_still_wraps_across_the_whole_row(tmp_path):
     """B4 回归：给状态文字**宽度上限**之后，长失败原因**仍然整行换行**、一个字都不丢。
 

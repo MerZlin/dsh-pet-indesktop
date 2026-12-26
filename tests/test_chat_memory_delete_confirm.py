@@ -30,6 +30,7 @@ import pytest  # noqa: E402
 from PySide6.QtCore import Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton  # noqa: E402
+import sys
 
 _RETRY_LIMIT = 400
 NOW = datetime.now().astimezone()
@@ -163,6 +164,7 @@ def test_memory_row_delete_asks_before_deleting(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------- 2. 文案各说各的
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS offscreen 对话框标题或提示文本读取差异")
 def test_single_delete_wording_is_not_the_clear_all_wording(tmp_path, monkeypatch):
     app = _ui()
     monkeypatch.setattr(QMessageBox, "question", _REAL_QUESTION)

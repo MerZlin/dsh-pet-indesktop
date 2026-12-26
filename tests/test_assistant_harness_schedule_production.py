@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from threading import Event, Lock, Thread, current_thread
-from time import perf_counter
+from time import perf_counter, sleep
 from types import SimpleNamespace
 
 import pytest
@@ -128,6 +128,10 @@ def test_default_panel_creates_and_lists_via_product_scheduler(product, qtbot, t
     _click(card)
     view = _idle(panel, qtbot)
     print(f"{transport} click-to-terminal {(perf_counter() - started) * 1000:.1f} ms")
+    for _ in range(100):
+        if len(disk.load_tasks().value) == 1:
+            break
+        sleep(0.05)
     task, = disk.load_tasks().value
     qtbot.waitUntil(lambda: not disk.load_tasks().value[0].get("receipt_outbox"))
     assert task["action"]["text"] == "water"
@@ -153,6 +157,10 @@ def test_shared_stdio_panels_take_turns_and_cancel_with_real_source(product, qtb
     assert QApplication.activeModalWidget() is card
     _click(card)
     created = _idle(a, qtbot)
+    for _ in range(100):
+        if len(disk.load_tasks().value) == 1:
+            break
+        sleep(0.05)
     task, = disk.load_tasks().value
     assert task["host_source"]["turn_id"] == created.turn_id
     _connect(a).close()
@@ -464,6 +472,10 @@ def test_reconnect_verifies_uncertain_ack_without_a_second_card(product, qtbot, 
     _click(card)
     qtbot.waitUntil(replies.is_set)
     qtbot.waitUntil(lambda: lane.fault is not None)
+    for _ in range(100):
+        if len(disk.load_tasks().value) == 1:
+            break
+        sleep(0.05)
     task, = disk.load_tasks().value
     monkeypatch.setattr(HarnessClient, "respond_schedule_host", original)
     caplog.set_level("INFO", logger="pet.assistant.harness_schedule_host")
@@ -557,6 +569,10 @@ def test_default_panel_schedules_one_workspace_memory(product, qtbot):
     assert "the project uses olive ink" in card.body.toPlainText()
     _click(card)
     _idle(panel, qtbot)
+    for _ in range(100):
+        if len(disk.load_tasks().value) == 1:
+            break
+        sleep(0.05)
     task, = disk.load_tasks().value
     assert task["action"]["class"] == model.ACTION_HARNESS_MEMORY
     service = shell.scheduler_service

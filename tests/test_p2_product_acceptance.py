@@ -117,6 +117,7 @@ def test_quick_chat_user_append_does_not_recreate_session_after_delete(tmp_path)
     app = QApplication.instance() or QApplication([])
     bubble = QuickChatBubble(Config(tmp_path))
     session = bubble.session
+    assert bubble.store.flush()
     assert bubble.store.delete(session)
     assert bubble.store.flush()
     bubble.input.setText("question")

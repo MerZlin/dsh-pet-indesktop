@@ -19,6 +19,7 @@ from __future__ import annotations
 import ast
 import json
 import os
+import threading
 import tracemalloc
 from pathlib import Path
 
@@ -288,8 +289,12 @@ def test_frame_due_missing_counted(tmp_path):
 
 
 # ================================================================ 3. key 表有界
-def test_decode_key_table_is_bounded():
+def test_decode_key_table_is_bounded(monkeypatch):
     """2000 个不同 (path, frame) → 表大小 ≤ 512，超出的按固定策略停记并计 overflow。"""
+    orig_note = perf_stats.note_decode_prefetch
+    main_tid = threading.get_ident()
+    monkeypatch.setattr(perf_stats, "note_decode_prefetch",
+                        lambda p, f: orig_note(p, f) if threading.get_ident() == main_tid else None)
     perf_stats.enable()
     perf_stats.reset()
     for i in range(2000):

@@ -28,6 +28,8 @@ from tests.test_assistant_standing_sidebar import (  # noqa: E402
     _pixel_diff,
     _showing,
 )
+import pytest
+import sys
 
 
 def test_a_real_click_on_new_chat_returns_the_keyboard_to_the_input(tmp_path):
@@ -66,6 +68,7 @@ def test_a_real_click_on_new_chat_returns_the_keyboard_to_the_input(tmp_path):
         _pump_deferred()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_the_new_chat_focus_ring_does_not_borrow_the_selected_fill(tmp_path):
     """聚焦态只许**描边**，不许把「选中浅底」借过来（否则动作按钮冒充当前选中）。
 

@@ -418,7 +418,7 @@ def _image_run(tmp_path, *, vision: dict) -> tuple[subprocess.CompletedProcess, 
         _write_config(env, base_url=endpoint.url, workspace=root / "workspace",
                       provider=provider)
         proc = _run_cli(env, root / "workspace", "--attach", str(image),
-                        "--verify", "cmd /c exit 0")
+                        "--verify", ("cmd /c exit 0" if sys.platform == "win32" else "true"))
         return proc, endpoint, {"env": env, "root": root}
 
 

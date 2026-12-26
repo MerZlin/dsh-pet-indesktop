@@ -28,6 +28,7 @@ from tests.test_assistant_panel import (  # noqa: E402
     _send,
     app,
 )
+import sys
 
 pytestmark = pytest.mark.filterwarnings("ignore")
 
@@ -240,6 +241,7 @@ def test_running_row_replaces_delete_with_the_activity_marker(tmp_path):
 
 
 # ------------------------------------------------------------------ Shift+F10
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS offscreen 菜单/弹窗焦点语义与 Windows 不同")
 def test_shift_f10_opens_the_session_menu_esc_restores_focus_and_delete_confirms(tmp_path):
     panel, _service, cfg = _panel(tmp_path)
     try:

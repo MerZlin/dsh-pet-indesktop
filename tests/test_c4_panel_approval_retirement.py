@@ -9,8 +9,10 @@ from pet.harness_client.projection import ApprovalRequest, DisplayUpdate, Durabl
 from pet.harness_client.transport import NamedPipeTransport
 from tests.test_assistant_harness_sessions import _config, _pump, _release
 from tests.test_harness_client_support import harness_binary, isolated, write_script
+import sys
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="非 Windows 命名管道传输语义（POSIX 为 stdio）")
 def test_clear_after_real_approval_preserves_terminal_and_rejects_retired_frames(tmp_path):
     workspace = tmp_path / 'workspace'
     workspace.mkdir()

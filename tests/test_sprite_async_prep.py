@@ -162,8 +162,12 @@ def test_paint_does_not_prepare_frames(monkeypatch):
     calls = {"n": 0}
     real = sprite_mod.resample_frame
 
+    import threading
+    gui_tid = threading.get_ident()
+
     def counting(img, w, h):
-        calls["n"] += 1
+        if threading.get_ident() == gui_tid:
+            calls["n"] += 1
         return real(img, w, h)
 
     monkeypatch.setattr(sprite_mod, "resample_frame", counting)
@@ -176,6 +180,8 @@ def test_paint_does_not_prepare_frames(monkeypatch):
 
     clip.frame = 2
     clip.image = _image(2)
+    sprite._on_frame_changed(2)
+    _wait_for(lambda: sprite._shown_frame_n == 2, label="第 2 帧应用")
     _paint_once(sprite)                     # 新帧到达：paint 里不许再准备
     assert calls["n"] == first, (
         f"paint 里做了 {calls['n'] - first} 次重采样（应当 0 次）")

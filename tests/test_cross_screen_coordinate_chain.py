@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QApplication
 
 import tests.test_overlay_hosts_multiscreen as H
 from pet.sprite_behavior import _SpriteState
+import sys
 
 app = QApplication.instance() or QApplication([])
 
@@ -228,6 +229,7 @@ def test_corridor_bounds_keeps_vertical_crossing_for_stacked_screens():
     assert right_of_lower.left() == 0 and right_of_lower.right() == 2559
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS 等 DPR 单合成窗拓扑基线差异")
 def test_drag_cannot_sink_below_the_short_screen(tmp_path, monkeypatch):
     """在副屏上向下拖：身体框不许越过副屏底边（症状 3 的实机形态）。
 
@@ -252,6 +254,7 @@ def test_drag_cannot_sink_below_the_short_screen(tmp_path, monkeypatch):
         H._cleanup(shell)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS 等 DPR 单合成窗拓扑基线差异")
 def test_drag_still_crosses_the_seam_sideways(tmp_path, monkeypatch):
     """主屏底部带向左拖仍然能过缝（症状 1 的回归钉）：横向不许变成墙。
 
@@ -285,6 +288,7 @@ def _sprite_on_secondary(shell):
     return sprite, shell.host_for_sprite(sprite)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS 等 DPR 单合成窗拓扑基线差异")
 def test_behavior_bounds_follow_the_pets_own_screen(tmp_path, monkeypatch):
     """行为控制器的单矩形边界 = 这只自己那块屏（不是整桌面并集）。"""
     shell, main, sec = _stacked_shell(tmp_path, monkeypatch)
@@ -318,6 +322,7 @@ def test_behavior_bounds_fall_back_when_provider_is_missing(tmp_path, monkeypatc
         H._cleanup(shell)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS 等 DPR 单合成窗拓扑基线差异")
 def test_behavior_plans_never_target_the_hole(tmp_path, monkeypatch):
     """漫游目标恒落在**这只那块屏**的可用区内（不会规划到副屏下方的空洞）。
 
@@ -354,6 +359,7 @@ def test_behavior_plans_never_target_the_hole(tmp_path, monkeypatch):
         H._cleanup(shell)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS 等 DPR 单合成窗拓扑基线差异")
 def test_standing_rect_picks_the_screen_under_the_body(tmp_path, monkeypatch):
     """``PetSprite.standing_rect``：多矩形域里按身体中心取那块屏；无域退回 bounds。"""
     shell, main, sec = _stacked_shell(tmp_path, monkeypatch)

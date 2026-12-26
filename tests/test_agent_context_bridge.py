@@ -124,7 +124,7 @@ def _run_interpret(tmp_path, win):
 
 # ---------------------------------------------------------------- 回写目标选择
 
-def test_file_digest_synced_to_main_session_not_interpret_session(tmp_path):
+def test_file_digest_synced_to_main_session_not_interpret_session(tmp_path, monkeypatch):
     """回写目标必须是主会话：**解读会话最新**（列表第一条）时也必须跳过它。
 
     构造顺序刻意让解读会话最后写入（``updated_at`` 最新）。旧用例把解读会话写在前，
@@ -137,6 +137,8 @@ def test_file_digest_synced_to_main_session_not_interpret_session(tmp_path):
     cfg.save()
     config_dir = cfg.dir
     store = SessionStore(config_dir, "")
+    clock_ticks = iter(f"2026-01-01T00:00:{i:02d}+00:00" for i in range(500))
+    monkeypatch.setattr("pet.chat.session_store.utc_now", lambda: next(clock_ticks))
     char = "shenshen"
     main = store.create(char, "test", "sys")
     main.custom_title = "之前的闲聊"

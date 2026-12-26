@@ -12,8 +12,10 @@ from pet.harness_client.transport import NamedPipeTransport
 from scripts.bench_session_open import body, events, seed_store
 from tests.test_assistant_harness_sessions import _config, _pump, _release, app
 from tests.test_harness_client_support import harness_binary, isolated, write_script
+import sys
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="非 Windows 命名管道传输语义（POSIX 为 stdio）")
 @pytest.mark.parametrize("mode", ["clear", "delete"])
 def test_mutation_retires_hidden_second_panels_page_and_late_fetch(tmp_path, monkeypatch, mode):
     size = 240

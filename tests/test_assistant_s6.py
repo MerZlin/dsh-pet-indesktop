@@ -41,6 +41,7 @@ from pet.assistant import session as asst_session  # noqa: E402
 from pet.assistant.status_glyph import StatusGlyph  # noqa: E402
 from pet.chat.models import ChatMessage  # noqa: E402
 from pet.config import Config  # noqa: E402
+import sys
 
 
 def _pump() -> None:
@@ -571,6 +572,7 @@ def _drawer_with(tmp_path, tasks, now):
     return drawer
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_b6_rows_are_forty_eight_tall_with_a_mono_time_on_the_right(tmp_path):
     """§3 任务记录：行高跟设置行同一档（`theme.SETTINGS_ROW_MIN_H`）、时间 12 等宽**右对齐**、标题 13/600。
 

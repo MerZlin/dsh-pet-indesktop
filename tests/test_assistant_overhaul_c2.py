@@ -13,6 +13,7 @@ from pet.assistant.harness_usage import TurnTotals
 from tests.test_assistant_context_ring import _close, _shown
 from tests.test_assistant_model_menu_grouping import Connection, Panel, _document
 from tests.test_assistant_panel import _send
+import sys
 
 SIZES = ((860, 580), (940, 680), (1440, 900))
 TITLE = '十二月项目归档清单与数据核对结果汇总和资料整理工作进度记录第二版'
@@ -125,6 +126,7 @@ def test_empty_model_has_a_visible_action(panel, tmp_path):
     assert '尚未配置模型' in panel.status_label.toolTip()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS offscreen 菜单/弹窗焦点语义与 Windows 不同")
 def test_permission_popup_and_safe_cancel_from_both_entries(panel):
     badge = panel.exec_trust_badge
     menu = panel.mode_menu()

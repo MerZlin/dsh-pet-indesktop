@@ -42,6 +42,7 @@ from pet.assistant.harness_records import (  # noqa: E402
 from pet.assistant.task_log import TaskLogDrawer  # noqa: E402
 from pet.chat.agent_timeline import TimelineDay, TimelineTask, TimelineTool  # noqa: E402
 from pet.config import Config  # noqa: E402
+import sys
 
 app = QApplication.instance() or QApplication([])
 
@@ -476,6 +477,7 @@ def _with_popup_key(key: Qt.Key, seen: list):
                       and QApplication.activePopupWidget().close())
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS offscreen 菜单/弹窗焦点语义与 Windows 不同")
 def test_enter_on_a_row_opens_the_menu_and_copy_returns_focus_to_the_row(tmp_path):
     host, drawer = _drawer(tmp_path, _two_row_provider(), size=(860, 580))
     try:
@@ -497,6 +499,7 @@ def test_enter_on_a_row_opens_the_menu_and_copy_returns_focus_to_the_row(tmp_pat
         _close(host, drawer)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS offscreen 菜单/弹窗焦点语义与 Windows 不同")
 def test_escape_in_the_menu_keeps_focus_on_the_menu_button(tmp_path):
     host, drawer = _drawer(tmp_path, _two_row_provider(), size=(860, 580))
     try:
@@ -522,6 +525,7 @@ def test_escape_in_the_menu_keeps_focus_on_the_menu_button(tmp_path):
         _close(host, drawer)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS offscreen 菜单/弹窗焦点语义与 Windows 不同")
 def test_space_on_a_row_opens_menu_and_copy_copies_and_restores_focus(tmp_path):
     host, drawer = _drawer(tmp_path, _two_row_provider(), size=(860, 580))
     try:

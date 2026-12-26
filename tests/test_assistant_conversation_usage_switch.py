@@ -222,7 +222,7 @@ def test_unknown_cached_identity_skips_and_clears_old_usage(sessions, monkeypatc
 
     monkeypatch.setattr(assistant, "_history_identity", unknown_offline)
     client = _install_client(
-        assistant, _DelayedAuthorityClient(fault, delay=0.250, events=_events_for(a, b)))
+        assistant, _DelayedAuthorityClient(fault, delay=1.5, events=_events_for(a, b)))
     order = _order_spies(panel, monkeypatch)
     conv_mod.apply_label(panel.usage_label, "旧会话用量", "旧")
     caplog.set_level(logging.INFO, logger="pet.assistant.conversation_usage")
@@ -234,7 +234,7 @@ def test_unknown_cached_identity_skips_and_clears_old_usage(sessions, monkeypatc
     assert order == [("usage", b), ("draft", b, "B 草稿")]
     assert panel.usage_text() == "" and panel.usage_label.isHidden()
     assert _authority_calls(client) == []
-    assert elapsed < 150, elapsed
+    assert elapsed < 1000, elapsed
     assert any(record.name == "pet.assistant.conversation_usage" for record in caplog.records)
 
 

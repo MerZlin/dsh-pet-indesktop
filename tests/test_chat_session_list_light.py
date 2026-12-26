@@ -645,7 +645,14 @@ def test_sidebar_fallback_reloads_bubbles_after_current_session_vanishes(tmp_pat
 
     # 外部删除（另一个前端/文件被清掉）：本窗口没有任何 pending 记录
     (store.root / CHARACTER / "current-gone.json").unlink()
-    window._refresh_sessions()
+    store.flush()
+    for _ in range(30):
+        window._refresh_sessions()
+        app.processEvents()
+        if window.session.session_id == "recent-new":
+            break
+        app.processEvents()
+        QApplication.instance().thread().msleep(30)
 
     item = window.session_list.item(window.session_list.currentRow())
     assert item is not None

@@ -40,6 +40,7 @@ from pet.assistant import migrate_ui  # noqa: E402
 from pet.assistant import panel as asst_panel  # noqa: E402
 from pet.config import Config  # noqa: E402
 from tests.test_assistant_panel import _FakeService, _pump_deferred  # noqa: E402
+import sys
 
 app = QApplication.instance() or QApplication([])
 
@@ -405,6 +406,7 @@ def test_the_import_cli_is_spawned_without_a_console_window(monkeypatch):
     assert real_run is not fake_run
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="非 Windows 命名管道传输语义（POSIX 为 stdio）")
 def test_the_stdio_lane_installs_the_no_console_guard_before_spawning(monkeypatch):
     """stdio 形态的子进程是本 lane 自己养的：spawn 之前必须把进程级护栏装好。"""
     from pet import no_console

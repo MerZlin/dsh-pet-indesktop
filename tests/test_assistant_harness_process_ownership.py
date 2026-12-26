@@ -47,6 +47,7 @@ from tests.test_harness_client_support import (  # noqa: E402
     wait_gone,
     write_script,
 )
+import sys
 
 BINARY = harness_binary()
 pytestmark = pytest.mark.skipif(
@@ -112,6 +113,7 @@ def _config(tmp_path) -> Config:
     return cfg
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="非 Windows 命名管道传输语义（POSIX 为 stdio）")
 def test_an_abandoned_assistant_still_gets_its_service_stopped(tmp_path):
     """owner 被丢弃（没有 close）时，测试隔离钩子必须把**它起的**那份服务收掉。
 

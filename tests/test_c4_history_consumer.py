@@ -9,6 +9,7 @@ from pet.harness_client.projection import ProtocolNotice, SessionProjection, dur
 from pet.harness_client.transport import NamedPipeTransport
 from tests.test_harness_client_support import harness_binary, isolated, make_identity, write_script
 from tests.test_harness_turn_scope import FIRST, SECOND, _first_turn, _identity, _terminal, _user_intent
+import sys
 
 
 def test_history_boundary_filters_history_without_rewriting_terminal():
@@ -47,6 +48,7 @@ def test_repeated_attach_retires_old_subscription(tmp_path):
         assert client.detach(second.subscription_id)['detached']
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="非 Windows 命名管道传输语义（POSIX 为 stdio）")
 def test_notice_arriving_before_attach_caller_wakes_is_not_lost(tmp_path, monkeypatch):
     profile = 'profile:c4-handoff-' + uuid4().hex[:8]
     identity = make_identity('session:c4-handoff', profile=profile)
@@ -89,6 +91,7 @@ def test_notice_arriving_before_attach_caller_wakes_is_not_lost(tmp_path, monkey
             supervisor.close()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="非 Windows 命名管道传输语义（POSIX 为 stdio）")
 def test_local_queue_overflow_requires_fresh_connection(tmp_path):
     from pet.harness_client.errors import HarnessBackpressure
     from tests.test_harness_client_support import drain_until

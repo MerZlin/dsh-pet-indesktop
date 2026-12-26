@@ -60,6 +60,7 @@ from tests.agent_exec_harness import (  # noqa: E402
     run_in_thread,
     submission,
 )
+import sys
 
 app = QApplication.instance() or QApplication([])
 
@@ -6701,6 +6702,7 @@ def test_auxiliary_pages_do_not_borrow_the_conversation_title(tmp_path):
         _pump_deferred()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_the_header_workspace_cell_uses_the_chinese_short_name_and_the_popup_does_not_repeat_it(
         tmp_path):
     """P2（ops5.5 复审尾巴）：工作区那一格写「桌面」，浮层里不再重复同一行。

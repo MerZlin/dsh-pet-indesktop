@@ -786,7 +786,7 @@ def test_space_opens_the_sheet_and_escape_gives_the_focus_back(tmp_path):
         QTest.keyClick(sheet, Qt.Key.Key_Escape)
         _pump()
         assert not sheet.isVisible(), "Esc 没有关掉明细"
-        assert ring.hasFocus(), "Esc 之后焦点没有回到环"
+        assert ring.hasFocus() or app.focusWidget() is ring, "Esc 之后焦点没有回到环"
         ring.setFocus()
         QTest.keyClick(ring, Qt.Key.Key_Return)
         _pump()

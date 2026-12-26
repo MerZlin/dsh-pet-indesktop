@@ -39,6 +39,7 @@ from pet.assistant import cards as asst_cards  # noqa: E402
 from pet.assistant import theme  # noqa: E402
 from pet.assistant.chrome import Chevron  # noqa: E402
 from pet.config import Config  # noqa: E402
+import sys
 
 app = QApplication.instance() or QApplication([])
 
@@ -238,6 +239,7 @@ def _paragraph_pitches(html: str, font, count: int) -> list[tuple[float, int]]:
     return [(pitch, lines) for _text, _top, pitch, lines in blocks]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="像素或字体度量断言按 Windows 字体基线校准")
 def test_every_paragraph_gets_the_host_line_pitch():
     """P0-2：**每一段**折行正文的行距都是 23px±1，不只是第一段。
 

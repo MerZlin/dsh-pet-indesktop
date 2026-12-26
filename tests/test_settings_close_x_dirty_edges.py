@@ -29,6 +29,7 @@ from tests.test_settings_close_x_discards import (
     _disk_opacity,
     _drop,
 )
+import sys
 
 OPACITY = "pet_opacity"
 
@@ -94,6 +95,7 @@ def _refill(select, *, extra_first=None) -> None:
 
 
 # ------------------------------------------------ 缺陷 1：结构编辑器漏提醒
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS offscreen 对话框标题或提示文本读取差异")
 def test_menu_layout_edit_is_reminded_and_discarded_without_writing(
         tmp_path, app, monkeypatch):
     """改了菜单布局树 → 点 X 必须提醒一次；选退出则丢弃、**不写盘**。"""

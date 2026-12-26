@@ -139,7 +139,14 @@ def test_watch_survives_the_write_then_rename_editors_do(theme_path):
     for value in ("#111111", "#222222"):
         scratch = theme_path.with_suffix(".tmp")
         scratch.write_text(json.dumps({"PAPER": value}), encoding="utf-8")
-        scratch.replace(theme_path)          # 编辑器那套：写临时文件再替换
+        for attempt in range(40):
+            try:
+                scratch.replace(theme_path)          # 编辑器那套：写临时文件再替换
+                break
+            except PermissionError:
+                if attempt == 39:
+                    raise
+                QApplication.instance().thread().msleep(50)
         for _ in range(60):
             app.processEvents()
             if calls:

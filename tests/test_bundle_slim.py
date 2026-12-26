@@ -554,7 +554,7 @@ def _run_trim(bash, tmp_path, script, app_dir, variant, *, mode="release",
     probe = tmp_path / f"probe-{tag}.sh"
     # newline="\n"：CRLF 会让 bash 把行尾的 \r 当成命令的一部分
     probe.write_text(program, encoding="utf-8", newline="\n")
-    return subprocess.run([bash, probe.as_posix()], capture_output=True, text=True,
+    return subprocess.run([bash, probe.as_posix()], capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=120, env=dict(os.environ) if env is None else env)
 
 
