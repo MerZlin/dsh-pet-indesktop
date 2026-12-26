@@ -1891,11 +1891,22 @@ pub fn user_deny_rule_id(tool: &str) -> String {
 }
 
 fn is_absolute_path(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/' {
-        return true;
+    #[cfg(windows)]
+    {
+        let bytes = value.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/'
+        {
+            return true;
+        }
+        value.starts_with("//")
     }
-    value.starts_with("//")
+    #[cfg(not(windows))]
+    {
+        value.starts_with('/')
+    }
 }
 
 fn layer_b(inputs: &EvaluationInputs<'_>, target: &TargetKey) -> LayerB {
